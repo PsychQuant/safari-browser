@@ -715,5 +715,567 @@
     "baselineScript": "83261351b7b886726f424cb3117c6003ffe1dddeaf6599f660723b61446be9bc",
     "currentScript": "13291b492f5cc6fc53b8b226d9a8b0a3618fb9fdff41190a0d743fcc0f77fb8d",
     "currentProbe": "9a5b50286c5b8b2f2fa81661a6e92d2ab405a2beb716f7674a583f7fb15a2be4"
+  },
+  "historicalAfterPhaseCommit": "3acb6980ec7b0307fd4a1bbafc0dc278ca5fa665",
+  "r3Repair": {
+    "scope": "After post-read owner and receipt repairs; same controlled fragment fixture, not Safari. Extra receipt query is a correctness cost not represented by native IPC in this fixture.",
+    "sourceHash": "9e19c6ba20c18302537d81d481a6257e041c032c0947838c8f592e97c8d812d8",
+    "summary": {
+      "immediateSelected": {
+        "n": 5,
+        "phaseOK": 5,
+        "medianWallMS": 126.45737500133691,
+        "selectionReads": [
+          2,
+          2,
+          2,
+          2,
+          2
+        ],
+        "receiptReads": [
+          2,
+          2,
+          2,
+          2,
+          2
+        ],
+        "requestedWaitMS": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "alreadyDelivered": {
+        "n": 5,
+        "phaseOK": 5,
+        "medianWallMS": 130.51762500253972,
+        "selectionReads": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "receiptReads": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "requestedWaitMS": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "samples": [
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 2,
+        "ownerFailure": "tab changed",
+        "receiptOutcome": "OK",
+        "status": "tab changed",
+        "confirmations": 0,
+        "selectionReads": 2,
+        "receiptReads": 1,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.14102508332871366
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 2,
+        "ownerFailure": "URL changed",
+        "receiptOutcome": "OK",
+        "status": "URL changed",
+        "confirmations": 0,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.12710920833342243
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 2,
+        "ownerFailure": "input changed",
+        "receiptOutcome": "OK",
+        "status": "input changed",
+        "confirmations": 0,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.12570520833833143
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 2,
+        "ownerFailure": "front window changed",
+        "receiptOutcome": "OK",
+        "status": "front window changed",
+        "confirmations": 0,
+        "selectionReads": 2,
+        "receiptReads": 1,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.13162829166685697
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 1,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.12275516666704789
+      },
+      {
+        "states": [
+          "UNAVAILABLE"
+        ],
+        "deliveredAt": 1,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 0,
+        "selectionReads": 0,
+        "receiptReads": 1,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "OK",
+        "wallSeconds": 0.12908374999824446
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 1,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.1264573750013369
+      },
+      {
+        "states": [
+          "UNAVAILABLE"
+        ],
+        "deliveredAt": 1,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 0,
+        "selectionReads": 0,
+        "receiptReads": 1,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "OK",
+        "wallSeconds": 0.13244391666376032
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 1,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.12811962499836227
+      },
+      {
+        "states": [
+          "UNAVAILABLE"
+        ],
+        "deliveredAt": 1,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 0,
+        "selectionReads": 0,
+        "receiptReads": 1,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "OK",
+        "wallSeconds": 0.13262412500625942
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 1,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.13425241666845977
+      },
+      {
+        "states": [
+          "UNAVAILABLE"
+        ],
+        "deliveredAt": 1,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 0,
+        "selectionReads": 0,
+        "receiptReads": 1,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "OK",
+        "wallSeconds": 0.13051762500253972
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 1,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.06136262500513112
+      },
+      {
+        "states": [
+          "UNAVAILABLE"
+        ],
+        "deliveredAt": 1,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 0,
+        "selectionReads": 0,
+        "receiptReads": 1,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "OK",
+        "wallSeconds": 0.05831679166294634
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 2,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 2,
+        "ownerFailure": "input changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 0,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "OK",
+        "wallSeconds": 0.06029008333280217
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 2,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 2,
+        "ownerFailure": "URL changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 0,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "OK",
+        "wallSeconds": 0.057673708332004026
+      },
+      {
+        "states": [
+          "MATCH"
+        ],
+        "deliveredAt": 2,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "MISMATCH_SIZE",
+        "status": "Native upload selected file verification failed: MISMATCH_SIZE",
+        "confirmations": 0,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "MISMATCH_SIZE",
+        "wallSeconds": 0.12159591666568303
+      },
+      {
+        "states": [
+          "PENDING",
+          "MATCH",
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 1,
+        "selectionReads": 3,
+        "receiptReads": 3,
+        "waits": 1,
+        "requestedWaitMS": 100,
+        "receipt": "PENDING",
+        "wallSeconds": 0.2364857499997015
+      },
+      {
+        "states": [
+          "PENDING",
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "cancelled",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "cancelled",
+        "confirmations": 0,
+        "selectionReads": 1,
+        "receiptReads": 1,
+        "waits": 1,
+        "requestedWaitMS": 100,
+        "receipt": "PENDING",
+        "wallSeconds": 0.23004620832944056
+      },
+      {
+        "states": [
+          "PENDING",
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "focus changed",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "focus changed",
+        "confirmations": 0,
+        "selectionReads": 1,
+        "receiptReads": 1,
+        "waits": 1,
+        "requestedWaitMS": 100,
+        "receipt": "PENDING",
+        "wallSeconds": 0.1660840416661813
+      },
+      {
+        "states": [
+          "PENDING",
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "target changed",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "target changed",
+        "confirmations": 0,
+        "selectionReads": 1,
+        "receiptReads": 1,
+        "waits": 1,
+        "requestedWaitMS": 100,
+        "receipt": "PENDING",
+        "wallSeconds": 0.16511545833054697
+      },
+      {
+        "states": [
+          "PENDING",
+          "MATCH"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "clipboard changed",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "clipboard changed",
+        "confirmations": 0,
+        "selectionReads": 1,
+        "receiptReads": 1,
+        "waits": 1,
+        "requestedWaitMS": 100,
+        "receipt": "PENDING",
+        "wallSeconds": 0.23651666666410165
+      },
+      {
+        "states": [
+          "PENDING"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "deadline",
+        "confirmations": 0,
+        "selectionReads": 2,
+        "receiptReads": 2,
+        "waits": 2,
+        "requestedWaitMS": 150,
+        "receipt": "PENDING",
+        "wallSeconds": 0.2955346666640253
+      },
+      {
+        "states": [
+          "UNAVAILABLE"
+        ],
+        "deliveredAt": 2,
+        "panel": false,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "ok",
+        "confirmations": 0,
+        "selectionReads": 0,
+        "receiptReads": 2,
+        "waits": 1,
+        "requestedWaitMS": 100,
+        "receipt": "OK",
+        "wallSeconds": 0.22723525000037625
+      },
+      {
+        "states": [
+          "UNAVAILABLE"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "Native file selection is unavailable, ambiguous or does not match the requested file; no confirmation was sent",
+        "confirmations": 0,
+        "selectionReads": 1,
+        "receiptReads": 1,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.12482062500203028
+      },
+      {
+        "states": [
+          "MATCH",
+          "UNAVAILABLE"
+        ],
+        "deliveredAt": 0,
+        "panel": true,
+        "fault": "",
+        "ownerRead": 0,
+        "ownerFailure": "owner changed",
+        "receiptOutcome": "OK",
+        "status": "Native file selection changed before confirmation; no confirmation was sent",
+        "confirmations": 0,
+        "selectionReads": 2,
+        "receiptReads": 1,
+        "waits": 0,
+        "requestedWaitMS": 0,
+        "receipt": "PENDING",
+        "wallSeconds": 0.058780458333785646
+      }
+    ]
   }
 }

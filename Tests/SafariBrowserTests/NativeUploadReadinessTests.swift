@@ -17,7 +17,8 @@ final class NativeUploadReadinessTests: XCTestCase {
 
     private func runFixture(states: [String], deliveredAt: Int = 0,
                             panel: Bool = true, timeout: Double = 0.15,
-                            faultAfterWait: String = "") async throws -> Result {
+                            faultAfterWait: String = "", ownerFailureAtRead: Int = 0,
+                            ownerFailure: String = "owner changed", receiptOutcome: String = "OK") async throws -> Result {
         let source = NativeUploadScript.make(selector: "#owned", path: "/tmp/owned.txt",
             fileSize: 5, modificationTimeMilliseconds: 123000, clipboardChangeCount: 42,
             window: 1, timeout: 8, nonce: "owned-readiness")
@@ -59,6 +60,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         property sleeps : 0
         property confirmations : 0
         property outcome : "ok"
+        property ownerIsValid : true
         property selectionResult : "PENDING"
         on checkUploadDeadline()
             if mockTime >= uploadEndTime then error "deadline"
@@ -67,20 +69,23 @@ final class NativeUploadReadinessTests: XCTestCase {
             if mockTime > 0 and "\(faultAfterWait)" is not "" then error "\(faultAfterWait)"
         end checkUploadClipboard
         on verifyUploadCompletionTarget()
+            if not ownerIsValid and ("\(ownerFailure)" is "tab changed" or "\(ownerFailure)" is "front window changed") then error "\(ownerFailure)"
             my checkUploadDeadline()
             my checkUploadClipboard()
         end verifyUploadCompletionTarget
         on verifyUploadPanel()
+            if not ownerIsValid then error "\(ownerFailure)"
             my checkUploadDeadline()
             my checkUploadClipboard()
         end verifyUploadPanel
         on readUploadCompletion()
             set receipts to receipts + 1
-            if \(deliveredAt) > 0 and receipts >= \(deliveredAt) then return "OK"
+            if \(deliveredAt) > 0 and receipts >= \(deliveredAt) then return "\(receiptOutcome)"
             return "PENDING"
         end readUploadCompletion
         on readUploadSelection()
             set selections to selections + 1
+            if selections is \(ownerFailureAtRead) then set ownerIsValid to false
             if selections > (count nativeStates) then return last item of nativeStates
             return item selections of nativeStates
         end readUploadSelection
@@ -110,7 +115,7 @@ final class NativeUploadReadinessTests: XCTestCase {
               let receipts = Int(fields[3]), let sleeps = Int(fields[4]), let waited = Int(fields[5]) else {
             throw NSError(domain: "ReadinessFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: raw])
         }
-        print("readiness-fixture states=\(states.joined(separator: ",")) deliveredAt=\(deliveredAt) panel=\(panel) fault=\(faultAfterWait) result=\(raw) wallSeconds=\(elapsed)")
+        print("readiness-fixture states=\(states.joined(separator: ",")) deliveredAt=\(deliveredAt) panel=\(panel) fault=\(faultAfterWait) ownerRead=\(ownerFailureAtRead) ownerFailure=\(ownerFailure) receiptOutcome=\(receiptOutcome) result=\(raw) wallSeconds=\(elapsed)")
         return Result(status: fields[0], confirmations: confirmations, selections: selections,
                       receipts: receipts, sleeps: sleeps, waitedMilliseconds: waited, receipt: fields[6])
     }
@@ -146,6 +151,29 @@ final class NativeUploadReadinessTests: XCTestCase {
             XCTAssertEqual(result.confirmations, 0)
             XCTAssertEqual(result.sleeps, 0)
         }
+    }
+
+    func testFinalSelectionReadCannotAuthorizeChangedOwner() async throws {
+        for change in ["tab changed", "URL changed", "input changed", "front window changed"] {
+            let result = try await runFixture(states: ["MATCH"], ownerFailureAtRead: 2, ownerFailure: change)
+            XCTAssertEqual(result.status, change)
+            XCTAssertEqual(result.confirmations, 0, "the final native read must be followed by full owner validation")
+            XCTAssertEqual(result.selections, 2)
+        }
+    }
+
+    func testLateDeliverySkipsConfirmationAndAllowsConsumedInput() async throws {
+        for changed in ["input changed", "URL changed"] {
+            let result = try await runFixture(states: ["MATCH"], deliveredAt: 2,
+                ownerFailureAtRead: 2, ownerFailure: changed)
+            XCTAssertEqual(result.status, "ok")
+            XCTAssertEqual(result.receipt, "OK")
+            XCTAssertEqual(result.confirmations, 0)
+            XCTAssertEqual(result.selections, 2)
+        }
+        let invalid = try await runFixture(states: ["MATCH"], deliveredAt: 2, receiptOutcome: "MISMATCH_SIZE")
+        XCTAssertTrue(invalid.status.contains("MISMATCH_SIZE"))
+        XCTAssertEqual(invalid.confirmations, 0)
     }
 
     func testPersistentPendingUsesOriginalRemainingDeadline() async throws {

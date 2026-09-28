@@ -47,3 +47,7 @@ R2 要求事件當下保存檔案交付證據、拒絕資料夾欄位，並補�
 ## #171 依證據就緒取代固定停頓
 
 貼上後固定100 ms不能證明選取就緒，也讓已就緒的路徑固定多等。沿用同一原生流程，先將完整可讀但零選取區分成 PENDING；未知、錯檔與歧義仍拒絕。立即以完成憑證或原生選取前進，只有 PENDING 才在原剩餘時間內重查，不重送 Paste、不放寬確認前檢查。影響 NativeUploadSelectionProbe、NativeUploadScript、其 adapter／worker tests 與 file-upload 規格；共用 #101 的同 fixture 原生驗收。PDF、截圖、顯式 wait／jitter 與故障恢復僅留在 #171 盤點，這次不修改。
+
+## R3 原始目標與最終確認修正
+
+審查重現 profile-only／profile＋window 在 collapse 後丟失 profile 和 stable window ID；改由 UploadCommand 的唯讀準備邊界直接使用原始 target／profile，只解析一次並把 typed constraint 送入 request。最後一次原生選取後補完整 owner 重驗，並重新讀取 receipt；若其間已交付，直接進只讀完成，不再公告或確認。此為 #179 與既有確認契約的必要修正，不縮小原條件範圍。

@@ -7,7 +7,7 @@ pending delivery receipt after its chooser disappears. Unknown or conflicting
 native evidence still refuses confirmation. The original monotonic deadline,
 clipboard and target guards, and the second selected-path read remain.
 
-## Controlled fragment comparison
+## Historical initial readiness comparison
 
 `NativeUploadReadinessTests` extracts the actual generated fragment. It replaces
 external UI observations and AX actions with owned fixture responses/counters,
@@ -56,3 +56,18 @@ actual cancellation, clipboard restoration and end-to-end latency/success rate
 remain part of the shared #101/#169/#179 native acceptance. No GUI acceptance
 was performed for this comparison. Other waits inventoried in #171, including
 PDF activation and screenshot rendering, have not been declared optimized.
+
+## Confirmation-boundary repair measurements
+
+The earlier table describes the initial readiness change at `3acb698`, before
+the subsequent owner/late-receipt corrections. The repaired flow validates
+completion ownership and reads the receipt after the final native selection
+read. Pending delivery then requires a full owner check; completed delivery
+skips another confirmation even if the page consumed its input.
+
+A new five-sample controlled cohort is stored under `r3Repair` in the raw data.
+Immediate MATCH completed 5/5 at median 126.5 ms; already-delivered
+completed 5/5 at 130.5 ms. Both request no settle sleep. MATCH retains
+two native-selection reads and now performs two receipt reads instead of one.
+These replaced UI callbacks do not measure the cost of the extra real Safari
+query; the numbers still do not establish native end-to-end acceleration.

@@ -39,16 +39,25 @@ struct NativeUploadTargetConstraint: Codable, Sendable, Equatable {
         self.profile = profile
     }
 
-    static func from(_ target: SafariBridge.TargetDocument) throws -> Self? {
+    static func from(_ target: SafariBridge.TargetDocument, profile requestedProfile: String? = nil) throws -> Self? {
+        let matcher: SafariBridge.UrlMatcher?
+        let profile: String?
         switch target {
-        case .urlMatch(let matcher):
-            return try Self(matcher: matcher, profile: nil)
-        case .resolvedTab(_, _, let matcher, let profile):
-            guard matcher != nil || profile != nil else { return nil }
-            return try Self(matcher: matcher, profile: profile)
+        case .urlMatch(let value):
+            matcher = value
+            profile = requestedProfile
+        case .resolvedTab(_, _, let value, let carriedProfile):
+            if let requestedProfile, let carriedProfile, requestedProfile != carriedProfile {
+                throw InvalidConstraint.invalid
+            }
+            matcher = value
+            profile = requestedProfile ?? carriedProfile
         case .frontWindow, .windowIndex, .documentIndex, .windowTab:
-            return nil
+            matcher = nil
+            profile = requestedProfile
         }
+        guard matcher != nil || profile != nil else { return nil }
+        return try Self(matcher: matcher, profile: profile)
     }
 
     func matches(url: String, windowName: String) -> Bool {

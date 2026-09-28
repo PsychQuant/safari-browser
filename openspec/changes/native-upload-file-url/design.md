@@ -129,3 +129,21 @@ NativeUploadSelectionProbe 的字串結果新增 PENDING；完整觀察指既有
 ### 內部 worker 的 pacing 所有權
 
 整合 #184 的共用 CLI 邊界時，NativeUploadWorkerCommand 必須以明確型別列為內部 worker；外層 upload 才擁有一次 pacing。不能因為 helper 另起程序而在 child 與 parent 各等一次，也不能改成所有 hidden command 都豁免。以 malformed request 在任何剪貼簿或 UI 前拒絕的正式 worker 路徑驗證：有效 pacing 下 child sleep 計數為0，無效 pacing 也不得蓋過 worker 自己的 request 診斷。公開 upload 與其餘命令沿用現有共用邊界。
+
+## R3 審查後的邊界修正
+
+### 原始條件與單次原生解析
+
+**Supersedes**: native-upload-file-url / 封閉原生 target constraint
+
+先前 `from(scoped)` 在 window-only profile 的條件被轉成位置後才讀取，已無法保留原意。UploadCommand.resolveNativeRequestTarget() 回傳 `(resolved: ResolvedWindowTarget, constraint: NativeUploadTargetConstraint?)`，是正式命令呼叫、任何 UI／剪貼簿動作之前的唯讀邊界。從 TargetOptions.resolve() 與 resolveProfile() 取得原始值，沿既有空 profile 處理，呼叫 `from(original, profile:)`，然後只做一次 `resolveNativeTarget(from: original, profile:)`。保留首次結果的 stable window ID；不得再 collapse 成 z-order 位置重讀。原生流程取得不到 stable ID 仍在檔案動作前拒絕。
+
+Factory 對原始 positional target 也能攜帶明確 profile；resolvedTab 的 carried profile 保留，若另給的 profile 衝突則拒絕。URL matcher 語意、profile window-name parsing 與封閉 JSON schema 不變。真正無 URL／profile 條件時仍返回 nil。測試必須由解析後的 UploadCommand 呼叫正式準備方法，包含 profile-only、profile＋window、四種 URL matcher、document／window-tab、歧義拒絕、無條件位置及固定 request round-trip；兩次位置觀察間 Work42／Personal41 換位的 fixture 必須仍得到42與Work條件。
+
+### 最終選取後的 owner 與交付重驗
+
+**Supersedes**: native-upload-file-url / 原生證據與確認整合
+
+原程式把兩次完整 verifyUploadPanel 都放在最後一次 readUploadSelection 之前，讀取途中 owner 改變沒有完整重驗。保留讀取前一次 guard；讀取後先用 verifyUploadCompletionTarget 確認視窗／分頁／前景與 lease／deadline，再重讀本次 receipt。OK 只走既有只讀完成，容許交付後 input 被消耗或同文件 URL 改變；非 OK/PENDING 立即失敗。只有 PENDING 才作讀取後的完整 verifyUploadPanel，再檢查截止／剪貼簿、確認公告 Bool 與 AXPress。最後原生 selection 的讀取次數仍為2；新增的 completion query 是正確性成本，不能把移除100 ms直接當成端到端加速。
+
+Adapter 在第二次 native read 中改變 tab、URL、input、front window 必須零確認；同期間已交付並消耗 input／改同文件 URL 時，不可再確認，也不可誤要求交付前 input 仍在。晚到錯誤 metadata 應失敗。它仍不保證最後 guard 與 OS 動作原子化，亦不把 confirmation counter 當成真實檔案交付。

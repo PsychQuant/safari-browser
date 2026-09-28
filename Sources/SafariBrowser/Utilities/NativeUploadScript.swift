@@ -468,12 +468,23 @@ enum NativeUploadScript {
                     if not (enabled of confirmationButton) then error "The named upload confirmation button is disabled; no confirmation was sent"
                     set confirmationTitle to title of confirmationButton
                     my verifyUploadPanel()
-                    my verifyUploadPanel()
                     if my readUploadSelection() is not "MATCH" then error "Native file selection changed before confirmation; no confirmation was sent"
-                    my checkUploadDeadline()
-                    my checkUploadClipboard()
-                    if not ((current application's SBNativeUploadBridge's logConfirmation:confirmationTitle) as boolean) then error "Native upload confirmation guard refused; no confirmation was sent"
-                    perform action "AXPress" of confirmationButton
+                    -- Delivery can arrive while the native read is in flight.
+                    -- Keep window/tab ownership, but allow a delivered input to
+                    -- be consumed before deciding whether another action is due.
+                    my verifyUploadCompletionTarget()
+                    set selectionResult to my readUploadCompletion()
+                    if selectionResult is not "OK" and selectionResult is not "PENDING" then error "Native upload selected file verification failed: " & selectionResult
+                    if selectionResult is "PENDING" then
+                        -- Full owner validation belongs AFTER the final native
+                        -- read, not twice before it. A receipt never authorizes
+                        -- another press; only still-pending, still-owned input does.
+                        my verifyUploadPanel()
+                        my checkUploadDeadline()
+                        my checkUploadClipboard()
+                        if not ((current application's SBNativeUploadBridge's logConfirmation:confirmationTitle) as boolean) then error "Native upload confirmation guard refused; no confirmation was sent"
+                        perform action "AXPress" of confirmationButton
+                    end if
                 end if
             end tell
 

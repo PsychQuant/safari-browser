@@ -60,6 +60,22 @@ final class NativeUploadTargetConstraintTests: XCTestCase {
         XCTAssertFalse(value.matches(url: "anything", windowName: "Title — Work"))
     }
 
+    func testExplicitProfileSurvivesPositionalTargetKinds() throws {
+        for target: SafariBridge.TargetDocument in [.frontWindow, .windowIndex(2), .documentIndex(3), .windowTab(window: 2, tabInWindow: 4)] {
+            let value = try XCTUnwrap(Constraint.from(target, profile: "Work"))
+            XCTAssertTrue(value.matches(url: "anything", windowName: "Work — Upload"))
+            XCTAssertFalse(value.matches(url: "anything", windowName: "Personal — Upload"))
+        }
+    }
+
+    func testExplicitProfileCannotOverrideConflictingCarriedProfile() throws {
+        let target = SafariBridge.TargetDocument.resolvedTab(windowID: 42, tabInWindow: 1, rematch: nil, profile: "Work")
+        XCTAssertThrowsError(try Constraint.from(target, profile: "Personal"))
+        let same = try XCTUnwrap(Constraint.from(target, profile: "Work"))
+        XCTAssertTrue(same.matches(url: "anything", windowName: "Work — Upload"))
+        XCTAssertThrowsError(try Constraint.from(.frontWindow, profile: ""))
+    }
+
     func testPositionalTargetsHaveNoConstraint() throws {
         let targets: [SafariBridge.TargetDocument] = [
             .frontWindow, .windowIndex(2), .documentIndex(3), .windowTab(window: 2, tabInWindow: 4),

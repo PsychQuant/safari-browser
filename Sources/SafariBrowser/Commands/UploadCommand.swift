@@ -258,13 +258,25 @@ struct UploadCommand: AsyncParsableCommand {
     /// workaround and restoring AI-agent autonomy in multi-window
     /// Safari sessions.
     private func runNativeWithResolver(expandedPath: String) async throws {
-        let scoped = try await target.resolveProfileScoped()
-        let constraint = try NativeUploadTargetConstraint.from(scoped)
-        let resolved = try await SafariBridge.resolveNativeTarget(from: scoped, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
-
+        let plan = try await resolveNativeRequestTarget()
         try await uploadViaNativeDialog(
-            selector: selector, path: expandedPath, timeout: timeout, resolved: resolved,
-            targetConstraint: constraint)
+            selector: selector, path: expandedPath, timeout: timeout, resolved: plan.resolved,
+            targetConstraint: plan.constraint)
+    }
+
+    /// Read-only target preparation retains the original constraints and stable ID.
+    /// Native UI and clipboard effects begin only after this plan is returned.
+    func resolveNativeRequestTarget() async throws -> (
+        resolved: SafariBridge.ResolvedWindowTarget, constraint: NativeUploadTargetConstraint?
+    ) {
+        let original = target.resolve()
+        // Match resolveProfileScoped's existing empty-profile behavior, but do
+        // not collapse a profile window into a z-order index and resolve again.
+        let profile = target.resolveProfile().flatMap { $0.isEmpty ? nil : $0 }
+        let constraint = try NativeUploadTargetConstraint.from(original, profile: profile)
+        let resolved = try await SafariBridge.resolveNativeTarget(from: original,
+            firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
+        return (resolved, constraint)
     }
 
     // MARK: - Native file dialog

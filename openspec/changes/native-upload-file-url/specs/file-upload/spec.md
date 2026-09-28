@@ -79,7 +79,7 @@ Native upload SHALL reject a webkitdirectory file input before opening a chooser
 
 ### Requirement: Native upload proves the selected path before confirmation
 
-The native upload flow SHALL obtain bounded read-only native AX evidence for the exact requested regular-file path before dispatching its named initial confirmation. It SHALL bind the Safari CGWindowID, unique open-panel, explicit selected leaf and resolved file URL. It SHALL support the measured column, list and icon views, enforce time/node/depth/array limits, and reject missing, ambiguous, mismatched or unknown evidence without confirmation or HID fallback. Existing owner and clipboard checks SHALL surround evidence collection. Observed delivery SHALL enter a read-only completion phase without another confirmation.
+The native upload flow SHALL obtain bounded read-only native AX evidence for the exact requested regular-file path before dispatching its named initial confirmation. It SHALL bind the Safari CGWindowID, unique open-panel, explicit selected leaf and resolved file URL. It SHALL support the measured column, list and icon views, enforce time/node/depth/array limits, and reject missing, ambiguous, mismatched or unknown evidence without confirmation or HID fallback. Every authorization read, including the last selected-path read before confirmation, SHALL be followed by full window, tab, page, input, foreground, panel, clipboard and deadline checks unless a verified delivery receipt has moved the transaction into read-only completion. Observed delivery SHALL enter a read-only completion phase without another confirmation.
 
 #### Scenario: Selected file in a supported view
 - **WHEN** a single explicitly selected leaf in ColumnView, ListView or IconView has a file-reference URL resolving to the requested hidden Unicode file
@@ -128,7 +128,7 @@ After initialization with genuine browser intrinsics, direct changes to the page
 
 ### Requirement: Native upload preserves requested target constraints
 
-Native upload SHALL retain the original URL matcher and carried profile constraint across native resolution and the fixed worker request. Before treating the current page as its transaction owner or opening its chooser, the worker SHALL verify the original constraint against the bound window/tab candidate. A mismatch SHALL stop without chooser opening, Paste, confirmation, re-resolution or replay. Matcher semantics SHALL reuse UrlMatcher, and unconstrained positional targets SHALL retain existing behavior. The serialized constraint SHALL reject unknown fields and invalid combinations.
+Native upload SHALL retain the original URL matcher and every explicitly supplied or carried profile constraint across native resolution and the fixed worker request. It SHALL prepare the original target and profile before positional normalization can discard them, resolve the native target once, and retain that result's stable window ID rather than reading a z-order slot again. Before treating the current page as its transaction owner or opening its chooser, the worker SHALL verify the original constraint against the bound window/tab candidate. A mismatch SHALL stop without chooser opening, Paste, confirmation, re-resolution or replay. Matcher semantics SHALL reuse UrlMatcher, and unconstrained positional targets SHALL retain existing behavior. The serialized constraint SHALL reject unknown fields and invalid combinations.
 
 #### Scenario: Resolved slot changes to a nonmatching URL
 - **WHEN** an exact URL target resolves to window 42 and tab 2, but that slot contains a different URL before worker capture
@@ -137,6 +137,10 @@ Native upload SHALL retain the original URL matcher and carried profile constrai
 #### Scenario: Carried matcher and profile
 - **WHEN** a resolvedTab carries a matcher or profile constraint
 - **THEN** the fixed worker request SHALL preserve and verify both present constraints using the existing matching semantics
+
+#### Scenario: Profile window is reordered before capture
+- **WHEN** a profile-only or profile-and-window request selects Work window 42, then the z-order slot moves to Personal window 41
+- **THEN** the command SHALL retain window 42 and the Work constraint in the fixed request instead of resolving that slot again
 
 #### Scenario: Positional request without an original matcher
 - **WHEN** a native request has no original URL or profile constraint
@@ -169,3 +173,19 @@ After Paste, the command SHALL inspect its completion receipt or selected path i
 #### Scenario: Selection changes before confirmation
 - **WHEN** an earlier MATCH is followed by a nonmatching second selected-path read or a failed final ownership guard
 - **THEN** the command SHALL refuse confirmation
+
+### Requirement: Native upload rechecks delivery after final selection evidence
+
+After the final native selected-path read, the command SHALL recheck completion ownership and read the transaction receipt before authorizing confirmation. A verified receipt SHALL enter read-only completion without another confirmation or confirmation announcement, including when the delivered input has been consumed or its same-document URL changed. A pending receipt SHALL require full post-read ownership validation before confirmation. Any other receipt status or failed guard SHALL stop without a file action. This requirement SHALL NOT imply an atomic OS transaction.
+
+#### Scenario: Owner changes during the final read
+- **WHEN** tab, page, input or front-window ownership changes during the second selected-path read and delivery remains pending
+- **THEN** post-read validation SHALL refuse confirmation
+
+#### Scenario: Delivery arrives during the final read
+- **WHEN** the final selected-path read is followed by a valid receipt and the page consumes its input or changes its same-document URL
+- **THEN** the command SHALL skip confirmation and retain the existing read-only completion checks
+
+#### Scenario: Late delivery metadata is invalid
+- **WHEN** the post-read receipt reports a metadata mismatch
+- **THEN** the command SHALL fail without confirmation

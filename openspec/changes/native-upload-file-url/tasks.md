@@ -40,6 +40,9 @@
 
 - [x] 2.19 內部 worker 的 pacing 所有權：在正式 CLIExecution 邊界明確豁免 NativeUploadWorkerCommand，保持 parent upload 一次等待；malformed request 的原生 worker 測試先 RED（多等一次／診斷被覆蓋）再 GREEN，且不接觸剪貼簿或 UI。
 
+- [x] 2.20 原始條件與單次原生解析：補齊 Native upload preserves requested target constraints 的 profile-only／window與z-order情境，以正式 UploadCommand 唯讀準備和 request round-trip 驗條件與首次 stable ID 不遺失，並涵蓋所有 matcher、無條件位置與歧義拒絕。
+- [x] 2.21 最終選取後的 owner 與交付重驗：履行 Native upload rechecks delivery after final selection evidence，以實際 AppleScript adapter 先 RED 再 GREEN，驗讀取中四種 owner 變化零確認、晚到有效 receipt 與消耗 input 不再確認、晚到錯誤 metadata 拒絕；保留2次原生選取並更新量測限制。
+
 ## 3. 實際驗證與交付
 
 - [ ] 3.1 執行完整 make test-all 及自有 GUI 特殊路徑、不同起始資料夾、大檔、焦點／錯誤／逾時案例；核對實際檔名／內容、自有面板清理及剪貼簿還原，並記錄同 fixture System Events／直接 AX 查詢結果與等待差異。
