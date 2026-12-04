@@ -558,40 +558,64 @@ final class SavePDFFailureTests: XCTestCase {
     }
 
     /// Only a read made with the flag can reach a service worker (#390 comment 7201248012), so only such a read
-    /// names that exception; a read made without it says plainly that no request was sent (#390 fix2). With the flag
-    /// on a controlled tab the message names the read's verdict, and says plainly what it means (#390 fix3).
-    func testFailuresAfterTheFetchNameTheServiceWorkerExceptionOnlyWhenItCanHold() {
+    /// names one; a read made without it says plainly that no request was sent (#390 fix2). With the flag the
+    /// sentence reports what the timing entries for the address show, never more (#390 fix3, fix4).
+    func testFailuresAfterTheFetchNameTheServiceWorkerOnlyWhenItCanHold() {
         let kinds: [(SavePDFFailure.ServiceWorkerPart) -> SavePDFFailure] = [
             { .notHeld(detail: "TypeError", serviceWorker: $0) }, { .badStatus(code: 404, serviceWorker: $0) },
             { .readFailed(detail: "Error", serviceWorker: $0) }, { .bytesNotPDF(serviceWorker: $0) },
+            { .tooLarge(bytes: 9, serviceWorker: $0) },
         ]
         let parts: [(SavePDFFailure.ServiceWorkerPart, [String])] = [
-            (.unknown, ["may have gone to the service worker", "--allow-service-worker"]),
-            (.verdict(.seen), ["service worker: seen", "handled it", "--allow-service-worker"]),
-            (.verdict(.notSeen), ["service worker: not-seen", "did not handle this read"]),
-            (.verdict(.unconfirmed), ["service worker: unconfirmed", "--allow-service-worker"]),
+            (.unknown, ["may have gone to a service worker", "--allow-service-worker"]),
+            (.verdict(.seen), ["service worker: seen", "timing entries for this address show", "handled a fetch of it"]),
+            (.verdict(.notSeen), ["service worker: not-seen", "timing entries for this address show no fetch"]),
+            (.verdict(.unconfirmed), ["service worker: unconfirmed", "No timing entry for this address"]),
         ]
         for kind in kinds {
             for (part, phrases) in parts {
                 let message = kind(part).message
                 for phrase in phrases { XCTAssertTrue(message.contains(phrase), "\(part): \(message)") }
+                for claim in ["did not handle this read", "handled it (", "it did not handle"] {
+                    XCTAssertFalse(message.contains(claim), "\(part) states the observation as a fact: \(message)")
+                }
             }
             for part: SavePDFFailure.ServiceWorkerPart in [.none, .verdict(.none)] {
-                let message = kind(part).message
-                XCTAssertFalse(message.contains("service worker"), message)
-                XCTAssertTrue(message.contains("No request"), message)
+                XCTAssertFalse(kind(part).message.contains("service worker"), kind(part).message)
             }
         }
     }
 
-    /// With the flag the bytes are what the read returned, which is the service worker's answer when it handled the read,
-    /// so the message does not call them what the tab holds; and the flag never overrides the verdict rule (#390 fix3).
-    func testBytesThatAreNotAPDFAreWhatTheReadReturned() {
-        for failure: SavePDFFailure in [.bytesNotPDF(), .bytesNotPDF(serviceWorker: .verdict(.seen))] {
-            XCTAssertFalse(failure.message.contains("What the tab holds"), failure.message)
-            XCTAssertTrue(failure.message.contains("What the read returned"), failure.message)
+    /// A downstream skill sorts save-pdf errors by their opening (#390 verify r4 row 2), so the openings stay as they
+    /// were before #390; only bytes the service worker may have answered are called what the read returned.
+    func testTheOpeningsStayAsTheyWere() {
+        let all: [SavePDFFailure.ServiceWorkerPart] = [.none, .verdict(.none), .verdict(.notSeen), .verdict(.seen), .verdict(.unconfirmed), .unknown]
+        for part in all {
+            XCTAssertTrue(SavePDFFailure.notHeld(detail: "TypeError", serviceWorker: part).message.hasPrefix("Could not read the PDF from the tab (TypeError)"))
+            XCTAssertTrue(SavePDFFailure.badStatus(code: 404, serviceWorker: part).message.hasPrefix("The tab answered with HTTP 404, so nothing was saved."))
+            XCTAssertTrue(SavePDFFailure.readFailed(detail: "Error", serviceWorker: part).message.hasPrefix("WebKit answered, but the tab could not prepare the document"))
+            XCTAssertTrue(SavePDFFailure.tooLarge(bytes: 9, serviceWorker: part).message.hasPrefix("The PDF is 9 bytes, over the"))
         }
-        XCTAssertEqual(SavePDFFailure.bytesNotPDF().withServiceWorker(.unknown), .bytesNotPDF())
+        for part: SavePDFFailure.ServiceWorkerPart in [.none, .verdict(.none), .verdict(.notSeen)] {
+            XCTAssertTrue(SavePDFFailure.bytesNotPDF(serviceWorker: part).message.hasPrefix("What the tab holds does not start with %PDF-, so nothing was saved."), "\(part)")
+        }
+        for part: SavePDFFailure.ServiceWorkerPart in [.verdict(.seen), .verdict(.unconfirmed), .unknown] {
+            XCTAssertTrue(SavePDFFailure.bytesNotPDF(serviceWorker: part).message.hasPrefix("What the read returned does not start with %PDF-, so nothing was saved."), "\(part)")
+        }
+        for part: SavePDFFailure.ServiceWorkerPart in [.none, .unknown, .verdict(.seen)] {
+            XCTAssertEqual(SavePDFFailure.bytesNotPDF().withServiceWorker(part), .bytesNotPDF())
+        }
+    }
+
+    /// The page's record for a failed read made with the flag is read strictly: anything but a known shape is unknown.
+    func testTheControlRecordIsReadStrictly() {
+        XCTAssertEqual(TabPDFReader.serviceWorkerPart(record: "no:none"), SavePDFFailure.ServiceWorkerPart.none)
+        XCTAssertEqual(TabPDFReader.serviceWorkerPart(record: "no:"), SavePDFFailure.ServiceWorkerPart.none)
+        XCTAssertEqual(TabPDFReader.serviceWorkerPart(record: "yes:seen"), .verdict(.seen))
+        XCTAssertEqual(TabPDFReader.serviceWorkerPart(record: " yes:not-seen\n"), .verdict(.notSeen))
+        for record in ["", ":", "yes:none", "yes:maybe", "yes:", "maybe:seen", "no", "yes", "yes:seen:x"] {
+            XCTAssertEqual(TabPDFReader.serviceWorkerPart(record: record), .unknown, record)
+        }
     }
 
     /// The refusal keeps the opening callers already match on, says nothing was read or requested, and names the flag.
@@ -888,28 +912,31 @@ final class SavePDFCommandTests: XCTestCase, @unchecked Sendable {
     }
 
     /// Without the flag no read can reach a service worker, so the message says plainly that no request was sent.
-    /// With it, on a tab the page recorded as controlled, the page works out the read's verdict when the read fails as
-    /// when it succeeds, and the message names it; on a tab the page recorded as uncontrolled the message says no
-    /// request was sent, and the page never touched resource timing; a record that cannot be read back gets the
-    /// conditional sentence (#390 fix2, fix3). Each row checks the failure itself, because the refusal before the read
-    /// also mentions a service worker.
+    /// With it, on a tab the page recorded as controlled, the page works out the read's verdict when the read fails, and
+    /// the message reports what the timing entries show; on a tab the page recorded as uncontrolled it names no service
+    /// worker and the page never touched resource timing; a record that cannot be read back gets the conditional
+    /// sentence (#390 fix2, fix3, fix4). Each row checks the failure and the phrases its Example row requires.
     /// spec-example: save-pdf / the exception in the error messages
     func testTheExceptionInTheErrorMessages() async throws {
         let html = Data("<html>not a pdf</html>".utf8)
         let unreadable = TabPDFFixture.page(reject: true, serviceWorker: true)
         unreadable.forced = { $0.contains(".ctl") && !$0.contains("fetch(") ? "" : nil }
-        let rows: [(label: String, allow: Bool, page: FakePage, expected: SavePDFFailure)] = [
-            ("not given, not held", false, TabPDFFixture.page(reject: true), .notHeld(detail: "TypeError")),
-            ("given, controlled, not held, no entry", true, TabPDFFixture.page(reject: true, serviceWorker: true), .notHeld(detail: "TypeError", serviceWorker: .verdict(.unconfirmed))),
-            ("given, controlled, not held, entry above 0", true, TabPDFFixture.page(reject: true, serviceWorker: true, entries: [.init(workerStart: 12)]), .notHeld(detail: "TypeError", serviceWorker: .verdict(.seen))),
-            ("given, uncontrolled, not held", true, TabPDFFixture.page(reject: true), .notHeld(detail: "TypeError")),
-            ("given, record of control unreadable, not held", true, unreadable, .notHeld(detail: "TypeError", serviceWorker: .unknown)),
-            ("not given, 404", false, TabPDFFixture.page(status: 404), .badStatus(code: 404)),
-            ("given, controlled, 404, entry above 0", true, TabPDFFixture.page(status: 404, serviceWorker: true, entries: [.init(workerStart: 12)]), .badStatus(code: 404, serviceWorker: .verdict(.seen))),
-            ("given, seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 12)]), .bytesNotPDF(serviceWorker: .verdict(.seen))),
-            ("given, not-seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 0)]), .bytesNotPDF(serviceWorker: .verdict(.notSeen))),
-            ("not given, not a PDF", false, TabPDFFixture.page(bytes: html), .bytesNotPDF()),
-            ("given, uncontrolled, not a PDF", true, TabPDFFixture.page(bytes: html), .bytesNotPDF()),
+        let over = TabPDFReader.maxBytes + 1
+        typealias Row = (label: String, allow: Bool, page: FakePage, expected: SavePDFFailure, says: [String], never: [String])
+        let quiet = ["service worker"]
+        let rows: [Row] = [
+            ("not given, not held", false, TabPDFFixture.page(reject: true), .notHeld(detail: "TypeError"), ["No request for the document was sent."], quiet),
+            ("given, controlled, not held, no entry", true, TabPDFFixture.page(reject: true, serviceWorker: true), .notHeld(detail: "TypeError", serviceWorker: .verdict(.unconfirmed)), ["service worker: unconfirmed", "No timing entry for this address"], []),
+            ("given, controlled, not held, entry above 0", true, TabPDFFixture.page(reject: true, serviceWorker: true, entries: [.init(workerStart: 12)]), .notHeld(detail: "TypeError", serviceWorker: .verdict(.seen)), ["service worker: seen", "handled a fetch of it"], []),
+            ("given, uncontrolled, not held", true, TabPDFFixture.page(reject: true), .notHeld(detail: "TypeError"), ["No request for the document was sent."], quiet),
+            ("given, record of control unreadable, not held", true, unreadable, .notHeld(detail: "TypeError", serviceWorker: .unknown), ["may have gone to a service worker"], []),
+            ("not given, 404", false, TabPDFFixture.page(status: 404), .badStatus(code: 404), ["No request was sent."], quiet),
+            ("given, controlled, 404, entry above 0", true, TabPDFFixture.page(status: 404, serviceWorker: true, entries: [.init(workerStart: 12)]), .badStatus(code: 404, serviceWorker: .verdict(.seen)), ["The tab answered with HTTP 404", "service worker: seen"], []),
+            ("given, controlled, too large, entry above 0", true, TabPDFFixture.page(serviceWorker: true, reportedSize: over, entries: [.init(workerStart: 12)]), .tooLarge(bytes: over, serviceWorker: .verdict(.seen)), ["over the", "service worker: seen"], []),
+            ("given, seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 12)]), .bytesNotPDF(serviceWorker: .verdict(.seen)), ["What the read returned", "service worker: seen"], []),
+            ("given, not-seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 0)]), .bytesNotPDF(serviceWorker: .verdict(.notSeen)), ["What the tab holds", "service worker: not-seen", "show no fetch"], []),
+            ("not given, not a PDF", false, TabPDFFixture.page(bytes: html), .bytesNotPDF(), ["What the tab holds", "No request was sent."], quiet),
+            ("given, uncontrolled, not a PDF", true, TabPDFFixture.page(bytes: html), .bytesNotPDF(), ["What the tab holds"], quiet),
         ]
         for (i, row) in rows.enumerated() {
             let path = folder.appendingPathComponent("exception-\(i).pdf").path
@@ -918,13 +945,27 @@ final class SavePDFCommandTests: XCTestCase, @unchecked Sendable {
                 XCTFail("\(row.label): saved")
             } catch SafariBrowserError.savePDF(let failure) {
                 XCTAssertEqual(failure, row.expected, "\(row.label): \(failure.message)")
-                XCTAssertEqual(failure.message, row.expected.message, row.label)
+                for phrase in row.says { XCTAssertTrue(failure.message.contains(phrase), "\(row.label) lacks '\(phrase)': \(failure.message)") }
+                for phrase in row.never { XCTAssertFalse(failure.message.contains(phrase), "\(row.label) has '\(phrase)': \(failure.message)") }
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: path), "\(row.label): no file")
             if row.label.hasPrefix("not given") || row.label.contains("uncontrolled") {
                 XCTAssertEqual(row.page.evaluate("__timing"), "0", "\(row.label): resource timing was read")
             }
         }
+    }
+
+    /// The record of control is read back only for the failures that use it (#390 verify r4 row 11).
+    func testAFailureThatDoesNotUseTheRecordDoesNotReadIt() async throws {
+        let page = TabPDFFixture.page(contentType: "text/html", serviceWorker: true)
+        let path = folder.appendingPathComponent("not-pdf.pdf").path
+        do {
+            _ = try await run([path, "--allow-service-worker"] + target, page: page)
+            XCTFail("saved")
+        } catch SafariBrowserError.savePDF(let failure) {
+            guard case .notPDF = failure else { return XCTFail("\(failure)") }
+        }
+        XCTAssertFalse(page.javaScripts.contains { $0.contains(".ctl") && !$0.contains("fetch(") }, "the record was read")
     }
 
     /// spec-example: save-pdf / an uncontrolled tab never reads resource timing

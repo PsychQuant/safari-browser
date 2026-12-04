@@ -936,10 +936,11 @@ safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, 
 - **When it fails**, WebKit no longer holds the document or the page's policy blocked the read; the page cannot
   tell which. No request for the document was sent, unless you passed `--allow-service-worker` and a service worker
   controls the tab, or a same-origin script hid the service worker from the check (see above). For a read made with
-  the flag on a tab the page found controlled, the message names the read's verdict (`seen`: the service worker
-  handled it and can have answered from the network; `not-seen`: it did not; `unconfirmed`: the timing does not say);
-  on a tab the page found uncontrolled it names no service worker, and when that record cannot be read back it says
-  the read may have gone to the service worker. Display
+  the flag on a tab the page found controlled, the message (and the over-the-limit one) names the read's verdict and
+  what the timing entries for the address show; on a tab the page found uncontrolled it names no service worker, and
+  when that record cannot be read back it says the read may have gone to a service worker. The record, like the
+  verdict, comes from the page. The openings of these messages are those of v2.9.0, except that bytes the service
+  worker may have answered are called what the read returned. Display
   the PDF again, or save it by hand. A tab still
   loading runs no scripts, and the command says that instead. How long WebKit keeps the
   document is not known: a ScienceDirect tab still answered after 8 minutes, longer was not measured.

@@ -67,7 +67,7 @@ enum PDFCacheFailure: Equatable, Sendable {
         case .noMatch(let subject, let unreadNote, let fromTab):
             let unread = unreadNote.map { "\n\(t($0))" } ?? ""
             let tabNote = fromTab
-                ? "\nThe tab may be showing a PDF that never reached the cache (a `no-store` response): `safari-browser save-pdf <path>` with the same tab flag saves what the tab holds, without requesting the document (a tab a service worker controls is refused unless --allow-service-worker is given, and with that flag its service worker may receive the read and answer it)."
+                ? "\nThe tab may be showing a PDF that never reached the cache (a `no-store` response): `safari-browser save-pdf <path>` with the same tab flag saves what the tab holds, without requesting the document (a tab a service worker controls, as the page's own JavaScript reports it, is refused unless --allow-service-worker is given, and with that flag its service worker may receive the read and answer it)."
                 : ""
             return """
                 No cached PDF matches \(t(subject)).\(unread)

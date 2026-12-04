@@ -77,8 +77,9 @@ enum TabPDFReader {
     ///
     /// `allowServiceWorker` is written in as a literal. Without it a page a service worker controls is refused
     /// before the fetch (#390). With it the page is read, and the verdict is worked out after the body is read and
-    /// before its size is checked or it is encoded, against the address the read fetched. It changes nothing about
-    /// the fetch itself.
+    /// before its size is checked or it is encoded, against the address the read fetched; when such a read fails
+    /// first, `fail` works it out from the timing entries there are at that moment (#390 fix3). The page records on the
+    /// slot whether a service worker controls the tab. The flag changes nothing about the fetch itself.
     static func startScript(slot: ResultSlot, maxBytes: Int = TabPDFReader.maxBytes, allowServiceWorker: Bool = false) -> String {
         let ref = "window.\(slot.key)"
         return """
@@ -262,8 +263,14 @@ enum TabPDFReader {
                 if failure == .serviceWorker {
                     throw SafariBrowserError.savePDF(.damagedReply(detail: "the service-worker refusal for a read made with --allow-service-worker"))
                 }
-                // Only a read made with the flag on a controlled tab can have reached a service worker (#390 fix2, fix3).
-                let record = (try? await run(controlledScript(slot: slot))) ?? ""
+                // Only a read made with the flag on a controlled tab can have reached a service worker (#390 fix2,
+                // fix3). The record is read only for the failures that report it; a cancellation stays a cancellation.
+                guard failure.withServiceWorker(.unknown) != failure else { throw SafariBrowserError.savePDF(failure) }
+                let record: String
+                do { record = try await run(controlledScript(slot: slot)) } catch {
+                    if error is CancellationError || Task.isCancelled { throw error }
+                    record = ""
+                }
                 throw SafariBrowserError.savePDF(failure.withServiceWorker(serviceWorkerPart(record: record)))
             case .gone: throw SafariBrowserError.savePDF(.pageReplaced)
             case .damaged(let detail): throw SafariBrowserError.savePDF(.damagedReply(detail: detail))

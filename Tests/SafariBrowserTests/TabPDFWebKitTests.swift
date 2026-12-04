@@ -237,19 +237,10 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
 
     private var sentinels = 0
 
-    /// The update check can reach the log before or after the sentinel's lines: the server answers each request on its
-    /// own thread (#390 verify r3 row 14).
-    func testOnlySentinelDoesNotDependOnTheOrderOfTheLog() {
-        XCTAssertTrue(Self.onlySentinel(["GET /sw/sw.js  t=1", "GET /sw/sentinel-3  t=2", "GET /sw-saw?u=%2Fsw%2Fsentinel-3  t=3"]))
-        XCTAssertTrue(Self.onlySentinel(["GET /sw/sentinel-3  t=1", "GET /sw/sw.js  t=2"]))
-        XCTAssertFalse(Self.onlySentinel(["GET /sw/sentinel-3  t=1", "GET /sw/doc.pdf  t=2"]))
-        XCTAssertFalse(Self.onlySentinel(["GET /sw/sw.js.pdf  t=1", "GET /sw/sentinel-3  t=2"]))
-    }
-
     /// What the log may gain while nothing is read: the sentinel's two lines, and the browser's own check for an
     /// updated service worker script, which WebKit can make after any fetch event (#390 fix2: seen once the sentinel
     /// wait grew), before or after the sentinel. Neither is a read of the document.
-    private static func onlySentinel(_ added: [String]) -> Bool {
+    static func onlySentinel(_ added: [String]) -> Bool {
         added.allSatisfy { $0.contains("sentinel-") || $0.hasPrefix("GET /sw/sw.js ") }
     }
 
@@ -636,5 +627,17 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
             print("MEASURED ranged: refused: \(failure)")
         }
         XCTAssertEqual(documentRequests, settled, "no request while reading")
+    }
+}
+
+/// The sentinel filter is a plain function, so it is tested where `make test` runs it, not in the skipped WebKit
+/// class (#390 verify r4 row 9). The update check can reach the log before or after the sentinel's lines: the server
+/// answers each request on its own thread (#390 verify r3 row 14).
+final class TabPDFSentinelFilterTests: XCTestCase {
+    func testOnlySentinelDoesNotDependOnTheOrderOfTheLog() {
+        XCTAssertTrue(TabPDFWebKitTests.onlySentinel(["GET /sw/sw.js  t=1", "GET /sw/sentinel-3  t=2", "GET /sw-saw?u=%2Fsw%2Fsentinel-3  t=3"]))
+        XCTAssertTrue(TabPDFWebKitTests.onlySentinel(["GET /sw/sentinel-3  t=1", "GET /sw/sw.js  t=2"]))
+        XCTAssertFalse(TabPDFWebKitTests.onlySentinel(["GET /sw/sentinel-3  t=1", "GET /sw/doc.pdf  t=2"]))
+        XCTAssertFalse(TabPDFWebKitTests.onlySentinel(["GET /sw/sw.js.pdf  t=1", "GET /sw/sentinel-3  t=2"]))
     }
 }

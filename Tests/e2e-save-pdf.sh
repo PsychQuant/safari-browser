@@ -40,7 +40,9 @@ WANT_PROFILE="${E2E_SAVE_PDF_PROFILE:-個人}"
 PORT="${E2E_SAVE_PDF_PORT:-$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}"
 WORK="$(mktemp -d)"
 SERVER_PID=""
+[[ "$PORT" =~ ^[0-9]+$ ]] || { echo "E2E_SAVE_PDF_PORT must be a port number"; exit 2; }
 WINDOW=""
+OPENED=""
 WORKERS_REGISTERED=""
 passed=0
 failed=0
@@ -61,7 +63,8 @@ fixture_window() {
 }
 
 cleanup() {
-    [[ -z "$WINDOW" ]] && WINDOW="$(fixture_window)"
+    # Only a window this run opened is adopted: a window of the user's on this origin is left alone.
+    [[ -z "$WINDOW" && -n "$OPENED" ]] && WINDOW="$(fixture_window)"
     [[ -n "$WORKERS_REGISTERED" && -n "$WINDOW" ]] && unregister_workers
     [[ -n "$WINDOW" ]] && osascript -e "tell application \"Safari\" to close window id $WINDOW" >/dev/null 2>&1
     [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null
@@ -124,6 +127,8 @@ for scope, answer in answers.items():
 open(os.path.join(root, "sw-cleanup.html"), "w").write(
     "<!doctype html><title>clean</title><p id=s>cleaning</p><script>"
     "function ours(rs) { return rs.filter(function (r) { return r.scope === location.origin + '/sw-pass/' || r.scope === location.origin + '/sw-net/'; }); }"
+    "if (location.search.indexOf('check=') >= 0) { navigator.serviceWorker.getRegistrations()"
+    ".then(function (rs) { document.getElementById('s').textContent = 'found:' + ours(rs).length; }); } else "
     "navigator.serviceWorker.getRegistrations()"
     ".then(function (rs) { return Promise.all(ours(rs).map(function (r) { return r.unregister(); })); })"
     ".then(function () { return navigator.serviceWorker.getRegistrations(); })"
@@ -197,8 +202,13 @@ python3 -I "$WORK/serve.py" "$WORK/www" "$LOG" "$PORT" &
 SERVER_PID=$!
 sleep 1
 # A port another process took between choosing it and binding it makes the server exit at once.
-kill -0 "$SERVER_PID" 2>/dev/null && curl -s -o /dev/null --max-time 3 "http://127.0.0.1:$PORT/" \
-    || { echo "the test server did not start on 127.0.0.1:$PORT"; exit 1; }
+SERVER_UP=""
+for i in $(seq 1 10); do
+    kill -0 "$SERVER_PID" 2>/dev/null || break
+    curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/" && { SERVER_UP=1; break; }
+    sleep 0.5
+done
+[[ -n "$SERVER_UP" ]] || { echo "the test server did not start on 127.0.0.1:$PORT"; exit 1; }
 echo "origin: http://127.0.0.1:$PORT"
 
 # Only what the test asked for counts: Safari fetches icons on its own schedule.
@@ -229,6 +239,18 @@ no_new_request() { [[ "$(requests)" == "$1" ]] && pass "no request reached the s
 # Each call opens its own address, so a second call (from the EXIT trap) never matches the first call's tab.
 CLEANUPS=0
 # The main path passes "main": there an unconfirmed cleanup is a failure. The EXIT trap only warns.
+# Prints found:N, the registrations for the test's two scopes on this origin, or whatever the page said instead.
+check_workers() {
+    local i state="" page
+    CLEANUPS=$((CLEANUPS + 1)); page="sw-cleanup.html?check=1&run=$CLEANUPS-$$"
+    open_tab "$page"
+    for i in $(seq 1 40); do
+        state=$("$SB" js "document.getElementById('s') ? document.getElementById('s').textContent : ''" --url "127.0.0.1:$PORT/$page" 2>/dev/null)
+        [[ "$state" == found:* ]] && break
+        sleep 0.5
+    done
+    echo "$state"
+}
 unregister_workers() {
     local i state="" page strict="${1:-}"
     CLEANUPS=$((CLEANUPS + 1)); page="sw-cleanup.html?run=$CLEANUPS-$$"
@@ -260,15 +282,27 @@ flush_through_worker() { # flush_through_worker <scope> <tab path>
 }
 # The fixture window is in the wanted profile when its tabs are among that profile's documents. Prints True or
 # False; returns 1 when the documents could not be listed, which is a different failure from a wrong profile.
-window_in_profile() {
-    local docs
+window_in_profile() { # window_in_profile [id]: the fixture window by default
+    local docs id="${1:-$WINDOW}"
     docs=$("$SB" documents --json --profile "$WANT_PROFILE" 2>/dev/null) || return 1
-    printf '%s' "$docs" | python3 -I -c 'import json, sys; print(any(str(d.get("window_id")) == sys.argv[1] for d in json.load(sys.stdin)))' "$WINDOW"
+    printf '%s' "$docs" | python3 -I -c 'import json, sys; print(any(str(d.get("window_id")) == sys.argv[1] for d in json.load(sys.stdin)))' "$id"
 }
 
 echo "Safari has $(osascript -e 'tell application "Safari" to count windows' 2>/dev/null) window(s) open; this test adds one."
 
 echo "=== a no-store PDF ==="
+# #383: the new window opens in the front window's profile, so that profile is checked before anything opens.
+if [[ "$WANT_PROFILE" != "-" ]]; then
+    front=$(osascript -e 'tell application "Safari" to if (count windows) > 0 then return id of front window' 2>/dev/null)
+    if [[ -n "$front" ]]; then
+        if ! in_profile=$(window_in_profile "$front"); then
+            echo "could not list the documents of the profile $WANT_PROFILE, so nothing was opened"; exit 1
+        elif [[ "$in_profile" != "True" ]]; then
+            echo "the front Safari window is not in the profile $WANT_PROFILE, so nothing was opened; bring a window of that profile to the front, or set E2E_SAVE_PDF_PROFILE=- to run the other cases in the front window's profile"; exit 1
+        fi
+    fi
+fi
+OPENED=1
 "$SB" open --new-window "$base/nostore.pdf" >/dev/null 2>&1
 sleep 1
 WINDOW="$(fixture_window)"
@@ -457,6 +491,15 @@ SW_SCOPES="pass net"
 # /sw-saw, and requests() counts the reports of PDF fetches, so a worker that saw a read fails the "no request"
 # line. The navigation report is the positive control for that; the replaced address below is the positive
 # control for the verdict.
+# A port given in E2E_SAVE_PDF_PORT can carry registrations of an earlier run, which the cleanup could not tell from
+# this run's, so the cases do not run then.
+if [[ -n "$SW_SCOPES" ]]; then
+    found=$(check_workers)
+    if [[ "$found" != "found:0" ]]; then
+        fail "127.0.0.1:$PORT already has a service worker for the test's scopes (${found:-no answer}), so the service-worker cases did not run" "remove 127.0.0.1 in Safari's Settings, Privacy, Manage Website Data, or leave E2E_SAVE_PDF_PORT unset"
+        SW_SCOPES=""
+    fi
+fi
 for scope in $SW_SCOPES; do
     WORKERS_REGISTERED=1
     open_tab "sw-$scope/index.html"

@@ -33,8 +33,8 @@ enum SavePDFFailure: Equatable, Sendable {
     case badStatus(code: Int, serviceWorker: ServiceWorkerPart = .none)
     /// The fetch answered and a later step in the page failed (reading the body, encoding it).
     case readFailed(detail: String, serviceWorker: ServiceWorkerPart = .none)
-    /// Over `TabPDFReader.maxBytes`, reported before the bytes are encoded.
-    case tooLarge(bytes: Int)
+    /// Over `TabPDFReader.maxBytes`, reported before the bytes are encoded. The verdict is known by then (#390 fix4).
+    case tooLarge(bytes: Int, serviceWorker: ServiceWorkerPart = .none)
     /// The start script did not run: the document is still loading, or its policy forbids scripts.
     case notScriptable
     /// What the read returned does not start with `%PDF-`. With the flag that can be a service worker's answer.
@@ -61,12 +61,15 @@ enum SavePDFFailure: Equatable, Sendable {
             return "The tab answered with HTTP \(code), so nothing was saved. No request was sent\(Self.serviceWorkerClause(part))"
         case .readFailed(let detail, let part):
             return "WebKit answered, but the tab could not prepare the document (\(t(detail))), so nothing was saved. No request was sent\(Self.serviceWorkerClause(part))"
-        case .tooLarge(let bytes):
-            return "The PDF is \(bytes) bytes, over the \(TabPDFReader.maxBytes) byte limit of save-pdf. Nothing was written."
+        case .tooLarge(let bytes, let part):
+            let base = "The PDF is \(bytes) bytes, over the \(TabPDFReader.maxBytes) byte limit of save-pdf. Nothing was written."
+            return Self.serviceWorkerSentence(part).map { base + " " + $0 } ?? base
         case .notScriptable:
             return "The tab is not running scripts: it is still loading, or its policy forbids them. Nothing was read and no request was sent. Run this again when it has loaded, or save the PDF by hand."
         case .bytesNotPDF(let part):
-            return "What the read returned does not start with %PDF-, so nothing was saved. No request was sent\(Self.serviceWorkerClause(part))"
+            // The opening is what a downstream skill sorts on, so it changes only where it would be untrue (#390 fix4).
+            let opening = Self.mayBeTheServiceWorkersAnswer(part) ? "What the read returned" : "What the tab holds"
+            return "\(opening) does not start with %PDF-, so nothing was saved. No request was sent\(Self.serviceWorkerClause(part))"
         case .pageReplaced:
             return "The tab's page was replaced during the read, so nothing was saved."
         case .timedOut(let seconds):
@@ -78,21 +81,34 @@ enum SavePDFFailure: Equatable, Sendable {
         }
     }
 
-    /// The end of a sentence that says no request was sent: only a read made with `--allow-service-worker` can have
-    /// reached a service worker, so only then does it name one, and with the verdict it says what happened (#390 fix2,
-    /// fix3).
-    static func serviceWorkerClause(_ part: ServiceWorkerPart) -> String {
+    /// What the page could say about a service worker, as one sentence, or nothing when it could not have had the read.
+    /// It reports what the timing entries for the address show, not what happened to this read: another fetch of the
+    /// address counts too (#390 fix3, fix4).
+    static func serviceWorkerSentence(_ part: ServiceWorkerPart) -> String? {
         switch part {
         case .none, .verdict(.none):
-            return "."
+            return nil
         case .unknown:
-            return ", unless a service worker controls this tab: this read was made with --allow-service-worker, so it may have gone to the service worker, which can answer from the network."
+            return "This read was made with --allow-service-worker, so it may have gone to a service worker, which can answer from the network."
         case .verdict(.seen):
-            return ", except through the service worker that controls this tab: this read was made with --allow-service-worker and the service worker handled it (service worker: seen), so it can have answered from the network."
+            return "The timing entries for this address show that the service worker controlling this tab handled a fetch of it (service worker: seen), so the answer can be the service worker's, from the network."
         case .verdict(.notSeen):
-            return ": a service worker controls this tab, and it did not handle this read (service worker: not-seen)."
+            return "The timing entries for this address show no fetch handled by the service worker controlling this tab (service worker: not-seen)."
         case .verdict(.unconfirmed):
-            return ", unless the service worker that controls this tab handled it: this read was made with --allow-service-worker, and the read's timing does not say (service worker: unconfirmed). The service worker can answer from the network."
+            return "No timing entry for this address shows whether the service worker controlling this tab handled the read (service worker: unconfirmed); it can answer from the network."
+        }
+    }
+
+    /// The end of a sentence that says no request was sent.
+    static func serviceWorkerClause(_ part: ServiceWorkerPart) -> String {
+        serviceWorkerSentence(part).map { ", unless through a service worker. " + $0 } ?? "."
+    }
+
+    /// Whether the bytes can be a service worker's answer rather than what the tab holds.
+    static func mayBeTheServiceWorkersAnswer(_ part: ServiceWorkerPart) -> Bool {
+        switch part {
+        case .none, .verdict(.none), .verdict(.notSeen): return false
+        case .unknown, .verdict(.seen), .verdict(.unconfirmed): return true
         }
     }
 
@@ -104,6 +120,7 @@ enum SavePDFFailure: Equatable, Sendable {
         case .notHeld(let detail, _): return .notHeld(detail: detail, serviceWorker: part)
         case .badStatus(let code, _): return .badStatus(code: code, serviceWorker: part)
         case .readFailed(let detail, _): return .readFailed(detail: detail, serviceWorker: part)
+        case .tooLarge(let bytes, _): return .tooLarge(bytes: bytes, serviceWorker: part)
         default: return self
         }
     }
