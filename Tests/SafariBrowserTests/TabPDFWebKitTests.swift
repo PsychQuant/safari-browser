@@ -408,11 +408,10 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
             try await Task.sleep(nanoseconds: 250_000_000)
         }
         let added = Array(log.dropFirst(start))
-        XCTAssertEqual(got, .badStatus(code: 404, serviceWorkerPossible: true))
+        XCTAssertEqual(got, .badStatus(code: 404, serviceWorker: .verdict(.seen)))
         XCTAssertTrue(added.contains { $0.hasPrefix("GET /sw-saw") && $0.contains("never-loaded.pdf") }, "\(added)")
         XCTAssertTrue(added.contains { $0.hasPrefix("GET /sw/never-loaded.pdf") }, "\(added)")
-        XCTAssertTrue(got?.message.contains("may have gone to the service worker") ?? false,
-                      got?.message ?? "nil")
+        XCTAssertTrue(got?.message.contains("service worker: seen") ?? false, got?.message ?? "nil")
     }
 
     /// The same tab when the service worker's answer is a PDF: with the flag it is saved and the verdict says the

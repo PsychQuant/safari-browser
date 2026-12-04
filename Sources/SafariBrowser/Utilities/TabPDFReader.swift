@@ -83,7 +83,10 @@ enum TabPDFReader {
         let ref = "window.\(slot.key)"
         return """
             (\(ResultSlot.sweepExpression), \(ref) = { u: \(ResultSlot.stampExpression) }, (function(s){
-              function fail(code, detail) { s.fail = code; s.detail = ('' + detail).slice(0, \(detailLimit)); s.done = true; }
+              function fail(code, detail) {
+                if (code !== 'service-worker' && s.ctl === 'yes' && s.sw === 'none') { s.sw = verdict(t0, href); }
+                s.fail = code; s.detail = ('' + detail).slice(0, \(detailLimit)); s.done = true;
+              }
               function named(e) { return e && e.name ? e.name : 'Error'; }
               function verdict(t0, href) {
                 try {
@@ -135,10 +138,25 @@ enum TabPDFReader {
         "(function(){ var s = window.\(slot.key); return s && s.shown ? s.shown : ''; })()"
     }
 
-    /// Whether the page found a service worker controlling the tab: `yes`, `no`, or nothing when it did not get that
-    /// far. Read beside the status, like `shownScript`, so the closed status format stays as it is (#390 fix3).
+    /// Whether the page found a service worker controlling the tab (`yes`, `no`, or nothing when it did not get that
+    /// far) and the read's verdict, as `<ctl>:<verdict>`. Read beside the status, like `shownScript`, so the closed
+    /// status format stays as it is (#390 fix3).
     private static func controlledScript(slot: ResultSlot) -> String {
-        "(function(){ var s = window.\(slot.key); return s && s.ctl ? s.ctl : ''; })()"
+        "(function(){ var s = window.\(slot.key); return s ? (s.ctl || '') + ':' + (s.sw || '') : ''; })()"
+    }
+
+    /// The page's record for a failed read made with the flag: no service worker for a tab it recorded as
+    /// uncontrolled, the verdict for a controlled one, and unknown for anything else.
+    static func serviceWorkerPart(record: String) -> SavePDFFailure.ServiceWorkerPart {
+        let parts = record.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return .unknown }
+        switch String(parts[0]) {
+        case "no": return .none
+        case "yes":
+            if let verdict = ServiceWorkerVerdict(rawValue: String(parts[1])), verdict != .none { return .verdict(verdict) }
+            return .unknown
+        default: return .unknown
+        }
     }
 
     /// Anything outside the closed format is damaged, never read as a result.
@@ -229,8 +247,8 @@ enum TabPDFReader {
     /// script enforces the limit only for a page that did not replace it. The same holds for the verdict: without
     /// the flag the page answers success only for a tab no service worker controls, so any other verdict is a reply
     /// this call could not produce, and nothing is transferred. With the flag the refusal is the reply this call could
-    /// not produce. A failure of a read made with the flag names the service worker exception unless the page recorded
-    /// that no service worker controls the tab; a record that cannot be read back counts as one that does.
+    /// not produce. A failure of a read made with the flag carries the page's record: nothing for a tab it recorded as
+    /// uncontrolled, the read's verdict for a controlled one, and unknown when the record cannot be read back.
     private static func awaitCompletion(
         slot: ResultSlot, deadline: ContinuousClock.Instant, deadlineSeconds: Double, allowServiceWorker: Bool,
         run: (String) async throws -> String
@@ -245,8 +263,8 @@ enum TabPDFReader {
                     throw SafariBrowserError.savePDF(.damagedReply(detail: "the service-worker refusal for a read made with --allow-service-worker"))
                 }
                 // Only a read made with the flag on a controlled tab can have reached a service worker (#390 fix2, fix3).
-                let record = ((try? await run(controlledScript(slot: slot))) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                throw SafariBrowserError.savePDF(record == "no" ? failure : failure.withServiceWorkerPossible)
+                let record = (try? await run(controlledScript(slot: slot))) ?? ""
+                throw SafariBrowserError.savePDF(failure.withServiceWorker(serviceWorkerPart(record: record)))
             case .gone: throw SafariBrowserError.savePDF(.pageReplaced)
             case .damaged(let detail): throw SafariBrowserError.savePDF(.damagedReply(detail: detail))
             }
@@ -291,7 +309,7 @@ enum TabPDFReader {
                 protectedFoldersByPathOnly: true, expectedSize: Int64(read.bytes.count))
         } catch SafariBrowserError.pdfCache(.notAPDF) {
             // Its message names the staged file, which the caller never heard of.
-            throw SafariBrowserError.savePDF(.bytesNotPDF(serviceWorkerPossible: read.serviceWorker != .none))
+            throw SafariBrowserError.savePDF(.bytesNotPDF(serviceWorker: read.serviceWorker == .none ? .none : .verdict(read.serviceWorker)))
         }
     }
 

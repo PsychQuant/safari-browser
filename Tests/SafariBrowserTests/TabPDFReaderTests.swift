@@ -558,28 +558,40 @@ final class SavePDFFailureTests: XCTestCase {
     }
 
     /// Only a read made with the flag can reach a service worker (#390 comment 7201248012), so only such a read
-    /// names that exception; a read made without it says plainly that no request was sent (#390 fix2).
+    /// names that exception; a read made without it says plainly that no request was sent (#390 fix2). With the flag
+    /// on a controlled tab the message names the read's verdict, and says plainly what it means (#390 fix3).
     func testFailuresAfterTheFetchNameTheServiceWorkerExceptionOnlyWhenItCanHold() {
-        let possible: [SavePDFFailure] = [.notHeld(detail: "TypeError", serviceWorkerPossible: true), .badStatus(code: 404, serviceWorkerPossible: true),
-                                          .readFailed(detail: "Error", serviceWorkerPossible: true), .bytesNotPDF(serviceWorkerPossible: true)]
-        for failure in possible {
-            XCTAssertTrue(failure.message.contains("may have gone to the service worker"), failure.message)
-            XCTAssertTrue(failure.message.contains("--allow-service-worker"), failure.message)
-        }
-        for failure: SavePDFFailure in [.notHeld(detail: "TypeError"), .badStatus(code: 404), .readFailed(detail: "Error"), .bytesNotPDF()] {
-            XCTAssertFalse(failure.message.contains("service worker"), failure.message)
-            XCTAssertTrue(failure.message.contains("No request"), failure.message)
+        let kinds: [(SavePDFFailure.ServiceWorkerPart) -> SavePDFFailure] = [
+            { .notHeld(detail: "TypeError", serviceWorker: $0) }, { .badStatus(code: 404, serviceWorker: $0) },
+            { .readFailed(detail: "Error", serviceWorker: $0) }, { .bytesNotPDF(serviceWorker: $0) },
+        ]
+        let parts: [(SavePDFFailure.ServiceWorkerPart, [String])] = [
+            (.unknown, ["may have gone to the service worker", "--allow-service-worker"]),
+            (.verdict(.seen), ["service worker: seen", "handled it", "--allow-service-worker"]),
+            (.verdict(.notSeen), ["service worker: not-seen", "did not handle this read"]),
+            (.verdict(.unconfirmed), ["service worker: unconfirmed", "--allow-service-worker"]),
+        ]
+        for kind in kinds {
+            for (part, phrases) in parts {
+                let message = kind(part).message
+                for phrase in phrases { XCTAssertTrue(message.contains(phrase), "\(part): \(message)") }
+            }
+            for part: SavePDFFailure.ServiceWorkerPart in [.none, .verdict(.none)] {
+                let message = kind(part).message
+                XCTAssertFalse(message.contains("service worker"), message)
+                XCTAssertTrue(message.contains("No request"), message)
+            }
         }
     }
 
     /// With the flag the bytes are what the read returned, which is the service worker's answer when it handled the read,
     /// so the message does not call them what the tab holds; and the flag never overrides the verdict rule (#390 fix3).
     func testBytesThatAreNotAPDFAreWhatTheReadReturned() {
-        for failure: SavePDFFailure in [.bytesNotPDF(), .bytesNotPDF(serviceWorkerPossible: true)] {
+        for failure: SavePDFFailure in [.bytesNotPDF(), .bytesNotPDF(serviceWorker: .verdict(.seen))] {
             XCTAssertFalse(failure.message.contains("What the tab holds"), failure.message)
             XCTAssertTrue(failure.message.contains("What the read returned"), failure.message)
         }
-        XCTAssertEqual(SavePDFFailure.bytesNotPDF().withServiceWorkerPossible, .bytesNotPDF())
+        XCTAssertEqual(SavePDFFailure.bytesNotPDF().withServiceWorker(.unknown), .bytesNotPDF())
     }
 
     /// The refusal keeps the opening callers already match on, says nothing was read or requested, and names the flag.
@@ -876,9 +888,11 @@ final class SavePDFCommandTests: XCTestCase, @unchecked Sendable {
     }
 
     /// Without the flag no read can reach a service worker, so the message says plainly that no request was sent.
-    /// With it the message names the exception only when the page recorded that a service worker controls the tab,
-    /// or when that record cannot be read back (#390 fix2, fix3). Each row checks the failure itself, because the
-    /// refusal before the read also mentions a service worker.
+    /// With it, on a tab the page recorded as controlled, the page works out the read's verdict when the read fails as
+    /// when it succeeds, and the message names it; on a tab the page recorded as uncontrolled the message says no
+    /// request was sent, and the page never touched resource timing; a record that cannot be read back gets the
+    /// conditional sentence (#390 fix2, fix3). Each row checks the failure itself, because the refusal before the read
+    /// also mentions a service worker.
     /// spec-example: save-pdf / the exception in the error messages
     func testTheExceptionInTheErrorMessages() async throws {
         let html = Data("<html>not a pdf</html>".utf8)
@@ -886,12 +900,14 @@ final class SavePDFCommandTests: XCTestCase, @unchecked Sendable {
         unreadable.forced = { $0.contains(".ctl") && !$0.contains("fetch(") ? "" : nil }
         let rows: [(label: String, allow: Bool, page: FakePage, expected: SavePDFFailure)] = [
             ("not given, not held", false, TabPDFFixture.page(reject: true), .notHeld(detail: "TypeError")),
-            ("given, controlled, not held", true, TabPDFFixture.page(reject: true, serviceWorker: true), .notHeld(detail: "TypeError", serviceWorkerPossible: true)),
+            ("given, controlled, not held, no entry", true, TabPDFFixture.page(reject: true, serviceWorker: true), .notHeld(detail: "TypeError", serviceWorker: .verdict(.unconfirmed))),
+            ("given, controlled, not held, entry above 0", true, TabPDFFixture.page(reject: true, serviceWorker: true, entries: [.init(workerStart: 12)]), .notHeld(detail: "TypeError", serviceWorker: .verdict(.seen))),
             ("given, uncontrolled, not held", true, TabPDFFixture.page(reject: true), .notHeld(detail: "TypeError")),
-            ("given, record of control unreadable, not held", true, unreadable, .notHeld(detail: "TypeError", serviceWorkerPossible: true)),
+            ("given, record of control unreadable, not held", true, unreadable, .notHeld(detail: "TypeError", serviceWorker: .unknown)),
             ("not given, 404", false, TabPDFFixture.page(status: 404), .badStatus(code: 404)),
-            ("given, seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 12)]), .bytesNotPDF(serviceWorkerPossible: true)),
-            ("given, not-seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 0)]), .bytesNotPDF(serviceWorkerPossible: true)),
+            ("given, controlled, 404, entry above 0", true, TabPDFFixture.page(status: 404, serviceWorker: true, entries: [.init(workerStart: 12)]), .badStatus(code: 404, serviceWorker: .verdict(.seen))),
+            ("given, seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 12)]), .bytesNotPDF(serviceWorker: .verdict(.seen))),
+            ("given, not-seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 0)]), .bytesNotPDF(serviceWorker: .verdict(.notSeen))),
             ("not given, not a PDF", false, TabPDFFixture.page(bytes: html), .bytesNotPDF()),
             ("given, uncontrolled, not a PDF", true, TabPDFFixture.page(bytes: html), .bytesNotPDF()),
         ]
@@ -902,11 +918,12 @@ final class SavePDFCommandTests: XCTestCase, @unchecked Sendable {
                 XCTFail("\(row.label): saved")
             } catch SafariBrowserError.savePDF(let failure) {
                 XCTAssertEqual(failure, row.expected, "\(row.label): \(failure.message)")
-                let names = row.expected.message.contains("may have gone to the service worker")
-                XCTAssertEqual(failure.message.contains("may have gone to the service worker"), names, "\(row.label): \(failure.message)")
-                if !names { XCTAssertFalse(failure.message.contains("service worker"), "\(row.label): \(failure.message)") }
+                XCTAssertEqual(failure.message, row.expected.message, row.label)
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: path), "\(row.label): no file")
+            if row.label.hasPrefix("not given") || row.label.contains("uncontrolled") {
+                XCTAssertEqual(row.page.evaluate("__timing"), "0", "\(row.label): resource timing was read")
+            }
         }
     }
 

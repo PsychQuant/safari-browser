@@ -25,3 +25,9 @@
 ## 5. 驗證
 
 - [x] 5.1 `PATH=/usr/bin:$PATH make test` 與 `PATH=/usr/bin:$PATH make test-save-pdf-webkit` 全綠；mutant：拿掉讀 `s.ctl`（一律當成受控）、拿掉帶旗標的交叉檢查，各自讓 1.1、1.2 紅燈，再改回來。驗證：結果寫進 Implementation Complete，連同第 17 列（封存的 fix2 `tasks.md` 1.2 的說法）的註明。
+
+## 6. 失敗時的判定（spectra-verify warning 2）
+
+- [x] 6.1 `TabPDFReaderTests` 的 `spec-example: save-pdf / the exception in the error messages` 照新的表：帶旗標、受控而讀取失敗時斷言失敗帶著判定（沒有 timing 紀錄是 `unconfirmed`、有 `workerStart` 大於 0 的是 `seen`，404 也一樣），訊息與預期逐字相同；不受控與沒帶旗標的列斷言頁面沒有呼叫 `performance`；`SavePDFFailureTests` 斷言四種失敗在每一種判定下的說法（requirement「save-pdf saves the displayed PDF without a request of its own」）。`TabPDFWebKitTests` 的 never-loaded 改成期待 `seen`。驗證：實作前編譯不過。
+- [x] 6.2 `SavePDFFailure.ServiceWorkerPart`（`none`／`unknown`／`verdict`）取代布林；頁面腳本的 `fail()` 在帶旗標、受控而失敗時照成功的讀取算出判定；`TabPDFReader` 失敗時讀回 `<ctl>:<verdict>`（requirement「save-pdf saves the displayed PDF without a request of its own」與「The transfer belongs to one call and one document」）。驗證：6.1 綠燈，WebKit 19/19；mutant「失敗時不算判定」讓 6.1 紅燈。
+- [x] 6.3 文件：README 的失敗說明寫出判定、指回同源腳本的例外，`So it saves what the tab holds` 加上限定，save-pdf 一節提到 `E2E_SAVE_PDF_PROFILE`；CHANGELOG 的 `(verdict seen)` 改成 usually；CLAUDE.md 的四則失敗那一句（spectra-verify warning 3、suggestion 1、2；requirement「save-pdf is non-interfering and sends no request of its own」）。驗證：內容審查。
