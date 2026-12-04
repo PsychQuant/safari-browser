@@ -8,7 +8,7 @@
 
 ### Requirement: save-pdf saves the displayed PDF without a request of its own
 
-The `safari-browser` CLI SHALL provide a `save-pdf <path>` subcommand that writes the PDF document displayed by the targeted tab to `<path>`. It SHALL obtain the bytes only through one in-page `fetch` of the document's own URL with `cache: 'only-if-cached'` and `mode: 'same-origin'`. The page script SHALL contain no other network API, and the command itself SHALL open no network connection. When that fetch fails, the command SHALL fail and SHALL NOT retry with any other cache mode, request, or dialog. An answer with a status other than 200 SHALL fail the command with nothing saved. The command saves what that fetch answers. Without the flag, and with it while WebKit holds the document, that is what the tab holds: a server that sent part of a document gives that part, and the page check refuses most such files but not all (a PDF with incremental updates cut at an earlier revision is a complete PDF with fewer pages). It does not look at the server's status, which that answer does not show on WebKit: a PDF document answers 200 whatever the server sent, and a tab that arrived through a redirect is not refused. When a service worker controls the tab, the page script SHALL NOT call `fetch` unless `--allow-service-worker` is given, as the requirement "Only a PDF document is read, and a service worker's part is checked" states. With the flag, when WebKit does not hold the document of a tab a service worker controls, the fetch is handed to the service worker like any fetch of the page, and the service worker can answer it from the network, so the saved bytes are its answer and can differ from what the tab displayed (the verdict is then `seen`). The four errors that say no request was sent (WebKit does not hold the document, the answer is not 200, the body cannot be read, the bytes do not start with `%PDF-`) SHALL name that exception for a read made with the flag, except that for bytes that are not a PDF they SHALL name it only when the read's verdict is not `none`. For a read made without the flag they SHALL say that no request was sent and SHALL NOT name the exception, because without the flag a tab a service worker controls is refused before the fetch.
+The `safari-browser` CLI SHALL provide a `save-pdf <path>` subcommand that writes the PDF document displayed by the targeted tab to `<path>`. It SHALL obtain the bytes only through one in-page `fetch` of the document's own URL with `cache: 'only-if-cached'` and `mode: 'same-origin'`. The page script SHALL contain no other network API, and the command itself SHALL open no network connection. When that fetch fails, the command SHALL fail and SHALL NOT retry with any other cache mode, request, or dialog. An answer with a status other than 200 SHALL fail the command with nothing saved. The command saves what that fetch answers. Without the flag, and with it while WebKit holds the document, that is what the tab holds: a server that sent part of a document gives that part, and the page check refuses most such files but not all (a PDF with incremental updates cut at an earlier revision is a complete PDF with fewer pages). It does not look at the server's status, which that answer does not show on WebKit: a PDF document answers 200 whatever the server sent, and a tab that arrived through a redirect is not refused. When a service worker controls the tab, the page script SHALL NOT call `fetch` unless `--allow-service-worker` is given, as the requirement "Only a PDF document is read, and a service worker's part is checked" states. With the flag, when WebKit does not hold the document of a tab a service worker controls, the fetch is handed to the service worker like any fetch of the page, and the service worker can answer it from the network: when a file is written, it is that answer, which can differ from what the tab displayed, and the verdict is then usually `seen` (`unconfirmed` when the read's timing entry is missing); when that answer is not 200 or not a PDF, nothing is written. The four errors that say no request was sent (WebKit does not hold the document, the answer is not 200, the body cannot be read, the bytes do not start with `%PDF-`) SHALL, for a read made with the flag on a tab a service worker controls, name the read's verdict and say what it means (`seen`: the service worker handled the read and can have answered from the network; `not-seen`: it did not handle it; `unconfirmed`: the read's timing does not say); when the command cannot read back from the page whether a service worker controls the tab, they SHALL say that the read may have gone to the service worker. For a read made with the flag on a tab no service worker controls they SHALL NOT name a service worker. The page script SHALL record on the slot whether a service worker controls the tab as soon as it has checked, and, for a read made with the flag on a controlled tab that fails, SHALL work out the read's verdict as it does for a read that succeeds, so the command can read both back; a tab no service worker controls still never calls `performance`. For bytes that are not a PDF the verdict is that of the read that returned them. For a read made without the flag they SHALL say that no request was sent and SHALL NOT name the exception, because without the flag a tab a service worker controls is refused before the fetch.
 
 #### Scenario: a no-store PDF is saved with no new request
 
@@ -27,7 +27,7 @@ The `safari-browser` CLI SHALL provide a `save-pdf <path>` subcommand that write
 #### Scenario: bytes WebKit does not hold are not fetched
 
 - **WHEN** the in-page fetch rejects on a tab no service worker controls
-- **THEN** the command exits 1 with an error saying WebKit does not hold the whole document or the page's policy blocked the read, and that no request for the document was sent unless `--allow-service-worker` was given and a service worker controls the tab
+- **THEN** the command exits 1 with an error saying WebKit does not hold the whole document or the page's policy blocked the read, and that no request for the document was sent
 - **AND** the server receives no request
 
 #### Scenario: bytes WebKit does not hold, on a tab a service worker controls
@@ -63,18 +63,23 @@ The `safari-browser` CLI SHALL provide a `save-pdf <path>` subcommand that write
 #### Scenario: an error names the service worker only for a read made with the flag
 
 - **WHEN** `save-pdf` fails after the fetch (WebKit does not hold the document, the answer is not 200, the body cannot be read, or the bytes do not start with `%PDF-`)
-- **THEN** without `--allow-service-worker` the message says that no request was sent and does not mention a service worker, and with the flag it says that the read may have gone to the service worker, which can answer from the network (for bytes that are not a PDF, only when the read's verdict is not `none`)
+- **THEN** without `--allow-service-worker` the message says that no request was sent and does not mention a service worker, and with the flag on a tab a service worker controls it names the read's verdict and what it means, on a tab no service worker controls it does not mention a service worker, and when the page's record of control cannot be read back it says that the read may have gone to the service worker
 
 ##### Example: the exception in the error messages
 
-| Flag | Failure | Message mentions a service worker |
+| Flag and tab | Failure | Message |
 | --- | --- | --- |
-| not given | WebKit does not hold the document | no |
-| given | WebKit does not hold the document | yes |
-| not given | the answer is 404 | no |
-| given | the bytes do not start with `%PDF-` | yes |
-| not given | the bytes do not start with `%PDF-` | no |
-| given, on a tab no service worker controls | the bytes do not start with `%PDF-` | no |
+| not given | WebKit does not hold the document | no request was sent; no service worker named |
+| given, controlled, no timing entry for the read | WebKit does not hold the document | the verdict `unconfirmed`: the timing does not say whether the service worker handled the read |
+| given, controlled, an entry with `workerStart` above 0 | WebKit does not hold the document | the verdict `seen`: the service worker handled the read |
+| given, uncontrolled | WebKit does not hold the document | no request was sent; no service worker named |
+| given, the page's record of control cannot be read back | WebKit does not hold the document | the read may have gone to the service worker |
+| not given | the answer is 404 | no request was sent; no service worker named |
+| given, controlled, an entry with `workerStart` above 0 | the answer is 404 | the verdict `seen` |
+| given, verdict `seen` | the bytes do not start with `%PDF-` | the verdict `seen` |
+| given, verdict `not-seen` | the bytes do not start with `%PDF-` | the verdict `not-seen`: the service worker did not handle the read |
+| not given | the bytes do not start with `%PDF-` | no request was sent; no service worker named |
+| given, uncontrolled | the bytes do not start with `%PDF-` | no request was sent; no service worker named |
 
 ---
 ### Requirement: The target tab must be named explicitly
@@ -103,7 +108,7 @@ The page script SHALL fail with a not-a-PDF error, naming the content type, when
 
 Before the fetch the page script SHALL record whether `navigator.serviceWorker.controller` is set. When it is set and `--allow-service-worker` is not given, the script SHALL fail with a service-worker error before calling `fetch`, and SHALL NOT call `performance`; that error SHALL name the flag and say that nothing was read and no request was sent. When no service worker controls the tab, the verdict SHALL be `none` and the script SHALL NOT call `performance` at all. When one does and the flag is given, the script SHALL read `location.href` once before the fetch and fetch that address, SHALL take `performance.now()` as the read's start before the fetch, and, after the body has been read and before its size is checked or it is encoded, SHALL look up the `PerformanceResourceTiming` entries whose `name` without its fragment equals that address without its fragment, whose `initiatorType` is `fetch`, and whose `startTime` is not earlier than the read's start. The verdict SHALL be `seen` when the largest `workerStart` among those entries is greater than 0. Otherwise it SHALL be `unconfirmed` when there is no such entry, when an entry's `workerStart` is not a number of at least 0, or when `performance.now` or `performance.getEntriesByType` is not a function or throws, and `not-seen` when there is at least one entry and every `workerStart` is 0.
 
-With `--allow-service-worker` the bytes SHALL be kept for every verdict, and the output names the verdict. The flag SHALL NOT change the fetch, its cache mode, or the path for a tab no service worker controls. The verdict, and the check before the fetch, come from the tab's own JavaScript environment: a service worker cannot change them, and a script of the same origin that tampers with the tab can. Such a script can make a controlled tab look uncontrolled by redefining `navigator.serviceWorker`, and the read is then sent as for an uncontrolled tab. The verdict is an observation of the resource timing entries for that address: another fetch of the same address started during the read is counted too. The MCP tool `safari.save-pdf` SHALL offer the same option, `allow-service-worker`, because the tool list is built from the command's arguments, and its description SHALL say that the service worker can then see the read. Without the flag, a success reply whose verdict is not `none` SHALL be a damaged reply, found before any byte of the result is transferred, because the page script answers that call with success only for a tab no service worker controls.
+With `--allow-service-worker` the bytes SHALL be kept for every verdict, and the output names the verdict. The flag SHALL NOT change the fetch, its cache mode, or the path for a tab no service worker controls. The verdict, and the check before the fetch, come from the tab's own JavaScript environment: a service worker cannot change them, and a script of the same origin that tampers with the tab can. Such a script can make a controlled tab look uncontrolled by redefining `navigator.serviceWorker`: the read is then sent without the flag, and when WebKit does not hold the document it still goes to the service worker that actually controls the tab, so an error saying that no request was sent does not hold for such a tab. The verdict is an observation of the resource timing entries for that address: another fetch of the same address started during the read is counted too. The MCP tool `safari.save-pdf` SHALL offer the same option, `allow-service-worker`, because the tool list is built from the command's arguments, and its description SHALL say that the service worker can then see the read. Without the flag, a success reply whose verdict is not `none` SHALL be a damaged reply, found before any byte of the result is transferred, because the page script answers that call with success only for a tab no service worker controls. With the flag, the service-worker error SHALL be a damaged reply, because the page script refuses only a call made without the flag. A request the browser makes on its own to check whether a service worker's script has changed is not a read of the document: where an Example says the server log gains no entry, such a request is not counted.
 
 #### Scenario: an HTML page embedding a PDF
 
@@ -179,9 +184,10 @@ With `--allow-service-worker` the bytes SHALL be kept for every verdict, and the
 
 ##### Example: a verdict the call could not produce
 
-- **GIVEN** a call made without `--allow-service-worker`
-- **WHEN** the status script answers `ok:3:4:not-seen`
-- **THEN** the command fails with a damaged reply and reads no chunk of the result
+| Flag | Status answer | Read as |
+| --- | --- | --- |
+| not given | `ok:3:4:not-seen` | damaged reply, and no chunk of the result is read |
+| given | `fail:service-worker:` | damaged reply |
 
 #### Scenario: the flag through MCP
 
@@ -197,7 +203,7 @@ With `--allow-service-worker` the bytes SHALL be kept for every verdict, and the
 ---
 ### Requirement: The transfer belongs to one call and one document
 
-The page script SHALL park the result in a slot made for this call by `ResultSlot.make()`, and the command SHALL read it through the verified chunked read of `SafariBridge.readResultSlot`. The size and length the page reports SHALL be checked before they are used: the size SHALL NOT exceed `TabPDFReader.maxBytes`, and the length SHALL be the base64 length of that size. The decoded byte count SHALL equal the size the page reported, or the command SHALL fail. When the slot is gone (the page was replaced), the command SHALL fail with a page-replaced error. When the page reports a size above `TabPDFReader.maxBytes` (268,435,456 bytes), the command SHALL fail before encoding the bytes. When the page does not report a result within `TabPDFReader.deadlineSeconds` (60 seconds, counted from before the read is started), the command SHALL fail; a result arriving after that is not taken. The transfer back is not under this deadline. When the page script does not run, because the document is still loading or its policy forbids scripts, the command SHALL say that and not report a damaged reply. The command SHALL remove its slot when it finishes, unless the tab has stopped answering. The status script SHALL answer one of `gone`, `wait`, `ok:<bytes>:<len>:<verdict>` with `<verdict>` one of `none`, `not-seen`, `seen` and `unconfirmed`, or `fail:<code>:<detail>` with a known code and a detail of the form that code takes (empty for `service-worker`, a number for `status` and `too-large`); any other answer, including `ok:<bytes>:<len>` without a verdict, SHALL be a damaged reply.
+The page script SHALL park the result in a slot made for this call by `ResultSlot.make()`, and the command SHALL read it through the verified chunked read of `SafariBridge.readResultSlot`. The size and length the page reports SHALL be checked before they are used: the size SHALL NOT exceed `TabPDFReader.maxBytes`, and the length SHALL be the base64 length of that size. The decoded byte count SHALL equal the size the page reported, or the command SHALL fail. When the slot is gone (the page was replaced), the command SHALL fail with a page-replaced error. When the page reports a size above `TabPDFReader.maxBytes` (268,435,456 bytes), the command SHALL fail before encoding the bytes. When the page does not report a result within `TabPDFReader.deadlineSeconds` (60 seconds, counted from before the read is started), the command SHALL fail; a result arriving after that is not taken. The transfer back is not under this deadline. When the page script does not run, because the document is still loading or its policy forbids scripts, the command SHALL say that and not report a damaged reply. The command SHALL remove its slot when it finishes, unless the tab has stopped answering. The status script SHALL answer one of `gone`, `wait`, `ok:<bytes>:<len>:<verdict>` with `<verdict>` one of `none`, `not-seen`, `seen` and `unconfirmed`, or `fail:<code>:<detail>` with a known code and a detail of the form that code takes (empty for `service-worker`, a number for `status` and `too-large`, any text for `not-pdf`, `not-held` and `read-failed`); any other answer, including `ok:<bytes>:<len>` without a verdict, SHALL be a damaged reply.
 
 #### Scenario: the page is replaced during the read
 
@@ -216,7 +222,7 @@ The page script SHALL park the result in a slot made for this call by `ResultSlo
 
 #### Scenario: a reply outside the closed format
 
-- **WHEN** the status script answers anything other than `gone`, `wait`, `ok:<bytes>:<len>:<verdict>` with one of the four verdicts, or `fail:<code>:<detail>` with a known code and a detail of the form that code takes (empty for `service-worker`, a number for `status` and `too-large`)
+- **WHEN** the status script answers anything other than `gone`, `wait`, `ok:<bytes>:<len>:<verdict>` with one of the four verdicts, or `fail:<code>:<detail>` with a known code and a detail of the form that code takes (empty for `service-worker`, a number for `status` and `too-large`, any text for `not-pdf`, `not-held` and `read-failed`)
 - **THEN** the command exits 1 reporting a damaged reply
 
 ##### Example: the closed status format
@@ -233,6 +239,8 @@ The page script SHALL park the result in a slot made for this call by `ResultSlo
 | `fail:status:abc` | damaged reply |
 | `fail:sw-seen:` | damaged reply |
 | `fail:sw-unconfirmed:` | damaged reply |
+| `fail:not-held:AbortError` | WebKit does not hold the document, detail `AbortError` |
+| `fail:read-failed:` | the body could not be read, empty detail |
 
 ---
 ### Requirement: The file is published through the verified path
