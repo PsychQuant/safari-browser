@@ -20,8 +20,10 @@ import Foundation
 /// message and a daemon log entry; the page reports back only the protocol, host and path. Finding the tab is
 /// separate: `--url` reads the tabs' URLs as every command does.
 ///
-/// What it saves is what the tab holds. A server that sent part of a document gives that part: most such files
-/// fail the page check, and a PDF with incremental updates cut at an earlier revision does not.
+/// What it saves is what the fetch answers: without the flag, and with it while WebKit holds the document, that is
+/// what the tab holds; when the service worker handled a read made with the flag, it is the service worker's answer.
+/// A server that sent part of a document gives that part: most such files fail the page check, and a PDF with
+/// incremental updates cut at an earlier revision does not.
 enum TabPDFReader {
     /// Refused before encoding: base64 grows the bytes by 4/3, and each 262,144 units is one `do JavaScript`.
     static let maxBytes = 268_435_456
@@ -101,6 +103,7 @@ enum TabPDFReader {
                 var type = document.contentType;
                 if (type !== 'application/pdf' && type !== 'text/pdf') { fail('not-pdf', type); return; }
                 var controlled = !!(navigator.serviceWorker && navigator.serviceWorker.controller), allow = \(allowServiceWorker ? "true" : "false"), t0 = -1;
+                s.ctl = controlled ? 'yes' : 'no';
                 if (controlled && !allow) { fail('service-worker', ''); return; }
                 s.sw = 'none';
                 var href = '' + location.href;
@@ -130,6 +133,12 @@ enum TabPDFReader {
 
     private static func shownScript(slot: ResultSlot) -> String {
         "(function(){ var s = window.\(slot.key); return s && s.shown ? s.shown : ''; })()"
+    }
+
+    /// Whether the page found a service worker controlling the tab: `yes`, `no`, or nothing when it did not get that
+    /// far. Read beside the status, like `shownScript`, so the closed status format stays as it is (#390 fix3).
+    private static func controlledScript(slot: ResultSlot) -> String {
+        "(function(){ var s = window.\(slot.key); return s && s.ctl ? s.ctl : ''; })()"
     }
 
     /// Anything outside the closed format is damaged, never read as a result.
@@ -219,7 +228,9 @@ enum TabPDFReader {
     /// The numbers are the page's word, so they are checked before they size anything on this side: the page
     /// script enforces the limit only for a page that did not replace it. The same holds for the verdict: without
     /// the flag the page answers success only for a tab no service worker controls, so any other verdict is a reply
-    /// this call could not produce, and nothing is transferred.
+    /// this call could not produce, and nothing is transferred. With the flag the refusal is the reply this call could
+    /// not produce. A failure of a read made with the flag names the service worker exception unless the page recorded
+    /// that no service worker controls the tab; a record that cannot be read back counts as one that does.
     private static func awaitCompletion(
         slot: ResultSlot, deadline: ContinuousClock.Instant, deadlineSeconds: Double, allowServiceWorker: Bool,
         run: (String) async throws -> String
@@ -229,8 +240,13 @@ enum TabPDFReader {
             switch status {
             case .ok, .wait: break
             case .failed(let failure):
-                // Only a read made with the flag can have reached a service worker (#390 fix2).
-                throw SafariBrowserError.savePDF(allowServiceWorker ? failure.withServiceWorkerPossible : failure)
+                guard allowServiceWorker else { throw SafariBrowserError.savePDF(failure) }
+                if failure == .serviceWorker {
+                    throw SafariBrowserError.savePDF(.damagedReply(detail: "the service-worker refusal for a read made with --allow-service-worker"))
+                }
+                // Only a read made with the flag on a controlled tab can have reached a service worker (#390 fix2, fix3).
+                let record = ((try? await run(controlledScript(slot: slot))) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                throw SafariBrowserError.savePDF(record == "no" ? failure : failure.withServiceWorkerPossible)
             case .gone: throw SafariBrowserError.savePDF(.pageReplaced)
             case .damaged(let detail): throw SafariBrowserError.savePDF(.damagedReply(detail: detail))
             }

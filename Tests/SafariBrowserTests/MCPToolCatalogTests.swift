@@ -40,6 +40,8 @@ final class MCPToolCatalogTests: XCTestCase {
         XCTAssertTrue(description.contains("the service worker can then see the read"), description)
         guard case .string(let summary)? = tool.descriptor["description"] else { return XCTFail("no tool description") }
         XCTAssertTrue(summary.contains("its service worker may answer the read"), summary)
+        // The tool description is the abstract alone, so it carries where the check comes from (#390 verify r3 row 4).
+        XCTAssertTrue(summary.contains("the page's own JavaScript"), summary)
     }
 
     func testLiteralValuesAndStdinStaySeparate() throws {

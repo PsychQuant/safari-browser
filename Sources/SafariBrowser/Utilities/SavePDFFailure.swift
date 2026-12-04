@@ -12,7 +12,8 @@ enum SavePDFFailure: Equatable, Sendable {
     /// `TypeError`). `detail` is the error's name, never its message. A read made with `--allow-service-worker` on a
     /// tab a service worker controls goes to the service worker when WebKit does not hold the document, so this
     /// and the failures after it name that exception when `serviceWorkerPossible` is set: for a read made with the
-    /// flag, and for bytes that are not a PDF when the read's verdict was not `none`. A read made without the flag
+    /// flag unless the page recorded that no service worker controls the tab (#390 fix3), and for bytes that are not
+    /// a PDF when the read's verdict was not `none`. A read made without the flag
     /// never reaches a service worker, and its message says plainly that no request was sent (#390 fix2).
     case notHeld(detail: String, serviceWorkerPossible: Bool = false)
     /// The fetch answered with something other than 200. On WebKit a PDF document answers 200 whatever the
@@ -24,7 +25,7 @@ enum SavePDFFailure: Equatable, Sendable {
     case tooLarge(bytes: Int)
     /// The start script did not run: the document is still loading, or its policy forbids scripts.
     case notScriptable
-    /// What was read does not start with `%PDF-`.
+    /// What the read returned does not start with `%PDF-`. With the flag that can be a service worker's answer.
     case bytesNotPDF(serviceWorkerPossible: Bool = false)
     /// The slot is gone: the page was replaced since the read started.
     case pageReplaced
@@ -53,7 +54,7 @@ enum SavePDFFailure: Equatable, Sendable {
         case .notScriptable:
             return "The tab is not running scripts: it is still loading, or its policy forbids them. Nothing was read and no request was sent. Run this again when it has loaded, or save the PDF by hand."
         case .bytesNotPDF(let possible):
-            return "What the tab holds does not start with %PDF-, so nothing was saved. No request was sent\(Self.serviceWorkerClause(possible))"
+            return "What the read returned does not start with %PDF-, so nothing was saved. No request was sent\(Self.serviceWorkerClause(possible))"
         case .pageReplaced:
             return "The tab's page was replaced during the read, so nothing was saved."
         case .timedOut(let seconds):
@@ -73,14 +74,14 @@ enum SavePDFFailure: Equatable, Sendable {
             : "."
     }
 
-    /// The same failure for a read made with `--allow-service-worker`, which is the only read that can reach a
-    /// service worker. Failures that say nothing about a request are returned unchanged.
+    /// The same failure for a read made with `--allow-service-worker` on a tab a service worker may control, which
+    /// is the only read that can reach one. Failures that say nothing about a request are returned unchanged, and so
+    /// is `bytesNotPDF`, whose exception follows the read's verdict (#390 fix3).
     var withServiceWorkerPossible: SavePDFFailure {
         switch self {
         case .notHeld(let detail, _): return .notHeld(detail: detail, serviceWorkerPossible: true)
         case .badStatus(let code, _): return .badStatus(code: code, serviceWorkerPossible: true)
         case .readFailed(let detail, _): return .readFailed(detail: detail, serviceWorkerPossible: true)
-        case .bytesNotPDF: return .bytesNotPDF(serviceWorkerPossible: true)
         default: return self
         }
     }

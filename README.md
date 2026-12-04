@@ -891,7 +891,7 @@ safari-browser save-pdf paper.pdf --url 'example.org/main.pdf'
 safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, size, pages, source, url, service_worker
 ```
 
-- **No request for the document of its own** (a service worker can answer the read only when you pass `--allow-service-worker`, see below). The only network API it uses is `fetch(location.href, {cache: 'only-if-cached'})`, which
+- **No request for the document of its own** (a service worker can answer the read only when you pass `--allow-service-worker`, or when a same-origin script hides it from the check below). The only network API it uses is `fetch(location.href, {cache: 'only-if-cached'})`, which
   answers from what Safari holds or fails; there is no second attempt. Measured on Safari 27.2 against a local
   server that logs requests (`make test-save-pdf`, which opens a window).
   One thing is out of its hands: a response whose Content-Security-Policy blocks `connect-src` and names a
@@ -906,19 +906,21 @@ safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, 
   three service workers, and in an off-screen WebKit view, the bytes matched what the server sent and neither the
   server nor the service worker saw the read (`not-seen`). When WebKit no longer holds it (it was dropped, or the
   page changed its address), the read goes to the service worker like any fetch, and the service worker can answer
-  it from the network: the site may see that read, the file is the service worker's answer rather than what the tab
-  displayed, and the verdict is `seen`. How long WebKit keeps a displayed PDF
+  it from the network: the site may see that read; a file written then is the service worker's answer, which can
+  differ from what the tab displayed, and the verdict is usually `seen` (`unconfirmed` when the read's timing entry is
+  missing); an answer that is not 200 or not a PDF is not saved. How long WebKit keeps a displayed PDF
   has not been measured. The output names the verdict: `--json` always has `service_worker` (`none`, `not-seen`,
   `seen` or `unconfirmed`), the text line only when a service worker controls the tab. The verdict is an
   observation of the resource timing entries for that address, so another fetch of the same address made during the
   read counts too. The verdict, and the check whether a service worker controls the tab, come from the tab's own
   JavaScript: a service worker cannot change them, a script of the same origin that tampers with the tab can (it can
-  make a controlled tab look uncontrolled, and the read is then sent as for an uncontrolled tab). A tab no service
+  make a controlled tab look uncontrolled: the read is then sent without the flag, and when WebKit does not hold the
+  document it still goes to the service worker that controls the tab). A tab no service
   worker controls is read exactly as before, with or without the flag. The MCP tool `safari.save-pdf` has the same
   `allow-service-worker` option, so an MCP client can choose to read such a tab and accept the same cost (#390,
   decided 2026-12-04).
 - **What it saves is what the fetch answers**, and that answer is made for the displayed PDF, except for a read made
-  with `--allow-service-worker` that the service worker handled (verdict `seen`). Measured on Safari: a PDF
+  with `--allow-service-worker` that the service worker handled (usually verdict `seen`). Measured on Safari: a PDF
   served with a 404 is saved like any other, a tab reached through a redirect saves, and two tabs on one URL with different
   content each gave their own. In an off-screen WebKit view (`make test-save-pdf-webkit`, no Safari involved) the status reads 200 whatever the server sent. So it saves what
   the tab holds, and a server that sent only part of a document gives you that part: most such files fail the
@@ -932,7 +934,8 @@ safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, 
 - **When it fails**, WebKit no longer holds the document or the page's policy blocked the read; the page cannot
   tell which. No request for the document was sent, unless you passed `--allow-service-worker` and a service worker
   controls the tab: then the read may have gone to the service worker, which can answer from the network, and the
-  message says so only for a read made with the flag. Display
+  message says so only for a read made with the flag on a tab the page found controlled, or whose record of that it
+  could not read back. Display
   the PDF again, or save it by hand. A tab still
   loading runs no scripts, and the command says that instead. How long WebKit keeps the
   document is not known: a ScienceDirect tab still answered after 8 minutes, longer was not measured.

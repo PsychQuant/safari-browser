@@ -11,7 +11,7 @@ import Foundation
 struct SavePDFCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "save-pdf",
-        abstract: "Save the PDF a tab displays, from the bytes WebKit already holds; a tab a service worker controls is read only with --allow-service-worker, and then its service worker may answer the read",
+        abstract: "Save the PDF a tab displays, from the bytes WebKit already holds; a tab a service worker controls, as the page's own JavaScript reports it, is read only with --allow-service-worker, and then its service worker may answer the read",
         discussion: """
             Name the tab explicitly: --url, --url-exact, --url-endswith, --url-regex, --window [--tab-in-window], \
             --window-id [--tab-in-window], --document or --tab. The tab must display the PDF itself; a PDF embedded in an HTML page is not covered. \
@@ -19,7 +19,8 @@ struct SavePDFCommand: AsyncParsableCommand {
             holds the document the command fails and the document is not requested. A tab a service worker controls is not \
             read at all unless --allow-service-worker is given. With the flag the same read is sent and checked afterwards with \
             the read's resource timing, and the PDF is saved whatever the verdict; when WebKit no longer holds the document, the \
-            service worker receives the read and can answer it from the network, and the file is its answer (verdict seen). \
+            service worker receives the read and can answer it from the network: a file written then is its answer, and the \
+            verdict is usually seen. \
             The verdict, and the check whether a service worker controls the tab, come from the tab's own JavaScript: a \
             script of the same origin can change them. The output names the verdict.
             """

@@ -14,13 +14,19 @@
 # Apple events from a sandboxed process (-10004) even when the sandbox denies nothing, so the command stops
 # long before it writes. `make test-save-pdf-webkit` runs that case against a fake page.
 #
-# The service-worker cases (#390) register two service workers on this test's own origin (127.0.0.1 and a free
-# port chosen for the run, unless E2E_SAVE_PDF_PORT is set) in the profile of the new window, and unregister
-# those two before the window closes, also when the run stops early. The new window opens in the profile of the
-# window in front (#383), so those cases run only when it is in E2E_SAVE_PDF_PROFILE (default 個人); set it to
-# - to skip them. The other cases run in any profile.
+# The new window opens in the profile of the window in front (#383), so before any case the run checks that it is
+# in E2E_SAVE_PDF_PROFILE (default 個人) and stops, counted as a failure, when it is not. With
+# E2E_SAVE_PDF_PROFILE=- the other cases run in the front window's profile and the service-worker cases are
+# skipped.
 #
-# Exit 77 (automake skip) when the guard is not set or Safari is not running.
+# The service-worker cases (#390) register two service workers on this test's own origin (127.0.0.1 and a free
+# port chosen for the run, unless E2E_SAVE_PDF_PORT is set; the run prints it at the start) in that profile, and
+# unregister those two before the window closes, also when the run stops early on an error or a signal it can
+# trap. A run killed with SIGKILL leaves them registered on that origin, which no later run uses: remove
+# 127.0.0.1 in Safari's Settings, Privacy, Manage Website Data. A run that cannot confirm they are gone fails.
+#
+# Exit 77 (automake skip) when the guard is not set, Safari is not running, or E2E_SAVE_PDF_PROFILE=- skipped the
+# service-worker cases.
 
 set -u
 if [[ "${E2E_SAVE_PDF_OK:-}" != "1" ]]; then
@@ -117,7 +123,7 @@ for scope, answer in answers.items():
         " function (e) { document.getElementById('s').textContent = 'failed ' + e; });</script>")
 open(os.path.join(root, "sw-cleanup.html"), "w").write(
     "<!doctype html><title>clean</title><p id=s>cleaning</p><script>"
-    "function ours(rs) { return rs.filter(function (r) { return /\\/sw-(pass|net)\\/$/.test(r.scope); }); }"
+    "function ours(rs) { return rs.filter(function (r) { return r.scope === location.origin + '/sw-pass/' || r.scope === location.origin + '/sw-net/'; }); }"
     "navigator.serviceWorker.getRegistrations()"
     ".then(function (rs) { return Promise.all(ours(rs).map(function (r) { return r.unregister(); })); })"
     ".then(function () { return navigator.serviceWorker.getRegistrations(); })"
@@ -190,6 +196,10 @@ LOG="$WORK/requests.log"; : > "$LOG"
 python3 -I "$WORK/serve.py" "$WORK/www" "$LOG" "$PORT" &
 SERVER_PID=$!
 sleep 1
+# A port another process took between choosing it and binding it makes the server exit at once.
+kill -0 "$SERVER_PID" 2>/dev/null && curl -s -o /dev/null --max-time 3 "http://127.0.0.1:$PORT/" \
+    || { echo "the test server did not start on 127.0.0.1:$PORT"; exit 1; }
+echo "origin: http://127.0.0.1:$PORT"
 
 # Only what the test asked for counts: Safari fetches icons on its own schedule.
 requests() { grep -cE ' /[^ ]*\.(pdf|html) ' "$LOG" | tr -d ' '; }
@@ -218,8 +228,9 @@ no_new_request() { [[ "$(requests)" == "$1" ]] && pass "no request reached the s
 # both workers' scopes.
 # Each call opens its own address, so a second call (from the EXIT trap) never matches the first call's tab.
 CLEANUPS=0
+# The main path passes "main": there an unconfirmed cleanup is a failure. The EXIT trap only warns.
 unregister_workers() {
-    local i state="" page
+    local i state="" page strict="${1:-}"
     CLEANUPS=$((CLEANUPS + 1)); page="sw-cleanup.html?run=$CLEANUPS-$$"
     open_tab "$page"
     for i in $(seq 1 40); do
@@ -228,6 +239,7 @@ unregister_workers() {
         sleep 0.5
     done
     if [[ "$state" == "left:0" ]]; then WORKERS_REGISTERED=""; echo "  - service workers of 127.0.0.1:$PORT unregistered"
+    elif [[ "$strict" == main ]]; then fail "could not confirm the service workers of 127.0.0.1:$PORT were unregistered ($state)" "remove 127.0.0.1 in Safari's Settings, Privacy, Manage Website Data"
     else echo "  ! could not confirm the service workers of 127.0.0.1:$PORT were unregistered ($state); remove them in Safari's settings"; fi
 }
 
@@ -261,6 +273,18 @@ echo "=== a no-store PDF ==="
 sleep 1
 WINDOW="$(fixture_window)"
 [[ -n "$WINDOW" ]] || { fail "the fixture window did not open"; exit 1; }
+# #383: the window opened in the front window's profile. Every case below runs in it, so it is checked first.
+SW_SKIPPED=""
+if [[ "$WANT_PROFILE" == "-" ]]; then
+    note "E2E_SAVE_PDF_PROFILE=- : every case runs in the front window's profile, and the service-worker cases are skipped"
+    SW_SKIPPED=1
+elif ! in_profile=$(window_in_profile); then
+    fail "could not list the documents of the profile $WANT_PROFILE, so no case ran"; exit 1
+elif [[ "$in_profile" != "True" ]]; then
+    fail "the fixture window is not in the profile $WANT_PROFILE, so no case ran" "bring a window of that profile to the front, or set E2E_SAVE_PDF_PROFILE=- to run the other cases in the front window's profile"; exit 1
+else
+    pass "the fixture window is in the profile $WANT_PROFILE"
+fi
 shows nostore.pdf application/pdf
 # Without this every "no request" below passes on a log that records nothing.
 grep -q '^GET /nostore.pdf' "$LOG" && pass "the server logged the request that displayed the PDF" \
@@ -426,17 +450,8 @@ fi
 echo "=== PDF tabs a service worker controls (#390) ==="
 # #383: the window opens in the front window's profile, and the service workers below are registered there, so
 # these cases run only when that profile is the one asked for.
-SW_SCOPES=""
-if [[ "$WANT_PROFILE" == "-" ]]; then
-    note "E2E_SAVE_PDF_PROFILE=- : the service-worker cases are skipped"
-elif ! in_profile=$(window_in_profile); then
-    fail "could not list the documents of the profile $WANT_PROFILE, so the service-worker cases did not run"
-elif [[ "$in_profile" != "True" ]]; then
-    fail "the fixture window is not in the profile $WANT_PROFILE, so the service-worker cases did not run; bring a window of that profile to the front, or set E2E_SAVE_PDF_PROFILE=- to skip them"
-else
-    pass "the fixture window is in the profile $WANT_PROFILE"
-    SW_SCOPES="pass net"
-fi
+SW_SCOPES="pass net"
+[[ -n "$SW_SKIPPED" ]] && { note "the service-worker cases are skipped (E2E_SAVE_PDF_PROFILE=-)"; SW_SCOPES=""; }
 # Without --allow-service-worker a controlled tab is refused before the fetch. With it, the read the service
 # worker could see but did not: a PDF document fetching its own URL. Each worker reports every fetch event to
 # /sw-saw, and requests() counts the reports of PDF fetches, so a worker that saw a read fails the "no request"
@@ -487,8 +502,11 @@ for scope in $SW_SCOPES; do
     echo "$json" | grep -q '"service_worker" : "seen"' && pass "net, address never loaded: the verdict is seen" || fail "net, address never loaded: verdict: $json"
     grep -q '^GET /sw-net/doc.pdf?v=2' "$LOG" && pass "net, address never loaded: the service worker asked the server" || fail "net, address never loaded: no request reached the server"
 done
-[[ -n "$WORKERS_REGISTERED" ]] && unregister_workers
+[[ -n "$WORKERS_REGISTERED" ]] && unregister_workers main
 
 echo ""
 echo "passed: $passed  failed: $failed"
-[[ $failed -eq 0 ]]
+[[ -n "$SW_SKIPPED" ]] && echo "service-worker cases (#390): skipped (E2E_SAVE_PDF_PROFILE=-)"
+[[ $failed -eq 0 ]] || exit 1
+[[ -n "$SW_SKIPPED" ]] && exit 77
+exit 0
