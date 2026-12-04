@@ -214,7 +214,8 @@ shows() { # shows <path> <content type>: wait until the tab's document has that 
     fail "$1 never showed as $2"; return 1
 }
 no_new_request() { [[ "$(requests)" == "$1" ]] && pass "no request reached the server" || fail "the server got $(( $(requests) - $1 )) request(s)" "$(tail -3 "$LOG")"; }
-# Unregisters every service worker of this origin, from a page of the origin outside both workers' scopes.
+# Unregisters this test's two service workers (scopes /sw-pass/ and /sw-net/), from a page of the origin outside
+# both workers' scopes.
 # Each call opens its own address, so a second call (from the EXIT trap) never matches the first call's tab.
 CLEANUPS=0
 unregister_workers() {

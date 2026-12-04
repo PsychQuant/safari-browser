@@ -237,11 +237,15 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
 
     private var sentinels = 0
 
-    /// What the log may gain while nothing is read: the sentinel's two lines, and the browser's own check for an
-    /// updated service worker script, which WebKit can make after any fetch event (#390 fix2: seen once the
-    /// sentinel wait grew). Neither is a read of the document.
-    private static func isSentinelOrWorkerScript(_ line: String) -> Bool {
-        line.contains("sentinel-") || line.hasPrefix("GET /sw/sw.js")
+    /// What the log may gain while nothing is read: the sentinel's two lines and, only after the first of them,
+    /// the browser's own check for an updated service worker script, which WebKit can make after any fetch event
+    /// (#390 fix2: seen once the sentinel wait grew). Neither is a read of the document, and before the sentinel
+    /// nothing at all may appear.
+    private static func onlySentinel(_ added: [String]) -> Bool {
+        guard let first = added.firstIndex(where: { $0.contains("sentinel-") }) else { return added.isEmpty }
+        return added.enumerated().allSatisfy { i, line in
+            line.contains("sentinel-") || (i > first && line.hasPrefix("GET /sw/sw.js"))
+        }
     }
 
     /// An absence in the log means nothing until something that would have arrived after it has arrived. The
@@ -360,7 +364,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
             let got = await saveFailure(tab, as: "refused-\(i).pdf")
             XCTAssertEqual(got, .serviceWorker, state)
             let added = try await flushThroughServiceWorker(tab, since: before)
-            XCTAssertTrue(added.allSatisfy(Self.isSentinelOrWorkerScript), "\(state): the log gained more than the sentinel: \(added)")
+            XCTAssertTrue(Self.onlySentinel(added), "\(state): the log gained more than the sentinel: \(added)")
         }
     }
 
@@ -375,7 +379,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: saved.path)), try data("plain.pdf"))
         XCTAssertEqual(saved.read.serviceWorker, .notSeen)
         let added = try await flushThroughServiceWorker(tab, since: before)
-        XCTAssertTrue(added.allSatisfy(Self.isSentinelOrWorkerScript), "no request for the document and no fetch event during the read: \(added)")
+        XCTAssertTrue(Self.onlySentinel(added), "no request for the document and no fetch event during the read: \(added)")
     }
 
     /// When WebKit does not hold the document at the tab's address, a read made with the flag goes to the service
@@ -389,7 +393,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         let refused = await saveFailure(tab, as: "never-loaded-refused.pdf")
         XCTAssertEqual(refused, .serviceWorker)
         let quiet = try await flushThroughServiceWorker(tab, since: before)
-        XCTAssertTrue(quiet.allSatisfy(Self.isSentinelOrWorkerScript), "without the flag the log gained more than the sentinel: \(quiet)")
+        XCTAssertTrue(Self.onlySentinel(quiet), "without the flag the log gained more than the sentinel: \(quiet)")
         let start = log.count
         let got = await saveFailure(tab, allow: true, as: "never-loaded.pdf")
         for _ in 0..<20 {
@@ -416,7 +420,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         let refused = await saveFailure(tab, as: "answered-refused.pdf")
         XCTAssertEqual(refused, .serviceWorker)
         let quiet = try await flushThroughServiceWorker(tab, since: before)
-        XCTAssertTrue(quiet.allSatisfy(Self.isSentinelOrWorkerScript), "without the flag the log gained more than the sentinel: \(quiet)")
+        XCTAssertTrue(Self.onlySentinel(quiet), "without the flag the log gained more than the sentinel: \(quiet)")
         let start = log.count
         let saved = try await save(tab, allow: true, as: "answered.pdf")
         XCTAssertEqual(saved.read.serviceWorker, .seen)

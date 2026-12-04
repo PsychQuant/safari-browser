@@ -18,4 +18,4 @@
 
 ## 4. 文件
 
-- [ ] 4.1 `README.md` 的 save-pdf 一節、`CLAUDE.md`〈Tab PDFs〉、`CHANGELOG.md`：存下來的是什麼、判定是觀察值、事前拒絕的依據、MCP 保留這個選項與它的代價（不再寫「等維護者決定」）、哨兵的說法（第 4、5、8、9 列）。驗證：`grep` 找不到「still to be decided」與「等維護者決定」這兩種說法。
+- [x] 4.1 `README.md` 的 save-pdf 一節、`CLAUDE.md`〈Tab PDFs〉、`CHANGELOG.md`：存下來的是什麼、判定是觀察值、事前拒絕的依據、MCP 保留這個選項與它的代價（不再寫「等維護者決定」）、哨兵的說法（第 4、5、8、9 列）。驗證：`grep` 找不到「still to be decided」與「等維護者決定」這兩種說法。

@@ -868,6 +868,8 @@ final class SavePDFCommandTests: XCTestCase, @unchecked Sendable {
             ("given, not held", true, TabPDFFixture.page(reject: true, serviceWorker: true), true),
             ("not given, 404", false, TabPDFFixture.page(status: 404), false),
             ("given, not a PDF", true, TabPDFFixture.page(bytes: Data("<html>not a pdf</html>".utf8), serviceWorker: true, entries: [.init(workerStart: 12)]), true),
+            ("not given, not a PDF", false, TabPDFFixture.page(bytes: Data("<html>not a pdf</html>".utf8)), false),
+            ("given, uncontrolled, not a PDF", true, TabPDFFixture.page(bytes: Data("<html>not a pdf</html>".utf8)), false),
         ]
         for (i, row) in rows.enumerated() {
             let path = folder.appendingPathComponent("exception-\(i).pdf").path

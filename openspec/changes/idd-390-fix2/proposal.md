@@ -31,6 +31,6 @@ verify 第 2 輪（#390 comment 7405835922）判定沒有 Blocking、要求 5／
 
 - Affected specs: `save-pdf`、`non-interference`
 - Affected code:
-  - Modified: `Sources/SafariBrowser/Utilities/SavePDFFailure.swift`、`Sources/SafariBrowser/Utilities/TabPDFReader.swift`、`Sources/SafariBrowser/Utilities/PDFCacheFailure.swift`、`Sources/SafariBrowser/Commands/SavePDFCommand.swift`、`Tests/SafariBrowserTests/TabPDFReaderTests.swift`、`Tests/SafariBrowserTests/TabPDFWebKitTests.swift`、`Tests/e2e-save-pdf.sh`、`README.md`、`CLAUDE.md`、`CHANGELOG.md`
+  - Modified: `Sources/SafariBrowser/Utilities/SavePDFFailure.swift`、`Sources/SafariBrowser/Utilities/TabPDFReader.swift`、`Sources/SafariBrowser/Utilities/PDFCacheFailure.swift`、`Sources/SafariBrowser/Commands/SavePDFCommand.swift`、`Tests/SafariBrowserTests/TabPDFReaderTests.swift`、`Tests/SafariBrowserTests/TabPDFWebKitTests.swift`、`Tests/SafariBrowserTests/MCPToolCatalogTests.swift`、`Tests/e2e-save-pdf.sh`、`README.md`、`CLAUDE.md`、`CHANGELOG.md`
   - New: (none)
   - Removed: (none)
