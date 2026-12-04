@@ -11,19 +11,21 @@ enum SavePDFFailure: Equatable, Sendable {
     /// load stopped) or the page's policy blocked the read; the page cannot tell these apart (all are a
     /// `TypeError`). `detail` is the error's name, never its message. A read made with `--allow-service-worker` on a
     /// tab a service worker controls goes to the service worker when WebKit does not hold the document, so this
-    /// and the failures after it name that exception.
-    case notHeld(detail: String)
+    /// and the failures after it name that exception when `serviceWorkerPossible` is set: for a read made with the
+    /// flag, and for bytes that are not a PDF when the read's verdict was not `none`. A read made without the flag
+    /// never reaches a service worker, and its message says plainly that no request was sent (#390 fix2).
+    case notHeld(detail: String, serviceWorkerPossible: Bool = false)
     /// The fetch answered with something other than 200. On WebKit a PDF document answers 200 whatever the
     /// server sent, so this is for an engine that does not.
-    case badStatus(code: Int)
+    case badStatus(code: Int, serviceWorkerPossible: Bool = false)
     /// The fetch answered and a later step in the page failed (reading the body, encoding it).
-    case readFailed(detail: String)
+    case readFailed(detail: String, serviceWorkerPossible: Bool = false)
     /// Over `TabPDFReader.maxBytes`, reported before the bytes are encoded.
     case tooLarge(bytes: Int)
     /// The start script did not run: the document is still loading, or its policy forbids scripts.
     case notScriptable
     /// What was read does not start with `%PDF-`.
-    case bytesNotPDF
+    case bytesNotPDF(serviceWorkerPossible: Bool = false)
     /// The slot is gone: the page was replaced since the read started.
     case pageReplaced
     /// The page did not finish in time.
@@ -40,18 +42,18 @@ enum SavePDFFailure: Equatable, Sendable {
             return "The tab's document is '\(t(contentType))', not a PDF. save-pdf reads a tab that displays a PDF itself; a PDF embedded in an HTML page is not covered."
         case .serviceWorker:
             return "A service worker controls this tab, so nothing was read and no request was sent. To read it anyway, run again with --allow-service-worker: the read is the same, and when WebKit no longer holds the document the service worker receives it and can answer from the network."
-        case .notHeld(let detail):
-            return "Could not read the PDF from the tab (\(t(detail))): WebKit does not hold the whole document (it was dropped, or the load stopped), or the page's policy blocked the read. No request for the document was sent, unless --allow-service-worker was given and a service worker controls this tab: then the read may have gone to the service worker, which can answer from the network. Display the PDF again, or save it by hand."
-        case .badStatus(let code):
-            return "The tab answered with HTTP \(code), so nothing was saved. No request was sent, unless --allow-service-worker was given and a service worker controls this tab: then the read may have gone to the service worker, which can answer from the network."
-        case .readFailed(let detail):
-            return "WebKit answered, but the tab could not prepare the document (\(t(detail))), so nothing was saved. No request was sent, unless --allow-service-worker was given and a service worker controls this tab: then the read may have gone to the service worker, which can answer from the network."
+        case .notHeld(let detail, let possible):
+            return "Could not read the PDF from the tab (\(t(detail))): WebKit does not hold the whole document (it was dropped, or the load stopped), or the page's policy blocked the read. No request for the document was sent\(Self.serviceWorkerClause(possible)) Display the PDF again, or save it by hand."
+        case .badStatus(let code, let possible):
+            return "The tab answered with HTTP \(code), so nothing was saved. No request was sent\(Self.serviceWorkerClause(possible))"
+        case .readFailed(let detail, let possible):
+            return "WebKit answered, but the tab could not prepare the document (\(t(detail))), so nothing was saved. No request was sent\(Self.serviceWorkerClause(possible))"
         case .tooLarge(let bytes):
             return "The PDF is \(bytes) bytes, over the \(TabPDFReader.maxBytes) byte limit of save-pdf. Nothing was written."
         case .notScriptable:
             return "The tab is not running scripts: it is still loading, or its policy forbids them. Nothing was read and no request was sent. Run this again when it has loaded, or save the PDF by hand."
-        case .bytesNotPDF:
-            return "What the tab holds does not start with %PDF-, so nothing was saved. No request was sent, unless --allow-service-worker was given and a service worker controls this tab: then the read may have gone to the service worker, which can answer from the network."
+        case .bytesNotPDF(let possible):
+            return "What the tab holds does not start with %PDF-, so nothing was saved. No request was sent\(Self.serviceWorkerClause(possible))"
         case .pageReplaced:
             return "The tab's page was replaced during the read, so nothing was saved."
         case .timedOut(let seconds):
@@ -60,6 +62,26 @@ enum SavePDFFailure: Equatable, Sendable {
             return "The reply from the tab was damaged (\(t(detail))), so nothing was saved."
         case .stagingFailed(let detail):
             return "Could not write the temporary copy (\(t(detail))), so nothing was saved."
+        }
+    }
+
+    /// The end of a sentence that says no request was sent: only a read made with `--allow-service-worker` can have
+    /// reached a service worker, so only then does it name that exception (#390 fix2).
+    static func serviceWorkerClause(_ possible: Bool) -> String {
+        possible
+            ? ", unless a service worker controls this tab: this read was made with --allow-service-worker, so it may have gone to the service worker, which can answer from the network."
+            : "."
+    }
+
+    /// The same failure for a read made with `--allow-service-worker`, which is the only read that can reach a
+    /// service worker. Failures that say nothing about a request are returned unchanged.
+    var withServiceWorkerPossible: SavePDFFailure {
+        switch self {
+        case .notHeld(let detail, _): return .notHeld(detail: detail, serviceWorkerPossible: true)
+        case .badStatus(let code, _): return .badStatus(code: code, serviceWorkerPossible: true)
+        case .readFailed(let detail, _): return .readFailed(detail: detail, serviceWorkerPossible: true)
+        case .bytesNotPDF: return .bytesNotPDF(serviceWorkerPossible: true)
+        default: return self
         }
     }
 }

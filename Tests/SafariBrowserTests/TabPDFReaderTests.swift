@@ -174,7 +174,8 @@ final class TabPDFReaderScriptTests: XCTestCase {
         XCTAssertTrue(TabPDFFixture.fetches(moved).first?.contains("\"u\":\"\(tab)\"") ?? false, TabPDFFixture.fetches(moved).joined())
     }
 
-    /// spec-example: save-pdf / an uncontrolled tab never reads resource timing
+    /// The page side of "an uncontrolled tab never reads resource timing"; the Example itself runs through the
+    /// command in `SavePDFCommandTests`.
     func testAnUncontrolledTabNeverReadsResourceTiming() throws {
         let page = TabPDFFixture.page(entries: [.init(workerStart: 12)], timingThrows: true)
         XCTAssertEqual(try run(page), okPrefix + ":none")
@@ -197,33 +198,31 @@ final class TabPDFReaderScriptTests: XCTestCase {
         XCTAssertEqual(refused.evaluate("'' + __timing"), "0")
     }
 
-    /// An entry for the read whose `workerStart` is missing or not a number tells nothing, so the check leans
-    /// towards refusing, as everywhere else (#390 spectra-verify suggestion 1).
+    /// An entry for the read whose `workerStart` is missing or not a number tells nothing, so with the flag the
+    /// verdict is `unconfirmed` (and the PDF is kept); without the flag the tab is refused before any entry is read.
     func testAnEntryWithoutANumericWorkerStartIsUnconfirmed() throws {
         let name = TabPDFFixture.Entry().name
         for workerStart in ["", ", workerStart: undefined", ", workerStart: NaN", ", workerStart: '0'"] {
             let page = TabPDFFixture.page(serviceWorker: true)
             _ = page.evaluate("performance.getEntriesByType = function () { return [{ name: '\(name)', initiatorType: 'fetch', startTime: 150\(workerStart) }]; };")
             XCTAssertEqual(try run(page, allow: true), okPrefix + ":unconfirmed", "workerStart: '\(workerStart)'")
-            let refused = TabPDFFixture.page(serviceWorker: true)
-            _ = refused.evaluate("performance.getEntriesByType = function () { return [{ name: '\(name)', initiatorType: 'fetch', startTime: 150\(workerStart) }]; };")
-            XCTAssertEqual(try run(refused), "fail:service-worker:", "without the flag, workerStart: '\(workerStart)'")
         }
+        let refused = TabPDFFixture.page(serviceWorker: true)
+        _ = refused.evaluate("performance.getEntriesByType = function () { __timing += 1; return []; };")
+        XCTAssertEqual(try run(refused), "fail:service-worker:", "without the flag")
+        XCTAssertEqual(refused.evaluate("'' + __timing"), "0", "without the flag no entry is read")
     }
 
-    /// A read the service worker handled is `seen` even when another entry for it tells nothing (#390 fix0).
-    /// spec-example: save-pdf / an entry above 0 outweighs one without a number
+    /// A read the service worker handled is `seen` even when another entry for it tells nothing (#390 fix0). The
+    /// page side; the Example "an entry above 0 outweighs one without a number" runs through the command in
+    /// `SavePDFCommandTests`.
     func testAnEntryAbove0OutweighsOneWithoutANumber() throws {
         let name = TabPDFFixture.Entry().name
-        let rows: [(label: String, workerStarts: [String], allow: Bool, expected: String)] = [
-            ("NaN and 12, flag", ["NaN", "12"], true, okPrefix + ":seen"),
-            ("NaN and 0, flag", ["NaN", "0"], true, okPrefix + ":unconfirmed"),
-        ]
-        for row in rows {
+        for (workerStarts, expected) in [(["NaN", "12"], okPrefix + ":seen"), (["NaN", "0"], okPrefix + ":unconfirmed")] {
             let page = TabPDFFixture.page(serviceWorker: true)
-            let entries = row.workerStarts.map { "{ name: '\(name)', initiatorType: 'fetch', startTime: 150, workerStart: \($0) }" }
+            let entries = workerStarts.map { "{ name: '\(name)', initiatorType: 'fetch', startTime: 150, workerStart: \($0) }" }
             _ = page.evaluate("performance.getEntriesByType = function () { return [\(entries.joined(separator: ", "))]; };")
-            XCTAssertEqual(try run(page, allow: row.allow), row.expected, row.label)
+            XCTAssertEqual(try run(page, allow: true), expected, workerStarts.joined(separator: " and "))
         }
     }
 
@@ -361,6 +360,8 @@ final class TabPDFReaderStatusTests: XCTestCase {
             ("ok:3:4", nil),
             ("ok:3:4:maybe", nil),
             ("fail:service-worker:", .failed(.serviceWorker)),
+            ("fail:service-worker:x", nil),
+            ("fail:status:abc", nil),
             ("fail:sw-seen:", nil),
             ("fail:sw-unconfirmed:", nil),
         ]
@@ -423,14 +424,12 @@ final class TabPDFReaderFlowTests: XCTestCase, @unchecked Sendable {
     /// A controlled tab without the flag is not read: no fetch, no chunk, and the slot is removed.
     func testAControlledTabWithoutTheFlagTransfersNothingAndTheFlagKeepsTheBytes() async throws {
         let bytes = TabPDFFixture.pdf(padding: 800_000)
-        for workerStarts in [[0.0, 12], [0], []] {
-            let page = TabPDFFixture.page(bytes: bytes, serviceWorker: true, entries: workerStarts.map { .init(workerStart: $0) })
-            let got = await failure(page)
-            XCTAssertEqual(got, .serviceWorker, "\(workerStarts)")
-            XCTAssertEqual(TabPDFFixture.fetches(page), [], "\(workerStarts): no fetch")
-            XCTAssertFalse(page.javaScripts.contains { $0.contains("substring(") }, "\(workerStarts): no chunk was read")
-            XCTAssertEqual(page.keys(withPrefix: ResultSlot.keyPrefix), [])
-        }
+        let page = TabPDFFixture.page(bytes: bytes, serviceWorker: true, entries: [.init(workerStart: 12)])
+        let got = await failure(page)
+        XCTAssertEqual(got, .serviceWorker)
+        XCTAssertEqual(TabPDFFixture.fetches(page), [], "no fetch")
+        XCTAssertFalse(page.javaScripts.contains { $0.contains("substring(") }, "no chunk was read")
+        XCTAssertEqual(page.keys(withPrefix: ResultSlot.keyPrefix), [])
         let kept = TabPDFFixture.page(bytes: bytes, serviceWorker: true, entries: [.init(workerStart: 12)])
         let result = try await read(kept, allow: true)
         XCTAssertEqual(result.bytes, bytes)
@@ -546,17 +545,24 @@ final class SavePDFFailureTests: XCTestCase {
         XCTAssertTrue(SavePDFFailure.notHeld(detail: "Load failed").message.contains("No request for the document was sent"))
         XCTAssertTrue(SavePDFFailure.notPDF(contentType: "text/html").message.contains("text/html"))
         XCTAssertTrue(SavePDFFailure.tooLarge(bytes: 9).message.contains("\(TabPDFReader.maxBytes)"))
-        for failure: SavePDFFailure in [.readFailed(detail: "Error"), .bytesNotPDF, .badStatus(code: 206)] {
+        for failure: SavePDFFailure in [.readFailed(detail: "Error"), .bytesNotPDF(), .badStatus(code: 206)] {
             XCTAssertTrue(failure.message.contains("No request was sent"), failure.message)
         }
         XCTAssertTrue(SavePDFFailure.notScriptable.message.contains("no request was sent"))
     }
 
-    /// Only a read made with the flag can reach a service worker (#390 comment 7201248012), so these messages
-    /// name that exception and no other.
-    func testFailuresAfterTheFetchNameTheServiceWorkerException() {
-        for failure: SavePDFFailure in [.notHeld(detail: "TypeError"), .badStatus(code: 404), .readFailed(detail: "Error"), .bytesNotPDF] {
-            XCTAssertTrue(failure.message.contains("unless --allow-service-worker was given and a service worker controls this tab"), failure.message)
+    /// Only a read made with the flag can reach a service worker (#390 comment 7201248012), so only such a read
+    /// names that exception; a read made without it says plainly that no request was sent (#390 fix2).
+    func testFailuresAfterTheFetchNameTheServiceWorkerExceptionOnlyWhenItCanHold() {
+        let possible: [SavePDFFailure] = [.notHeld(detail: "TypeError", serviceWorkerPossible: true), .badStatus(code: 404, serviceWorkerPossible: true),
+                                          .readFailed(detail: "Error", serviceWorkerPossible: true), .bytesNotPDF(serviceWorkerPossible: true)]
+        for failure in possible {
+            XCTAssertTrue(failure.message.contains("may have gone to the service worker"), failure.message)
+            XCTAssertTrue(failure.message.contains("--allow-service-worker"), failure.message)
+        }
+        for failure: SavePDFFailure in [.notHeld(detail: "TypeError"), .badStatus(code: 404), .readFailed(detail: "Error"), .bytesNotPDF()] {
+            XCTAssertFalse(failure.message.contains("service worker"), failure.message)
+            XCTAssertTrue(failure.message.contains("No request"), failure.message)
         }
     }
 
@@ -853,6 +859,53 @@ final class SavePDFCommandTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(try SavePDFCommand.parse(["out.pdf", "--url", "x"]).allowServiceWorker)
     }
 
+    /// Without the flag no read can reach a service worker, so the message says plainly that no request was sent;
+    /// with it the message names the exception (#390 fix2).
+    /// spec-example: save-pdf / the exception in the error messages
+    func testTheExceptionInTheErrorMessages() async throws {
+        let rows: [(label: String, allow: Bool, page: FakePage, mentions: Bool)] = [
+            ("not given, not held", false, TabPDFFixture.page(reject: true), false),
+            ("given, not held", true, TabPDFFixture.page(reject: true, serviceWorker: true), true),
+            ("not given, 404", false, TabPDFFixture.page(status: 404), false),
+            ("given, not a PDF", true, TabPDFFixture.page(bytes: Data("<html>not a pdf</html>".utf8), serviceWorker: true, entries: [.init(workerStart: 12)]), true),
+        ]
+        for (i, row) in rows.enumerated() {
+            let path = folder.appendingPathComponent("exception-\(i).pdf").path
+            do {
+                _ = try await run([path] + (row.allow ? ["--allow-service-worker"] : []) + target, page: row.page)
+                XCTFail("\(row.label): saved")
+            } catch SafariBrowserError.savePDF(let failure) {
+                XCTAssertEqual(failure.message.contains("service worker"), row.mentions, "\(row.label): \(failure.message)")
+                if !row.mentions { XCTAssertTrue(failure.message.contains("No request"), "\(row.label): \(failure.message)") }
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: path), "\(row.label): no file")
+        }
+    }
+
+    /// spec-example: save-pdf / an uncontrolled tab never reads resource timing
+    func testAnUncontrolledTabNeverReadsResourceTimingAndTheFileIsWritten() async throws {
+        let path = folder.appendingPathComponent("uncontrolled.pdf").path
+        let page = TabPDFFixture.page(entries: [.init(workerStart: 12)], timingThrows: true)
+        let line = try await run([path] + target, page: page)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), TabPDFFixture.pdf())
+        XCTAssertFalse(line.contains("service worker"), line)
+        XCTAssertEqual(page.evaluate("'' + __timing"), "0")
+    }
+
+    /// spec-example: save-pdf / an entry above 0 outweighs one without a number
+    func testAnEntryAbove0OutweighsOneWithoutANumberAndTheFileIsWritten() async throws {
+        let name = TabPDFFixture.Entry().name
+        for (i, (workerStarts, verdict)) in [(["NaN", "12"], "seen"), (["NaN", "0"], "unconfirmed")].enumerated() {
+            let path = folder.appendingPathComponent("outweighs-\(i).pdf").path
+            let page = TabPDFFixture.page(serviceWorker: true)
+            let entries = workerStarts.map { "{ name: '\(name)', initiatorType: 'fetch', startTime: 150, workerStart: \($0) }" }
+            _ = page.evaluate("performance.getEntriesByType = function () { return [\(entries.joined(separator: ", "))]; };")
+            let line = try await run([path, "--allow-service-worker"] + target, page: page)
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), TabPDFFixture.pdf(), verdict)
+            XCTAssertTrue(line.trimmingCharacters(in: .newlines).hasSuffix("service worker: \(verdict)"), "\(verdict): \(line)")
+        }
+    }
+
     func testThePathParametersAndCredentialsAreNotPrinted() async throws {
         let path = folder.appendingPathComponent("out.pdf").path
         let page = TabPDFFixture.page(url: "https://cdn.example.org/x;jsessionid=SECRET/main.pdf")
@@ -914,6 +967,8 @@ final class PDFCacheNamesSavePDFTests: XCTestCase {
             let text = (error as? SafariBrowserError)?.errorDescription ?? ""
             XCTAssertTrue(text.contains("safari-browser save-pdf"), text)
             XCTAssertFalse(text.contains("SECRET"), text)
+            // #390 fix2: the hint keeps the exception a read made with the flag has.
+            XCTAssertTrue(text.contains("--allow-service-worker") && text.contains("its service worker may receive the read"), text)
         }
         XCTAssertFalse(PDFCacheFailure.noMatch(subject: "key x").message.contains("save-pdf"))
     }

@@ -5,12 +5,13 @@ import Foundation
 ///
 /// Non-interfering: it evaluates JavaScript in the targeted tab and writes the file it was told to, with no
 /// request of its own, no input events, no tab switch. A tab a service worker controls is read only with
-/// `--allow-service-worker`, and then the service worker can answer the read from the network (#390). It is separate from `pdf-cache` on purpose: that command's contract
+/// `--allow-service-worker`, and then the service worker can answer the read from the network, so the file can be its
+/// answer rather than what the tab displayed (#390). It is separate from `pdf-cache` on purpose: that command's contract
 /// is that it never touches Safari, and this one has to read from inside the tab.
 struct SavePDFCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "save-pdf",
-        abstract: "Save the PDF a tab displays, from the bytes WebKit already holds; a tab a service worker controls is read only with --allow-service-worker",
+        abstract: "Save the PDF a tab displays, from the bytes WebKit already holds; a tab a service worker controls is read only with --allow-service-worker, and then its service worker may answer the read",
         discussion: """
             Name the tab explicitly: --url, --url-exact, --url-endswith, --url-regex, --window [--tab-in-window], \
             --window-id [--tab-in-window], --document or --tab. The tab must display the PDF itself; a PDF embedded in an HTML page is not covered. \
@@ -18,7 +19,9 @@ struct SavePDFCommand: AsyncParsableCommand {
             holds the document the command fails and the document is not requested. A tab a service worker controls is not \
             read at all unless --allow-service-worker is given. With the flag the same read is sent and checked afterwards with \
             the read's resource timing, and the PDF is saved whatever the verdict; when WebKit no longer holds the document, the \
-            service worker receives the read and can answer it from the network. The output names the verdict.
+            service worker receives the read and can answer it from the network, and the file is its answer (verdict seen). \
+            The verdict, and the check whether a service worker controls the tab, come from the tab's own JavaScript: a \
+            script of the same origin can change them. The output names the verdict.
             """
     )
 

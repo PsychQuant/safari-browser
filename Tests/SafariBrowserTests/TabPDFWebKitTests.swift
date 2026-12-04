@@ -237,10 +237,18 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
 
     private var sentinels = 0
 
+    /// What the log may gain while nothing is read: the sentinel's two lines, and the browser's own check for an
+    /// updated service worker script, which WebKit can make after any fetch event (#390 fix2: seen once the
+    /// sentinel wait grew). Neither is a read of the document.
+    private static func isSentinelOrWorkerScript(_ line: String) -> Bool {
+        line.contains("sentinel-") || line.hasPrefix("GET /sw/sw.js")
+    }
+
     /// An absence in the log means nothing until something that would have arrived after it has arrived. The
     /// page fetches a sentinel the service worker reports; once both its report and its request are in the log,
-    /// a read that had reached the service worker earlier would be there too. Returns what the log gained since
-    /// `before`, the sentinel's lines included.
+    /// a read that had reached the service worker earlier is very likely there too. It is not a guarantee: the
+    /// server is threaded and an earlier report can travel on another connection, so the helper waits a little
+    /// more before returning. Returns what the log gained since `before`, the sentinel's lines included.
     private func flushThroughServiceWorker(_ tab: Tab, since before: Int) async throws -> [String] {
         sentinels += 1
         let name = "sentinel-\(sentinels)"
@@ -248,7 +256,10 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         for _ in 0..<40 {
             let added = Array(log.dropFirst(before))
             if added.contains(where: { $0.hasPrefix("GET /sw-saw") && $0.contains(name) }),
-               added.contains(where: { $0.hasPrefix("GET /sw/\(name)") }) { return added }
+               added.contains(where: { $0.hasPrefix("GET /sw/\(name)") }) {
+                try await Task.sleep(nanoseconds: 300_000_000)
+                return Array(log.dropFirst(before))
+            }
             try await Task.sleep(nanoseconds: 250_000_000)
         }
         XCTFail("the service worker never reported \(name), so the log says nothing: \(Array(log.dropFirst(before)))")
@@ -328,10 +339,10 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         let tab = try await open("/plain.pdf?X-Amz-Signature=SECRET#page=2")
         let before = documentRequests
         XCTAssertGreaterThanOrEqual(before, 1, "the log recorded nothing, so nothing below means anything")
-        let result = try await read(tab)
-        XCTAssertEqual(result.bytes, try data("plain.pdf"))
-        XCTAssertEqual(result.url, base + "/plain.pdf")
-        XCTAssertEqual(result.serviceWorker, .none)
+        let saved = try await save(tab, as: "no-store.pdf")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: saved.path)), try data("plain.pdf"))
+        XCTAssertEqual(saved.read.url, base + "/plain.pdf")
+        XCTAssertEqual(saved.read.serviceWorker, .none)
         XCTAssertEqual(documentRequests, before)
         XCTAssertFalse(tab.page.sent.contains { $0.contains("SECRET") })
     }
@@ -349,7 +360,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
             let got = await saveFailure(tab, as: "refused-\(i).pdf")
             XCTAssertEqual(got, .serviceWorker, state)
             let added = try await flushThroughServiceWorker(tab, since: before)
-            XCTAssertTrue(added.allSatisfy { $0.contains("sentinel-") }, "\(state): the log gained more than the sentinel: \(added)")
+            XCTAssertTrue(added.allSatisfy(Self.isSentinelOrWorkerScript), "\(state): the log gained more than the sentinel: \(added)")
         }
     }
 
@@ -364,7 +375,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: saved.path)), try data("plain.pdf"))
         XCTAssertEqual(saved.read.serviceWorker, .notSeen)
         let added = try await flushThroughServiceWorker(tab, since: before)
-        XCTAssertTrue(added.allSatisfy { $0.contains("sentinel-") }, "no request for the document and no fetch event during the read: \(added)")
+        XCTAssertTrue(added.allSatisfy(Self.isSentinelOrWorkerScript), "no request for the document and no fetch event during the read: \(added)")
     }
 
     /// When WebKit does not hold the document at the tab's address, a read made with the flag goes to the service
@@ -378,7 +389,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         let refused = await saveFailure(tab, as: "never-loaded-refused.pdf")
         XCTAssertEqual(refused, .serviceWorker)
         let quiet = try await flushThroughServiceWorker(tab, since: before)
-        XCTAssertFalse(quiet.contains { $0.contains("never-loaded.pdf") }, "without the flag: \(quiet)")
+        XCTAssertTrue(quiet.allSatisfy(Self.isSentinelOrWorkerScript), "without the flag the log gained more than the sentinel: \(quiet)")
         let start = log.count
         let got = await saveFailure(tab, allow: true, as: "never-loaded.pdf")
         for _ in 0..<20 {
@@ -388,10 +399,10 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
             try await Task.sleep(nanoseconds: 250_000_000)
         }
         let added = Array(log.dropFirst(start))
-        XCTAssertEqual(got, .badStatus(code: 404))
+        XCTAssertEqual(got, .badStatus(code: 404, serviceWorkerPossible: true))
         XCTAssertTrue(added.contains { $0.hasPrefix("GET /sw-saw") && $0.contains("never-loaded.pdf") }, "\(added)")
         XCTAssertTrue(added.contains { $0.hasPrefix("GET /sw/never-loaded.pdf") }, "\(added)")
-        XCTAssertTrue(got?.message.contains("unless --allow-service-worker was given and a service worker controls this tab") ?? false,
+        XCTAssertTrue(got?.message.contains("may have gone to the service worker") ?? false,
                       got?.message ?? "nil")
     }
 
@@ -405,7 +416,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         let refused = await saveFailure(tab, as: "answered-refused.pdf")
         XCTAssertEqual(refused, .serviceWorker)
         let quiet = try await flushThroughServiceWorker(tab, since: before)
-        XCTAssertFalse(quiet.contains { $0.hasPrefix("GET /sw/doc.pdf?v=2") }, "without the flag: \(quiet)")
+        XCTAssertTrue(quiet.allSatisfy(Self.isSentinelOrWorkerScript), "without the flag the log gained more than the sentinel: \(quiet)")
         let start = log.count
         let saved = try await save(tab, allow: true, as: "answered.pdf")
         XCTAssertEqual(saved.read.serviceWorker, .seen)

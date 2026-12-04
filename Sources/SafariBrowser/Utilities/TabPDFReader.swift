@@ -228,7 +228,9 @@ enum TabPDFReader {
             let status = parseStatus(try await run(statusScript(slot: slot)))
             switch status {
             case .ok, .wait: break
-            case .failed(let failure): throw SafariBrowserError.savePDF(failure)
+            case .failed(let failure):
+                // Only a read made with the flag can have reached a service worker (#390 fix2).
+                throw SafariBrowserError.savePDF(allowServiceWorker ? failure.withServiceWorkerPossible : failure)
             case .gone: throw SafariBrowserError.savePDF(.pageReplaced)
             case .damaged(let detail): throw SafariBrowserError.savePDF(.damagedReply(detail: detail))
             }
@@ -273,7 +275,7 @@ enum TabPDFReader {
                 protectedFoldersByPathOnly: true, expectedSize: Int64(read.bytes.count))
         } catch SafariBrowserError.pdfCache(.notAPDF) {
             // Its message names the staged file, which the caller never heard of.
-            throw SafariBrowserError.savePDF(.bytesNotPDF)
+            throw SafariBrowserError.savePDF(.bytesNotPDF(serviceWorkerPossible: read.serviceWorker != .none))
         }
     }
 

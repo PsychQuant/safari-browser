@@ -14,10 +14,11 @@
 # Apple events from a sandboxed process (-10004) even when the sandbox denies nothing, so the command stops
 # long before it writes. `make test-save-pdf-webkit` runs that case against a fake page.
 #
-# The service-worker cases (#390) register two service workers on this test's own origin (127.0.0.1 and
-# the port) in the profile of the new window, and unregister every registration of that origin before the
-# window closes, also when the run stops early. The new window opens in the profile of the window in front
-# (#383), so the run stops before anything else when that window is not in E2E_SAVE_PDF_PROFILE (default 個人).
+# The service-worker cases (#390) register two service workers on this test's own origin (127.0.0.1 and a free
+# port chosen for the run, unless E2E_SAVE_PDF_PORT is set) in the profile of the new window, and unregister
+# those two before the window closes, also when the run stops early. The new window opens in the profile of the
+# window in front (#383), so those cases run only when it is in E2E_SAVE_PDF_PROFILE (default 個人); set it to
+# - to skip them. The other cases run in any profile.
 #
 # Exit 77 (automake skip) when the guard is not set or Safari is not running.
 
@@ -30,7 +31,7 @@ pgrep -x Safari >/dev/null || { echo "Safari is not running; skipping"; exit 77;
 
 SB="${SAFARI_BROWSER_BIN:-.build/debug/safari-browser}"
 WANT_PROFILE="${E2E_SAVE_PDF_PROFILE:-個人}"
-PORT="${E2E_SAVE_PDF_PORT:-38339}"
+PORT="${E2E_SAVE_PDF_PORT:-$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}"
 WORK="$(mktemp -d)"
 SERVER_PID=""
 WINDOW=""
@@ -38,8 +39,9 @@ WORKERS_REGISTERED=""
 passed=0
 failed=0
 
-pass() { passed=$((passed + 1)); echo "  ✓ $1"; }
-fail() { failed=$((failed + 1)); echo "  ✗ $1"; [[ -n "${2:-}" ]] && echo "      $2"; }
+# Both return 0, so a check written as `cond && fail ... || pass ...` never prints both lines.
+pass() { passed=$((passed + 1)); echo "  ✓ $1"; return 0; }
+fail() { failed=$((failed + 1)); echo "  ✗ $1"; [[ -n "${2:-}" ]] && echo "      $2"; return 0; }
 note() { echo "  - $1"; }
 
 fixture_window() {
@@ -115,10 +117,11 @@ for scope, answer in answers.items():
         " function (e) { document.getElementById('s').textContent = 'failed ' + e; });</script>")
 open(os.path.join(root, "sw-cleanup.html"), "w").write(
     "<!doctype html><title>clean</title><p id=s>cleaning</p><script>"
+    "function ours(rs) { return rs.filter(function (r) { return /\\/sw-(pass|net)\\/$/.test(r.scope); }); }"
     "navigator.serviceWorker.getRegistrations()"
-    ".then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); })"
+    ".then(function (rs) { return Promise.all(ours(rs).map(function (r) { return r.unregister(); })); })"
     ".then(function () { return navigator.serviceWorker.getRegistrations(); })"
-    ".then(function (rs) { document.getElementById('s').textContent = 'left:' + rs.length; });</script>")
+    ".then(function (rs) { document.getElementById('s').textContent = 'left:' + ours(rs).length; });</script>")
 PY
 # WebKit asks for byte ranges only for a linearized PDF, so the ranged case needs one.
 if command -v qpdf >/dev/null; then
@@ -229,22 +232,25 @@ unregister_workers() {
 
 # An absence in the log means nothing until something that would come after it has come. The tab fetches a
 # sentinel the service worker reports; once its report and its request are in the log, a report of the read
-# sent before it would be there too. The sentinel is a .txt, so requests() does not count it.
+# sent before it is very likely there too. The server is threaded, so that is not a guarantee: the helper waits
+# a little more before returning. The sentinel is a .txt, so requests() does not count it.
 SENTINELS=0
 flush_through_worker() { # flush_through_worker <scope> <tab path>
     local i name
     SENTINELS=$((SENTINELS + 1)); name="sentinel-$SENTINELS.txt"
     "$SB" js "fetch('/sw-$1/$name').then(function () {}, function () {}); 1" --url "127.0.0.1:$PORT/$2" >/dev/null 2>&1
     for i in $(seq 1 40); do
-        grep -q "u=%2Fsw-$1%2F$name" "$LOG" && grep -q "^GET /sw-$1/$name" "$LOG" && return 0
+        grep -q "u=%2Fsw-$1%2F$name" "$LOG" && grep -q "^GET /sw-$1/$name" "$LOG" && { sleep 0.3; return 0; }
         sleep 0.25
     done
     fail "$1: the service worker never reported $name, so the count below says nothing"; return 1
 }
-# The fixture window is in the wanted profile when its tabs are among that profile's documents.
+# The fixture window is in the wanted profile when its tabs are among that profile's documents. Prints True or
+# False; returns 1 when the documents could not be listed, which is a different failure from a wrong profile.
 window_in_profile() {
-    "$SB" documents --json --profile "$WANT_PROFILE" 2>/dev/null \
-        | python3 -I -c 'import json, sys; print(any(str(d.get("window_id")) == sys.argv[1] for d in json.load(sys.stdin)))' "$WINDOW" 2>/dev/null
+    local docs
+    docs=$("$SB" documents --json --profile "$WANT_PROFILE" 2>/dev/null) || return 1
+    printf '%s' "$docs" | python3 -I -c 'import json, sys; print(any(str(d.get("window_id")) == sys.argv[1] for d in json.load(sys.stdin)))' "$WINDOW"
 }
 
 echo "Safari has $(osascript -e 'tell application "Safari" to count windows' 2>/dev/null) window(s) open; this test adds one."
@@ -254,9 +260,6 @@ echo "=== a no-store PDF ==="
 sleep 1
 WINDOW="$(fixture_window)"
 [[ -n "$WINDOW" ]] || { fail "the fixture window did not open"; exit 1; }
-# #383: the window opens in the front window's profile, and the service workers below are registered there.
-[[ "$(window_in_profile)" == "True" ]] && pass "the fixture window is in the profile $WANT_PROFILE" \
-    || { fail "the fixture window is not in the profile $WANT_PROFILE; bring a window of that profile to the front and run again"; exit 1; }
 shows nostore.pdf application/pdf
 # Without this every "no request" below passes on a log that records nothing.
 grep -q '^GET /nostore.pdf' "$LOG" && pass "the server logged the request that displayed the PDF" \
@@ -420,12 +423,25 @@ else
 fi
 
 echo "=== PDF tabs a service worker controls (#390) ==="
+# #383: the window opens in the front window's profile, and the service workers below are registered there, so
+# these cases run only when that profile is the one asked for.
+SW_SCOPES=""
+if [[ "$WANT_PROFILE" == "-" ]]; then
+    note "E2E_SAVE_PDF_PROFILE=- : the service-worker cases are skipped"
+elif ! in_profile=$(window_in_profile); then
+    fail "could not list the documents of the profile $WANT_PROFILE, so the service-worker cases did not run"
+elif [[ "$in_profile" != "True" ]]; then
+    fail "the fixture window is not in the profile $WANT_PROFILE, so the service-worker cases did not run; bring a window of that profile to the front, or set E2E_SAVE_PDF_PROFILE=- to skip them"
+else
+    pass "the fixture window is in the profile $WANT_PROFILE"
+    SW_SCOPES="pass net"
+fi
 # Without --allow-service-worker a controlled tab is refused before the fetch. With it, the read the service
 # worker could see but did not: a PDF document fetching its own URL. Each worker reports every fetch event to
 # /sw-saw, and requests() counts the reports of PDF fetches, so a worker that saw a read fails the "no request"
 # line. The navigation report is the positive control for that; the replaced address below is the positive
 # control for the verdict.
-for scope in pass net; do
+for scope in $SW_SCOPES; do
     WORKERS_REGISTERED=1
     open_tab "sw-$scope/index.html"
     state=""
@@ -457,8 +473,14 @@ for scope in pass net; do
     msg=$("$SB" save-pdf "$OUT/sw-seen-refused.pdf" --url "127.0.0.1:$PORT/sw-net/doc.pdf?v=2" 2>&1); rc=$?
     [[ $rc -eq 1 && "$msg" == *"A service worker controls this tab"* && ! -e "$OUT/sw-seen-refused.pdf" ]] \
         && pass "net, address never loaded: without the flag it is refused" || fail "net, address never loaded: rc=$rc" "$msg"
-    flush_through_worker net "sw-net/doc.pdf?v=2" && { grep -q '^GET /sw-net/doc.pdf?v=2' "$LOG" \
-        && fail "net, address never loaded: the server got the read without the flag" || pass "net, address never loaded: no request without the flag"; }
+    if flush_through_worker net "sw-net/doc.pdf?v=2"; then
+        if grep -q '^GET /sw-net/doc.pdf?v=2' "$LOG"; then
+            fail "net, address never loaded: the server got the read without the flag"
+        else
+            pass "net, address never loaded: no request without the flag"
+        fi
+        no_new_request "$before"
+    fi
     json=$("$SB" save-pdf "$OUT/sw-seen.pdf" --allow-service-worker --url "127.0.0.1:$PORT/sw-net/doc.pdf?v=2" --json 2>&1); rc=$?
     [[ $rc -eq 0 ]] && cmp -s "$OUT/sw-seen.pdf" "$WORK/www/sw-net/doc.pdf" && pass "net, address never loaded: with the flag, saved what the server sent" || fail "net, address never loaded: rc=$rc" "$json"
     echo "$json" | grep -q '"service_worker" : "seen"' && pass "net, address never loaded: the verdict is seen" || fail "net, address never loaded: verdict: $json"
