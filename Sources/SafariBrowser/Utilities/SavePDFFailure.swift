@@ -9,8 +9,8 @@ enum SavePDFFailure: Equatable, Sendable {
         case none
         /// A read made with the flag whose record of control could not be read back from the page.
         case unknown
-        /// A read made with the flag on a tab a service worker controls, and the read's verdict, worked out when the
-        /// read failed as when it succeeds (for bytes that are not a PDF, the verdict of the read that returned them).
+        /// A read made with the flag on a tab a service worker controls, and the read's verdict: from the timing entries
+        /// there were when the read failed, or, for a failure after the body was read, the one worked out then.
         case verdict(TabPDFReader.ServiceWorkerVerdict)
     }
 
@@ -39,6 +39,10 @@ enum SavePDFFailure: Equatable, Sendable {
     case notScriptable
     /// What the read returned does not start with `%PDF-`. With the flag that can be a service worker's answer.
     case bytesNotPDF(serviceWorker: ServiceWorkerPart = .none)
+    /// With the flag on a tab a service worker controls, a copy that starts with `%PDF-` but is not a readable PDF: the
+    /// failure pdf-cache reports as `unreadablePDF`, whose message it keeps word for word, plus the read's verdict.
+    /// Without a verdict the pdf-cache failure is thrown as it is (#390 fix5).
+    case unreadablePDF(detail: String, serviceWorker: ServiceWorkerPart)
     /// The slot is gone: the page was replaced since the read started.
     case pageReplaced
     /// The page did not finish in time.
@@ -70,6 +74,9 @@ enum SavePDFFailure: Equatable, Sendable {
             // The opening is what a downstream skill sorts on, so it changes only where it would be untrue (#390 fix4).
             let opening = Self.mayBeTheServiceWorkersAnswer(part) ? "What the read returned" : "What the tab holds"
             return "\(opening) does not start with %PDF-, so nothing was saved. No request was sent\(Self.serviceWorkerClause(part))"
+        case .unreadablePDF(let detail, let part):
+            let base = PDFCacheFailure.unreadablePDF(detail: detail).message
+            return Self.serviceWorkerSentence(part).map { base + " " + $0 } ?? base
         case .pageReplaced:
             return "The tab's page was replaced during the read, so nothing was saved."
         case .timedOut(let seconds):

@@ -570,7 +570,7 @@ final class SavePDFFailureTests: XCTestCase {
             (.unknown, ["may have gone to a service worker", "--allow-service-worker"]),
             (.verdict(.seen), ["service worker: seen", "timing entries for this address show", "handled a fetch of it"]),
             (.verdict(.notSeen), ["service worker: not-seen", "timing entries for this address show no fetch"]),
-            (.verdict(.unconfirmed), ["service worker: unconfirmed", "No timing entry for this address"]),
+            (.verdict(.unconfirmed), ["service worker: unconfirmed", "No timing entry for this address", "shows whether"]),
         ]
         for kind in kinds {
             for (part, phrases) in parts {
@@ -926,17 +926,18 @@ final class SavePDFCommandTests: XCTestCase, @unchecked Sendable {
         let quiet = ["service worker"]
         let rows: [Row] = [
             ("not given, not held", false, TabPDFFixture.page(reject: true), .notHeld(detail: "TypeError"), ["No request for the document was sent."], quiet),
-            ("given, controlled, not held, no entry", true, TabPDFFixture.page(reject: true, serviceWorker: true), .notHeld(detail: "TypeError", serviceWorker: .verdict(.unconfirmed)), ["service worker: unconfirmed", "No timing entry for this address"], []),
+            ("given, controlled, not held, no entry", true, TabPDFFixture.page(reject: true, serviceWorker: true), .notHeld(detail: "TypeError", serviceWorker: .verdict(.unconfirmed)), ["service worker: unconfirmed", "No timing entry for this address", "shows whether"], ["service worker handled the read", "did not handle the read"]),
             ("given, controlled, not held, entry above 0", true, TabPDFFixture.page(reject: true, serviceWorker: true, entries: [.init(workerStart: 12)]), .notHeld(detail: "TypeError", serviceWorker: .verdict(.seen)), ["service worker: seen", "handled a fetch of it"], []),
             ("given, uncontrolled, not held", true, TabPDFFixture.page(reject: true), .notHeld(detail: "TypeError"), ["No request for the document was sent."], quiet),
             ("given, record of control unreadable, not held", true, unreadable, .notHeld(detail: "TypeError", serviceWorker: .unknown), ["may have gone to a service worker"], []),
             ("not given, 404", false, TabPDFFixture.page(status: 404), .badStatus(code: 404), ["No request was sent."], quiet),
-            ("given, controlled, 404, entry above 0", true, TabPDFFixture.page(status: 404, serviceWorker: true, entries: [.init(workerStart: 12)]), .badStatus(code: 404, serviceWorker: .verdict(.seen)), ["The tab answered with HTTP 404", "service worker: seen"], []),
+            ("given, controlled, 404, entry above 0", true, TabPDFFixture.page(status: 404, serviceWorker: true, entries: [.init(workerStart: 12)]), .badStatus(code: 404, serviceWorker: .verdict(.seen)), ["^The tab answered with HTTP 404", "service worker: seen"], []),
             ("given, controlled, too large, entry above 0", true, TabPDFFixture.page(serviceWorker: true, reportedSize: over, entries: [.init(workerStart: 12)]), .tooLarge(bytes: over, serviceWorker: .verdict(.seen)), ["over the", "service worker: seen"], []),
-            ("given, seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 12)]), .bytesNotPDF(serviceWorker: .verdict(.seen)), ["What the read returned", "service worker: seen"], []),
-            ("given, not-seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 0)]), .bytesNotPDF(serviceWorker: .verdict(.notSeen)), ["What the tab holds", "service worker: not-seen", "show no fetch"], []),
-            ("not given, not a PDF", false, TabPDFFixture.page(bytes: html), .bytesNotPDF(), ["What the tab holds", "No request was sent."], quiet),
-            ("given, uncontrolled, not a PDF", true, TabPDFFixture.page(bytes: html), .bytesNotPDF(), ["What the tab holds"], quiet),
+            ("given, seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 12)]), .bytesNotPDF(serviceWorker: .verdict(.seen)), ["^What the read returned", "service worker: seen"], []),
+            ("given, seen, starts with %PDF- but unreadable", true, TabPDFFixture.page(bytes: Data("%PDF-1.4\nnot a document\n".utf8), serviceWorker: true, entries: [.init(workerStart: 12)]), .unreadablePDF(detail: "CoreGraphics could not open it", serviceWorker: .verdict(.seen)), ["^The copy starts with %PDF- but is not a readable PDF", "service worker: seen"], []),
+            ("given, not-seen, not a PDF", true, TabPDFFixture.page(bytes: html, serviceWorker: true, entries: [.init(workerStart: 0)]), .bytesNotPDF(serviceWorker: .verdict(.notSeen)), ["^What the tab holds", "service worker: not-seen", "show no fetch"], []),
+            ("not given, not a PDF", false, TabPDFFixture.page(bytes: html), .bytesNotPDF(), ["^What the tab holds", "No request was sent."], quiet),
+            ("given, uncontrolled, not a PDF", true, TabPDFFixture.page(bytes: html), .bytesNotPDF(), ["^What the tab holds"], quiet),
         ]
         for (i, row) in rows.enumerated() {
             let path = folder.appendingPathComponent("exception-\(i).pdf").path
@@ -945,7 +946,11 @@ final class SavePDFCommandTests: XCTestCase, @unchecked Sendable {
                 XCTFail("\(row.label): saved")
             } catch SafariBrowserError.savePDF(let failure) {
                 XCTAssertEqual(failure, row.expected, "\(row.label): \(failure.message)")
-                for phrase in row.says { XCTAssertTrue(failure.message.contains(phrase), "\(row.label) lacks '\(phrase)': \(failure.message)") }
+                // A phrase starting with ^ is the message's opening, as the Example's "opens" cells say.
+                for phrase in row.says {
+                    let found = phrase.hasPrefix("^") ? failure.message.hasPrefix(String(phrase.dropFirst())) : failure.message.contains(phrase)
+                    XCTAssertTrue(found, "\(row.label) lacks '\(phrase)': \(failure.message)")
+                }
                 for phrase in row.never { XCTAssertFalse(failure.message.contains(phrase), "\(row.label) has '\(phrase)': \(failure.message)") }
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: path), "\(row.label): no file")

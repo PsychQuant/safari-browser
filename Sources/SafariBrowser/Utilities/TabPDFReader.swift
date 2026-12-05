@@ -318,6 +318,10 @@ enum TabPDFReader {
             // Its message names the staged file, which the caller never heard of.
             throw SafariBrowserError.savePDF(.bytesNotPDF(serviceWorker: read.serviceWorker == .none ? .none : .verdict(read.serviceWorker)))
         }
+        catch SafariBrowserError.pdfCache(.unreadablePDF(let detail)) where read.serviceWorker != .none {
+            // The bytes may be the service worker's answer, so the verdict goes with them; the message keeps its opening.
+            throw SafariBrowserError.savePDF(.unreadablePDF(detail: detail, serviceWorker: .verdict(read.serviceWorker)))
+        }
     }
 
     /// Owner-only before a byte is written: a temporary folder can hand down an inheritable ACL.

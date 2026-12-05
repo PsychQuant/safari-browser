@@ -936,7 +936,8 @@ safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, 
 - **When it fails**, WebKit no longer holds the document or the page's policy blocked the read; the page cannot
   tell which. No request for the document was sent, unless you passed `--allow-service-worker` and a service worker
   controls the tab, or a same-origin script hid the service worker from the check (see above). For a read made with
-  the flag on a tab the page found controlled, the message (and the over-the-limit one) names the read's verdict and
+  the flag on a tab the page found controlled, the message (and the over-the-limit one, and the one for a copy that
+  starts with `%PDF-` but is not readable) names the read's verdict and
   what the timing entries for the address show; on a tab the page found uncontrolled it names no service worker, and
   when that record cannot be read back it says the read may have gone to a service worker. The record, like the
   verdict, comes from the page. The openings of these messages are those of v2.9.0, except that bytes the service

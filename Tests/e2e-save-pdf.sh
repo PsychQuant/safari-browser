@@ -14,15 +14,17 @@
 # Apple events from a sandboxed process (-10004) even when the sandbox denies nothing, so the command stops
 # long before it writes. `make test-save-pdf-webkit` runs that case against a fake page.
 #
-# The new window opens in the profile of the window in front (#383), so before any case the run checks that it is
-# in E2E_SAVE_PDF_PROFILE (default 個人) and stops, counted as a failure, when it is not. With
+# The new window opens in the profile of the window in front (#383), so before it opens anything the run checks
+# the front window's profile (when Safari has a window), and before any case it checks the new window's; it stops,
+# counted as a failure, when either is not E2E_SAVE_PDF_PROFILE (default 個人). With
 # E2E_SAVE_PDF_PROFILE=- the other cases run in the front window's profile and the service-worker cases are
 # skipped.
 #
 # The service-worker cases (#390) register two service workers on this test's own origin (127.0.0.1 and a free
 # port chosen for the run, unless E2E_SAVE_PDF_PORT is set; the run prints it at the start) in that profile, and
 # unregister those two before the window closes, also when the run stops early on an error or a signal it can
-# trap. A run killed with SIGKILL leaves them registered on that origin, which no later run uses: remove
+# trap. They are not registered on an origin that already has registrations for those scopes, which only a port
+# given in E2E_SAVE_PDF_PORT can have. A run killed with SIGKILL leaves them registered on that origin: remove
 # 127.0.0.1 in Safari's Settings, Privacy, Manage Website Data. A run that cannot confirm they are gone fails.
 #
 # Exit 77 (automake skip) when the guard is not set, Safari is not running, or E2E_SAVE_PDF_PROFILE=- skipped the
