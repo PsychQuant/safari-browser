@@ -38,10 +38,17 @@ The target SHALL be resolved once, before the first poll. Resolution time counts
 
 Every poll SHALL probe for a blocking dialog on the window it reads, as every other URL read does. Waiting with `--timeout 0` or a negative value SHALL poll once.
 
+A poll that reads a window's tab URLs (forms 2 and 3) SHALL read them as one AppleScript list in source form, one entry per tab in tab order, with a tab that has no URL read as an empty entry. No character in a URL SHALL add an entry or move a later tab's URL to another position. An answer that is not a list of texts SHALL fail the wait with an error that names no URL.
+
 #### Scenario: URL matches pattern
 
 - **WHEN** user runs `safari-browser wait --for-url "dashboard"` and the current URL eventually contains "dashboard"
 - **THEN** the CLI exits with zero status once the URL contains "dashboard"
+
+#### Scenario: A URL holding U+001D does not move the tabs after it
+
+- **WHEN** user runs `safari-browser wait --for-url "w1.example/53" --window 1 --tab-in-window 53`, tab 53 of that window shows `https://w1.example/53`, and the URL of tab 1 holds U+001D
+- **THEN** the first poll reads tab 53's own URL and the CLI exits with zero status
 
 #### Scenario: URL timeout
 

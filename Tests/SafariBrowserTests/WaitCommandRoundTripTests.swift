@@ -272,8 +272,18 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         }
         let script = try XCTUnwrap(fake.windowURLReads.first)
         XCTAssertTrue(script.contains("set urls to URL of every tab of window id 101"), script)
-        XCTAssertTrue(script.contains("item i of urls"), script)
+        // #366: the list is returned as it is; the per-URL loop that joined with U+001D is gone.
+        XCTAssertTrue(script.contains("return urls"), script)
         XCTAssertFalse(script.contains("repeat with u in"), script)
+    }
+
+    /// #366: a URL holding U+001D used to split into two entries, so every later tab was read
+    /// one position early: tab 53 would show tab 52's URL and this wait would time out.
+    func testAURLHoldingTheOldSeparatorDoesNotMoveTheTabsAfterIt() async throws {
+        let fake = FakeSafari()
+        fake.window1Tab1URL = "https://w1.example/1?a\u{1D}b"
+        try await runWait(["--for-url", "w1.example/53", "--timeout", "1200", "--window", "1", "--tab-in-window", "53"], on: fake)
+        XCTAssertEqual(fake.windowURLReads.count, 1, fake.transcript)
     }
 
     func testAWaitWhoseResolutionOutlastsTheTimeoutStillPollsOnce() async throws {
