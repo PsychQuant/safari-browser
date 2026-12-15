@@ -157,6 +157,66 @@ chmod 755 "$R/$(dirname "$FILE")" 2>/dev/null; chmod 644 "$R/$FILE" 2>/dev/null
 case "$ERR" in *"original is kept at"*) ok "restore failure names the kept backup" ;; *) fail "restore failure names the kept backup" "$ERR" ;; esac
 [ "$(ls "$R/tmp" | wc -l | tr -d ' ')" = "1" ] && ok "the backup survives a failed restore" || fail "the backup survives a failed restore"
 
+# 13. two runs at once in one tree (#281): the second waits until the first has put the
+# placeholder back. Without that, the second described the tree while the first one's stamp
+# was in it (so `-dirty`), backed that stamp up as the original and "restored" it at the end.
+R="$TMPROOT/overlap"; new_repo "$R"; M="$TMPROOT/overlap-marks"; mkdir -p "$M"
+( cd "$R" && exec "$SCRIPT" "$FILE" -- sh -c "touch '$M/a-started'; while [ ! -f '$M/a-go' ]; do sleep 0.05; done" ) &
+PID_A=$!
+N=0; while [ $N -lt 100 ] && [ ! -f "$M/a-started" ]; do sleep 0.05; N=$((N + 1)); done
+( cd "$R" && exec "$SCRIPT" "$FILE" -- sh -c "cat '$FILE' > '$M/b-saw'" ) 2>"$M/b-stderr" &
+PID_B=$!
+sleep 1
+[ ! -f "$M/b-saw" ] && ok "a second run in the same tree waits for the first" || fail "a second run in the same tree waits for the first" "$(cat "$M/b-saw")"
+case "$(cat "$M/b-stderr")" in *"waiting for"*) ok "the waiting run says what it waits for" ;; *) fail "the waiting run says what it waits for" "$(cat "$M/b-stderr")" ;; esac
+touch "$M/a-go"
+wait "$PID_A"; CODE_A=$?
+N=0; while [ $N -lt 100 ] && kill -0 "$PID_B" 2>/dev/null; do sleep 0.05; N=$((N + 1)); done
+if kill -0 "$PID_B" 2>/dev/null; then kill -KILL "$PID_B" 2>/dev/null; fail "the second run ends once the first has"; else ok "the second run ends once the first has"; fi
+wait "$PID_B"; CODE_B=$?
+assert_eq "both overlapping runs succeed" "0 0" "$CODE_A $CODE_B"
+assert_eq "the second run stamps the clean version, not the first one's stamp as -dirty" 'enum BuildVersion { static let value = "v1.2.3" }' "$(cat "$M/b-saw" 2>/dev/null)"
+placeholder_back "$R" && ok "placeholder restored after two overlapping runs" || fail "placeholder restored after two overlapping runs" "$(cat "$R/$FILE")"
+assert_eq "the tree is clean after two overlapping runs" "" "$(cd "$R" && git status --porcelain)"
+[ ! -e "$R/.build/stamp-version.lock" ] && ok "the lock is released" || fail "the lock is released"
+
+# 14. a run killed with SIGKILL leaves its stamp and its lock behind (nothing can trap KILL).
+# The next run in that tree must not keep the stamp alive (#281): it takes over the dead run's
+# lock, puts the placeholder back before it describes the tree (so its own stamp is not
+# -dirty), and the file ends as committed. The file has text around the value line here, as
+# the real BuildVersion.swift does, and that text must survive both the stamp and the repair.
+R="$TMPROOT/killed"; new_repo "$R"; mkdir -p "$R/tmp"
+COMMENT='/// The build version (a comment the stamp keeps).'
+printf '%s\n%s\n' "$COMMENT" "$PLACEHOLDER" > "$R/$FILE"
+(cd "$R" && git commit -q -am comment && git tag -f v1.2.3 >/dev/null)
+COMMITTED="$(cat "$R/$FILE")"
+STAMPED="$(printf '%s\n%s' "$COMMENT" 'enum BuildVersion { static let value = "v1.2.3" }')"
+( cd "$R" && TMPDIR="$R/tmp" exec "$SCRIPT" "$FILE" -- sleep 30 ) &
+PID=$!
+N=0; while [ $N -lt 50 ] && [ "$(cat "$R/$FILE")" = "$COMMITTED" ]; do sleep 0.1; N=$((N + 1)); done
+CHILDREN="$(pgrep -P "$PID" 2>/dev/null)"
+kill -KILL "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+[ -n "$CHILDREN" ] && kill $CHILDREN 2>/dev/null
+assert_eq "the stamp changes only the value line" "$STAMPED" "$(cat "$R/$FILE")"
+[ -d "$R/.build/stamp-version.lock" ] && ok "a killed run leaves its lock behind" || fail "a killed run leaves its lock behind"
+rm -f "$R"/tmp/stamp-version.*   # the killed run's backup: nothing can clean up after SIGKILL
+OUT="$(cd "$R" && TMPDIR="$R/tmp" "$SCRIPT" "$FILE" -- cat "$FILE" 2>"$TMPROOT/killed-stderr")"; CODE=$?
+assert_eq "the run after a killed one succeeds" "0" "$CODE"
+assert_eq "the run after a killed one stamps the clean version, not -dirty" "$STAMPED" "$OUT"
+case "$(cat "$TMPROOT/killed-stderr")" in *"left behind"*) ok "it says it found a stamp left behind" ;; *) fail "it says it found a stamp left behind" "$(cat "$TMPROOT/killed-stderr")" ;; esac
+assert_eq "the file is as committed after the run after a killed one" "$COMMITTED" "$(cat "$R/$FILE")"
+assert_eq "the tree is clean after the run after a killed one" "" "$(cd "$R" && git status --porcelain)"
+[ ! -e "$R/.build/stamp-version.lock" ] && ok "the dead run's lock is gone" || fail "the dead run's lock is gone"
+assert_eq "the run after a killed one leaves no backup" "0" "$(ls "$R/tmp" | wc -l | tr -d ' ')"
+
+# 15. a stamp left behind without a lock (by a run from before the lock, or a lock removed by
+# hand) is repaired the same way
+R="$TMPROOT/leftover"; new_repo "$R"
+printf 'enum BuildVersion { static let value = "v0.9.0-3-gabcdef1" }\n' > "$R/$FILE"
+OUT="$(cd "$R" && "$SCRIPT" "$FILE" -- cat "$FILE" 2>/dev/null)"
+assert_eq "a leftover stamp does not make the run -dirty" 'enum BuildVersion { static let value = "v1.2.3" }' "$OUT"
+placeholder_back "$R" && ok "a leftover stamp is replaced by the placeholder" || fail "a leftover stamp is replaced by the placeholder" "$(cat "$R/$FILE")"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
