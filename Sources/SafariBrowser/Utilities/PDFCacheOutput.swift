@@ -212,7 +212,7 @@ enum PDFCacheOutput {
     private static func canonicalPath(of fd: Int32) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return nil }
-        return String(cString: buffer)
+        return String(nulTerminated: buffer)
     }
 
     /// A destination inside one of Safari's own folders is refused, with or without `--force`:
