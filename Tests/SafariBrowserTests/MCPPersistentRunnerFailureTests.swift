@@ -119,15 +119,37 @@ final class MCPPersistentRunnerFailureTests: XCTestCase, @unchecked Sendable {
 
     func testBothOutputCapsKeepExactPrefixAndExactLimitRemainsComplete() async throws {
         for mode in ["flood-stdout", "flood-stderr", "exact-limit"] {
-            let (runner, image) = try fixtureRunner(limit: 1024)
+            // #318: under a load average of 76 to 143, `flood-stdout` now and then read 0 bytes with
+            // `truncated` false. A run whose budget ends before the first output frame returns exactly that
+            // (the next test shows it), and each mode here starts a new supervisor and worker inside its
+            // budget, which was 2 s. The cap is what this test checks, not the speed, so the budget is wide.
+            // A run that reaches the cap ends at the cap, so this does not slow the test. The messages give
+            // the run's failure and time, so another miss says whether the budget or something else ended it.
+            let budget = Self.speedBudget
+            let (runner, image) = try fixtureRunner(limit: 1024, timeout: budget)
+            let startedAt = ContinuousClock.now
             let result = await runner.run(arguments: [mode], input: Data(), expectedImage: image)
+            let took = startedAt.duration(to: .now)
+            let evidence = "\(mode): run took \(took) of a \(budget) s budget; failure: \(result.failure ?? "none")"
             let output = mode == "flood-stderr" ? result.stderr : result.stdout
-            XCTAssertEqual(output, Data(repeating: 65, count: 1024), mode)
-            XCTAssertEqual(result.truncated, mode != "exact-limit", mode)
+            XCTAssertEqual(output, Data(repeating: 65, count: 1024), evidence)
+            XCTAssertEqual(result.truncated, mode != "exact-limit", evidence)
             if mode == "exact-limit" { XCTAssertNil(result.failure); XCTAssertEqual(result.exitCode, 0) }
             else { XCTAssertNotNil(result.failure) }
             let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
         }
+    }
+
+    /// The result #318 reported for `flood-stdout` (no output, `truncated` false, a failure) is what a run
+    /// returns when its budget ends before the worker's first output frame. 1 ms cannot cover the launch of
+    /// a supervisor and a worker, so here the budget always ends first.
+    func testFloodRunWhoseBudgetEndsBeforeAnyOutputIsEmptyAndNotTruncated() async throws {
+        let (runner, image) = try fixtureRunner(limit: 1024, timeout: 0.001)
+        let result = await runner.run(arguments: ["flood-stdout"], input: Data(), expectedImage: image)
+        XCTAssertEqual(result.stdout, Data())
+        XCTAssertFalse(result.truncated)
+        XCTAssertTrue(result.failure?.contains("timed out") == true, result.failure ?? "none")
+        _ = await runner.shutdown()
     }
 
     func testPendingCleanupQuarantinesOwnerWithoutLaunchingAnotherPair() async throws {
