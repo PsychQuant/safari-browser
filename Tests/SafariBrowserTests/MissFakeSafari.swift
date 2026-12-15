@@ -24,6 +24,9 @@ final class FakeSafari: @unchecked Sendable {
     /// every later listing do not.
     var closesAfterListing: (id: Int, after: Int)?
     var readError: Error?
+    /// #367: a window that closes once its id has been read by position (`get id of window N`), before anything
+    /// addresses it by that id.
+    var closesAfterIDRead: Int?
 
     init(windows: [Window]) { all = windows }
 
@@ -34,7 +37,7 @@ final class FakeSafari: @unchecked Sendable {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         return try await DaemonRequestContext.$current.withValue(context) {
             try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ try self.respond($0) }) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { try self.respond($0) }) {
                     try await body()
                 }
             }
@@ -57,7 +60,9 @@ final class FakeSafari: @unchecked Sendable {
         }
         if let n = WindowIDCommandTests.TwoProfileFake.int(after: "get id of window ", in: script) {
             guard n >= 1, n <= open.count else { throw SafariBrowserError.appleScriptFailed("execution error: Invalid index. (-1719)") }
-            return "\(open[n - 1].id)"
+            let id = open[n - 1].id
+            if id == closesAfterIDRead { lock.withLock { _ = closed.insert(id) } }
+            return "\(id)"
         }
         if script.contains("count of tabs of front window") {
             return open.first.map { "\($0.tabs.count)" } ?? "0"
