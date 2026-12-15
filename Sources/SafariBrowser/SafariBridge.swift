@@ -1014,9 +1014,12 @@ enum SafariBridge {
                 }
                 // #362: an enumeration that failed says so. An empty list here
                 // would read as "nothing is open", a claim nobody checked.
-                var docs: [DocumentInfo]
+                // #373: the windows are kept beside their tabs (`listAllDocuments` is this
+                // enumeration, flattened), to tell a profile with no window from one whose
+                // windows have no tabs.
+                let windows: [WindowInfo]
                 do {
-                    docs = try await listAllDocuments()
+                    windows = try await listAllWindows()
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch let failure {
@@ -1024,6 +1027,7 @@ enum SafariBridge {
                         pattern: targetDescription(target),
                         availableDocuments: [SafariBrowserError.enumerationFailureNote(failure)])
                 }
+                var docs = flattenWindowsToDocuments(windows)
                 // #352: a target resolved within a profile reports within it. #362 verify r2 A: so does a
                 // raw target whose caller resolved it within `profile` and passed the profile separately
                 // (`get url`, `get title`, `get source`, `js` on a window, `close`).
@@ -1032,9 +1036,10 @@ enum SafariBridge {
                 if let scope {
                     docs = docs.filter { $0.profile == scope }
                     if docs.isEmpty {
+                        let note = windows.contains(where: { $0.profile == scope })
+                            ? noTabNote(profile: scope) : "(no window of profile \"\(scope)\" is open)"
                         throw SafariBrowserError.documentNotFound(
-                            pattern: targetDescription(target),
-                            availableDocuments: ["(no window of profile \"\(scope)\" is open)"])
+                            pattern: targetDescription(target), availableDocuments: [note])
                     }
                 }
                 // #72: carry each tab's coordinates, not just its URL — the
@@ -1129,7 +1134,8 @@ enum SafariBridge {
             }
         }
         if tab != nil, let window = windows.first(where: { $0.windowID == windowID }) {
-            return .documentNotFound(pattern: pattern, availableDocuments: entries([window]))
+            return .documentNotFound(pattern: pattern,
+                                     availableDocuments: orNote(entries([window]), scope: scope, oneWindow: true))
         }
         guard let scope else {
             return .documentNotFound(pattern: pattern,
@@ -1139,7 +1145,7 @@ enum SafariBridge {
         guard !scoped.isEmpty else {
             return .documentNotFound(pattern: pattern, availableDocuments: ["(no window of profile \"\(scope)\" is open)"])
         }
-        return .documentNotFound(pattern: pattern, availableDocuments: entries(scoped))
+        return .documentNotFound(pattern: pattern, availableDocuments: orNote(entries(scoped), scope: scope))
     }
 
     // MARK: - Navigation
@@ -3042,11 +3048,30 @@ enum SafariBridge {
         let scoped = windows.filter { profile == nil || $0.profile == profile }
         if let profile, scoped.isEmpty { return ["(no window of profile \"\(profile)\" is open)"] }
         let named = (profile ?? scope) != nil
-        return scoped.flatMap { w in
+        return orNote(scoped.flatMap { w in
             w.tabs.map {
                 "\(entryLabel(window: w.windowIndex, tab: $0.tabIndex, windowID: w.windowID, scoped: named)): \(URLText.redactURL($0.url))"
             }
-        }
+        }, scope: profile ?? scope)
+    }
+
+    /// #373: what a listing narrowed by `--profile` says when it has no tab to name. An empty listing renders as
+    /// `(no Safari documents are currently open)`, a claim nobody checked: Safari has windows open, that
+    /// profile's among them. The note says what the enumeration found, and is built here, at the producers,
+    /// like every entry (#227). Every caller has a window of `profile` in hand when it uses it.
+    static func noTabNote(profile: String) -> String {
+        "(no window of profile \"\(profile)\" has a tab)"
+    }
+
+    /// #373: the same for a listing of one window's tabs, when that window has none.
+    static let windowWithoutTabsNote = "(the window has no tabs)"
+
+    /// #373: `entries`, or, when there is none and the listing is narrowed by the profile `scope`, the one note
+    /// that says so: about the one window the listing is of (`oneWindow`), or about the profile's windows.
+    /// Without a profile an empty listing stays empty, as before.
+    private static func orNote(_ entries: [String], scope: String?, oneWindow: Bool = false) -> [String] {
+        guard let scope, entries.isEmpty else { return entries }
+        return [oneWindow ? windowWithoutTabsNote : noTabNote(profile: scope)]
     }
 
     /// #362: the label of an entry in a `documentNotFound` listing. The numbers stay Safari's own, the ones
@@ -3122,9 +3147,9 @@ enum SafariBridge {
             if let tab, tab < 1 || tab > window.tabs.count {
                 throw SafariBrowserError.documentNotFound(
                     pattern: windowIDDescription(windowID, tab: tab, pinnedFrom: pinnedFrom),
-                    availableDocuments: window.tabs.map {
+                    availableDocuments: orNote(window.tabs.map {
                         "window id \(windowID) tab \($0.tabIndex): \(URLText.redactURL($0.url))"
-                    }
+                    }, scope: scope, oneWindow: true)
                 )
             }
             // No anchor without `--tab-in-window`: the target is the window's
@@ -3167,11 +3192,11 @@ enum SafariBridge {
             if n < 1 {
                 throw SafariBrowserError.documentNotFound(
                     pattern: "document \(n)",
-                    availableDocuments: windows.flatMap { w in
+                    availableDocuments: orNote(windows.flatMap { w in
                         w.tabs.map {
                             "\(entryLabel(window: w.windowIndex, tab: $0.tabIndex, windowID: w.windowID, scoped: scoped)): \(URLText.redactURL($0.url))"
                         }
-                    }
+                    }, scope: scope)
                 )
             }
             // Map flat document index → (window, tab in window) by
@@ -3226,7 +3251,7 @@ enum SafariBridge {
                 }
                 throw SafariBrowserError.documentNotFound(
                     pattern: matcher.description,
-                    availableDocuments: allUrls
+                    availableDocuments: orNote(allUrls, scope: scope)
                 )
             }
 
@@ -3264,7 +3289,7 @@ enum SafariBridge {
                 }
                 throw SafariBrowserError.documentNotFound(
                     pattern: "window \(w) tab \(t) (window has \(window.tabs.count) tab(s))",
-                    availableDocuments: availableSummary
+                    availableDocuments: orNote(availableSummary, scope: scope, oneWindow: true)
                 )
             }
             let tab = window.tabs[t - 1]
