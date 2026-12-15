@@ -169,6 +169,13 @@ When a request is routed through `persistent-daemon` and the request carries `ma
 - **AND** SHALL be removed exactly once after the last AppleScript call
 - **AND** SHALL NOT toggle on every internal chunk read
 
+The title read that wrap, unwrap, `tab is-marked` and `tab unmark` compare SHALL reach them unchanged on both transports (#329): the daemon trims whitespace from both ends of an answer, and that whitespace includes the marker code point (`U+200B`), so the read SHALL be framed so that neither end of the title is an end of the answer.
+
+#### Scenario: daemon-routed exec --mark-tab restores the title
+
+- **WHEN** `safari-browser exec --script s.json --url test-page.html --mark-tab` is routed through the daemon
+- **THEN** the title after the command SHALL be byte-identical to the title before it
+
 
 <!-- @trace
 source: tab-ownership-marker

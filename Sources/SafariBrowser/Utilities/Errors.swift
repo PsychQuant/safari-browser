@@ -30,14 +30,19 @@ enum SafariBrowserError: LocalizedError {
     case subprocessFailed(executable: String, message: String)
     case fileNotFound(String)
     case invalidTabIndex(Int)
-    case timeout(seconds: Int)
+    /// Seconds, not necessarily whole: `wait --timeout` is given in milliseconds (#232).
+    case timeout(seconds: Double)
     case processTimedOut(command: String, seconds: Int)
     case invalidTimeout(Double)
     case systemEventsNotResponding(underlying: String)
     case documentNotFound(pattern: String, availableDocuments: [String])
     /// `url` is already redacted by whoever builds the error (#227): the payload is what a daemon's
     /// wire error and log line print, and they do not go through `errorDescription`.
-    case ambiguousWindowMatch(pattern: String, matches: [(windowIndex: Int, tabIndex: Int, url: String)])
+    /// #370: `windowIDs` is nil when the candidates were not narrowed by `--profile`. Under `--profile` it holds
+    /// one element per match, in the order of `matches`: the id of that match's window, or nil for an enumeration
+    /// record without one. `windowIndex` stays Safari's own number, which `--window N` does not take under
+    /// `--profile`; the id is in the payload for the reason the redaction is.
+    case ambiguousWindowMatch(pattern: String, matches: [(windowIndex: Int, tabIndex: Int, url: String)], windowIDs: [Int?]? = nil)
     case backgroundTabNotCapturable(windowIndex: Int, tabIndex: Int)
     case noSafariWindow
     case guiSessionLocked
@@ -180,7 +185,13 @@ enum SafariBrowserError: LocalizedError {
         case .invalidTabIndex(let index):
             return "Invalid tab index: \(index)"
         case .timeout(let seconds):
-            return "Timeout after \(seconds) seconds"
+            // #232: a whole number of seconds reads as it always did. Anything else is shown in
+            // milliseconds, the unit `wait --timeout` takes, so that 200 ms is not "0 seconds".
+            let milliseconds = (seconds * 1000).rounded()
+            if milliseconds.truncatingRemainder(dividingBy: 1000) == 0 {
+                return String(format: "Timeout after %.0f seconds", milliseconds / 1000)
+            }
+            return String(format: "Timeout after %.0f ms", milliseconds)
         case .processTimedOut(let command, let seconds):
             return """
                 Process timed out after \(seconds) seconds: \(command)
@@ -277,13 +288,21 @@ enum SafariBrowserError: LocalizedError {
                 path is interfering anyway; screenshot intentionally preserves non-interference
                 and refuses to switch tabs for you (see #26 non-interference spec).
                 """
-        case .ambiguousWindowMatch(let pattern, let matches):
+        case .ambiguousWindowMatch(let pattern, let matches, let windowIDs):
             let listing: String
             if matches.isEmpty {
                 listing = "  (internal error: empty matches array)"
             } else {
-                listing = matches
-                    .map { "  [window \($0.windowIndex) tab \($0.tabIndex)] \(URLText.redactURL($0.url))" }
+                // #370: under --profile each candidate also names its window's id, as the listings of
+                // `documentNotFound` do (#362); without it the label is what it was.
+                listing = matches.enumerated()
+                    .map { offset, match -> String in
+                        let label = SafariBridge.entryLabel(
+                            window: match.windowIndex, tab: match.tabIndex,
+                            windowID: windowIDs.flatMap { $0.indices.contains(offset) ? $0[offset] : nil },
+                            scoped: windowIDs != nil)
+                        return "  [\(label)] \(URLText.redactURL(match.url))"
+                    }
                     .joined(separator: "\n")
             }
             return """
@@ -292,7 +311,7 @@ enum SafariBrowserError: LocalizedError {
                 (\(URLText.shortenedNote))
                 Disambiguate by:
                   1. Use a more specific --url substring (e.g., "plaud.ai/file/abc" instead of "plaud"); the part that differs may be in the query or the fragment, which `safari-browser documents` shows.
-                  2. Use --window N --tab-in-window M, with the window and tab numbers listed above, to target a specific tab by position (with --profile, N counts only that profile's windows, whatever number is listed).
+                  2. \(SafariBrowserError.ambiguousTabAdvice(candidates: matches.count, windowIDs: windowIDs))
                   3. Pass --first-match to accept the first match (with a stderr warning listing all candidates).
                 """
         case .guiSessionLocked:
@@ -758,6 +777,27 @@ extension SafariBrowserError {
         return "\(enumerationFailurePrefix): \(kind); nothing is known about what is open)"
     }
 
+    /// #370: the second way out of `ambiguousWindowMatch`, naming one candidate's tab. Without `--profile`
+    /// (`windowIDs` nil) the numbers listed are the ones `--window N --tab-in-window M` takes. Under `--profile`,
+    /// `--window N` counts only that profile's windows while the candidates show Safari's numbers, so the advice
+    /// follows the rule of the `documentNotFound` listings (#362): a candidate that names a window id is
+    /// targeted with `--window-id W --tab-in-window M`, with or without `--profile`; one marked `(no window id)`
+    /// with `--window N --tab-in-window M` without `--profile`.
+    static func ambiguousTabAdvice(candidates: Int, windowIDs: [Int?]?) -> String {
+        guard let windowIDs else {
+            return "Use --window N --tab-in-window M, with the window and tab numbers listed above, to target a specific tab by position (with --profile, N counts only that profile's windows, whatever number is listed)."
+        }
+        // An id counts when `SafariBridge.windowIDNote` would print it.
+        let named = (0..<candidates).filter { $0 < windowIDs.count && (windowIDs[$0] ?? 0) > 0 }.count
+        if named == candidates {
+            return "Use --window-id W --tab-in-window M, with the window id and tab number listed above, to target a specific tab, with or without --profile (the window numbers listed are Safari's own; with --profile, --window N counts only that profile's windows, so do not copy them into --window). A window's id lasts only while it is open."
+        }
+        if named == 0 {
+            return "Use --window N --tab-in-window M without --profile, with the window and tab numbers listed above, to target a specific tab by position (the numbers listed are Safari's own; with --profile, N counts only that profile's windows). These candidates carry no window id to use with --window-id."
+        }
+        return "Target a candidate that names a window id with --window-id W --tab-in-window M, with or without --profile, and one marked (no window id) with --window N --tab-in-window M without --profile (the window numbers listed are Safari's own; with --profile, --window N counts only that profile's windows). A window's id lasts only while it is open."
+    }
+
     /// #72: `No Safari document matches …` used to stop at the listing, which
     /// left the reader to guess whether the flag had been rejected or had
     /// simply not matched. The two look nothing alike to the tool and
@@ -776,7 +816,7 @@ extension SafariBrowserError {
                 """
         }
         // #362 verify F2: no window of the profile given is open, so the listing names the windows of other
-        // profiles (`window 2 [Work] (window id 303): …`). The `--url` substring advice does not apply, and a
+        // profiles (`window 2 (window id 303) [Work]: …`). The `--url` substring advice does not apply, and a
         // number copied into `--window N` with `--profile` counts only that profile's windows.
         if pattern.hasPrefix(profileMissPrefix) {
             return profileMissHint(listing)
@@ -821,6 +861,15 @@ extension SafariBrowserError {
         let positional = pattern.hasPrefix("window ") || pattern.hasPrefix("document ")
         if positional, listing.allSatisfy({ $0.hasPrefix("(") }) {
             // #362: every entry is a note, or there is none (verify F5/F7), so none has coordinates to copy.
+            // #371: a miss that names a window and no tab (`window 4`) is pointed at --window N alone. `tabs`
+            // reaches this hint (`tabs --window 1` with no window open), and it rejects --tab-in-window.
+            if pattern.hasPrefix("window "), pattern.range(of: tabLabel, options: .regularExpression) == nil {
+                return """
+                    Hint: no tab is listed above. Run `safari-browser documents` to see the open tabs and their
+                          coordinates, then target a window with --window N. (With --profile, N counts only
+                          that profile's windows.)
+                    """
+            }
             return """
                 Hint: no tab is listed above. Run `safari-browser documents` to see the open tabs and their
                       coordinates, then target one with --window N --tab-in-window M. (With --profile, N counts
@@ -872,6 +921,34 @@ extension SafariBrowserError {
                           that profile's windows. A window's id lasts only while it is open.
                     """
             case .none:
+                // #371: --tab-in-window M is named only where an entry names a tab. The entries of a window
+                // number out of range, and of `--document N` beyond the last tab, name windows; `tabs --window N`
+                // for a window that is not open gets the first of these, and `tabs` rejects --tab-in-window.
+                let labels = entryLabels(listing)
+                let namingATab = labels.filter { $0.range(of: tabLabel, options: .regularExpression) != nil }.count
+                if namingATab == 0, pattern.hasPrefix("document ") {
+                    return """
+                        Hint: each entry above names a window, not a tab — target one with --window N, the
+                              number after `window` in its entry. (With --profile, N counts only that
+                              profile's windows. --document N numbers the tabs as `safari-browser documents`
+                              does, which can differ from the [N] shown above.)
+                        """
+                }
+                if namingATab == 0 {
+                    return """
+                        Hint: each entry above names a window, not a tab — target one with --window N, the
+                              number after `window` in its entry. (With --profile, N counts only that
+                              profile's windows.)
+                        """
+                }
+                if namingATab < labels.count {
+                    return """
+                        Hint: each entry above shows its own coordinates — target one with --window N,
+                              adding --tab-in-window M where the entry names a tab. (With --profile, N counts
+                              only that profile's windows. --document N numbers the tabs as
+                              `safari-browser documents` does, which can differ from the [N] shown above.)
+                        """
+                }
                 return """
                     Hint: each entry above shows its own coordinates — target one with
                           --window N --tab-in-window M. (With --profile, N counts only that
@@ -947,6 +1024,10 @@ extension SafariBrowserError {
         return .none
     }
 
+    /// #371: how a positional pattern (`window 2 tab 9 (window has 2 tab(s))`) and an entry's label
+    /// (`window 2 tab 1`) begin when they name a tab; `window 4` and `window 2 (Safari window 3)` name a window only.
+    private static let tabLabel = #"^window \d+ tab \d+"#
+
     /// The label of each entry that is not a note: the text before its first `: `.
     private static func entryLabels(_ listing: [String]) -> [String] {
         listing.filter { !$0.hasPrefix("(") }
@@ -954,8 +1035,13 @@ extension SafariBrowserError {
     }
 
     /// #362 verify F2, r2 D: the hint of the miss whose pattern is `(profile: "X")`. Its listing names every open
-    /// window as `window N [P] (window id W)`, where `P` is the window's profile, or `(no profile)` for a window
+    /// window as `window N (window id W) [P]`, where `P` is the window's profile, or `(no profile)` for a window
     /// that has none, which no `--profile` selects.
+    ///
+    /// #374: `P` is parsed from the window name, which for a window without a profile prefix is the page title,
+    /// so it can hold any text, `] (window id 999): ` and line separators included. Whether an entry carries a
+    /// window id is therefore read only from the text before the bracket, `window N (window id W) [` or
+    /// `window N (no window id) [`, which `SafariBridge.pickNativeTarget` writes from numbers alone.
     private static func profileMissHint(_ listing: [String]) -> String {
         if listing.isEmpty {
             return """
@@ -964,15 +1050,17 @@ extension SafariBrowserError {
                 """
         }
         // Read on the whole entry, anchored where the label is, not on the text before the first `: `: a profile
-        // name, or a window title that became one, can contain `: ` (verify r3 F27).
+        // name, or a window title that became one, can contain `: ` (verify r3 F27). #374: no pattern reads
+        // past the opening bracket for the id, and none uses `.`, which stops at a line separator.
         let entries = listing.filter { !$0.hasPrefix("(") }
         func count(_ pattern: String) -> Int {
             entries.filter { $0.range(of: pattern, options: .regularExpression) != nil }.count
         }
-        let withoutProfile = count(#"^window \d+ \["# + NSRegularExpression.escapedPattern(for: noProfileLabel) + #"\] "#)
+        let withoutProfile = count(#"^window \d+ \((?:window id \d+|no window id)\) \["#
+            + NSRegularExpression.escapedPattern(for: noProfileLabel) + #"\]: "#)
         let withProfile = entries.count - withoutProfile
-        let withID = count(#"^window \d+ \[.*\] \(window id \d+\): "#)
-        let withoutID = count(#"^window \d+ \[.*\] \(no window id\): "#)
+        let withID = count(#"^window \d+ \(window id \d+\) \["#)
+        let withoutID = count(#"^window \d+ \(no window id\) \["#)
         var sentences = ["no window of the profile named in --profile is open."]
         if withProfile > 0 {
             sentences.append("The windows listed above belong to other profiles, each one's profile shown in brackets: check the --profile name against them.")

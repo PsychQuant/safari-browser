@@ -107,6 +107,8 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         /// read; later reads fail as Safari fails them (-1728).
         var closeWindow1AfterFirstWindowRead = false
         private var window1Closed = false
+        /// #366: when set, the URL tab 1 of window 1 shows in whole-window URL reads.
+        var window1Tab1URL: String?
         private var window1Tab1Closed = false
         private var windowReads = 0
         var windowURLReads: [String] { scripts.filter { $0.contains("URL of every tab of window id ") } }
@@ -135,6 +137,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
             var list = (1...tabCounts[w - 1]).map { t in
                 (w == 1 && t == 53 && tab53Navigated) ? "https://w1.example/done" : "https://w\(w).example/\(t)"
             }
+            if w == 1, let window1Tab1URL, !list.isEmpty { list[0] = window1Tab1URL }
             if w == 1 && window1Tab1Closed { list.removeFirst() }
             return list
         }
@@ -160,7 +163,8 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                     throw SafariBrowserError.appleScriptFailed(
                         "execution error: Safari got an error: Can’t get window id \(id). (-1728)")
                 }
-                let answer = urls(ofWindow: id - idBase).map { $0 + "\u{1D}" }.joined()
+                // #366: the read answers with an AppleScript list in source form.
+                let answer = "{" + urls(ofWindow: id - idBase).map(FakeEnumeration.quote).joined(separator: ", ") + "}"
                 if windowReads == 1 {
                     if navigateTab53AfterFirstURLRead { tab53Navigated = true }
                     if closeWindow1Tab1AfterFirstWindowRead { window1Tab1Closed = true }
