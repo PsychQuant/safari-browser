@@ -391,6 +391,8 @@ V1 dispatch 透過 subprocess 跑同個 binary（不是 design 原本的 daemon-
 
 兩個 zero-width-space (`U+200B`) 包住原 title。**對使用者不可見**，AX / Spotlight / Stage Manager / screenshot 都讀不到任何 visible 變化。Hardcoded — 沒有 `--mark-tab "[my-agent]"` API（spec 層級禁止以避免 cross-process side-channel for agent identity）。
 
+讀 title 一律經 `SafariBridge.getDocumentTitle`（加框：`SBT:` + title + U+001E）。daemon 會 trim 回覆兩端的空白，而 Foundation 的空白集合含 U+200B，不加框就會把 marker 剝掉（#329）。
+
 ### Probe 與 cleanup
 
 ```bash
