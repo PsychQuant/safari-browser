@@ -120,7 +120,9 @@ struct TabsCommand: AsyncParsableCommand {
         _ tabs: [SafariBridge.TabInfo], observation: WindowDialogObservation
     ) -> [String] {
         tabs.map { tab in
-            let row = "\(tab.index)\t\(tab.title)\t\(tab.url)"
+            // #369: the title is page text; escaped (TAB, line breaks, controls) so it stays one TSV field
+            // on one line. `--json` keeps it as Safari returned it.
+            let row = "\(tab.index)\t\(TerminalText.escaped(tab.title))\t\(tab.url)"
             guard let suffix = observation.status(for: tab.windowID).textSuffix else { return row }
             return row + "\t" + suffix
         }

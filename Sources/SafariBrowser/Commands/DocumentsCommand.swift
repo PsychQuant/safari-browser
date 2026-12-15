@@ -182,12 +182,17 @@ struct DocumentsCommand: AsyncParsableCommand {
         // Width is by Character count; CJK names occupy fewer display columns
         // than their count, so alignment is exact only for same-script names
         // (true display-width alignment is out of scope — see #56).
-        let profileCols = documents.map { "[\($0.profile ?? "-")]" }
+        // #369: titles and profiles are page text (a default-profile window's
+        // name is its page title), escaped like the local-data rows, which
+        // share this row's two-space columns and ` — ` separator, so a page
+        // cannot print a line or a column that reads as a real row. `--json`
+        // keeps them as Safari returned them.
+        let profileCols = documents.map { "[\($0.profile.map(LocalDataOutput.sanitizeTextField) ?? "-")]" }
         let profileColWidth = profileCols.map(\.count).max() ?? 0
         return documents.enumerated().map { index, doc in
             let marker = doc.isCurrent ? "*" : " "
             let coords = "w\(doc.window).t\(doc.tabInWindow)"
-            let body = "\(doc.url) — \(doc.title)"
+            let body = "\(doc.url) — \(LocalDataOutput.sanitizeTextField(doc.title))"
             let suffix = observation?.status(for: doc.windowID).textSuffix.map { " " + $0 } ?? ""
             if hasAnyProfile {
                 let raw = profileCols[index]
