@@ -7,11 +7,15 @@ Expose the existing CLI through a generated MCP stdio facade while preserving co
 ## Requirements
 
 ### Requirement: Metadata catalog
-The MCP tool catalog SHALL be generated at runtime from the current ArgumentParser metadata, including expanded OptionGroups and all existing public leaf commands. Hidden branches and the MCP transport itself SHALL be excluded. Unknown metadata versions, unsupported shapes and naming collisions SHALL fail explicitly. CLI scalar values SHALL remain strings where metadata does not supply a trustworthy scalar type. Runtime CLI validation SHALL remain authoritative for semantic and mutual-exclusion constraints.
+The MCP tool catalog SHALL be generated at runtime from the current ArgumentParser metadata, including expanded OptionGroups and all existing public leaf commands. Hidden branches and the MCP transport itself SHALL be excluded. Unknown metadata versions, unsupported shapes and naming collisions SHALL fail explicitly. CLI scalar values SHALL remain strings where metadata does not supply a trustworthy scalar type. Runtime CLI validation SHALL remain authoritative for semantic and mutual-exclusion constraints. The `--version` flag that ArgumentParser adds to every command SHALL NOT be an option of any tool, because it prints the build version instead of running the command (#281); the `-h`/`--help` flag that ArgumentParser adds stays an option and is the safe help route the verification below uses.
 
 #### Scenario: Full public coverage
 - **WHEN** the MCP transport and hidden worker are added to the baseline 78-leaf CLI with two pre-existing hidden leaves
 - **THEN** all 76 existing public leaves, including setup, daemon controls and help, have generated tool schemas with deterministic names.
+
+#### Scenario: No version option
+- **WHEN** a client lists the tools
+- **THEN** no tool's `options` schema has a `version` property, and a call that passes `options.version` fails before execution as an unknown key; a command's own option named `version` that takes a value would stay.
 
 #### Scenario: Literal arguments
 - **WHEN** a JSON option value begins with a dash or a positional includes spaces and quotes

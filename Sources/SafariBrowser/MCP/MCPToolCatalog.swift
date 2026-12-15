@@ -43,7 +43,10 @@ struct MCPToolCatalog: Sendable {
                 for child in children { try visit(child, path: currentPath) }
                 return
             }
-            let definitions = try (node.arguments ?? []).filter(\.shouldDisplay).map(MCPArgumentDefinition.init)
+            // ArgumentParser adds --version to every command; it prints the build version
+            // instead of running the command, so it is not an option of the tool (#281).
+            // -h/--help stays: Tests/mcp-stdio.py routes every tool through it without side effects.
+            let definitions = try (node.arguments ?? []).filter { $0.shouldDisplay && !$0.isBuiltInVersionFlag }.map(MCPArgumentDefinition.init)
             let positionals = definitions.filter { $0.kind == "positional" }
             // A repeating positional consumes the remainder. Other arrangements
             // require metadata semantics that this adapter cannot safely infer.
@@ -261,6 +264,12 @@ fileprivate struct MCPMetadataArgument: Decodable {
     let preferredName: MCPMetadataName?
     let abstract: String?
     let allValues: [String]?
+}
+extension MCPMetadataArgument {
+    /// ArgumentParser's own version flag: a flag whose long name is `version`.
+    var isBuiltInVersionFlag: Bool {
+        kind == "flag" && (names ?? []).contains { $0.kind == "long" && $0.name == "version" }
+    }
 }
 fileprivate struct MCPMetadataName: Decodable, Equatable {
     let kind: String

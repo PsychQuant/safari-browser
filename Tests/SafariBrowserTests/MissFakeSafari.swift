@@ -37,7 +37,7 @@ final class FakeSafari: @unchecked Sendable {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         return try await DaemonRequestContext.$current.withValue(context) {
             try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ try self.respond($0) }) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { try self.respond($0) }) {
                     try await body()
                 }
             }

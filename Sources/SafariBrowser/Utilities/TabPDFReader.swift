@@ -209,7 +209,7 @@ enum TabPDFReader {
         guard mkdtemp(&template) != nil else {
             throw SafariBrowserError.savePDF(.stagingFailed(detail: String(cString: strerror(errno))))
         }
-        let folder = URL(fileURLWithPath: String(cString: template), isDirectory: true)
+        let folder = URL(fileURLWithPath: String(nulTerminated: template), isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let staged = try stage(read.bytes, in: folder)
         do {

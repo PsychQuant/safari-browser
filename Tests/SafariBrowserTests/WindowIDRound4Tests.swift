@@ -13,7 +13,7 @@ final class WindowIDRound4Tests: XCTestCase, @unchecked Sendable {
         let context = DaemonRequestContext(probe: { key in probe(key) }, environment: [:])
         try await DaemonRequestContext.$current.withValue(context) {
             try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { try fake.respond($0) }) {
                     try await command.run()
                 }
             }
@@ -196,7 +196,7 @@ final class WindowIDRound4Tests: XCTestCase, @unchecked Sendable {
         do {
             try await DaemonRequestContext.$current.withValue(context) {
                 try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
-                    try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { try fake.respond($0) }) {
                         try await command.run()
                     }
                 }
