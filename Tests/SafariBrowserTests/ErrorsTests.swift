@@ -23,6 +23,17 @@ final class ErrorsTests: XCTestCase {
         XCTAssertEqual(error.errorDescription, "Timeout after 30 seconds")
     }
 
+    /// #232: `wait --timeout` is in milliseconds, and the error cut it down to whole seconds
+    /// (`--timeout 200` read "0 seconds", `--timeout 1999` "1 seconds"). A timeout that is not a
+    /// whole number of seconds is shown in milliseconds; a whole one reads as before.
+    func testTimeoutThatIsNotAWholeNumberOfSecondsIsShownInMilliseconds() {
+        XCTAssertEqual(SafariBrowserError.timeout(seconds: 0.2).errorDescription, "Timeout after 200 ms")
+        XCTAssertEqual(SafariBrowserError.timeout(seconds: Double(1999) / 1000.0).errorDescription, "Timeout after 1999 ms")
+        XCTAssertEqual(SafariBrowserError.timeout(seconds: 0.001).errorDescription, "Timeout after 1 ms")
+        XCTAssertEqual(SafariBrowserError.timeout(seconds: 2).errorDescription, "Timeout after 2 seconds")
+        XCTAssertEqual(SafariBrowserError.timeout(seconds: 0).errorDescription, "Timeout after 0 seconds")
+    }
+
     func testNoSafariWindow() {
         let error = SafariBrowserError.noSafariWindow
         XCTAssertEqual(error.errorDescription, "No Safari window found")
