@@ -729,8 +729,10 @@ resolution and all protocol steps, including timeout diagnostics. Cache expiry,
 a changed window or forced refresh after that allowance is spent returns
 `unprobed`; it never extends an old clear/blocked verdict. A timeout retains its
 original error when no fresh evidence remains. Other commands retain their
-existing refresh behavior. The daemon's in-process `exec` JS dispatcher currently
-bypasses this subcommand wrapper and retains its original refresh policy.
+existing refresh behavior. A `js` step that the daemon runs in-process for `exec`
+has the same allowance, one per step: each step is a logical command with its
+own allowance, so one step's probe does not use up the next step's. The other
+in-process `exec` steps retain their existing refresh behavior.
 Checks skipped because the single-probe allowance was spent do not add an
 incomplete-inspection warning; debug mode labels them `skipped: invocation limit`.
 The underlying state remains `unprobed`. Time-budget exhaustion and genuinely
