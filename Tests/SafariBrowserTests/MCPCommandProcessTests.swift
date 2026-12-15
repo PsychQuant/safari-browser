@@ -74,6 +74,28 @@ final class MCPCommandProcessTests: XCTestCase {
         XCTAssertEqual(errno, ECHILD)
     }
 
+    /// The reaper is handed the pid `posix_spawn` filled in (#393): the pid the child has is the one reported,
+    /// the one whose exit status is collected, and the one released.
+    func testTheSpawnedPidIsTheOneReportedAndReaped() throws {
+        let output = Pipe()
+        let child = MCPCommandProcess(useMCPIsolation: true)
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.arguments = ["-c", "echo $$; exit 23"]
+        child.standardOutput = output
+        try child.run()
+        let reported = child.processIdentifier
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        child.waitUntilExit()
+        XCTAssertGreaterThan(reported, 0)
+        XCTAssertEqual(Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), reported)
+        XCTAssertEqual(child.terminationStatus, 23)
+        XCTAssertFalse(child.isRunning)
+        XCTAssertEqual(child.processIdentifier, reported)
+        var status: Int32 = 0
+        XCTAssertEqual(waitpid(reported, &status, WNOHANG), -1)
+        XCTAssertEqual(errno, ECHILD)
+    }
+
     func testForceKillOnlyOwnedChildAndRepeatedSignalsAreSafe() throws {
         let output = Pipe()
         let child = fixture("import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready',flush=True); time.sleep(30)")
