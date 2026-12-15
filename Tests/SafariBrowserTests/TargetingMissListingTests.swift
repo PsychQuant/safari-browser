@@ -261,7 +261,7 @@ final class TargetingMissListingTests: XCTestCase, @unchecked Sendable {
                 : w
         }
         let found = miss(.frontWindow, profile: "Wrok", in: windows)
-        XCTAssertEqual(found.entries.first, "window 1 [(no profile)] (window id 101): https://home.example/1")
+        XCTAssertEqual(found.entries.first, "window 1 (window id 101) [(no profile)]: https://home.example/1")
         let message = flat(text(found))
         XCTAssertTrue(message.contains("belong to other profiles"), message)
         XCTAssertTrue(message.contains("A window shown as [(no profile)] has none, and no --profile selects it"), message)
@@ -313,9 +313,9 @@ final class TargetingMissListingTests: XCTestCase, @unchecked Sendable {
         let found = miss(.windowIndex(2), profile: "Wrok")
         XCTAssertEqual(found.pattern, "(profile: \"Wrok\")")
         XCTAssertEqual(found.entries, [
-            "window 1 [Home] (window id 101): https://home.example/1",
-            "window 2 [Work] (window id 303): https://work.example/a1",
-            "window 3 [Work] (window id 404): https://work.example/b1",
+            "window 1 (window id 101) [Home]: https://home.example/1",
+            "window 2 (window id 303) [Work]: https://work.example/a1",
+            "window 3 (window id 404) [Work]: https://work.example/b1",
         ])
         let message = flat(text(found))
         XCTAssertTrue(message.contains("no window of the profile named in --profile is open"), message)
@@ -338,7 +338,7 @@ final class TargetingMissListingTests: XCTestCase, @unchecked Sendable {
     /// Verify r3 F1/F12: with no id to copy, the hint gives only the way that works, `--window N` without `--profile`.
     func testAProfileWithNoWindowOnLegacyRecordsSaysTheyHaveNoID() throws {
         let found = miss(.frontWindow, profile: "Wrok", in: Self.windows(ids: false))
-        XCTAssertEqual(found.entries.first, "window 1 [Home] (no window id): https://home.example/1")
+        XCTAssertEqual(found.entries.first, "window 1 (no window id) [Home]: https://home.example/1")
         let message = flat(text(found))
         XCTAssertTrue(message.contains("target a listed window with --window N without --profile"), message)
         XCTAssertFalse(message.contains("--window-id"), message)
@@ -363,7 +363,7 @@ final class TargetingMissListingTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(mixed.contains("To target a listed window whose entry names its id, use --window-id W with that id"), mixed)
         let none = flat(text(miss(.frontWindow, profile: "Wrok", in: [colon[1]])))
         XCTAssertEqual(miss(.frontWindow, profile: "Wrok", in: [colon[1]]).entries,
-                       ["window 2 [Work: Client] (no window id): https://client.example/1"])
+                       ["window 2 (no window id) [Work: Client]: https://client.example/1"])
         XCTAssertTrue(none.contains("target a listed window with --window N without --profile"), none)
         XCTAssertFalse(none.contains("--window-id"), none)
         XCTAssertFalse(none.contains("lasts only while it is open"), none)
