@@ -455,7 +455,7 @@ V1 wires marker 到 `ClickCommand` 作為 reference integration。其他 30+ com
 ## Cached PDFs (`pdf-cache`, #210)
 
 `pdf-cache list` / `pdf-cache get <path>` read the PDFs that Safari's WebKit network cache already
-holds (`~/Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/WebKitCache/Version 17/`).
+holds (`~/Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/WebKitCache/Version 17/`; Safari on macOS 27.3 writes `Version 18`, which is not read, #375 — use `save-pdf` for a tab showing the PDF).
 The reason it exists: a page-level or script-level request to a publisher can be judged automated
 traffic, and a copy Safari already has cannot. **Nothing here may send a request or drive Safari** —
 `Tests/SafariBrowserTests/PDFCacheTests.swift` pins that structurally (the implementation files name no
