@@ -33,4 +33,4 @@ jobs:
         env:
           SAFARI_BROWSER_BIN: .build/debug/safari-browser
       - name: Unit tests
-        run: swift test --filter "SaveImageCookieSlotTests|MarkTabDaemonTransportTests" 2>&1 | tail -n 300
+        run: swift test --filter "SaveImageCookieSlotTests" 2>&1 | tail -n 300

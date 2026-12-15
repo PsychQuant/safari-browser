@@ -39,6 +39,9 @@ final class SaveImageCookieSlotTests: XCTestCase, @unchecked Sendable {
                     blob: function () { return Promise.resolve({ size: r.size, b64: r.b64 }); } });
             }
             """)
+        // NEGATIVE CONTROL ONLY: answer main's error read the way a Safari that prints JS null as "" would,
+        // so main reaches the interleaving instead of failing every call on "missing value".
+        page.forced = { $0 == "window.__sbResourceError" ? "" : nil }
         return page
     }
 
