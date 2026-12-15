@@ -1,0 +1,36 @@
+# Temporary: builds and unit-tests a branch on a macOS runner so that work done
+# from a cloud session (no local macOS toolchain) can be compiled and tested.
+# Lives only on cloud-verify/** branches; it is not meant to be merged.
+name: Cloud verify (temporary)
+on:
+  push:
+    branches: ['cloud-verify/**']
+permissions:
+  contents: read
+concurrency:
+  group: cloud-verify-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  build-and-unit:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Build (debug)
+        run: swift build 2>&1 | tail -n 200
+      - name: Smoke (no Safari)
+        run: ./Tests/smoke-test.sh
+        env:
+          SAFARI_BROWSER_BIN: .build/debug/safari-browser
+      - name: Unit tests
+        run: swift test --filter "SaveImageCookieSlotTests|MarkTabDaemonTransportTests" 2>&1 | tail -n 300
