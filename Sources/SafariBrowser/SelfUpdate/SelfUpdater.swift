@@ -217,7 +217,7 @@ struct SelfUpdater: Sendable {
         var template = Array((directory.path + "/" + prefix + "XXXXXX").utf8CString)
         let fd = mkstemp(&template)
         guard fd >= 0 else { throw SelfUpdateError.staging(String(cString: strerror(errno))) }
-        return (fd, String(cString: template))
+        return (fd, String(nulTerminated: template))
     }
 
     /// Put the backup in place first, then the new binary:

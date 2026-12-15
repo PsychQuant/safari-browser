@@ -51,33 +51,23 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
 
     /// One run of the late-joining scenario (#217). The member is started and
     /// warmed BEFORE the runner and joins the leader's group on command, so
-    /// joining does not wait on interpreter start-up. The fixture acts right
-    /// after the retirement pass that returns `.pending` once the first KILL is
-    /// due: that pass began with the leader alive, so the leader is unreaped
-    /// until a later pass, and the fixture waits for its exit and joins the
-    /// member before handing control back. The previous fixture observed first
-    /// and then called retire, and the leader could exit between those two
-    /// observations and be reaped before any member existed.
+    /// joining does not wait on interpreter start-up.
     ///
-    /// "Due" is judged from a clock read AFTER `leader.retire` returns. The
-    /// product reads its own clock inside `retire`, after this fixture's
-    /// reading of the first pass, so `after - first` is never smaller than the
-    /// product's `now - stopStarted`: whenever the product sends the KILL in a
-    /// pass, the fixture considers that pass due. The converse can fail by
-    /// microseconds, and then the fixture waits for an exit that has not been
-    /// caused yet; that costs one bounded wait and the next pass corrects it.
-    /// A read BEFORE `retire` had neither property (a reviewer saw 6 misses in
-    /// 300 in-process runs; two later attempts on other loads saw 0 in 300 and
-    /// 0 in 750). As a backstop, a pass that starts with the leader already
-    /// exited and still reserved joins the member before calling `retire`. The
-    /// backstop narrows the window but does not close it: it is a check
-    /// followed by `retire`'s own observation, and the exit can become visible
-    /// between the two. With the product's grace shortened to 0.10 s or less a
+    /// The fixture learns that the first KILL was sent from the product's own
+    /// read-only `MCPChildReservation.firstKillSent` (#249). The pass that
+    /// sends that KILL began with the leader alive, so it returns `.pending`
+    /// and the leader is unreaped. From then until the member has been asked
+    /// to join, the callback lets no further product pass run: it returns
+    /// `.pending` itself while the leader's exit is not visible yet, and joins
+    /// the member once it is. A later product pass therefore cannot see the
+    /// exit and reap the leader before the member is in its group.
+    ///
+    /// Before #249 the fixture inferred the KILL from its own clock, with a
+    /// hand-copied 150 ms, and a second check before each pass covered what
+    /// the clock missed. That left a window between the check and `retire`'s
+    /// own observation: with the product's grace shortened to 0.10 s or less a
     /// reviewer measured 2 to 4 misses in 150 runs, reported as a `Fixture:`
-    /// failure. The 150 ms below is a hand-copied fact about the product
-    /// (MCPWorkerSupervisor.swift); if that grace changes, this fixture is the
-    /// place to update. Closing the window needs the product to expose whether
-    /// the first KILL was sent; the product is not changed here.
+    /// failure. The fixture no longer copies the grace.
     ///
     /// The property this test cannot observe from outside, that one retirement
     /// pass kills a late member before it releases the leader, is not
@@ -98,6 +88,7 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
             var commandFD: Int32 = -1
             var firstPass: TimeInterval?
             var joinRequested = false
+            var heldForExit = false
             var phase: LateJoinPhase?
             var events: [String] = []
             var failures: [String] = []
@@ -179,48 +170,44 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         }
         var lifecycle = MCPProcessRunner.Lifecycle()
         lifecycle.retire = { leader in
-            do {
-                // Backstop: an earlier pass sent the KILL and the leader has
-                // exited while still reserved. Join now, before this pass reaps it.
-                // Only after a product pass has run: a leader that died before any
-                // signal was not killed by the product, and joining it would blur
-                // a fixture premise into a product assertion.
-                let (requested, productPassRan) = fixture.lock.withLock { (fixture.joinRequested, fixture.firstPass != nil) }
-                if !requested, productPassRan, try leader.observe() == .exited {
-                    fixture.note("leader exited between passes, still reserved")
+            let requested = fixture.lock.withLock { fixture.joinRequested }
+            // True only after a product pass sent the KILL: a leader that died
+            // before any signal was not killed by the product, and joining it
+            // would blur a fixture premise into a product assertion.
+            if !requested, leader.firstKillSent {
+                do {
+                    guard try leader.observe() == .exited else {
+                        // The KILL is on its way. No product pass runs until its
+                        // effect is visible and the member has been asked to join.
+                        let alreadyNoted = fixture.lock.withLock { () -> Bool in
+                            let noted = fixture.heldForExit
+                            fixture.heldForExit = true
+                            return noted
+                        }
+                        if !alreadyNoted { fixture.note("first KILL sent, waiting for the leader's exit") }
+                        return .pending
+                    }
+                    fixture.note("leader exited, still reserved")
                     join(leader)
-                }
-            } catch { fixture.lock.withLock { fixture.failures.append(String(describing: error)) } }
+                } catch { fixture.lock.withLock { fixture.failures.append(String(describing: error)) } }
+            }
             let first = fixture.lock.withLock { () -> TimeInterval in
                 if fixture.firstPass == nil { fixture.firstPass = ProcessInfo.processInfo.systemUptime }
                 return fixture.firstPass!
             }
             let retirement = leader.retire(timeout: 0)
-            let after = ProcessInfo.processInfo.systemUptime   // after the product's own clock reads
-            fixture.note(String(format: "%.3f retire → %@", after - first, String(describing: retirement)))
-            // The first KILL is due 150 ms after the first pass sent TERM
-            // (MCPChildReservation.retire, MCPWorkerSupervisor.swift).
-            let requested = fixture.lock.withLock { fixture.joinRequested }
-            guard case .pending = retirement, !requested, after - first >= 0.15 else { return retirement }
-            do {
-                let exitDeadline = ProcessInfo.processInfo.systemUptime + 0.5
-                var exited = false
-                while !exited && ProcessInfo.processInfo.systemUptime < exitDeadline {
-                    exited = try leader.observe() == .exited
-                    if !exited { usleep(1_000) }
-                }
-                guard exited else { return retirement }   // KILL not sent yet: try on the next pass
-                fixture.note("leader exited, still reserved")
-                join(leader)
-            } catch { fixture.lock.withLock { fixture.failures.append(String(describing: error)) } }
+            let after = ProcessInfo.processInfo.systemUptime
+            fixture.note(String(format: "%.3f retire → %@, first KILL sent: %@", after - first, String(describing: retirement),
+                                String(describing: leader.firstKillSent)))
             return retirement
         }
         let python = URL(fileURLWithPath: "/usr/bin/python3")
         // cleanupTimeout counts from the start of retirement, and the fixture
-        // blocks the runner's queue for up to 0.5 s twice; 3 s leaves room for
-        // that. This loosens the time bound this test enforces (it was 1 s), so
-        // a retirement that takes up to 3 s passes here; the criteria retirement
-        // must meet are unchanged (Sources/ is identical to main), and the time
+        // holds the runner's queue while the member answers the join command
+        // (up to 0.5 s); 3 s leaves room for that. This loosens the time bound
+        // this test enforces (it was 1 s), so a retirement that takes up to 3 s
+        // passes here; the criteria retirement must meet are unchanged (#249
+        // added a read-only property to Sources/ and nothing else), and the time
         // bound is held by `MCPProcessRunnerTests.testTimeoutAndCancellationKillOwnedDescendants`
         // and the `MCPWorkerSupervisorTests`. The 0.6 s timeout bounds the
         // leader's own interpreter start-up.
@@ -388,11 +375,19 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         var lifecycle = MCPPersistentRunner.Lifecycle()
         lifecycle.isolated.retire = { gate.isBlocked ? .pending : $0.retire(timeout: 0) }
         lifecycle.didLaunch = { _ in gate.launched() }
-        let runner = MCPPersistentRunner(executable: binary, environment: [:], timeout: 2, cleanupTimeout: 0.05, lifecycle: lifecycle)
+        // This test checks who owns a pending one-shot, not how fast a run is. The run budget was 2 s for a
+        // spawn with an argument list of about half of ARG_MAX; it is wide now (#268, as #258), and the
+        // messages say how long a run took. `cleanupTimeout: 0.05` is short on purpose and stays: leaving
+        // must not wait for a retirement that the gate holds.
+        let budget: TimeInterval = 30
+        let runner = MCPPersistentRunner(executable: binary, environment: [:], timeout: budget, cleanupTimeout: 0.05, lifecycle: lifecycle)
         let identifier = try image()
         let large = String(repeating: "0", count: sysconf(_SC_ARG_MAX) / 2 + 4096)
+        let firstStartedAt = ContinuousClock.now
         let first = await runner.run(arguments: ["wait", large], input: Data(), expectedImage: identifier)
-        XCTAssertTrue(first.failure?.contains("pending") == true)
+        let firstTook = firstStartedAt.duration(to: .now)
+        XCTAssertTrue(first.failure?.contains("pending") == true,
+                      "large-argument run took \(firstTook) of a \(budget) s budget; failure: \(first.failure ?? "none")")
         let script = Data("[{\"cmd\":\"wait\",\"args\":[\"0\"]}]".utf8)
         let rejected = await runner.run(arguments: ["exec"], input: script, expectedImage: identifier)
         XCTAssertTrue(rejected.failure?.contains("not executed") == true)
@@ -401,8 +396,10 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         let secondLarge = await runner.run(arguments: ["wait", large], input: Data(), expectedImage: identifier)
         XCTAssertTrue(secondLarge.failure?.contains("not executed") == true)
         gate.release()
+        let recoveredStartedAt = ContinuousClock.now
         let recovered = await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: identifier)
-        XCTAssertNil(recovered.failure)
+        let recoveredTook = recoveredStartedAt.duration(to: .now)
+        XCTAssertNil(recovered.failure, "recovered run took \(recoveredTook) of a \(budget) s budget")
         XCTAssertEqual(gate.launches, 1)
         let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
     }
