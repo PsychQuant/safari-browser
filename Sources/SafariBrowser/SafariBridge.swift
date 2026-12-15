@@ -355,7 +355,12 @@ enum SafariBridge {
     ) async {
         guard let target,
               let warning = BackgroundTabDiagnostics.warning(for: await BackgroundTabDiagnostics.inspect(target)) else { return }
-        let line = warning + "\n"
+        emitDiagnosticLine(warning, warnWriter: warnWriter)
+    }
+
+    /// One diagnostic line, to the command's writer, the daemon request, or stderr, in that order.
+    private static func emitDiagnosticLine(_ text: String, warnWriter: ((String) -> Void)?) {
+        let line = text + "\n"
         if let warnWriter { warnWriter(line) }
         else if let context = DaemonRequestContext.current { context.emit(line) }
         else { FileHandle.standardError.write(Data(line.utf8)) }
@@ -980,8 +985,12 @@ enum SafariBridge {
         } catch let error as SafariBrowserError {
             if case .processTimedOut = error {
                 if let key = dialogKey {
-                    BlockingDialogGate.shared.check(key, forceRefresh: true)
-                    try BlockingDialogGate.shared.throwIfBlocked(key)
+                    let gate = BlockingDialogGate.shared
+                    let after = gate.check(key, forceRefresh: true)
+                    try gate.throwIfBlocked(key)
+                    if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
+                        emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
+                    }
                 }
                 await emitBackgroundTabHint(for: diagnosticTarget, warnWriter: warnWriter)
             }
