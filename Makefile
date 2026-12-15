@@ -202,6 +202,8 @@ install-signed: verify-developer-id build $(VERIFY_BIN)
 # `env -u` drops variables the script reads as private knobs (the tests use them) so an
 # ENTITLEMENTS or DIST_DIR exported for some other project cannot change what is signed
 # or where it lands. make itself passes command-line variables through to recipes.
+# EXPECTED_TEAM_ID (the team a release must be signed by, #310) is not dropped: the
+# script takes it from the environment or from the git-ignored .env, and refuses without it.
 NOTARIZE ?= 0
 NOTARY_PROFILE ?= che-mcps-notary
 release-signed: verify-developer-id $(VERIFY_BIN)

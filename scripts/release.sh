@@ -2,6 +2,7 @@
 # Build, sign and (optionally) notarize the release binary (#280).
 #
 # usage: DEVELOPER_ID=<cert sha-1> [NOTARIZE=1] scripts/release.sh   (from the repo root)
+#        EXPECTED_TEAM_ID=<team> comes from the environment or from .env there (see below)
 #
 # Output is dist/<tag>/ : the signed binary, its sha256 (the hash alone, one line) and
 # NOTARIZATION.json (notarytool's JSON answer). Without NOTARIZE=1 nothing is submitted
@@ -37,6 +38,21 @@
 #     commands for the maintainer to run.
 #   - The binary must report the tag itself. A stamp that did not take reports
 #     `unknown`, and a release that cannot say what it is defeats #278.
+#   - What the binary is signed WITH is pinned (#310). The entitlements must be exactly
+#     EXPECTED_ENTITLEMENTS_JSON below, in the file before the build and in each slice of
+#     the signed binary after it: the install-signature guard only asks whether
+#     apple-events is present, so a file that also named, say,
+#     cs.allow-dyld-environment-variables passed every check. The team must be
+#     EXPECTED_TEAM_ID, which is read from the environment or from one line of a
+#     git-ignored .env and is never written into this repository: a second Developer ID
+#     identity in the keychain has the same shape and a different designated
+#     requirement. The signature must also carry the identifier of Info.plist (the
+#     linker embeds it; without it codesign falls back to the file name). .env is
+#     read, not sourced: it may hold other tools' settings, and none of it is run.
+#   - ENTITLEMENTS, DIST_DIR and BINARY_NAME are private knobs: the tests use them and
+#     `make release-signed` removes them from the environment. They are still checked,
+#     because this script can be run directly and each of them becomes an argument of
+#     mkdir, mktemp, cp, mv or codesign, none of which is given `--`.
 #   - `--timestamp` is what separates this from `make install-signed`: Apple refuses a
 #     binary without a secure timestamp. `RELEASE_TIMESTAMP=none` exists for offline
 #     rehearsals only and is refused together with NOTARIZE=1.
@@ -62,9 +78,17 @@ while [ "${#DIST_DIR}" -gt 1 ] && [ "${DIST_DIR%/}" != "$DIST_DIR" ]; do DIST_DI
 ENTITLEMENTS="${ENTITLEMENTS:-Sources/SafariBrowser/Entitlements.plist}"
 VERIFY_BIN="${VERIFY_BIN:-.build/verify-install-signature}"
 VERSION_FILE="Sources/SafariBrowser/BuildVersion.swift"
+INFO_PLIST="Sources/SafariBrowser/Info.plist"
 ENTITLEMENT_KEY="com.apple.security.automation.apple-events"
+# The entitlements a release carries, exactly, in the form `plutil -convert json` prints
+# them. Changing Entitlements.plist without changing this line stops the release.
+EXPECTED_ENTITLEMENTS_JSON='{"com.apple.security.automation.apple-events":true}'
+EXPECTED_TEAM_ID="${EXPECTED_TEAM_ID:-}"
 
 die() { echo "release: $*" >&2; exit 1; }
+
+# A property list on stdin, printed as compact JSON; fails when it is not one.
+entitlements_json() { plutil -convert json -o - - 2>/dev/null; }
 
 STAGE=""
 ZIPDIR=""
@@ -91,6 +115,19 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 # --- preflight --------------------------------------------------------------------
+
+for KNOB in BINARY_NAME DIST_DIR ENTITLEMENTS VERIFY_BIN NOTARY_PROFILE; do
+  case "${!KNOB}" in
+    -*) die "$KNOB must not start with '-' (got '${!KNOB}'): it would be read as an option." ;;
+  esac
+done
+case "$BINARY_NAME" in
+  */*|.|..) die "BINARY_NAME must be a plain file name, without '/' (got '$BINARY_NAME')." ;;
+esac
+case "$VERIFY_BIN" in
+  */*) ;;
+  *) die "VERIFY_BIN must be a path containing '/' (got '$VERIFY_BIN'): a bare name would be looked up in PATH." ;;
+esac
 
 [ -n "${DEVELOPER_ID:-}" ] \
   || die "DEVELOPER_ID is unset. Name the Developer ID Application certificate (its SHA-1)."
@@ -123,6 +160,28 @@ TEAM_ID="${BASH_REMATCH[1]}"
 TOP="$(git rev-parse --show-toplevel 2>/dev/null)" && TOP="$(cd "$TOP" 2>/dev/null && pwd -P)"
 [ -n "${TOP:-}" ] && [ "$TOP" = "$(pwd -P)" ] || die "run this from the repository root."
 
+# The team pin. Only the EXPECTED_TEAM_ID line of .env is read; the file is not sourced.
+FILE_TEAM_ID=""
+if [ -f .env ]; then
+  ENV_LINE="$(grep -E '^[[:space:]]*(export[[:space:]]+)?EXPECTED_TEAM_ID=' .env | tail -1)"
+  # quotes, blanks and a CR are dropped; whatever is left has to pass the shape check below
+  FILE_TEAM_ID="$(printf '%s' "${ENV_LINE#*=}" | tr -d "\"' \t\r")"
+fi
+if [ -n "$EXPECTED_TEAM_ID" ] && [ -n "$FILE_TEAM_ID" ] && [ "$EXPECTED_TEAM_ID" != "$FILE_TEAM_ID" ]; then
+  die "EXPECTED_TEAM_ID is '$EXPECTED_TEAM_ID' in the environment and '$FILE_TEAM_ID' in .env; make them agree (or unset one)."
+fi
+EXPECTED_TEAM_ID="${EXPECTED_TEAM_ID:-$FILE_TEAM_ID}"
+[ -n "$EXPECTED_TEAM_ID" ] \
+  || die "EXPECTED_TEAM_ID is not set: the team ID a release must be signed by. Write the line
+  EXPECTED_TEAM_ID=<the 10-character team ID>
+into .env at the repository root (git ignores it), or pass it in the environment.
+(The identity you named is of team $TEAM_ID; check that against the team you release under, do not just copy it.)"
+PIN_SHAPE='^[A-Z0-9]{10}$'
+[[ "$EXPECTED_TEAM_ID" =~ $PIN_SHAPE ]] \
+  || die "EXPECTED_TEAM_ID must be a 10-character team ID (A-Z and 0-9), got '$EXPECTED_TEAM_ID'."
+[ "$TEAM_ID" = "$EXPECTED_TEAM_ID" ] \
+  || die "identity $DEVELOPER_ID is of team $TEAM_ID, but releases are pinned to team $EXPECTED_TEAM_ID (EXPECTED_TEAM_ID). Name the right certificate; nothing was built or signed."
+
 DIRTY="$(git status --porcelain --untracked-files=all)" || die "git status failed"
 [ -z "$DIRTY" ] || die "the working tree is not clean; a release is built from a commit, not from edits:
 $(printf '%s\n' "$DIRTY" | head -5)"
@@ -153,6 +212,18 @@ esac
 COMMIT="$(git rev-parse "$TAG^{commit}")" || die "could not resolve $TAG to a commit"
 
 [ -f "$ENTITLEMENTS" ] || die "entitlements file not found: $ENTITLEMENTS"
+FILE_ENTITLEMENTS="$(entitlements_json < "$ENTITLEMENTS")" \
+  || die "could not read $ENTITLEMENTS as a property list."
+[ "$FILE_ENTITLEMENTS" = "$EXPECTED_ENTITLEMENTS_JSON" ] \
+  || die "the entitlements in $ENTITLEMENTS are not exactly the ones a release is signed with:
+  expected: $EXPECTED_ENTITLEMENTS_JSON
+  found:    $FILE_ENTITLEMENTS
+(if the change is meant, change EXPECTED_ENTITLEMENTS_JSON in scripts/release.sh in the same reviewed commit)"
+BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$INFO_PLIST" 2>/dev/null)" \
+  || die "could not read CFBundleIdentifier from $INFO_PLIST"
+BUNDLE_ID_SHAPE='^[A-Za-z0-9][A-Za-z0-9.-]*$'
+[[ "$BUNDLE_ID" =~ $BUNDLE_ID_SHAPE ]] \
+  || die "CFBundleIdentifier in $INFO_PLIST is not a plain identifier (got '$BUNDLE_ID')."
 [ -x "$VERIFY_BIN" ] || die "install-signature guard not built: $VERIFY_BIN (make $VERIFY_BIN)"
 
 if [ "$NOTARIZE" = 1 ]; then
@@ -208,6 +279,27 @@ codesign --verify --strict --verbose=2 "$SHIPPED" \
   || die "codesign --verify rejected the signed binary"
 "$VERIFY_BIN" --require-shape "Developer ID" --require-entitlement "$ENTITLEMENT_KEY" "$SHIPPED" \
   || die "the signed binary does not meet the install-signature contract (see above)"
+# What the signature carries, not what the file said: each slice's entitlements, exactly.
+# With --xml and `-` codesign writes the property list alone to stdout (the Executable=
+# line goes to stderr), and it is parsed by plutil, not matched as text.
+for want in arm64 x86_64; do
+  SLICE_XML="$(codesign -d --architecture "$want" --entitlements - --xml "$SHIPPED" 2>/dev/null)" \
+    || die "codesign could not display the entitlements of the $want slice"
+  [ -n "$SLICE_XML" ] || die "the $want slice of the signed binary carries no entitlements"
+  SLICE_ENTITLEMENTS="$(printf '%s' "$SLICE_XML" | entitlements_json)" \
+    || die "could not read the entitlements of the $want slice as a property list"
+  [ "$SLICE_ENTITLEMENTS" = "$EXPECTED_ENTITLEMENTS_JSON" ] \
+    || die "the $want slice of the signed binary does not carry exactly the expected entitlements:
+  expected: $EXPECTED_ENTITLEMENTS_JSON
+  found:    $SLICE_ENTITLEMENTS"
+done
+# The identifier and the team, as a requirement the signature itself must satisfy. It is
+# the designated requirement `make install-signed` produces, with the team pinned: the
+# two `exists` clauses are the markers of a Developer ID certificate, subject.OU is the team.
+PINNED_REQUIREMENT="identifier \"$BUNDLE_ID\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$EXPECTED_TEAM_ID\""
+codesign --verify --strict --all-architectures -R="$PINNED_REQUIREMENT" "$SHIPPED" \
+  || die "the signed binary is not '$BUNDLE_ID' signed by a Developer ID of team $EXPECTED_TEAM_ID; it does not satisfy:
+  $PINNED_REQUIREMENT"
 REPORTED="$("$SHIPPED" --version 2>&1)" \
   || die "the signed binary could not report its version: $REPORTED"
 [ "$REPORTED" = "$TAG" ] || die "the binary reports '$REPORTED', expected '$TAG'"

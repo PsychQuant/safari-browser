@@ -56,6 +56,9 @@ ENT_KEY="com.apple.security.automation.apple-events"
 FAKE_ID="0123456789ABCDEF0123456789ABCDEF01234567"
 EXPIRED_ID="FEDCBA9876543210FEDCBA9876543210FEDCBA98"
 NOT_IN_KEYCHAIN="0000000000000000000000000000000000000000"
+FAKE_TEAM="ABCDE12345"                      # the team in the fake identity's name, and the pin every run gets
+OTHER_TEAM="ZZZZZ00000"
+FIXTURE_BUNDLE_ID="com.example.safari-browser"   # CFBundleIdentifier of the fixture's Info.plist
 
 PASS=0
 FAIL=0
@@ -229,6 +232,43 @@ case "$1" in
     case " $* " in *" --strict "*) ;; *) bad "verify without --strict" ;; esac
     grep -q '^# SIGNED$' "$last" 2>/dev/null || bad "verify: $last was never signed"
     [ -n "${FAKE_CODESIGN_VERIFY_FAIL:-}" ] && bad "verification failed"
+    # -R=<requirement>: the "signature" is of FAKE_SIGNED_IDENTIFIER by a Developer ID of
+    # FAKE_SIGNED_TEAM, and only the full pinned requirement over every slice is satisfied.
+    # A requirement that leaves out the identifier, a Developer ID marker or the team is
+    # refused, so a weaker one in release.sh does not pass here.
+    req=""; all=0
+    for a in "$@"; do
+      case "$a" in -R=*) req="${a#-R=}" ;; --all-architectures) all=1 ;; esac
+    done
+    if [ -n "$req" ]; then
+      [ "$all" = 1 ] || bad "a requirement checked on one slice only (no --all-architectures)"
+      have="identifier \"${FAKE_SIGNED_IDENTIFIER:-com.example.safari-browser}\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"${FAKE_SIGNED_TEAM:-ABCDE12345}\""
+      [ "$req" = "$have" ] || bad "$last: code failed to satisfy specified code requirement(s)"
+      echo "requirement-ok" >> "$FAKE_LOG"
+    fi
+    exit 0 ;;
+  -d|--display)
+    # `-d --architecture <a> --entitlements - --xml <file>`: the entitlements the file was
+    # "signed" with, as XML on stdout; Executable= goes to stderr, as with the real tool.
+    # Without --xml the real tool writes a binary blob, which must not pass for a plist.
+    ent=0; xml=0; arch=""; prev=""
+    for a in "$@"; do
+      [ "$prev" = --entitlements ] && [ "$a" = - ] && ent=1
+      [ "$a" = --xml ] && xml=1
+      [ "$prev" = --architecture ] && arch="$a"
+      prev="$a"
+    done
+    grep -q '^# SIGNED$' "$last" 2>/dev/null || bad "$last: code object is not signed at all"
+    echo "Executable=$last" >&2
+    [ "$ent" = 1 ] || exit 0
+    [ -n "$arch" ] || bad "display without --architecture (only the host's slice would be read)"
+    [ -n "${FAKE_NO_ENTITLEMENTS:-}" ] && exit 0
+    [ "$xml" = 1 ] || { printf '\372\336\161\161 not a property list'; exit 0; }
+    src="$(dirname "$FAKE_LOG")/signed-entitlements.plist"
+    [ -n "${FAKE_SIGNED_ENTITLEMENTS:-}" ] && src="$FAKE_SIGNED_ENTITLEMENTS"
+    # FAKE_SLICE_ENTITLEMENTS=<arch>:<file> gives one slice other entitlements
+    case "${FAKE_SLICE_ENTITLEMENTS:-}" in "$arch":*) src="${FAKE_SLICE_ENTITLEMENTS#*:}" ;; esac
+    cat "$src"
     exit 0 ;;
 esac
 force=0; rt=0; ts=0; sign=""; ent=""; prev=""
@@ -248,6 +288,7 @@ done
 [ -n "$sign" ] || bad "missing --sign <identity>"
 grep -q 'com.apple.security.automation.apple-events' "$ent" 2>/dev/null || bad "the entitlements file does not name apple-events"
 [ -f "$last" ] || bad "no such file: $last"
+cp "$ent" "$(dirname "$FAKE_LOG")/signed-entitlements.plist" || bad "could not record the entitlements"
 printf '# SIGNED\n' >> "$last"
 EOF
 
@@ -352,9 +393,14 @@ EOF
   chmod +x "$1"/*
 }
 
+write_plist() { # file dict-body
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>%s</dict>\n</plist>\n' "$2" > "$1"
+}
+
 # A repo whose tracked state is exactly what release.sh may build from: a placeholder
-# BuildVersion.swift, the entitlements, and a .gitignore that hides dist/. HEAD is on
-# the given tag.
+# BuildVersion.swift, the entitlements, an Info.plist with an identifier of its own (so a
+# passing run shows the identifier is read from the file, not written into the script), and
+# a .gitignore that hides dist/ and the top-level .env. HEAD is on the given tag.
 new_repo() { # dir [tag]
   local tag="${2:-v1.2.3}"
   mkdir -p "$1/Sources/SafariBrowser"
@@ -363,7 +409,8 @@ new_repo() { # dir [tag]
     "$REAL_GIT" init -q . && "$REAL_GIT" config user.email t@example.com && "$REAL_GIT" config user.name t
     printf '%s\n' "$PLACEHOLDER" > "$VERSION_FILE"
     cp "$REPO_ROOT/Sources/SafariBrowser/Entitlements.plist" Sources/SafariBrowser/Entitlements.plist
-    printf '.build/\ndist/\n' > .gitignore
+    write_plist Sources/SafariBrowser/Info.plist "<key>CFBundleIdentifier</key><string>$FIXTURE_BUNDLE_ID</string>"
+    printf '.build/\ndist/\n/.env\n' > .gitignore
     echo a > other.txt
     "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m one && "$REAL_GIT" tag "$tag"
   )
@@ -397,14 +444,16 @@ post_run_checks() { # case-dir
 # Runs release.sh in the case's repo, under /bin/bash like the Makefile does. Extra
 # args are VAR=value pairs for the script. Sets RC; stdout/stderr land in $CASE/stdout
 # and $CASE/stderr. The ambient values of the script's own knobs are removed so a
-# developer's shell cannot change a result. RUN_ASYNC=1 starts it in the background and
+# developer's shell cannot change a result. Every run is pinned to the fake identity's team
+# (EXPECTED_TEAM_ID); a case that tests the pin overrides it, `EXPECTED_TEAM_ID=` for none. RUN_ASYNC=1 starts it in the background and
 # sets ASYNC_PID (for the signal test).
 run_release() { # case-dir [VAR=value ...]
   local c="$1"; shift
   mkdir -p "$c/tmp"
   local cmd=( env -u DEVELOPER_ID -u NOTARIZE -u NOTARY_PROFILE -u RELEASE_TIMESTAMP
-              -u DIST_DIR -u ENTITLEMENTS -u BINARY_NAME
+              -u DIST_DIR -u ENTITLEMENTS -u BINARY_NAME -u EXPECTED_TEAM_ID
               PATH="$c/shims:$PATH" REAL_GIT="$REAL_GIT" TMPDIR="$c/tmp"
+              EXPECTED_TEAM_ID="$FAKE_TEAM"
               FAKE_LOG="$c/calls.log" FAKE_BIN_PATH="$c/products"
               VERIFY_BIN="$c/shims/fake-verify"
               "$@" /bin/bash "$RELEASE" )
@@ -696,6 +745,10 @@ assert_has "8 the shipped binary is the signed one" "# SIGNED" "$D/safari-browse
 assert_has "8 the verifier required the Developer ID shape" "--require-shape Developer ID" "$C/calls.log"
 assert_has "8 the verifier required the apple-events entitlement" "--require-entitlement $ENT_KEY" "$C/calls.log"
 assert_eq "8 the shipped binary reports the tag" "v1.2.3" "$("$D/safari-browser" --version)"
+for ARCH in arm64 x86_64; do
+  assert_has "8 the signed binary's entitlements were read for the $ARCH slice, as XML" "codesign -d --architecture $ARCH --entitlements - --xml" "$C/calls.log"
+done
+assert_has "8 the signature satisfied the pinned identifier-and-team requirement" "requirement-ok" "$C/calls.log"
 # the final message must not claim that nothing reaches Apple: --timestamp contacts its server
 assert_lacks "8 the dry run does not say nothing was sent to Apple" "nothing was sent to Apple" "$C/stdout"
 assert_has "8 the dry run says nothing was submitted for notarization" "submitted for notarization" "$C/stdout"
@@ -1025,6 +1078,182 @@ post_run_checks "$C"
 assert_eq "20b no staging directory was left behind" "" "$(ls -A "$C/repo/dist" 2>/dev/null)"
 placeholder_back "$C" && ok "20b the placeholder is back" || fail "20b the placeholder is back"
 
+# --- what the release is signed with is pinned (#310) -----------------------------
+
+# 26. the private knobs are checked even though `make release-signed` strips them: the
+# script can be run directly, and each one becomes an argument of mkdir, mktemp, cp, mv
+# or codesign without `--`.
+n=0
+for BAD in "../escaped" "a/b" "-rf" "." ".."; do
+  n=$((n + 1))
+  C="$(new_case "bad-binary-name-$n")"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" "BINARY_NAME=$BAD"
+  assert_refused "26 BINARY_NAME='$BAD' is refused" "$RC"
+  assert_has "26 the refusal names BINARY_NAME ('$BAD')" "BINARY_NAME must" "$C/stderr"
+  nothing_built "26 BINARY_NAME='$BAD'" "$C"
+  assert_absent "26 BINARY_NAME='$BAD' created no output directory" "$C/repo/dist"
+done
+
+n=0
+for KNOB in DIST_DIR ENTITLEMENTS VERIFY_BIN NOTARY_PROFILE; do
+  n=$((n + 1))
+  C="$(new_case "dash-knob-$n")"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" "$KNOB=-p"
+  assert_refused "26b $KNOB starting with '-' is refused" "$RC"
+  assert_has "26b the refusal names $KNOB" "$KNOB must not start with" "$C/stderr"
+  nothing_built "26b $KNOB" "$C"
+  assert_eq "26b $KNOB: nothing was created in the repository" "" "$(cd "$C/repo" && "$REAL_GIT" status --porcelain --untracked-files=all --ignored)"
+done
+
+# 26c. VERIFY_BIN as a bare name would be looked up in PATH. The shim directory is on
+# PATH and holds `fake-verify`, so without the check this run would find it and pass.
+C="$(new_case bare-verify-bin)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" VERIFY_BIN=fake-verify
+assert_refused "26c a VERIFY_BIN without a '/' is refused" "$RC"
+assert_has "26c the refusal says it must be a path" "VERIFY_BIN must be a path" "$C/stderr"
+nothing_built "26c" "$C"
+
+# 27. entitlements are compared for CONTENT, not for one key. The guard asks only whether
+# apple-events is present, so a file that also turned off library validation passed.
+EXTRA_ENT="<key>$ENT_KEY</key><true/><key>com.apple.security.cs.disable-library-validation</key><true/><key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>"
+C="$(new_case entitlements-extra)"
+write_plist "$C/repo/Sources/SafariBrowser/Entitlements.plist" "$EXTRA_ENT"
+(cd "$C/repo" && "$REAL_GIT" commit -q -am "more entitlements" && "$REAL_GIT" tag -d v1.2.3 >/dev/null && "$REAL_GIT" tag v1.2.3)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "27 a tracked entitlements file with extra entitlements is refused" "$RC"
+assert_has "27 the refusal says the entitlements are not exactly the expected ones" "not exactly" "$C/stderr"
+assert_has "27 the refusal shows the extra entitlement" "disable-library-validation" "$C/stderr"
+nothing_built "27" "$C"
+
+# 27b. the same through ENTITLEMENTS (a value exported for some other project, when the
+# script is run directly): the file names apple-events, and more
+C="$(new_case entitlements-override)"
+write_plist "$C/other-project.plist" "$EXTRA_ENT"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" ENTITLEMENTS="$C/other-project.plist"
+assert_refused "27b an ENTITLEMENTS override with extra entitlements is refused" "$RC"
+assert_has "27b the refusal says the entitlements are not exactly the expected ones" "not exactly" "$C/stderr"
+nothing_built "27b" "$C"
+
+# 27c. the expected key with another value, and a file that is no property list
+C="$(new_case entitlements-false)"
+write_plist "$C/false.plist" "<key>$ENT_KEY</key><false/>"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" ENTITLEMENTS="$C/false.plist"
+assert_refused "27c apple-events set to false is refused" "$RC"
+assert_has "27c the refusal says the entitlements are not exactly the expected ones" "not exactly" "$C/stderr"
+nothing_built "27c false" "$C"
+
+C="$(new_case entitlements-garbage)"
+printf 'com.apple.security.automation.apple-events\n' > "$C/garbage.plist"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" ENTITLEMENTS="$C/garbage.plist"
+assert_refused "27c an entitlements file that is not a property list is refused" "$RC"
+assert_has "27c the refusal says it could not be read" "as a property list" "$C/stderr"
+nothing_built "27c garbage" "$C"
+
+# 27d. what the SIGNED binary carries is compared too, slice by slice: the file can be
+# right and the signature still carry something else
+C="$(new_case signed-extra)"
+write_plist "$C/embedded.plist" "$EXTRA_ENT"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SIGNED_ENTITLEMENTS="$C/embedded.plist"
+assert_refused "27d a signed binary carrying extra entitlements is refused" "$RC"
+assert_has "27d the refusal names the slice" "arm64 slice" "$C/stderr"
+assert_has "27d the refusal shows the extra entitlement" "disable-library-validation" "$C/stderr"
+no_artifacts "$C" && ok "27d no artifacts were left" || fail "27d no artifacts were left" "$(ls -A "$C/repo/dist")"
+
+C="$(new_case signed-extra-one-slice)"
+write_plist "$C/embedded.plist" "$EXTRA_ENT"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SLICE_ENTITLEMENTS="x86_64:$C/embedded.plist"
+assert_refused "27d extra entitlements on the x86_64 slice alone are refused" "$RC"
+assert_has "27d the refusal names that slice" "x86_64 slice" "$C/stderr"
+no_artifacts "$C" && ok "27d (one slice) no artifacts were left" || fail "27d (one slice) no artifacts were left" "$(ls -A "$C/repo/dist")"
+
+C="$(new_case signed-none)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_NO_ENTITLEMENTS=1
+assert_refused "27d a signed binary carrying no entitlements is refused" "$RC"
+assert_has "27d the refusal says it carries none" "carries no entitlements" "$C/stderr"
+no_artifacts "$C" && ok "27d (none) no artifacts were left" || fail "27d (none) no artifacts were left" "$(ls -A "$C/repo/dist")"
+
+# 28. the signing team is pinned. EXPECTED_TEAM_ID comes from the environment or from
+# one line of a git-ignored .env; without it nothing is built.
+C="$(new_case no-pin)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" EXPECTED_TEAM_ID=
+assert_refused "28 no EXPECTED_TEAM_ID anywhere is refused" "$RC"
+assert_has "28 the refusal is the designed message" "EXPECTED_TEAM_ID is not set" "$C/stderr"
+assert_has "28 the refusal says where to put it" ".env" "$C/stderr"
+nothing_built "28" "$C"
+
+# 28b. a second Developer ID identity, of another team: the same shape, another
+# designated requirement
+C="$(new_case other-team)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" "FAKE_IDENTITY_NAME=Developer ID Application: Other Person ($OTHER_TEAM)"
+assert_refused "28b a Developer ID identity of another team is refused" "$RC"
+assert_has "28b the refusal names the identity's team" "$OTHER_TEAM" "$C/stderr"
+assert_has "28b the refusal names the pinned team" "$FAKE_TEAM" "$C/stderr"
+nothing_built "28b" "$C"
+assert_lacks "28b nothing was signed" "codesign --force" "$C/calls.log"
+
+# 28c. the pin read from .env. The file is READ for that one line, never sourced: the
+# other lines must not run, and a quoted value with `export` is accepted.
+C="$(new_case pin-from-env-file)"
+printf 'OTHER_TOOL_TOKEN=$(touch RAN-COMMAND-SUBSTITUTION)\ntouch RAN-A-LINE\nexport EXPECTED_TEAM_ID="%s"\n' "$FAKE_TEAM" > "$C/repo/.env"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" EXPECTED_TEAM_ID=
+assert_ok "28c a dry run pinned through .env succeeds" "$RC"
+assert_exists "28c it produced the dry-run binary" "$C/repo/dist/v1.2.3-DRYRUN/safari-browser"
+assert_absent "28c a command substitution in .env was not run" "$C/repo/RAN-COMMAND-SUBSTITUTION"
+assert_absent "28c a command line in .env was not run" "$C/repo/RAN-A-LINE"
+tree_clean "$C" && ok "28c the ignored .env leaves the tree clean" || fail "28c the ignored .env leaves the tree clean" "$(cd "$C/repo" && "$REAL_GIT" status --porcelain)"
+
+# 28d. .env pins another team than the identity's
+C="$(new_case env-file-other-team)"
+printf 'EXPECTED_TEAM_ID=%s\n' "$OTHER_TEAM" > "$C/repo/.env"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" EXPECTED_TEAM_ID=
+assert_refused "28d an identity that is not of the team .env pins is refused" "$RC"
+assert_has "28d the refusal names the pinned team" "$OTHER_TEAM" "$C/stderr"
+nothing_built "28d" "$C"
+
+# 28e. the environment and .env disagree: neither silently wins
+C="$(new_case pin-conflict)"
+printf 'EXPECTED_TEAM_ID=%s\n' "$OTHER_TEAM" > "$C/repo/.env"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28e EXPECTED_TEAM_ID differing between the environment and .env is refused" "$RC"
+assert_has "28e the refusal names both sources" "in the environment and" "$C/stderr"
+nothing_built "28e" "$C"
+
+# 28f. a pin that is not a team ID
+n=0
+for BAD in abcde12345 ABCDE1234 ABCDE123456 'ABCDE1234"'; do
+  n=$((n + 1))
+  C="$(new_case "bad-pin-$n")"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" "EXPECTED_TEAM_ID=$BAD"
+  assert_refused "28f EXPECTED_TEAM_ID='$BAD' is refused" "$RC"
+  assert_has "28f the refusal asks for a 10-character team ID" "10-character" "$C/stderr"
+  nothing_built "28f '$BAD'" "$C"
+done
+
+# 28g. the certificate's NAME carried the pinned team, the signature does not (the name
+# is text in the keychain listing; subject.OU in the signature is the team)
+C="$(new_case signed-other-team)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SIGNED_TEAM="$OTHER_TEAM"
+assert_refused "28g a signature of another team is refused" "$RC"
+assert_has "28g the refusal names the pinned team" "team $FAKE_TEAM" "$C/stderr"
+no_artifacts "$C" && ok "28g no artifacts were left" || fail "28g no artifacts were left" "$(ls -A "$C/repo/dist")"
+
+# 28h. the signature's identifier is not Info.plist's (a build that lost the embedded
+# Info.plist is signed under the file name, which is another designated requirement)
+C="$(new_case signed-other-identifier)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SIGNED_IDENTIFIER=safari-browser
+assert_refused "28h a signature with another identifier is refused" "$RC"
+assert_has "28h the refusal names the expected identifier" "$FIXTURE_BUNDLE_ID" "$C/stderr"
+no_artifacts "$C" && ok "28h no artifacts were left" || fail "28h no artifacts were left" "$(ls -A "$C/repo/dist")"
+
+# 28i. no identifier to pin to
+C="$(new_case no-bundle-id)"
+write_plist "$C/repo/Sources/SafariBrowser/Info.plist" "<key>CFBundleName</key><string>x</string>"
+(cd "$C/repo" && "$REAL_GIT" commit -q -am "no identifier" && "$REAL_GIT" tag -d v1.2.3 >/dev/null && "$REAL_GIT" tag v1.2.3)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28i an Info.plist without CFBundleIdentifier is refused" "$RC"
+assert_has "28i the refusal names CFBundleIdentifier" "CFBundleIdentifier" "$C/stderr"
+nothing_built "28i" "$C"
+
 # --- every run, not just the one that happens to notarize -------------------------
 
 assert_eq "18 across all $CASES_RUN runs: no git write (push, tag creation, ...) and no gh call" "" "$FORBIDDEN_HITS"
@@ -1052,6 +1281,11 @@ case "$MAKE_OUT" in
   *"-u BINARY_NAME"*) ok "21 the recipe strips an ambient BINARY_NAME" ;;
   *) fail "21 the recipe strips an ambient BINARY_NAME" "$(printf '%s' "$MAKE_OUT" | head -c 400)" ;;
 esac
+# ... but not the team pin, which is meant to come from the environment (or .env)
+case "$MAKE_OUT" in
+  *"-u EXPECTED_TEAM_ID"*) fail "21 the recipe leaves EXPECTED_TEAM_ID alone" "$(printf '%s' "$MAKE_OUT" | head -c 400)" ;;
+  *) ok "21 the recipe leaves EXPECTED_TEAM_ID alone" ;;
+esac
 # the documented one-shot form must keep working: make sees NOTARIZE as an environment variable
 MAKE_ONE="$(cd "$REPO_ROOT" && "${MAKE_ENV[@]}" NOTARIZE=1 make -n release-signed DEVELOPER_ID=x 2>&1)"
 case "$MAKE_ONE" in
@@ -1070,9 +1304,19 @@ if [ "$("$REAL_GIT" -C "$REPO_ROOT" rev-parse --show-toplevel 2>/dev/null)" = "$
     && ok "23 dist/ is gitignored" || fail "23 dist/ is gitignored"
   "$REAL_GIT" -C "$REPO_ROOT" check-ignore -q Sources/SafariBrowser/dist/x \
     && fail "23 only the top-level dist/ is ignored (a nested dist/ must stay visible)" || ok "23 only the top-level dist/ is ignored"
+  # the team pin lives in .env (#310); untracked and not ignored, it would fail the clean-tree check
+  "$REAL_GIT" -C "$REPO_ROOT" check-ignore -q .env \
+    && ok "23 the top-level .env is gitignored" || fail "23 the top-level .env is gitignored"
+  "$REAL_GIT" -C "$REPO_ROOT" check-ignore -q Sources/SafariBrowser/.env \
+    && fail "23 only the top-level .env is ignored (one under Sources/ must stay visible)" || ok "23 only the top-level .env is ignored"
 else
   skip "23 dist/ is gitignored (not a git checkout)"
+  skip "23 .env is gitignored (not a git checkout)"
 fi
+# the real entitlements file is exactly what release.sh expects: the two are changed together
+EXPECTED_JSON="$(sed -n "s/^EXPECTED_ENTITLEMENTS_JSON='\(.*\)'\$/\1/p" "$RELEASE")"
+assert_eq "23b the tracked Entitlements.plist is exactly release.sh's expected dictionary" "$EXPECTED_JSON" "$(plutil -convert json -o - "$REPO_ROOT/Sources/SafariBrowser/Entitlements.plist" 2>/dev/null)"
+[ -n "$EXPECTED_JSON" ] && ok "23b release.sh states the expected entitlements" || fail "23b release.sh states the expected entitlements"
 
 # 24. wording that was wrong and must not come back: the default dry run DOES contact
 # Apple's timestamp server (codesign --timestamp), so it must not be said to send nothing

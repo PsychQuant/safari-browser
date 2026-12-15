@@ -572,8 +572,12 @@ used to read the target tab's URL when a tab flag is given).
   binary 本身是 `minos 15.0`）。
 - 印出的指令不帶行尾 `#` 註解（zsh 沒開 interactivecomments 時會當成參數）；該看到什麼另起一行寫。
   `gh` 那行的 `--repo` 從 `origin` 推出，只認 github.com 的 owner/name。
-- 已知缺口（獨立審查 #308 找到，已開 issue）：建置在活的 checkout 裡跑、不釘也不記錄依賴版本（#309）；
-  entitlements 只查一個 key、不釘 team（#310）。
+- 已知缺口（獨立審查 #308 找到，已開 issue）：建置在活的 checkout 裡跑、不釘也不記錄依賴版本（#309）。
+- 簽章用什麼是釘住的（#310）：entitlements 必須**逐字等於** `release.sh` 裡的 `EXPECTED_ENTITLEMENTS_JSON`
+  （建置前比檔案、簽完比每個切片實際帶的），改 `Entitlements.plist` 要同一個 commit 改那一行；team 由
+  `EXPECTED_TEAM_ID` 指定，來自環境變數或 repo 根目錄被 git 忽略的 `.env`（**team ID 不寫進 repo**），沒有就拒絕；
+  簽完再要求簽章滿足「`Info.plist` 的 identifier ＋ 該 team 的 Developer ID」這條 requirement。`.env` 只讀那一行，
+  **不要改成 `source`**。這些檢查目前只對 shim 跑過（真的 `plutil`／`codesign` 輸出格式在 CI Mac 上唯讀核對過），還沒遇過真的 Developer ID 簽章（下一次預演才是第一次）。
 
 ## Self-update (`self-update`, #314)
 
