@@ -3,6 +3,9 @@
 # Release output of scripts/release.sh (#280): signed binaries, never committed.
 # Anchored: release.sh writes only ./dist, and a nested dist/ must stay visible.
 /dist/
+# Local settings of scripts/release.sh (#310): EXPECTED_TEAM_ID, the team a release must
+# be signed by, is kept out of the repository. Anchored like dist/: only the top level.
+/.env
 Package.resolved
 .spectra/
 openspec/.vector-search.db*
