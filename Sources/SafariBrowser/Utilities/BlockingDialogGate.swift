@@ -40,8 +40,9 @@ enum BlockingDialogWarning {
     }
 
     static func probeUnavailableLine() -> String {
-        "⚠ dialog probe unavailable (Accessibility not granted) — a blocking dialog would go unnoticed;"
-            + " grant Accessibility or run: safari-browser setup"
+        // #401: the pane is named both ways; macOS 27 no longer calls it Accessibility.
+        "⚠ dialog probe unavailable (\(SetupCommand.accessibilityPaneName) not granted) — a blocking dialog would go unnoticed;"
+            + " grant it or run: safari-browser setup"
     }
 
     /// Quoted dialog text, or an explicit stand-in. Saying nothing about an
