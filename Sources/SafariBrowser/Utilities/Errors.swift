@@ -821,6 +821,15 @@ extension SafariBrowserError {
         let positional = pattern.hasPrefix("window ") || pattern.hasPrefix("document ")
         if positional, listing.allSatisfy({ $0.hasPrefix("(") }) {
             // #362: every entry is a note, or there is none (verify F5/F7), so none has coordinates to copy.
+            // #371: a miss that names a window and no tab (`window 4`) is pointed at --window N alone. `tabs`
+            // reaches this hint (`tabs --window 1` with no window open), and it rejects --tab-in-window.
+            if pattern.hasPrefix("window "), pattern.range(of: tabLabel, options: .regularExpression) == nil {
+                return """
+                    Hint: no tab is listed above. Run `safari-browser documents` to see the open tabs and their
+                          coordinates, then target a window with --window N. (With --profile, N counts only
+                          that profile's windows.)
+                    """
+            }
             return """
                 Hint: no tab is listed above. Run `safari-browser documents` to see the open tabs and their
                       coordinates, then target one with --window N --tab-in-window M. (With --profile, N counts
@@ -872,6 +881,34 @@ extension SafariBrowserError {
                           that profile's windows. A window's id lasts only while it is open.
                     """
             case .none:
+                // #371: --tab-in-window M is named only where an entry names a tab. The entries of a window
+                // number out of range, and of `--document N` beyond the last tab, name windows; `tabs --window N`
+                // for a window that is not open gets the first of these, and `tabs` rejects --tab-in-window.
+                let labels = entryLabels(listing)
+                let namingATab = labels.filter { $0.range(of: tabLabel, options: .regularExpression) != nil }.count
+                if namingATab == 0, pattern.hasPrefix("document ") {
+                    return """
+                        Hint: each entry above names a window, not a tab — target one with --window N, the
+                              number after `window` in its entry. (With --profile, N counts only that
+                              profile's windows. --document N numbers the tabs as `safari-browser documents`
+                              does, which can differ from the [N] shown above.)
+                        """
+                }
+                if namingATab == 0 {
+                    return """
+                        Hint: each entry above names a window, not a tab — target one with --window N, the
+                              number after `window` in its entry. (With --profile, N counts only that
+                              profile's windows.)
+                        """
+                }
+                if namingATab < labels.count {
+                    return """
+                        Hint: each entry above shows its own coordinates — target one with --window N,
+                              adding --tab-in-window M where the entry names a tab. (With --profile, N counts
+                              only that profile's windows. --document N numbers the tabs as
+                              `safari-browser documents` does, which can differ from the [N] shown above.)
+                        """
+                }
                 return """
                     Hint: each entry above shows its own coordinates — target one with
                           --window N --tab-in-window M. (With --profile, N counts only that
@@ -946,6 +983,10 @@ extension SafariBrowserError {
         }
         return .none
     }
+
+    /// #371: how a positional pattern (`window 2 tab 9 (window has 2 tab(s))`) and an entry's label
+    /// (`window 2 tab 1`) begin when they name a tab; `window 4` and `window 2 (Safari window 3)` name a window only.
+    private static let tabLabel = #"^window \d+ tab \d+"#
 
     /// The label of each entry that is not a note: the text before its first `: `.
     private static func entryLabels(_ listing: [String]) -> [String] {

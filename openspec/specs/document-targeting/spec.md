@@ -227,13 +227,15 @@ With `--profile`, `--window N` counts only that profile's windows, while a listi
 
 This list is closed: no other listing is promised to name window ids, by analogy or otherwise. These listings under `--profile` do not, each for its own reason:
 
-- the window-out-of-range misses of `--window N` and `--window N --tab-in-window M` label each window by the profile's own ordinal, adding `(Safari window N)` where the two differ, and `--window N` takes that ordinal correctly under `--profile`;
+- the window-out-of-range misses of `--window N` and `--window N --tab-in-window M` label each window by the profile's own ordinal, adding `(Safari window N)` where the two differ, and `--window N` takes that ordinal correctly under `--profile`; their hint asks for `--window N` alone (see the paragraph on entries that name a window below);
 - a `--window-id` miss under `--profile` (whose listing `tabs` also reports when the window it read closed) and `--window-id W --tab-in-window M` with a tab out of range name each window that has an id by that id alone (`window id 303: …`), with no Safari number beside it. A record without an id is named by Safari's number instead (`window 3 (no window id): …`), and the hint treats these entries as it treats the entries of the list above, with and without an id;
 - the translation for callers that hand it a positional target without the profile, which are not yet scoped; they list every profile's tabs with Safari's numbers. `upload --native` and `upload --allow-hid` (the preflight URL read and the click) and the window check of `screenshot` build that target from the Safari window number the resolver produced, whatever target flag was given; only #353 (native-path commands by window id) removes it. The follow-up reads (length, chunks, cleanup) of a large JavaScript result (`doJavaScriptLarge`, which `snapshot` uses) receive the typed `--window N` or `--window N --tab-in-window M` target without the profile, and also address Safari's window N rather than the profile's, only when the window id could not be read at command start; when it was read (#354), they receive that id, which names the profile's window. The bridge's dropping of the profile on those reads stays tracked in #372;
 - `ambiguousWindowMatch` is a different error, and it is outside the scope of #362 by the maintainer's decision. Under `--profile` its candidates still show Safari's numbers beside advice about `--window N`, which is tracked in #370;
 - the translation in item 2 for a target that `--profile` resolved to a position because its enumeration record carries no window id, when the target reaches the translation without the profile (as through `get text`): it lists every profile's tabs with Safari's numbers and no ids (#368);
 - the listing that the `--first-match` fallback gives when nothing matches names every window, not only the profile's, and it is reached only after the profile's windows matched more than once, so it is not reached;
-- a listing that is empty or made only of notes, such as `(no window of profile "P" is open)`, names no window and so no id. The hint of such a positional miss cannot name ids either: it says that no tab is listed, to read coordinates from `safari-browser documents` and to use `--window N --tab-in-window M`, warning that under `--profile` N counts only that profile's windows.
+- a listing that is empty or made only of notes, such as `(no window of profile "P" is open)`, names no window and so no id. The hint of such a positional miss cannot name ids either: it says that no tab is listed, to read coordinates from `safari-browser documents` and to use `--window N --tab-in-window M`, or `--window N` alone when the miss names a window and no tab (`window 4`), warning that under `--profile` N counts only that profile's windows.
+
+A positional hint for entries that carry no window id SHALL name `--tab-in-window M` only where an entry names a tab (#371). When every entry names a tab (`window 2 tab 1: …`) it asks for `--window N --tab-in-window M`, as before. When no entry names a tab (a window number out of range, whose entries are `window 1: …` or `window 1 (Safari window 2): …`, and `--document N` beyond the last tab without `--profile`, whose entries are `window 1: … (1 tab(s))`) it SHALL say that each entry names a window, not a tab, and ask for `--window N` alone, the number after `window` in the entry; for a `--document N` miss it also says how `--document N` numbers the tabs. A listing with both kinds of entry, which no producer builds, asks for `--window N`, adding `--tab-in-window M` where the entry names a tab. `tabs` accepts `--window N` and `--window-id W` and rejects `--tab-in-window`; `tabs --window N` for a window that is not open, with or without `--profile`, and `tabs --window N` with no Safari window at all SHALL get a hint that does not name `--tab-in-window`. (A `tabs` miss whose listing holds an entry marked `(no window id)` still gets the hint for such entries, which adds `--tab-in-window M` where the entry names a tab; none of its entries does.)
 
 Under `--profile`, the listings of items 1 to 5 and 8 have no tab to name when the windows they are about have no tabs. Such a listing SHALL NOT be passed empty, because an empty listing renders as `(no Safari documents are currently open)`, a claim nobody checked: Safari has windows open, that profile's among them (#373). (The listing of item 7 is empty only when Safari has no window at all, and stays empty.) It SHALL be one note that says what the enumeration found. A listing of the profile's tabs (items 1, 2, 3 and 5, and the gone window of item 8) SHALL be `(no window of profile "P" has a tab)` when windows of the profile are open and none has a tab; the translation in item 2 SHALL say `(no window of profile "P" is open)` only when the enumeration lists no window of that profile. A listing of one window's tabs (item 4, `--window-id W --tab-in-window M` with a tab out of range, and the open window of item 8) SHALL be `(the window has no tabs)` when that window has none. These notes begin with `(`, so the hint is the one a listing without entries gets. Without `--profile` an empty listing is unchanged: it still renders as `(no Safari documents are currently open)`, also when it is the listing of one window that has no tabs while other windows have some.
 
@@ -250,6 +252,21 @@ Under `--profile`, the listings of items 1 to 5 and 8 have no tab to name when t
 - **AND** user runs `safari-browser get --window 5 url`
 - **THEN** the system SHALL throw `documentNotFound` identifying the requested window index
 - **AND** the error description SHALL list available windows
+
+#### Scenario: a window number out of range asks for a window only
+
+- **WHEN** Safari has three windows
+- **AND** user runs `safari-browser tabs --window 9`
+- **THEN** the listing names each window, as in `window 1: …`
+- **AND** the hint says that each entry names a window, not a tab, and asks for `--window N`
+- **AND** the hint does not name `--tab-in-window`, which `tabs` rejects
+
+#### Scenario: a tab number out of range still asks for a window and a tab
+
+- **WHEN** Safari window 2 has two tabs
+- **AND** user runs `safari-browser get --window 2 --tab-in-window 99 url`
+- **THEN** the listing names the two tabs of window 2, as in `window 2 tab 1: …`
+- **AND** the hint asks for `--window N --tab-in-window M`
 
 #### Scenario: a miss under a profile names window ids
 
