@@ -577,7 +577,7 @@ final class URLTextTests: XCTestCase {
             ["window 1 tab 1 (no window id): https://a.example/"],
             ["window 1 tab 1 (window id 101): https://a.example/", "window 2 tab 1 (no window id): https://b.example/"],
             ["window id 101: https://a.example/", "window 2 (no window id): https://b.example/"],
-            ["window 1 [Home] (window id 101): https://a.example/", "window 2 [(no profile)] (no window id): https://b.example/"],
+            ["window 1 (window id 101) [Home]: https://a.example/", "window 2 (no window id) [(no profile)]: https://b.example/"],
         ]
         for pattern in ["some-substring", "window 9", "document 9", "window id 9", "(profile: \"P\")"] {
             for listing in listings {

@@ -2954,10 +2954,13 @@ enum SafariBridge {
                 // into `--window N --profile <that profile>` counts that profile's windows and can select
                 // another one. Each entry also names its window's id, which selects it with or without
                 // `--profile`; `targetingHint` gives this miss its own hint, keyed on the pattern.
+                // #374: the id note comes before the bracketed profile. The profile is parsed from the window
+                // name, so it can hold any text a page title holds; everything before the bracket is written
+                // here from numbers, and that is the part `profileMissHint` reads the id from.
                 let available = windows.map { w -> String in
                     let cur = w.tabs.first(where: { $0.isCurrent }).map { URLText.redactURL($0.url) } ?? "(unknown)"
                     let p = w.profile ?? SafariBrowserError.noProfileLabel
-                    return "window \(w.windowIndex) [\(p)] \(windowIDNote(w.windowID)): \(cur)"
+                    return "\(entryLabel(window: w.windowIndex, tab: nil, windowID: w.windowID, scoped: true)) [\(p)]: \(cur)"
                 }
                 throw SafariBrowserError.documentNotFound(
                     pattern: SafariBrowserError.profileMissPrefix + profile + "\")",

@@ -776,7 +776,7 @@ extension SafariBrowserError {
                 """
         }
         // #362 verify F2: no window of the profile given is open, so the listing names the windows of other
-        // profiles (`window 2 [Work] (window id 303): …`). The `--url` substring advice does not apply, and a
+        // profiles (`window 2 (window id 303) [Work]: …`). The `--url` substring advice does not apply, and a
         // number copied into `--window N` with `--profile` counts only that profile's windows.
         if pattern.hasPrefix(profileMissPrefix) {
             return profileMissHint(listing)
@@ -954,8 +954,13 @@ extension SafariBrowserError {
     }
 
     /// #362 verify F2, r2 D: the hint of the miss whose pattern is `(profile: "X")`. Its listing names every open
-    /// window as `window N [P] (window id W)`, where `P` is the window's profile, or `(no profile)` for a window
+    /// window as `window N (window id W) [P]`, where `P` is the window's profile, or `(no profile)` for a window
     /// that has none, which no `--profile` selects.
+    ///
+    /// #374: `P` is parsed from the window name, which for a window without a profile prefix is the page title,
+    /// so it can hold any text, `] (window id 999): ` and line separators included. Whether an entry carries a
+    /// window id is therefore read only from the text before the bracket, `window N (window id W) [` or
+    /// `window N (no window id) [`, which `SafariBridge.pickNativeTarget` writes from numbers alone.
     private static func profileMissHint(_ listing: [String]) -> String {
         if listing.isEmpty {
             return """
@@ -964,15 +969,17 @@ extension SafariBrowserError {
                 """
         }
         // Read on the whole entry, anchored where the label is, not on the text before the first `: `: a profile
-        // name, or a window title that became one, can contain `: ` (verify r3 F27).
+        // name, or a window title that became one, can contain `: ` (verify r3 F27). #374: no pattern reads
+        // past the opening bracket for the id, and none uses `.`, which stops at a line separator.
         let entries = listing.filter { !$0.hasPrefix("(") }
         func count(_ pattern: String) -> Int {
             entries.filter { $0.range(of: pattern, options: .regularExpression) != nil }.count
         }
-        let withoutProfile = count(#"^window \d+ \["# + NSRegularExpression.escapedPattern(for: noProfileLabel) + #"\] "#)
+        let withoutProfile = count(#"^window \d+ \((?:window id \d+|no window id)\) \["#
+            + NSRegularExpression.escapedPattern(for: noProfileLabel) + #"\]: "#)
         let withProfile = entries.count - withoutProfile
-        let withID = count(#"^window \d+ \[.*\] \(window id \d+\): "#)
-        let withoutID = count(#"^window \d+ \[.*\] \(no window id\): "#)
+        let withID = count(#"^window \d+ \(window id \d+\) \["#)
+        let withoutID = count(#"^window \d+ \(no window id\) \["#)
         var sentences = ["no window of the profile named in --profile is open."]
         if withProfile > 0 {
             sentences.append("The windows listed above belong to other profiles, each one's profile shown in brackets: check the --profile name against them.")
