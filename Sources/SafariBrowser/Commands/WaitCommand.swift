@@ -356,7 +356,8 @@ struct WaitCommand: AsyncParsableCommand {
             guard remaining > 0 else { break }
             try await sleep(UInt64(min(0.5, remaining) * 1_000_000_000))
         }
-        throw SafariBrowserError.timeout(seconds: timeout / 1000)
+        // The timeout as it was given (#232): an integer division here reported 200 ms as 0 seconds.
+        throw SafariBrowserError.timeout(seconds: Double(timeout) / 1000.0)
     }
 
     /// The target as the user named it, for a target-changed error.

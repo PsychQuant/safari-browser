@@ -30,7 +30,8 @@ enum SafariBrowserError: LocalizedError {
     case subprocessFailed(executable: String, message: String)
     case fileNotFound(String)
     case invalidTabIndex(Int)
-    case timeout(seconds: Int)
+    /// Seconds, not necessarily whole: `wait --timeout` is given in milliseconds (#232).
+    case timeout(seconds: Double)
     case processTimedOut(command: String, seconds: Int)
     case invalidTimeout(Double)
     case systemEventsNotResponding(underlying: String)
@@ -180,7 +181,13 @@ enum SafariBrowserError: LocalizedError {
         case .invalidTabIndex(let index):
             return "Invalid tab index: \(index)"
         case .timeout(let seconds):
-            return "Timeout after \(seconds) seconds"
+            // #232: a whole number of seconds reads as it always did. Anything else is shown in
+            // milliseconds, the unit `wait --timeout` takes, so that 200 ms is not "0 seconds".
+            let milliseconds = (seconds * 1000).rounded()
+            if milliseconds.truncatingRemainder(dividingBy: 1000) == 0 {
+                return String(format: "Timeout after %.0f seconds", milliseconds / 1000)
+            }
+            return String(format: "Timeout after %.0f ms", milliseconds)
         case .processTimedOut(let command, let seconds):
             return """
                 Process timed out after \(seconds) seconds: \(command)
