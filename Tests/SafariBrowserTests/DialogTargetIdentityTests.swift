@@ -74,7 +74,7 @@ final class DialogTargetIdentityTests: XCTestCase {
         let calls = ExecSubprocessOutputTests.Output()
         let context = DaemonRequestContext(probe: { _ in .clear })
         let tabs = try await DaemonRequestContext.$current.withValue(context) {
-            try await DaemonRequestContext.$appleScriptRunner.withValue({ source in
+            try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { source in
                 calls.append(source)
                 return source.contains("get id of window") ? "42" : "0"
             }) { try await SafariBridge.listTabs(window: 2) }

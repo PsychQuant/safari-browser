@@ -3576,40 +3576,92 @@ enum SafariBridge {
         return try await readTabs(windowRef: windowRef, windowID: resolved.windowID)
     }
 
-    private static func readTabs(windowRef: String, windowID: Int? = nil) async throws -> [TabInfo] {
-        let countStr = try await runAppleScript("""
-            tell application "Safari"
-                if (count of windows) = 0 then
-                    return "0"
+    /// #265: one AppleScript run reads the window's tabs, as `listAllWindowsScript` reads every window's (#180,
+    /// #355). It used to run `count of tabs`, then `name of tab i` and `URL of tab i` as two more runs per tab:
+    /// 1 + 2N `osascript` processes (or daemon requests) for N tabs. The read keeps the enumeration's guard:
+    /// `URL of every tab`, `name of every tab`, then the URLs again, accepted only when both lists have the
+    /// tab count and the two URL reads agree (a tab closed, opened or dragged between the reads would pair a
+    /// title with another tab's URL); two attempts, then one tab at a time, which fails on the exact tab as
+    /// before. The answer is `{urls, names}` read as AppleScript source form (`decodeTabLists`), so no
+    /// character of a title or URL separates anything. No window open at all answers two empty lists, as
+    /// the count script answered "0" before.
+    static func tabListsScript(windowRef: String) -> String {
+        """
+        tell application "Safari"
+            if (count of windows) = 0 then return {{}, {}}
+            set tabCount to count of tabs of \(windowRef)
+            set urls to {}
+            set names to {}
+            if tabCount > 0 then
+                set stable to false
+                repeat 2 times
+                    try
+                        set urls to URL of every tab of \(windowRef)
+                        set names to name of every tab of \(windowRef)
+                        set urls2 to URL of every tab of \(windowRef)
+                        if (count of urls) is tabCount and (count of names) is tabCount then
+                            considering case
+                                if urls = urls2 then set stable to true
+                            end considering
+                        end if
+                    end try
+                    if stable then exit repeat
+                end repeat
+                if not stable then
+                    set urls to {}
+                    set names to {}
+                    repeat with t from 1 to tabCount
+                        set end of urls to (URL of tab t of \(windowRef))
+                        set end of names to (name of tab t of \(windowRef))
+                    end repeat
                 end if
-                count of tabs of \(windowRef)
-            end tell
-            """)
+            end if
+            return {urls, names}
+        end tell
+        """
+    }
 
-        guard let count = Int(countStr.trimmingCharacters(in: .whitespacesAndNewlines)), count > 0 else {
-            return []
+    /// Decode the answer of `tabListsScript` (#265): a list of two lists of equal length, the URLs and the
+    /// titles, whose items are text or `missing value` (read as empty, as the window enumeration reads it).
+    /// Each title and URL is trimmed of surrounding whitespace and newlines, as the per-tab reads were. Any
+    /// other shape is one the script cannot produce and fails the read; the message names counts and kinds
+    /// only, never a title or URL (#227).
+    static func decodeTabLists(_ text: String, windowRef: String, windowID: Int?) throws -> [TabInfo] {
+        func unreadable(_ reason: String) -> SafariBrowserError {
+            .appleScriptFailed("the tabs of \(windowRef) could not be read: \(reason)")
         }
-
+        let value: AppleScriptValue
+        do {
+            value = try AppleScriptSourceForm.parse(text)
+        } catch let error as AppleScriptSourceForm.ParseError {
+            throw unreadable(error.description)
+        }
+        guard case .list(let fields) = value, fields.count == 2,
+              case .list(let urls) = fields[0], case .list(let titles) = fields[1] else {
+            throw unreadable("the answer is not a list of the URLs and the titles")
+        }
+        guard urls.count == titles.count else {
+            throw unreadable("\(urls.count) URLs and \(titles.count) titles")
+        }
+        func field(_ value: AppleScriptValue, _ what: String) throws -> String {
+            switch value {
+            case .text(let text): return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            case .missingValue: return ""
+            default: throw unreadable("\(what) is not text")
+            }
+        }
         var tabs: [TabInfo] = []
-        for i in 1...count {
-            let title = try await runAppleScript("""
-                tell application "Safari"
-                    get name of tab \(i) of \(windowRef)
-                end tell
-                """)
-            let url = try await runAppleScript("""
-                tell application "Safari"
-                    get URL of tab \(i) of \(windowRef)
-                end tell
-                """)
-            tabs.append(TabInfo(
-                index: i,
-                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-                url: url.trimmingCharacters(in: .whitespacesAndNewlines),
-                windowID: windowID
-            ))
+        for offset in urls.indices {
+            let title = try field(titles[offset], "title \(offset + 1)")
+            let url = try field(urls[offset], "URL \(offset + 1)")
+            tabs.append(TabInfo(index: offset + 1, title: title, url: url, windowID: windowID))
         }
         return tabs
+    }
+
+    private static func readTabs(windowRef: String, windowID: Int? = nil) async throws -> [TabInfo] {
+        let text = try await runAppleScriptSourceForm(tabListsScript(windowRef: windowRef))
+        return try decodeTabLists(text, windowRef: windowRef, windowID: windowID)
     }
 
     /// Switch the target window's current tab to tab `index`. `window: nil`
