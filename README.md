@@ -864,8 +864,8 @@ named profile, whose URL is then looked up in the default profile's cache (#243)
 
 URLs this command prints are shown without their query and fragment, because the
 query of a signed URL can be a credential. (When a tab flag matches no tab, the
-shared targeting error lists open tabs' URLs in full, as it does for every command;
-see #227.) `list` defaults to 50 rows (`--limit`).
+shared targeting error lists open tabs' URLs without query, fragment or credentials
+too, as it does for every command; see #227.) `list` defaults to 50 rows (`--limit`).
 
 The record layout is WebKit's private format; only `Version 17` is understood, and
 anything else fails with what was seen instead of reporting an empty cache. Each
