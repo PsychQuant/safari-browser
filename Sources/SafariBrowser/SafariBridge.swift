@@ -3720,6 +3720,61 @@ enum SafariBridge {
         return matches[0].offset
     }
 
+    /// #363: the script the screenshot path reads window N's bounds and name with. It answers a
+    /// list of two texts, `{"x1,y1,x2,y2", name}`, which is read as AppleScript source form
+    /// (`runAppleScriptSourceForm`, #355) and decoded by `decodeWindowBoundsAndName`. The name ends
+    /// with the current tab's page title; it used to follow the bounds after a U+001F in one
+    /// string, which the Swift side split on, so a title holding U+001F was cut there and the cut
+    /// title could equal the title of another window with the same bounds.
+    static func windowBoundsAndNameScript(windowIndex: Int) -> String {
+        """
+        tell application "Safari"
+            set b to bounds of window \(windowIndex)
+            set n to ""
+            try
+                set n to name of window \(windowIndex)
+                if n is missing value then set n to ""
+            end try
+            \(windowBoundsAndNameReply)
+        end tell
+        """
+    }
+
+    /// What `windowBoundsAndNameScript` answers with, given the bounds in `b` and the name in `n`.
+    /// On its own so a test can run it through `osascript` without Safari.
+    static let windowBoundsAndNameReply =
+        #"return {((item 1 of b) as string) & "," & ((item 2 of b) as string) & "," & ((item 3 of b) as string) & "," & ((item 4 of b) as string), n}"#
+
+    /// Decode the answer of `windowBoundsAndNameScript` (#363): a list of exactly two elements,
+    /// the bounds as text and the window name as text or `missing value` (an empty name). The name
+    /// is returned with the characters Safari reported. Any other shape is one the script cannot
+    /// produce and fails the read; the message names kinds and counts only, never the name (#227).
+    static func decodeWindowBoundsAndName(_ text: String, windowIndex: Int) throws -> (bounds: String, name: String) {
+        func unreadable(_ reason: String) -> SafariBrowserError {
+            .appleScriptFailed("the bounds and name of window \(windowIndex) could not be read: \(reason)")
+        }
+        let value: AppleScriptValue
+        do {
+            value = try AppleScriptSourceForm.parse(text)
+        } catch let error as AppleScriptSourceForm.ParseError {
+            throw unreadable(error.description)
+        }
+        guard case .list(let fields) = value, fields.count == 2, case .text(let bounds) = fields[0] else {
+            throw unreadable("the answer is not a list of the bounds and the name")
+        }
+        switch fields[1] {
+        case .text(let name): return (bounds, name)
+        case .missingValue: return (bounds, "")
+        default: throw unreadable("the name is not text")
+        }
+    }
+
+    /// #363: window N's bounds (`"x1,y1,x2,y2"`) and name, one Apple event, read in source form.
+    static func readWindowBoundsAndName(windowIndex: Int) async throws -> (bounds: String, name: String) {
+        let text = try await runAppleScriptSourceForm(windowBoundsAndNameScript(windowIndex: windowIndex))
+        return try decodeWindowBoundsAndName(text, windowIndex: windowIndex)
+    }
+
     private static func getWindowIDViaAX(windowIndex: Int) async throws -> (cgID: String, axWindow: AXUIElement?) {
         guard AXIsProcessTrusted() else {
             throw SafariBrowserError.accessibilityNotGranted
@@ -3741,23 +3796,10 @@ enum SafariBridge {
         // the sessions where visual ground truth mattered most. Titles do
         // separate them, and both AppleScript and Accessibility expose the
         // same one, so it is a real second axis rather than another guess.
-        // Uses the unit separator: a title can contain a comma.
-        let asWindowRaw = try await runAppleScript("""
-            tell application "Safari"
-                set b to bounds of window \(windowIndex)
-                set n to ""
-                try
-                    set n to name of window \(windowIndex)
-                    if n is missing value then set n to ""
-                end try
-                return ((item 1 of b) as string) & "," & ((item 2 of b) as string) & "," & ((item 3 of b) as string) & "," & ((item 4 of b) as string) & (character id 31) & n
-            end tell
-            """)
-        let unitSeparated = asWindowRaw.components(separatedBy: "\u{1F}")
-        let asBoundsRaw = unitSeparated.first ?? ""
-        let asTitle = unitSeparated.count > 1
-            ? unitSeparated[1].trimmingCharacters(in: .whitespacesAndNewlines)
-            : ""
+        // #363: the two arrive as an AppleScript list read in source form, so
+        // the name is a field of its own and no character in it is a separator.
+        let (asBoundsRaw, asName) = try await readWindowBoundsAndName(windowIndex: windowIndex)
+        let asTitle = asName.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = asBoundsRaw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         guard parts.count == 4 else {
             throw SafariBrowserError.noSafariWindow
