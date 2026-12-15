@@ -934,7 +934,7 @@ Three macOS permissions gate part of the CLI:
 
 | Permission | Needed for | Without it | Handled by `setup`? |
 |---|---|---|---|
-| **Accessibility** | window resolution for `screenshot` / `pdf` / `upload --native`, blocked-dialog detection | those paths refuse; front-window resolution falls back to a heuristic and says so | yes |
+| **Accessibility** (on macOS 27 shown as 覆蓋系統與 App 防護 in Traditional Chinese) | window resolution for `screenshot` / `pdf` / `upload --native`, blocked-dialog detection | those paths refuse; front-window resolution falls back to a heuristic and says so | yes |
 | **Screen Recording** | the pixel capture inside `screenshot` | `screenshot` refuses with guidance | yes |
 | **Full Disk Access** | reading `~/Library/Safari/` for `history` / `bookmarks` / `cloud-tabs` / `downloads`, and Safari's cache folders for `pdf-cache` | those commands refuse with guidance specific to how this binary is signed | **no** — see below |
 
@@ -964,7 +964,9 @@ Three things regularly look like bugs and are not:
   granting still says NOT granted. Re-run to confirm.
 - The grant attaches to whatever macOS holds responsible for the process, which
   for a shell-launched CLI is often the terminal app rather than the binary.
-  `setup` prints the binary path so you can check both names in Settings.
+  `setup` prints the binary path so you can check both names in Settings. The path is
+  that of the running executable with symlinks resolved, also when you run it by its bare
+  name through `PATH`.
 - macOS offers the Screen Recording prompt **once per app, ever**. If it never
   appears, use `--open-settings` and add the binary with `+`.
 
