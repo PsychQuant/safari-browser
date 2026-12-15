@@ -1,0 +1,53 @@
+# Temporary: builds and tests main after the merges of #403–#427 on a macOS runner.
+# Lives only on cloud-verify/** branches; it is not meant to be merged.
+name: Cloud verify (temporary)
+on:
+  push:
+    branches: ['cloud-verify/**']
+permissions:
+  contents: read
+concurrency:
+  group: cloud-verify-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  build-and-unit:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Strict build (warnings as errors)
+        run: |
+          set -o pipefail
+          PATH=/usr/bin:$PATH swift build -Xswiftc -warnings-as-errors 2>&1 | tail -n 200
+      - name: Build (debug)
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          swift build 2>&1 | tail -n 200
+      - name: Smoke (no Safari)
+        if: ${{ !cancelled() }}
+        run: ./Tests/smoke-test.sh
+        env:
+          SAFARI_BROWSER_BIN: .build/debug/safari-browser
+      - name: stamp-version tests under /bin/bash (3.2)
+        if: ${{ !cancelled() }}
+        run: make test-stamp-version
+      - name: make test-release (shims only, no signing)
+        if: ${{ !cancelled() }}
+        run: make test-release
+      - name: make test-mcp
+        if: ${{ !cancelled() }}
+        run: make test-mcp
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: make test-unit
