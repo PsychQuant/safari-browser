@@ -113,11 +113,13 @@ extension SelfUpdateSignatureVerifier {
     /// new file and compare it with itself. `SecCodeCheckValidity` on the running
     /// code catches that case (measured: -67034, errSecCSStaticCodeChanged); the
     /// hash comparison catches a replacement that kept the old inode reachable
-    /// (another self-update's hard-link backup).
-    static func requireRunningCodeIs(_ installed: URL) throws {
-        var running: SecCode?
+    /// (another self-update's hard-link backup). `running` defaults to this
+    /// process; tests pass another process's code to replace its file under it.
+    static func requireRunningCodeIs(_ installed: URL, running given: SecCode? = nil) throws {
+        var code = given
+        if code == nil, SecCodeCopySelf([], &code) != errSecSuccess { code = nil }
         var runningStatic: SecStaticCode?
-        guard SecCodeCopySelf([], &running) == errSecSuccess, let running,
+        guard let running = code,
               SecCodeCheckValidity(running, [], nil) == errSecSuccess,
               SecCodeCopyStaticCode(running, [], &runningStatic) == errSecSuccess, let runningStatic,
               let mine = uniqueHash(runningStatic), let theirs = uniqueHash(try? staticCode(installed)),
