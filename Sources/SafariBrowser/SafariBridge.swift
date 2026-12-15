@@ -2470,28 +2470,52 @@ enum SafariBridge {
 
     /// #168: the URLs of every tab of one window, in tab order, in one Apple
     /// event. A tab without a URL reads as "", as in `listAllWindows`.
+    ///
+    /// #366: the script answers with the list itself, read as AppleScript source form (#355) and
+    /// decoded by `decodeTabURLs`. It used to join the URLs with U+001D and the Swift side split
+    /// on it, so a URL holding U+001D would have become two entries and moved every later URL
+    /// one tab position along. Whether Safari's `URL of tab` can hold U+001D is not measured.
     static func tabURLs(windowID: Int) async throws -> [String] {
-        let raw = try await runAppleScript("""
-            tell application "Safari"
-                set GS to (character id 29)
-                set out to ""
-                -- Evaluate the list first: iterating the element reference
-                -- directly fails with -1700 on Safari (live check, #168).
-                set urls to URL of every tab of window id \(windowID)
-                repeat with i from 1 to count of urls
-                    set u to item i of urls
-                    if u is missing value then
-                        set out to out & GS
-                    else
-                        set out to out & u & GS
-                    end if
-                end repeat
-                return out
-            end tell
-            """)
-        var parts = raw.components(separatedBy: "\u{1D}")
-        if parts.last == "" { parts.removeLast() }
-        return parts
+        let text = try await runAppleScriptSourceForm(tabURLsScript(windowID: windowID))
+        return try decodeTabURLs(text, windowID: windowID)
+    }
+
+    /// The script `tabURLs(windowID:)` runs. The list is evaluated into a variable first, as the
+    /// enumeration does: handing out the element reference itself fails with -1700 on Safari when
+    /// it is iterated (live check, #168).
+    static func tabURLsScript(windowID: Int) -> String {
+        """
+        tell application "Safari"
+            set urls to URL of every tab of window id \(windowID)
+            return urls
+        end tell
+        """
+    }
+
+    /// Decode the answer of `tabURLsScript` (#366): a list whose items are text or
+    /// `missing value` (a tab without a URL, read as ""). One entry per item, with the characters
+    /// Safari reported. Any other shape fails the read; the message names positions and kinds
+    /// only, never a URL (#227).
+    static func decodeTabURLs(_ text: String, windowID: Int) throws -> [String] {
+        func unreadable(_ reason: String) -> SafariBrowserError {
+            .appleScriptFailed("the tab URLs of window id \(windowID) could not be read: \(reason)")
+        }
+        let value: AppleScriptValue
+        do {
+            value = try AppleScriptSourceForm.parse(text)
+        } catch let error as AppleScriptSourceForm.ParseError {
+            throw unreadable(error.description)
+        }
+        guard case .list(let items) = value else {
+            throw unreadable("the answer is not a list")
+        }
+        return try items.enumerated().map { offset, item -> String in
+            switch item {
+            case .text(let url): return url
+            case .missingValue: return ""
+            default: throw unreadable("item \(offset + 1) is not text")
+            }
+        }
     }
 
     /// Read the title of the target document. Document-scoped for modal bypass (#21).
