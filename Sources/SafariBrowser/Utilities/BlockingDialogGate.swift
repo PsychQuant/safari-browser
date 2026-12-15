@@ -139,7 +139,7 @@ final class BlockingDialogGate: @unchecked Sendable {
     @TaskLocal private static var invocationAllowance: ProbeAllowance?
 
     static func withSingleProbe<T>(_ operation: () async throws -> T) async rethrows -> T {
-        try await $invocationAllowance.withValue(ProbeAllowance(), operation: operation)
+        try await $invocationAllowance.withValue(ProbeAllowance()) { try await operation() }
     }
 
     private static let processGate = BlockingDialogGate()

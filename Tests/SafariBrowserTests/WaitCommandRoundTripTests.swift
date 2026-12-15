@@ -272,8 +272,18 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         }
         let script = try XCTUnwrap(fake.windowURLReads.first)
         XCTAssertTrue(script.contains("set urls to URL of every tab of window id 101"), script)
-        XCTAssertTrue(script.contains("item i of urls"), script)
+        // #366: the list is returned as it is; the per-URL loop that joined with U+001D is gone.
+        XCTAssertTrue(script.contains("return urls"), script)
         XCTAssertFalse(script.contains("repeat with u in"), script)
+    }
+
+    /// #366: a URL holding U+001D used to split into two entries, so every later tab was read
+    /// one position early: tab 53 would show tab 52's URL and this wait would time out.
+    func testAURLHoldingTheOldSeparatorDoesNotMoveTheTabsAfterIt() async throws {
+        let fake = FakeSafari()
+        fake.window1Tab1URL = "https://w1.example/1?a\u{1D}b"
+        try await runWait(["--for-url", "w1.example/53", "--timeout", "1200", "--window", "1", "--tab-in-window", "53"], on: fake)
+        XCTAssertEqual(fake.windowURLReads.count, 1, fake.transcript)
     }
 
     func testAWaitWhoseResolutionOutlastsTheTimeoutStillPollsOnce() async throws {
@@ -539,6 +549,32 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         // poll 1 ends at 0.75 s: sleep 0.5 s (to 1.25 s, the deadline); no poll starts at the deadline.
         XCTAssertEqual(partly.requests, [500 * ms], "the time left after the poll, not before it")
         XCTAssertEqual(inside.javaScripts.count, 1, inside.transcript)
+    }
+
+    /// #232: the timeout error says the `--timeout` the wait was given. It divided the
+    /// milliseconds by 1000 as integers, so `--timeout 200` read "Timeout after 0 seconds" and
+    /// `--timeout 1500` "Timeout after 1 seconds". A whole number of seconds still reads in
+    /// seconds, as it did. These timeouts end exactly on the virtual clock: 200 ms is one sleep,
+    /// the others are whole or half seconds.
+    func testTheTimeoutErrorSaysTheTimeoutTheWaitWasGiven() async {
+        let cases: [(timeout: String, message: String)] = [
+            ("200", "Timeout after 200 ms"),
+            ("1500", "Timeout after 1500 ms"),
+            ("0", "Timeout after 0 seconds"),
+            ("1000", "Timeout after 1 seconds"),
+            ("30000", "Timeout after 30 seconds"),
+        ]
+        for (timeout, message) in cases {
+            let js = FakeSafari()
+            let jsRun = await virtualRun(["--js", "window.ready", "--timeout=\(timeout)"], on: js)
+            guard case SafariBrowserError.timeout? = jsRun.error else { XCTFail("js \(timeout): \(String(describing: jsRun.error))"); continue }
+            XCTAssertEqual(jsRun.error?.localizedDescription, message, "js --timeout \(timeout)")
+
+            let url = FakeSafari()
+            let urlRun = await virtualRun(["--for-url", "never-matches", "--timeout=\(timeout)", "--url", "w1.example/53"], on: url)
+            guard case SafariBrowserError.timeout? = urlRun.error else { XCTFail("for-url \(timeout): \(String(describing: urlRun.error))"); continue }
+            XCTAssertEqual(urlRun.error?.localizedDescription, message, "--for-url --timeout \(timeout)")
+        }
     }
 
     /// The default is stated in the help and in the `Default timeout` requirement.
