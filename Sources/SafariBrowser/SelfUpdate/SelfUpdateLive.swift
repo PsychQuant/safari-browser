@@ -42,13 +42,53 @@ extension SelfUpdateSignatureVerifier {
     /// Strict validation (what `codesign --verify --strict` adds) on every slice.
     static let candidateCheckFlags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate)
 
-    /// The candidate's signing flags include the hardened runtime.
+    /// Every architecture slice of the candidate has the hardened runtime in its
+    /// signing flags. A static code made from the path alone reads only the
+    /// default (host) slice, so a universal binary is checked slice by slice.
     static func requireHardenedRuntime(_ candidate: URL) throws {
-        var infoRef: CFDictionary?
-        let status = SecCodeCopySigningInformation(try staticCode(candidate), SecCSFlags(rawValue: kSecCSSigningInformation), &infoRef)
-        let flags = ((infoRef as? [String: Any])?[kSecCodeInfoFlags as String] as? UInt32) ?? 0
-        guard status == errSecSuccess, flags & SecCodeSignatureFlags.runtime.rawValue != 0 else {
-            throw SelfUpdateError.candidateMissingRuntime
+        let slices = try architectures(of: candidate)
+        let codes = try slices.isEmpty ? [staticCode(candidate)] : slices.map { try staticCode(candidate, architecture: $0) }
+        for code in codes {
+            var infoRef: CFDictionary?
+            let status = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &infoRef)
+            let flags = ((infoRef as? [String: Any])?[kSecCodeInfoFlags as String] as? UInt32) ?? 0
+            guard status == errSecSuccess, flags & SecCodeSignatureFlags.runtime.rawValue != 0 else {
+                throw SelfUpdateError.candidateMissingRuntime
+            }
+        }
+    }
+
+    struct Architecture: Equatable {
+        let cpuType: Int32
+        let cpuSubtype: Int32
+    }
+
+    /// The slices listed in a universal (fat) header, or none for a file that
+    /// does not start with one (a thin Mach-O has one slice, the default).
+    static func architectures(of url: URL) throws -> [Architecture] {
+        func unreadable(_ why: String) -> SelfUpdateError {
+            .candidateRequirement("could not read the architectures of \(url.lastPathComponent): \(why)")
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { throw unreadable("cannot open") }
+        defer { try? handle.close() }
+        let header = (try? handle.read(upToCount: 8)) ?? Data()
+        func word(_ data: Data, _ offset: Int) -> UInt32 {
+            data[data.startIndex + offset..<data.startIndex + offset + 4].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        }
+        guard header.count == 8 else { return [] }
+        let entrySize: Int
+        switch word(header, 0) {
+        case 0xCAFE_BABE: entrySize = 20  // fat_arch, big-endian
+        case 0xCAFE_BABF: entrySize = 32  // fat_arch_64, big-endian
+        default: return []
+        }
+        let count = Int(word(header, 4))
+        guard (1...64).contains(count) else { throw unreadable("\(count) slices in the universal header") }
+        let table = (try? handle.read(upToCount: count * entrySize)) ?? Data()
+        guard table.count == count * entrySize else { throw unreadable("truncated universal header") }
+        return (0..<count).map { index in
+            Architecture(cpuType: Int32(bitPattern: word(table, index * entrySize)),
+                         cpuSubtype: Int32(bitPattern: word(table, index * entrySize + 4)))
         }
     }
 
@@ -73,11 +113,13 @@ extension SelfUpdateSignatureVerifier {
     /// new file and compare it with itself. `SecCodeCheckValidity` on the running
     /// code catches that case (measured: -67034, errSecCSStaticCodeChanged); the
     /// hash comparison catches a replacement that kept the old inode reachable
-    /// (another self-update's hard-link backup).
-    static func requireRunningCodeIs(_ installed: URL) throws {
-        var running: SecCode?
+    /// (another self-update's hard-link backup). `running` defaults to this
+    /// process; tests pass another process's code to replace its file under it.
+    static func requireRunningCodeIs(_ installed: URL, running given: SecCode? = nil) throws {
+        var code = given
+        if code == nil, SecCodeCopySelf([], &code) != errSecSuccess { code = nil }
         var runningStatic: SecStaticCode?
-        guard SecCodeCopySelf([], &running) == errSecSuccess, let running,
+        guard let running = code,
               SecCodeCheckValidity(running, [], nil) == errSecSuccess,
               SecCodeCopyStaticCode(running, [], &runningStatic) == errSecSuccess, let runningStatic,
               let mine = uniqueHash(runningStatic), let theirs = uniqueHash(try? staticCode(installed)),
@@ -93,9 +135,16 @@ extension SelfUpdateSignatureVerifier {
         return (infoRef as? [String: Any])?[kSecCodeInfoUnique as String] as? Data
     }
 
-    private static func staticCode(_ url: URL) throws -> SecStaticCode {
+    private static func staticCode(_ url: URL, architecture: Architecture? = nil) throws -> SecStaticCode {
         var code: SecStaticCode?
-        let status = SecStaticCodeCreateWithPath(url as CFURL, [], &code)
+        let status: OSStatus
+        if let architecture {
+            let attributes = [kSecCodeAttributeArchitecture as String: NSNumber(value: architecture.cpuType),
+                              kSecCodeAttributeSubarchitecture as String: NSNumber(value: architecture.cpuSubtype)]
+            status = SecStaticCodeCreateWithPathAndAttributes(url as CFURL, [], attributes as CFDictionary, &code)
+        } else {
+            status = SecStaticCodeCreateWithPath(url as CFURL, [], &code)
+        }
         guard status == errSecSuccess, let code else {
             throw SelfUpdateError.candidateRequirement("could not read the code at \(url.lastPathComponent), status \(status)")
         }

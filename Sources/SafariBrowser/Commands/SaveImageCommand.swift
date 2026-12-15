@@ -127,7 +127,8 @@ struct SaveImageCommand: AsyncParsableCommand {
     }
 
     /// URLSession fetch with Safari-equivalent Referer + User-Agent.
-    /// Drops Referer on cross-origin redirect (strict-origin policy).
+    /// The first request's Referer follows `strict-origin-when-cross-origin`
+    /// (`refererHeader`, #336); a cross-origin redirect drops it.
     private func fetchViaURLSession(
         _ urlString: String,
         docTarget: SafariBridge.TargetDocument
@@ -138,21 +139,23 @@ struct SaveImageCommand: AsyncParsableCommand {
             )
         }
 
-        // Fetch Referer (document URL) and User-Agent from Safari JS side.
-        let referer = (try? await SafariBridge.doJavaScript("document.URL", target: docTarget))
+        // Fetch the document URL (Referer source) and User-Agent from Safari JS side.
+        let documentURL = (try? await SafariBridge.doJavaScript("document.URL", target: docTarget))
             .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
         let userAgent = (try? await SafariBridge.doJavaScript("navigator.userAgent", target: docTarget))
             .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
 
         var request = URLRequest(url: url)
-        if !referer.isEmpty {
+        // #336: not the document URL as is: its fragment never, its path and query
+        // only to the same origin, nothing on an https -> http downgrade.
+        if let referer = Self.refererHeader(documentURL: documentURL, requestURL: url) {
             request.setValue(referer, forHTTPHeaderField: "Referer")
         }
         if !userAgent.isEmpty {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
 
-        let delegate = CrossOriginRefererDropDelegate(originalReferer: referer)
+        let delegate = CrossOriginRefererDropDelegate(originalReferer: documentURL)
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
@@ -237,8 +240,9 @@ struct SaveImageCommand: AsyncParsableCommand {
 }
 
 /// #31: URLSession delegate that drops the `Referer` header on
-/// cross-origin redirects. Matches browser `strict-origin-when-cross-origin`
-/// semantics — avoids leaking document URL to third-party hosts.
+/// cross-origin redirects, which is stricter than Safari (it would send the
+/// origin). A same-origin redirect gets the same value the first request
+/// would (`refererHeader`, #336). `originalReferer` is the document URL.
 private final class CrossOriginRefererDropDelegate: NSObject, URLSessionTaskDelegate {
     let originalReferer: String
 
@@ -257,8 +261,11 @@ private final class CrossOriginRefererDropDelegate: NSObject, URLSessionTaskDele
         var redirected = request
         if SaveImageCommand.isCrossOrigin(from: originalReferer, to: request.url) {
             redirected.setValue(nil, forHTTPHeaderField: "Referer")
-        } else if !originalReferer.isEmpty {
-            redirected.setValue(originalReferer, forHTTPHeaderField: "Referer")
+        } else if let url = request.url,
+                  let referer = SaveImageCommand.refererHeader(documentURL: originalReferer, requestURL: url) {
+            redirected.setValue(referer, forHTTPHeaderField: "Referer")
+        } else {
+            redirected.setValue(nil, forHTTPHeaderField: "Referer")
         }
         completionHandler(redirected)
     }
@@ -278,5 +285,34 @@ extension SaveImageCommand {
         // only when both are missing (same host implies same default).
         if from.port != to.port { return true }
         return false
+    }
+
+    /// #336: the `Referer` a request for `requestURL` gets from a page at
+    /// `documentURL`, under `strict-origin-when-cross-origin` (Safari's default
+    /// policy), or nil for none:
+    ///   - same origin: the document URL without its fragment;
+    ///   - an https page asking for a non-https resource: none;
+    ///   - any other cross-origin request: the origin only (`https://host[:port]/`).
+    /// User name and password are never sent. A document URL that is not
+    /// http(s) (`about:blank`, `file:`) or does not parse gives none.
+    /// Stricter than the standard in one case: an https page asking for
+    /// `http://localhost` gets none, not the origin.
+    static func refererHeader(documentURL: String, requestURL: URL) -> String? {
+        guard var components = URLComponents(string: documentURL),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else { return nil }
+        components.user = nil
+        components.password = nil
+        components.fragment = nil
+        if !isCrossOrigin(from: documentURL, to: requestURL) {
+            return components.string
+        }
+        if scheme == "https" && (requestURL.scheme ?? "").lowercased() != "https" {
+            return nil
+        }
+        components.path = "/"
+        components.query = nil
+        return components.string
     }
 }

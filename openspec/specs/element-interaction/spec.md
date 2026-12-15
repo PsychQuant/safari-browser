@@ -23,12 +23,17 @@ The system SHALL click the first element matching the given CSS selector via Jav
 ---
 ### Requirement: Fill input by selector
 
-The system SHALL clear the target input's value and set it to the given text, then dispatch `input` and `change` events.
+The system SHALL clear the target input's value and set it to the given text, then dispatch `input` and `change` events. The value SHALL be written with the `value` setter found on the element's prototype chain, not by assigning to the element's own `value` property, so a value tracker that a framework installs on the element (React's controlled inputs) does not record the write and the framework's `input` handler sees the change (#385). An element with no `value` setter on its prototype chain SHALL get a plain assignment.
 
 #### Scenario: Fill a text input
 
 - **WHEN** user runs `safari-browser fill "input#email" "user@example.com"`
 - **THEN** the input's value becomes `user@example.com` and `input` + `change` events are fired
+
+#### Scenario: Fill a React controlled input
+
+- **WHEN** the input is a controlled input whose value tracker is an own `value` property on the element, and user runs `safari-browser fill "input#x" "probe"`
+- **THEN** the write does not go through the tracker, the `input` event reaches the framework as a change, and a re-render from the framework's state keeps `probe`
 
 #### Scenario: Fill element not found
 
@@ -38,7 +43,7 @@ The system SHALL clear the target input's value and set it to the given text, th
 ---
 ### Requirement: Type into element by selector
 
-The system SHALL append text to the target element's current value, then dispatch an `input` event. Unlike `fill`, it SHALL NOT clear existing content.
+The system SHALL append text to the target element's current value, then dispatch an `input` event. Unlike `fill`, it SHALL NOT clear existing content. The new value SHALL be written the same way `fill` writes it (the prototype chain's `value` setter, #385).
 
 #### Scenario: Type appends to existing value
 

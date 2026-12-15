@@ -150,7 +150,14 @@ A slot SHALL carry the time of its last use as a number of milliseconds in a pro
 - **WHEN** another call makes a slot in that time
 - **THEN** the slot SHALL be removed
 - **AND** `js` in any of its paths, and a chunk read of any call, SHALL report an incomplete transfer or that the page was replaced
-- **AND** `get text`, `get html`, `snapshot` and `exec`, whose own slot is gone between the store and the length read, SHALL behave as when the page was replaced at that moment: an empty result and exit status 0
+- **AND** `get text`, `get html`, `snapshot` and `exec`, whose own slot is gone between the store and the length read, SHALL report an incomplete transfer, as when the page was replaced at that moment, and SHALL NOT print an empty result or exit with status 0 (#272)
+
+#### Scenario: A slot of the call's own that is gone before its length is read
+- **GIVEN** `get text`, `get html`, `snapshot` or an `exec` step that parks its result in a slot it made
+- **WHEN** the length read answers that no length is set, and a read of the slot's progress then answers that the slot is gone (the page was replaced between the store and the length read, or the slot was reclaimed)
+- **THEN** the command SHALL fail with an incomplete-transfer error and SHALL NOT run the expression again (#272)
+- **AND** when the slot is there but holds no result (the expression threw), the command SHALL print an empty result and exit with status 0, as before
+- **AND** an expression whose result is the empty string (length 0) SHALL print nothing and exit with status 0, with no read of the progress
 
 #### Scenario: The wrappers do not hide page globals
 - **GIVEN** a page with globals named `s`, `r`, `m` and `k`
