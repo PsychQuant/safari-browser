@@ -1,0 +1,81 @@
+# Temporary: builds and unit-tests a branch on a macOS runner so that work done
+# from a cloud session (no local macOS toolchain) can be compiled and tested.
+# Lives only on cloud-verify/** branches; it is not meant to be merged.
+name: Cloud verify (temporary)
+on:
+  push:
+    branches: ['cloud-verify/**']
+permissions:
+  contents: read
+concurrency:
+  group: cloud-verify-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  build-and-unit:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Build (debug)
+        run: swift build 2>&1 | tail -n 200
+      - name: Smoke (no Safari)
+        run: ./Tests/smoke-test.sh
+        env:
+          SAFARI_BROWSER_BIN: .build/debug/safari-browser
+      - name: Unit tests
+        run: make test-unit
+      # Extra steps for #268/#318/#332/#249 (timing-sensitive tests): informational stress runs.
+      - name: Stress the touched tests under CPU and spawn load (20 rounds, 25 min cap)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          set +e -u
+          filter='DaemonTransportDeadlineTests/(testWriteAndHandshakeShareDeadlineBeforeFrameIsComplete|testHandshakeAndResponseShareDeadline)|MCPPersistentRunnerFailureTests/(testBothOutputCapsKeepExactPrefixAndExactLimitRemainsComplete|testFloodRunWhoseBudgetEndsBeforeAnyOutputIsEmptyAndNotTruncated|testPrivateEncodingExpansionKeepsPublicInputAdmission|testLargeArgPreselectionKeepsOriginalKernelAdmissionAndCanBeCancelled)|MCPProcessOwnershipTests/(testPreselectedPendingOwnerBlocksBothOneShotAndNewPersistentPair|testOneShotRetirementKillsARealLateJoiningMember)|MCPWorkerSupervisorTests/testFirstKillSignalTurnsTrueInThePassThatSendsTheKillAndNotBefore'
+          ncpu=$(sysctl -n hw.ncpu); me=$$; pids=()
+          trap 'kill "${pids[@]}" 2>/dev/null; wait 2>/dev/null' EXIT
+          for _ in $(seq 1 $((ncpu * 3))); do ( while kill -0 $me 2>/dev/null; do :; done ) & pids+=($!); done
+          for _ in $(seq 1 "$ncpu"); do ( while kill -0 $me 2>/dev/null; do /usr/bin/python3 -c pass; done ) >/dev/null 2>&1 & pids+=($!); done
+          echo "cores: $ncpu; busy loops: $((ncpu * 3)); python spawn loops: $ncpu"
+          sleep 3
+          all=$(mktemp); round_log=$(mktemp); bad_rounds=0; rounds=0
+          stop_at=$(( $(date +%s) + 1500 ))
+          for i in $(seq 1 20); do
+            [ "$(date +%s)" -ge "$stop_at" ] && { echo "time cap reached before round $i"; break; }
+            swift test --skip-build --filter "$filter" >"$round_log" 2>&1 </dev/null
+            status=$?; rounds=$i
+            cases=$(grep -cE "^Test Case '-\[SafariBrowserTests\.[A-Za-z]+ [A-Za-z0-9_]+\]' (passed|failed)" "$round_log")
+            grep -oE "^Test Case '-\[SafariBrowserTests\.[A-Za-z]+ [A-Za-z0-9_]+\]' (passed|failed) \([0-9.]+ seconds\)" "$round_log" >>"$all"
+            echo "round $i: exit $status, $cases test cases, load $(sysctl -n vm.loadavg)"
+            grep -E 'error: -\[' "$round_log" | sed 's/^.*error: /  /' | cut -c1-600
+            [ "$cases" -eq 9 ] || { bad_rounds=$((bad_rounds + 1)); tail -20 "$round_log"; }
+          done
+          echo "== per test over $rounds rounds (passed failed max-seconds)"
+          sed -E "s/^Test Case '-\[SafariBrowserTests\.([A-Za-z]+) ([A-Za-z0-9_]+)\]' (passed|failed) \(([0-9.]+) seconds\)/\1.\2 \3 \4/" "$all" \
+            | awk '{k=$1; if($2=="passed")p[k]++; else f[k]++; if($3>m[k])m[k]=$3; seen[k]=1} END{for(k in seen) printf "%-110s %3d %3d %8.3f\n", k, p[k], f[k], m[k]}' | sort
+          touched_failures=$(grep " failed " "$all" | grep -vc 'testHandshakeAndResponseShareDeadline')
+          echo "touched-test failures: $touched_failures; rounds with a wrong test count: $bad_rounds"
+          [ "$touched_failures" -eq 0 ] && [ "$bad_rounds" -eq 0 ]
+      - name: "#249: late-join scenario with the product's grace cut to 0.08 s, branch fixture (3 x 50, 3 spawn loops)"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          sed -i '' 's/now - \$0 >= 0\.15 }/now - $0 >= 0.08 }/' Sources/SafariBrowser/MCP/MCPWorkerSupervisor.swift
+          grep -n 'now - \$0 >= 0.08 }' Sources/SafariBrowser/MCP/MCPWorkerSupervisor.swift || exit 1
+          scripts/stress-late-join.sh 3 3 50
+      - name: "#249 baseline: same grace and load, fixture from main (3 x 50, 3 spawn loops, informational)"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          grep -n 'now - \$0 >= 0.08 }' Sources/SafariBrowser/MCP/MCPWorkerSupervisor.swift || exit 1
+          cp .github/cloud-verify/MCPProcessOwnershipTests.main.swift Tests/SafariBrowserTests/MCPProcessOwnershipTests.swift
+          scripts/stress-late-join.sh 3 3 50 || echo "baseline fixture had failures (exit $?)"
