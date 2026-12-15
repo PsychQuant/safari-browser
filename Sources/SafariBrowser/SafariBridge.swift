@@ -1804,20 +1804,26 @@ enum SafariBridge {
     /// session. Used by `save-image --with-cookies` for authenticated
     /// resources that URLSession cannot access (no cookie jar).
     ///
-    /// Pipeline:
+    /// Pipeline (#341: every step uses a slot of this call's own, `ResultSlot`,
+    /// so two calls on one page never read or clear each other's transfer;
+    /// it used to be fixed page globals, `window.__sbResource*`):
     ///   1. JS start: async fetch → blob → FileReader.readAsDataURL →
-    ///      writes to `window.__sbResource`, sets `__sbResourceDone=true`
-    ///   2. Swift poll: 100ms intervals until `__sbResourceDone` is true
-    ///      (timeout at `timeoutSeconds`)
-    ///   3. Swift size check: `__sbResourceActualBytes` vs hard cap;
+    ///      writes the data URL to the slot (`text`, `len`), then `done`
+    ///   2. Swift poll: 100ms intervals until the slot says `done`
+    ///      (timeout at `timeoutSeconds`; a slot that is gone is an error)
+    ///   3. Swift size check: the slot's `actualBytes` vs hard cap;
     ///      throw `downloadSizeCapExceeded` if over
-    ///   4. Swift chunked read: 256KB substring slices of `__sbResource`
+    ///   4. Swift chunked read: `readResultSlot`, 256KB framed chunks
     ///      (V8-safe; inverse of `upload --js`'s chunked write from #24)
     ///   5. Swift parse: split data URL on first comma, base64 decode
     ///
     /// Size cap enforced in JS before FileReader runs: `Content-Length`
     /// header checked first, then `blob.size` as fallback. Avoids
     /// loading 100 MB into Safari memory just to reject.
+    ///
+    /// The slot is removed on every exit (best effort, `removeResultSlot`).
+    /// A fetch still running when the call gives up writes only to the slot
+    /// object it was given, so nothing reappears on `window`.
     ///
     /// - Parameters:
     ///   - url: resource URL; will be fetched with `credentials: 'include'`
@@ -1843,29 +1849,30 @@ enum SafariBridge {
         }
         let urlJS = String(urlJSONFull.dropFirst().dropLast())
 
+        let slot = ResultSlot.make()
+        let ref = "window.\(slot.key)"
+
         // Kick off async fetch. JS size check happens inside the promise
-        // chain so we never read a >10 MB blob through the bridge.
+        // chain so we never read a >10 MB blob through the bridge. The chain
+        // holds the slot object itself (`s`), never a name on `window`.
         let startJS = """
-        (function(){
+        (\(ResultSlot.sweepExpression), \(ref) = { u: \(ResultSlot.stampExpression), done: false, actualBytes: 0 }, (function(s){
           const HARD_CAP = \(sizeHardCapBytes);
-          window.__sbResource = null;
-          window.__sbResourceLen = 0;
-          window.__sbResourceActualBytes = 0;
-          window.__sbResourceDone = false;
-          window.__sbResourceError = null;
+          const fail = e => { s.error = (e && e.message) || String(e); s.done = true; };
+          try {
           fetch(\(urlJS), { credentials: 'include' })
             .then(r => {
               if (!r.ok) throw new Error('HTTP:' + r.status);
               const cl = r.headers.get('content-length');
               const parsedCL = cl ? parseInt(cl, 10) : NaN;
               if (!isNaN(parsedCL) && parsedCL > HARD_CAP) {
-                window.__sbResourceActualBytes = parsedCL;
+                s.actualBytes = parsedCL;
                 throw new Error('SIZE_CAP');
               }
               return r.blob();
             })
             .then(blob => {
-              window.__sbResourceActualBytes = blob.size;
+              s.actualBytes = blob.size;
               if (blob.size > HARD_CAP) throw new Error('SIZE_CAP');
               return new Promise((resolve, reject) => {
                 const reader = new FileReader();
@@ -1875,92 +1882,89 @@ enum SafariBridge {
               });
             })
             .then(dataURL => {
-              window.__sbResource = dataURL;
-              window.__sbResourceLen = dataURL.length;
-              window.__sbResourceDone = true;
+              s.text = dataURL;
+              s.len = dataURL.length;
+              s.done = true;
             })
-            .catch(e => {
-              window.__sbResourceError = (e && e.message) || String(e);
-              window.__sbResourceDone = true;
-            });
-        })()
+            .catch(fail);
+          } catch (e) { fail(e); }
+        })(\(ref)), 'started')
         """
-        _ = try await doJavaScript(startJS, target: target)
+        // One answer per step, each a string, read from the slot alone.
+        let doneJS = "(function(){ var s = \(ref); if (!s) { return 'gone'; } \(ResultSlot.touchStatement) return s.done ? 'true' : 'false'; })()"
+        let errorJS = "(function(){ var s = \(ref); return s && s.error !== undefined && s.error !== null ? 'E:' + s.error : 'undefined'; })()"
+        let actualBytesJS = "(function(){ var s = \(ref); return s ? '' + s.actualBytes : 'undefined'; })()"
 
-        // Poll for completion (100ms intervals, bounded by timeoutSeconds)
-        let pollIntervalNs: UInt64 = 100_000_000
-        let maxIterations = max(Int(timeoutSeconds * 10), 1)
-        var iterations = 0
-        while iterations < maxIterations {
-            let doneStr = try await doJavaScript("window.__sbResourceDone", target: target)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if doneStr == "true" { break }
-            try await Task.sleep(nanoseconds: pollIntervalNs)
-            iterations += 1
-        }
-        if iterations >= maxIterations {
-            try? await cleanupResourceState(target: target)
-            throw SafariBrowserError.downloadFailed(
-                url: url, statusCode: nil,
-                reason: "fetch did not complete within \(Int(timeoutSeconds)) seconds"
-            )
-        }
+        let dataURL: String
+        do {
+            _ = try await doJavaScript(startJS, target: target)
 
-        // Check for JS-side error
-        let errorRaw = try await doJavaScript("window.__sbResourceError", target: target)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let actualBytesStr = try await doJavaScript("window.__sbResourceActualBytes", target: target)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let actualBytes = Int(actualBytesStr) ?? 0
-
-        if errorRaw != "undefined" && errorRaw != "null" && !errorRaw.isEmpty {
-            try? await cleanupResourceState(target: target)
-            // Parse HTTP status from 'HTTP:404' prefix if present
-            if errorRaw == "SIZE_CAP" {
-                throw SafariBrowserError.downloadSizeCapExceeded(
-                    url: url, capBytes: sizeHardCapBytes, actualBytes: actualBytes
+            // Poll for completion (100ms intervals, bounded by timeoutSeconds)
+            let pollIntervalNs: UInt64 = 100_000_000
+            let maxIterations = max(Int(timeoutSeconds * 10), 1)
+            var iterations = 0
+            while iterations < maxIterations {
+                let doneStr = try await doJavaScript(doneJS, target: target)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if doneStr == "true" { break }
+                if doneStr == "gone" {
+                    throw SafariBrowserError.downloadFailed(
+                        url: url, statusCode: nil,
+                        reason: "the page was replaced before the fetch completed"
+                    )
+                }
+                try await Task.sleep(nanoseconds: pollIntervalNs)
+                iterations += 1
+            }
+            if iterations >= maxIterations {
+                throw SafariBrowserError.downloadFailed(
+                    url: url, statusCode: nil,
+                    reason: "fetch did not complete within \(Int(timeoutSeconds)) seconds"
                 )
             }
-            if let range = errorRaw.range(of: "HTTP:"),
-               let code = Int(errorRaw[range.upperBound...].prefix(while: { $0.isNumber })) {
-                throw SafariBrowserError.downloadFailed(url: url, statusCode: code, reason: errorRaw)
+
+            // Check for JS-side error
+            let errorRaw = try await doJavaScript(errorJS, target: target)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let actualBytesStr = try await doJavaScript(actualBytesJS, target: target)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let actualBytes = ResultSlot.parseLength(actualBytesStr) ?? 0
+
+            if let errorText = ResultSlot.parseError(errorRaw) {
+                // Parse HTTP status from 'HTTP:404' prefix if present
+                if errorText == "SIZE_CAP" {
+                    throw SafariBrowserError.downloadSizeCapExceeded(
+                        url: url, capBytes: sizeHardCapBytes, actualBytes: actualBytes
+                    )
+                }
+                if let range = errorText.range(of: "HTTP:"),
+                   let code = Int(errorText[range.upperBound...].prefix(while: { $0.isNumber })) {
+                    throw SafariBrowserError.downloadFailed(url: url, statusCode: code, reason: errorText)
+                }
+                throw SafariBrowserError.downloadFailed(url: url, statusCode: nil, reason: errorText)
             }
-            throw SafariBrowserError.downloadFailed(url: url, statusCode: nil, reason: errorRaw)
-        }
 
-        // Soft warn if over 5 MB
-        if actualBytes > sizeSoftWarnBytes {
-            let actualMB = Double(actualBytes) / 1_048_576.0
-            FileHandle.standardError.write(Data(
-                "⚠️  Resource \(String(format: "%.1f", actualMB)) MB via --with-cookies; JS bridge overhead may be significant\n".utf8
-            ))
-        }
+            // Soft warn if over 5 MB
+            if actualBytes > sizeSoftWarnBytes {
+                let actualMB = Double(actualBytes) / 1_048_576.0
+                FileHandle.standardError.write(Data(
+                    "⚠️  Resource \(String(format: "%.1f", actualMB)) MB via --with-cookies; JS bridge overhead may be significant\n".utf8
+                ))
+            }
 
-        // Read the data URL from JS in 256 KB chunks
-        let lenStr = try await doJavaScript("window.__sbResourceLen", target: target)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let dataURLLen = Int(lenStr), dataURLLen > 0 else {
-            try? await cleanupResourceState(target: target)
-            throw SafariBrowserError.downloadFailed(
-                url: url, statusCode: nil, reason: "empty or malformed data URL response"
-            )
+            // Read the data URL back in 256 KB framed chunks from this call's slot
+            let lenStr = try await doJavaScript(slot.lengthScript, target: target)
+            guard let dataURLLen = ResultSlot.parseLength(lenStr), dataURLLen > 0 else {
+                throw SafariBrowserError.downloadFailed(
+                    url: url, statusCode: nil, reason: "empty or malformed data URL response"
+                )
+            }
+            dataURL = try await readResultSlot(slot, length: dataURLLen, target: target)
+        } catch {
+            await removeResultSlot(slot, target: target, after: error)
+            throw error
         }
-
-        let chunkSize = 262_144
-        var dataURL = ""
-        dataURL.reserveCapacity(dataURLLen)
-        var offset = 0
-        while offset < dataURLLen {
-            let end = min(offset + chunkSize, dataURLLen)
-            let chunk = try await doJavaScript(
-                "window.__sbResource.substring(\(offset), \(end))",
-                target: target
-            )
-            dataURL += chunk
-            offset = end
-        }
-
-        try? await cleanupResourceState(target: target)
+        await removeResultSlot(slot, target: target)
 
         // Parse data URL: data:<mime>;base64,<payload>
         guard let commaRange = dataURL.range(of: ",") else {
@@ -1977,16 +1981,6 @@ enum SafariBridge {
             )
         }
         return decoded
-    }
-
-    /// #31: clean up `window.__sbResource*` globals after a
-    /// `fetchResourceWithCookies` completes (success, error, or timeout).
-    /// Best-effort — a failed cleanup does not block the outer call.
-    private static func cleanupResourceState(target: TargetDocument) async throws {
-        _ = try await doJavaScript(
-            "delete window.__sbResource; delete window.__sbResourceLen; delete window.__sbResourceActualBytes; delete window.__sbResourceDone; delete window.__sbResourceError",
-            target: target
-        )
     }
 
     /// NSNumber-safe double extraction — JSONSerialization returns

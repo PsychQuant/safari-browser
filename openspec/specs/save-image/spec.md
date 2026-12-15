@@ -127,7 +127,16 @@ When the user supplies `--with-cookies`, the subcommand SHALL fetch the resource
 
 The subcommand SHALL cap the resource size at 10 MB. It SHALL emit a stderr warning when the resource exceeds 5 MB but is still under the cap. When the resource exceeds 10 MB, the subcommand SHALL throw `downloadSizeCapExceeded(url:, capBytes:, actualBytes:)` and the `errorDescription` SHALL suggest dropping `--with-cookies` to use the default URLSession path if the resource does not require authentication.
 
-The base64 payload transfer from Safari to Swift SHALL reuse the existing `SafariBridge.doJavaScriptLarge` chunked-read helper to avoid V8 O(n²) string-concatenation pathology (the same safety pattern established by #24 for `upload --js`).
+The base64 payload transfer from Safari to Swift SHALL reuse the existing chunked read of `SafariBridge.doJavaScriptLarge` (`readResultSlot`) to avoid V8 O(n²) string-concatenation pathology (the same safety pattern established by #24 for `upload --js`).
+
+The transfer SHALL be kept in a page slot of the call's own (`ResultSlot`, #190), never in fixed page globals: the fetch's progress, error, size and data URL SHALL be written to that slot only, and the slot SHALL be removed (best effort) when the call ends, whatever the outcome (#341). When the slot is gone before the fetch completes (the page was replaced), the subcommand SHALL fail with `downloadFailed` instead of waiting for the timeout.
+
+#### Scenario: Two --with-cookies downloads on one page each get their own bytes
+
+- **WHEN** two `save-image --with-cookies` calls run against the same page for two different resources
+- **AND** the second call starts while the first is waiting for its fetch or reading its chunks
+- **THEN** each call SHALL write the bytes of its own resource
+- **AND** neither call SHALL clear or read the other call's transfer
 
 #### Scenario: --with-cookies fetches through Safari and inherits session
 
