@@ -1180,7 +1180,7 @@ enum SafariBridge {
                         set URL of \(docRef) to "\(url.escapedForAppleScript)"
                     end try
             """
-        if let windowID {
+        if windowID != nil {
             // The reference is read first: `get` on a missing object raises
             // -1728 or -1719, a targeting miss, while the `set URL` fallback
             // below would raise -10006 (measured on a real Safari for a missing
