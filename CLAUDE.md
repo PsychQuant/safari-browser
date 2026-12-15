@@ -91,7 +91,7 @@ Key decision: **`browser-harness` is cited by URL, not bundled locally** (#36). 
 新增指令前須分類 interference level（Non-interfering / Passively interfering / Actively interfering）。
 完整規範：`openspec/specs/non-interference/spec.md`
 
-**選哪條執行路徑**：同一個操作通常有 HID（合成鍵盤滑鼠事件）與非 HID（AppleScript / Accessibility `AXPress`）兩條路。判準、逐操作盤點、以及「非 HID **已證實**可行時就刪掉 HID 路徑」的紀律，見 [`docs/operation-paths.md`](docs/operation-paths.md)。三件事別搞混：(a) `AXPress` **不是** HID —— 它不合成輸入事件，但**會**改變狀態、甚至拉起搶焦點的 sheet，非 HID ≠ 不干擾；(b) `AXPress` 與 keystroke 走同一個 System Events 通道、**需要同一個 Accessibility 授權**，換到非 HID 路徑不會降低要求的權限；(c) **目前盤點表授權的刪除數是零** —— upload 的選檔是 `disproven`、pdf 的存檔目的地是 `untested`，這兩處的 HID 都還沒有替代品，不要照規則去刪。
+**選哪條執行路徑**：同一個操作通常有 HID（合成鍵盤滑鼠事件）與非 HID（AppleScript / Accessibility `AXPress`）兩條路。判準、逐操作盤點、以及「非 HID **已證實**可行時就刪掉 HID 路徑」的紀律，見 [`docs/operation-paths.md`](docs/operation-paths.md)。三件事別搞混：(a) `AXPress` **不是** HID —— 它不合成輸入事件，但**會**改變狀態、甚至拉起搶焦點的 sheet，非 HID ≠ 不干擾；(b) `AXPress` 與 keystroke 走同一個 System Events 通道、**需要同一個 Accessibility 授權**，換到非 HID 路徑不會降低要求的權限；(c) **這條規則到目前只套用過一次**（#107：原生檔案對話框的初始確認改按具名的 AX 按鈕，Return fallback 已移除，盤點表該列是 `already non-HID`），此外沒有授權的刪除 —— upload 的選檔是 `disproven`、pdf 的存檔目的地是 `untested`，這兩處的 HID 都還沒有替代品，不要照規則去刪。
 
 ## Design Principle: Human Emulation (tab-targeting-v2)
 
@@ -478,8 +478,9 @@ used to read the target tab's URL when a tab flag is given).
   *scalars* — `String.firstIndex(of: "?")` compares grapheme clusters and misses a `?` followed by a
   combining mark); matching uses the full string.
   The tests plant a `SECRET` query and assert it appears in no row, JSON, or error message of this
-  command. The shared tab-resolution errors (`documentNotFound`, `ambiguousWindowMatch`) list open tabs'
-  URLs unredacted for every command; they are outside this guarantee (#227). `--file` names and filesystem paths are
+  command. The shared tab-resolution errors (`documentNotFound`, `ambiguousWindowMatch`) show open tabs'
+  URLs without query, fragment or credentials for every command (`URLText.redactURL`, #227), so they agree with
+  this guarantee. `--file` names and filesystem paths are
   printed as given (`--file` needs the exact name; they are local file names, not URLs). Sizes and times come
   from the `lstat` that decided the entry is regular, never invented when a later lookup fails; the
   `readdir` loop clears errno before each call and reads it right after; the verification provider latches
