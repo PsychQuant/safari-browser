@@ -158,7 +158,7 @@ final class MCPCommandProcess: @unchecked Sendable {
         // Like Foundation, Pipe transfers its child-facing end on successful
         // launch. Borrowed FileHandle objects remain open in the caller.
         for end in childPipeEnds { try? end.close() }
-        DispatchQueue.global(qos: .utility).async { self.reap(pid) }
+        DispatchQueue.global(qos: .utility).async { [pid] in self.reap(pid) }
     }
 
     private func reap(_ pid: pid_t) {

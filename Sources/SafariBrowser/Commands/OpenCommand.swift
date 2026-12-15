@@ -19,6 +19,15 @@ struct OpenCommand: AsyncParsableCommand {
     @Flag(
         name: .long,
         help: ArgumentHelp(
+            "With --new-window and --profile: open the window anyway, in whichever profile Safari picks.",
+            discussion: "Safari's new-window command has no profile selector, so `open --new-window --profile P` fails without opening anything unless this flag is given (#383). To open the page in an existing window of profile P, use `open <url> --new-tab --profile P`."
+        )
+    )
+    var allowUnscopedWindow = false
+
+    @Flag(
+        name: .long,
+        help: ArgumentHelp(
             "Opt-out of focus-existing: navigate the current tab of the front window instead of focusing a matching existing tab.",
             discussion: "Once the focus-existing default lands (Group 8), this flag restores v2.4 behavior where `open` always replaces the front tab's URL via JavaScript, even when a tab with that URL already exists."
         )
@@ -47,6 +56,19 @@ struct OpenCommand: AsyncParsableCommand {
                 )
             }
         }
+        // #383: Safari cannot be told which profile a new window opens in, so `--new-window --profile P` would
+        // open it in whichever profile Safari picks and exit 0. Fail closed, before anything is sent to Safari,
+        // unless the caller opts in.
+        if newWindow, let profile = target.resolveProfile(), !allowUnscopedWindow {
+            throw ValidationError(
+                "--new-window cannot honor --profile \"\(profile)\": Safari opens a new window in whichever profile it picks, so nothing was opened. "
+                    + "To open the page in an existing window of that profile, use `open <url> --new-tab --profile \"\(profile)\"`. "
+                    + "To open a new window in whichever profile Safari picks, add --allow-unscoped-window."
+            )
+        }
+        if allowUnscopedWindow && !(newWindow && target.resolveProfile() != nil) {
+            throw ValidationError("--allow-unscoped-window only applies to --new-window with --profile.")
+        }
         // --replace-tab is mutually exclusive with tab/window creation.
         // It forces "navigate front tab" semantics, which conflicts with
         // both "create a new tab" and "create a new window".
@@ -61,8 +83,8 @@ struct OpenCommand: AsyncParsableCommand {
         let profile = target.resolveProfile()
         if newWindow {
             // #51: Safari's new-window API has no profile selector, so
-            // --profile can't be honored here. Be explicit rather than
-            // silently dropping it.
+            // --profile can't be honored here. #383: `validate()` refuses it
+            // unless --allow-unscoped-window was given; then say so.
             if profile != nil {
                 FileHandle.standardError.write(Data(
                     "note: --profile is ignored with --new-window (Safari opens new windows without profile selection)\n".utf8

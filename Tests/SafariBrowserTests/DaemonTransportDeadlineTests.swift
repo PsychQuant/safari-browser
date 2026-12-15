@@ -84,22 +84,88 @@ final class DaemonTransportDeadlineTests: XCTestCase {
         }
     }
 
+    /// #332: this test used a 0.2 s deadline with the handshake sent 0.15 s after `accept`, and judged the
+    /// outcome by the clock alone. Whenever the handshake, or the client's first write after it, came more
+    /// than 50 ms late, the client ran out of time before it had written anything. That timeout may be
+    /// replayed (`io: timeout`), so the test failed on a result the product is right to give.
+    ///
+    /// The peer now reports what it saw: when it sent the handshake, and how many request bytes reached it
+    /// by the time the client had returned. Each attempt asserts what does not depend on timing: if any
+    /// request byte reached the peer, the error must not allow a replay. The rest needs an attempt in which
+    /// the client did write part of the frame; then the error must be a timeout, and the client must have
+    /// returned earlier than one full budget after the handshake was sent, which a write with a deadline of
+    /// its own could not do. An attempt in which the client wrote nothing, or returned too late for that
+    /// bound, is run again with a deadline four times as long. A product whose write had its own deadline
+    /// misses the bound at every scale, and one that reports a partial write as replayable fails at once.
     func testWriteAndHandshakeShareDeadlineBeforeFrameIsComplete() async throws {
-        let peer = try DeadlinePeer { fd in
-            usleep(150_000)
-            DeadlinePeer.handshake(fd)
-            usleep(400_000) // Deliberately never consume the large request.
+        final class Observed: @unchecked Sendable {
+            private let lock = NSLock()
+            private var handshakeAt: UInt64?
+            private var bytes: Int?
+            func handshakeSent(at time: UInt64) { lock.withLock { handshakeAt = time } }
+            func received(_ count: Int) { lock.withLock { bytes = count } }
+            var handshakeSentAt: UInt64? { lock.withLock { handshakeAt } }
+            var requestBytes: Int? { lock.withLock { bytes } }
         }
-        defer { peer.stop() }
-        let start = DispatchTime.now().uptimeNanoseconds
-        do {
-            _ = try await peer.request(timeout: 0.2, params: Data(("{\"value\":\"" + String(repeating: "x", count: 2_000_000) + "\"}").utf8))
-            XCTFail("write should reach deadline")
-        } catch let error as DaemonClient.Error {
-            XCTAssertNil(error.fallbackReason, "a partial request can execute on a peer that accepts EOF as framing")
-            XCTAssertTrue(error.description.contains("timeout"))
+        let params = Data(("{\"value\":\"" + String(repeating: "x", count: 2_000_000) + "\"}").utf8)
+        var attempts: [String] = []
+        for timeout in [0.8, 3.2, 12.8] {
+            let observed = Observed()
+            let clientReturned = DispatchSemaphore(value: 0)
+            let peer = try DeadlinePeer { fd in
+                Thread.sleep(forTimeInterval: timeout / 2)
+                var handshake = DaemonProtocol.encodeHandshake()
+                handshake.append(10)
+                // Read before the write, so the bound below is never later than the real send.
+                let sending = DispatchTime.now().uptimeNanoseconds
+                if DeadlinePeer.write(fd, handshake) { observed.handshakeSent(at: sending) }
+                // Deliberately never consume the large request while the client can still write it.
+                _ = clientReturned.wait(timeout: .now() + (timeout + 30))
+                var count = 0
+                var buffer = [UInt8](repeating: 0, count: 65536)
+                while true {
+                    let amount = Darwin.read(fd, &buffer, buffer.count)
+                    if amount > 0 { count += amount; continue }
+                    if amount < 0, errno == EINTR { continue }
+                    break
+                }
+                observed.received(count)
+            }
+            let start = DispatchTime.now().uptimeNanoseconds
+            var thrown: DaemonClient.Error?
+            do {
+                _ = try await peer.request(timeout: timeout, params: params)
+            } catch let error as DaemonClient.Error {
+                thrown = error
+            } catch {
+                clientReturned.signal()
+                peer.stop()
+                throw error
+            }
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+            clientReturned.signal()
+            peer.stop()
+            guard let failure = thrown else {
+                return XCTFail("a request the peer never read and never answered cannot succeed")
+            }
+            let reportedBytes = observed.requestBytes
+            let requestBytes = reportedBytes ?? 0
+            if requestBytes > 0 {
+                XCTAssertNil(failure.fallbackReason,
+                             "a partial request can execute on a peer that accepts EOF as framing (\(requestBytes) bytes reached the peer; \(failure))")
+            }
+            let handshakeDelay = observed.handshakeSentAt.map { $0 > start ? Double($0 - start) / 1e9 : 0 }
+            let wrotePartOfTheFrame = requestBytes > 0 && requestBytes < params.count
+            if wrotePartOfTheFrame, let handshakeDelay, elapsed < handshakeDelay + timeout {
+                XCTAssertTrue(failure.description.contains("timeout"), "\(failure)")
+                return
+            }
+            let handshakeNote = handshakeDelay.map { "after \($0) s" } ?? "never"
+            let bytesNote = reportedBytes.map { "\($0)" } ?? "an unknown number of"
+            attempts.append("deadline \(timeout) s: handshake sent \(handshakeNote), \(bytesNote) request bytes reached the peer, "
+                + "client returned after \(elapsed) s with \(failure)")
         }
-        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, 0.32)
+        XCTFail("no attempt had the client write part of the frame and return within one shared deadline: " + attempts.joined(separator: "; "))
     }
 
     func testInvalidTimeoutIsRejectedBeforeConnecting() async {
