@@ -91,7 +91,7 @@ Key decision: **`browser-harness` is cited by URL, not bundled locally** (#36). 
 新增指令前須分類 interference level（Non-interfering / Passively interfering / Actively interfering）。
 完整規範：`openspec/specs/non-interference/spec.md`
 
-**選哪條執行路徑**：同一個操作通常有 HID（合成鍵盤滑鼠事件）與非 HID（AppleScript / Accessibility `AXPress`）兩條路。判準、逐操作盤點、以及「非 HID **已證實**可行時就刪掉 HID 路徑」的紀律，見 [`docs/operation-paths.md`](docs/operation-paths.md)。三件事別搞混：(a) `AXPress` **不是** HID —— 它不合成輸入事件，但**會**改變狀態、甚至拉起搶焦點的 sheet，非 HID ≠ 不干擾；(b) `AXPress` 與 keystroke 走同一個 System Events 通道、**需要同一個 Accessibility 授權**，換到非 HID 路徑不會降低要求的權限；(c) **目前盤點表授權的刪除數是零** —— upload 的選檔是 `disproven`、pdf 的存檔目的地是 `untested`，這兩處的 HID 都還沒有替代品，不要照規則去刪。
+**選哪條執行路徑**：同一個操作通常有 HID（合成鍵盤滑鼠事件）與非 HID（AppleScript / Accessibility `AXPress`）兩條路。判準、逐操作盤點、以及「非 HID **已證實**可行時就刪掉 HID 路徑」的紀律，見 [`docs/operation-paths.md`](docs/operation-paths.md)。三件事別搞混：(a) `AXPress` **不是** HID —— 它不合成輸入事件，但**會**改變狀態、甚至拉起搶焦點的 sheet，非 HID ≠ 不干擾；(b) `AXPress` 與 keystroke 走同一個 System Events 通道、**需要同一個 Accessibility 授權**，換到非 HID 路徑不會降低要求的權限；(c) **這條規則到目前只套用過一次**（#107：原生檔案對話框的初始確認改按具名的 AX 按鈕，Return fallback 已移除，盤點表該列是 `already non-HID`），此外沒有授權的刪除 —— upload 的選檔是 `disproven`、pdf 的存檔目的地是 `untested`，這兩處的 HID 都還沒有替代品，不要照規則去刪。
 
 ## Design Principle: Human Emulation (tab-targeting-v2)
 
@@ -216,7 +216,7 @@ AI agent 在多視窗環境建議：先跑 `safari-browser documents` 看有哪�
 
 ## Persistent daemon (opt-in, Phase 1)
 
-`safari-browser` 預設每次呼叫都 spawn 一個 `osascript` subprocess（~3s cold start）。`persistent-daemon` 是 opt-in 長駐 process，把 AppleScript source pre-compile 成 `NSAppleScript` handle 放記憶體裡，**不快取 Safari state**（re-query each request，符合 `No Safari state cache` 契約）。**與 save-image-subcommand 的順序**：save-image 先 land，daemon 疊在它上面。
+`safari-browser` 預設每次呼叫都 spawn 一個 `osascript` subprocess（耗時依機器與負載而定，不在這裡寫數字；量測方式見 [`docs/performance.md`](docs/performance.md)）。`persistent-daemon` 是 opt-in 長駐 process，把 AppleScript source pre-compile 成 `NSAppleScript` handle 放記憶體裡，**不快取 Safari state**（re-query each request，符合 `No Safari state cache` 契約）。**與 save-image-subcommand 的順序**：save-image 先 land，daemon 疊在它上面。
 
 ### 三個 opt-in signal（任一觸發即啟用）
 
@@ -269,7 +269,7 @@ transport 與 handler 工作分開：停止可完成 transport、釋放 reader�
 
 每次啟動各有 Run ID；並行 start 共用啟動工作，並行 stop 共用清理，新 start 等舊清理完成。啟動取消／失敗同樣走清理；舊 listener callback、shutdown hook 與 watchdog 不能停止新 Run。連線接納時即捕捉 shutdown 世代／hook，請求即使卡在日誌後才恢復，也必須重驗權限，不得取得新 Run 的 hook；新 Run 重新計算 idle 起點。多個 waiter 各自取得註冊 Run 的第一個停止原因，清理完成後才恢復。stop 不等待 accept loop 或診斷 writer；啟動中的 stop 會等本次啟動工作離開，避免晚到 bind，沒有任意系統負載下的硬牆鐘保證。
 
-PID 身分以 close-on-exec 描述元保留原 inode，清理比對建立時的 device/inode，保留已替換或無法確認的 entry；寫入／dup 失敗時，仍能確認身分的自有 entry 會清理。外層不重複 unlink 內層已清理的 socket。身分檢查與 unlink 不是原子交易，不宣稱能防止任意同 UID 惡意檔案競態。沒有自動重建 listener 或重播 RPC；停止前已建立連線的讀取取消與回收仍由 #199 處理。
+PID 身分以 close-on-exec 描述元保留原 inode，清理比對建立時的 device/inode，保留已替換或無法確認的 entry；寫入／dup 失敗時，仍能確認身分的自有 entry 會清理。外層不重複 unlink 內層已清理的 socket。身分檢查與 unlink 不是原子交易，不宣稱能防止任意同 UID 惡意檔案競態。沒有自動重建 listener 或重播 RPC；停止前已建立連線的讀取取消與回收見上面的「Accepted connection lifecycle（#199）」一節。
 
 ### Diagnostic event budget（#197）
 
@@ -364,7 +364,7 @@ Multi-step automation in single invocation。Agents 用 JSON 描述 step sequenc
 
 V1 dispatch 透過 subprocess 跑同個 binary（不是 design 原本的 daemon-shared-connection）。當 daemon mode opt-in 時每個 step 還是 ~50ms 透過 warm daemon。Connection-sharing 是 v2 enhancement。
 
-之後（#170）：腳本全部由 `js`、`documents`、`get url/title/text/source`、`click`、`fill`、`type`、`press`、`storage` 子指令（#219；參數形狀為封閉列表，位置參數不得以 `-` 開頭）組成、且 daemon 可用並在握手宣告 `sourceForm`（#355：沒有宣告的舊 daemon 會用舊的列舉跑步驟，所以不送，改逐步執行；被擋下的 `exec.runScript` 印一行 fallback，每個要列舉視窗的步驟再各印一行，`--window N --profile P` 在父行程以 `pinWindowAtStart` 列舉時也再印一行）時，整份腳本以一個 `exec.runScript` 請求在 daemon 內執行（`InProcessStepDispatcher`），不再每步一個子行程。`--url` 類目標在第一個需要它的步驟解析並在該請求內重用（每次重用前做一次檢查，只比對該位置顯示的網址，不比對是否仍是原本那個分頁）；其他目標形式每步解析。請求被取消時不再開始新的步驟。`js` 步驟套用 `js` 指令同一份「最多一次真實 probe、逾時只回報原始錯誤」的 allowance（#226；每步一份，其他步驟不受此限；步驟本身仍是一次原始的 `doJavaScript`，不像 `js` 指令那樣錨定位置型目標、也不包結果協定）。兩條路徑不保證結果相同，已知差異追蹤於 #220；規格見 `openspec/specs/script-exec/spec.md`。
+之後（#170）：腳本全部由 `js`、`documents`、`get url/title/text/source`、`click`、`fill`、`type`、`press`、`storage` 子指令（#219；參數形狀為封閉列表，位置參數不得以 `-` 開頭）組成、pacing 沒有開啟（`SAFARI_BROWSER_PACING` 未設、空字串或 `off`；設為 `cauchy` 即開啟，設定方式見 README）、且 daemon 已 opt-in（`--daemon`、`SAFARI_BROWSER_DAEMON=1`，或 socket 檔已存在）並在握手宣告 `sourceForm`（#355：沒有宣告的舊 daemon 會用舊的列舉跑步驟，所以不送，改逐步執行；被擋下的 `exec.runScript` 印一行 fallback，每個要列舉視窗的步驟再各印一行，`--window N --profile P` 在父行程以 `pinWindowAtStart` 列舉時也再印一行）時，整份腳本以一個 `exec.runScript` 請求在 daemon 內執行（`InProcessStepDispatcher`），不再每步一個子行程。這些條件要同時成立：pacing 只是其中一個，任一個不成立（腳本無法解析也算）就逐步執行、每步一個子行程；pacing 開啟時一律逐步執行，讓每個步驟的指令各自套用 pacing，`exec` 本身不整體等待（#184）。`--url` 類目標在第一個需要它的步驟解析並在該請求內重用（每次重用前做一次檢查，只比對該位置顯示的網址，不比對是否仍是原本那個分頁）；其他目標形式每步解析。請求被取消時不再開始新的步驟。`js` 步驟套用 `js` 指令同一份「最多一次真實 probe、逾時只回報原始錯誤」的 allowance（#226；每步一份，其他步驟不受此限；步驟本身仍是一次原始的 `doJavaScript`，不像 `js` 指令那樣錨定位置型目標、也不包結果協定）。兩條路徑不保證結果相同，已知差異追蹤於 #220；規格見 `openspec/specs/script-exec/spec.md`。
 
 `screenshot` / `pdf` / `upload` 觸發 `unsupportedInExec`（keystroke / CG / AX path 不適合 exec script）。
 
@@ -478,8 +478,9 @@ used to read the target tab's URL when a tab flag is given).
   *scalars* — `String.firstIndex(of: "?")` compares grapheme clusters and misses a `?` followed by a
   combining mark); matching uses the full string.
   The tests plant a `SECRET` query and assert it appears in no row, JSON, or error message of this
-  command. The shared tab-resolution errors (`documentNotFound`, `ambiguousWindowMatch`) list open tabs'
-  URLs unredacted for every command; they are outside this guarantee (#227). `--file` names and filesystem paths are
+  command. The shared tab-resolution errors (`documentNotFound`, `ambiguousWindowMatch`) show open tabs'
+  URLs without query, fragment or credentials for every command (`URLText.redactURL`, #227), so they agree with
+  this guarantee. `--file` names and filesystem paths are
   printed as given (`--file` needs the exact name; they are local file names, not URLs). Sizes and times come
   from the `lstat` that decided the entry is regular, never invented when a later lookup fails; the
   `readdir` loop clears errno before each call and reads it right after; the verification provider latches
