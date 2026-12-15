@@ -1,0 +1,70 @@
+# Temporary: builds and unit-tests a branch on a macOS runner so that work done
+# from a cloud session (no local macOS toolchain) can be compiled and tested.
+# Lives only on cloud-verify/** branches; it is not meant to be merged.
+name: Cloud verify (temporary)
+on:
+  push:
+    branches: ['cloud-verify/**']
+permissions:
+  contents: read
+concurrency:
+  group: cloud-verify-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  build-and-unit:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Build (debug)
+        run: swift build 2>&1 | tail -n 200
+      - name: Smoke (no Safari)
+        run: ./Tests/smoke-test.sh
+        env:
+          SAFARI_BROWSER_BIN: .build/debug/safari-browser
+      - name: Unit tests
+        run: make test-unit
+      # #285: the new and tightened tests must fail on mutated wrappers. A mutant that is
+      # killed prints MUTANT KILLED; this step never fails the job, read its log.
+      - name: Mutation checks for #285 (each mutant is expected to fail the listed tests)
+        if: always()
+        run: |
+          mutate() {
+            python3 - "$1" <<'PY'
+          import sys
+          p = 'Sources/SafariBrowser/Commands/JSWrapper.swift'
+          s = open(p).read()
+          if sys.argv[1] == 'arrow':
+              t = s.replace("(function(){", "(() => {")
+          else:
+              t = s.replace("\"(function(){ \\(slot.startedStatement) try {", "\"(function(){ var m; \\(slot.startedStatement) try {")
+              t = t.replace("(function(){ try { return (function(r){", "(function(){ var m; try { return (function(r){")
+          assert t != s, 'mutation changed nothing'
+          open(p, 'w').write(t)
+          PY
+          }
+          run_mutant() {
+            name="$1"; filter="$2"
+            git checkout -- Sources
+            mutate "$name"
+            git diff --stat
+            if swift test --filter "$filter" > "/tmp/mutant-$name.log" 2>&1; then
+              echo "MUTANT SURVIVED: $name"
+            else
+              echo "MUTANT KILLED: $name"
+            fi
+            grep -E "error:|Executed|failed \(|passed \(" "/tmp/mutant-$name.log" | tail -n 40
+            git checkout -- Sources
+          }
+          run_mutant arrow 'ResultSlotShadowingTests/testEachFormOfJsReadsTheWrappersOwnArgumentsNotAPageGlobalOfThatName'
+          run_mutant varm 'ResultSlotShadowingTests/testLarge(Expression|Statement)ReadsPageGlobalsNamedLikeTheWrapperLocals|JSInlineProtocolTests/testWhatChangedWithTheCallArgumentShape'
