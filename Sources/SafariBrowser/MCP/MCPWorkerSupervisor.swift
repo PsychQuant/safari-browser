@@ -29,6 +29,10 @@ final class MCPChildReservation {
     private var terminal: Retirement?
     private var stopStarted: TimeInterval?
     private var killSent = false
+    /// Read-only (#249): `retire` has sent its first SIGKILL, or found nothing left to signal. From then on
+    /// a pass that sees the leader exited and its group quiet reaps it. Reading this gives no signal
+    /// authority and changes nothing; like `retire`, it belongs to the one serial owner.
+    var firstKillSent: Bool { killSent }
 
     // Only a successful local spawn can create signal authority.
     fileprivate init(pid: pid_t, group: Bool) { self.pid = pid; self.group = group }
