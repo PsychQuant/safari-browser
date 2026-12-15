@@ -182,6 +182,43 @@ final class MCPWorkerSupervisorTests: XCTestCase {
         XCTAssertTrue(hasExited(member.pid))
     }
 
+    /// #249: the late-join fixture of `MCPProcessOwnershipTests` waits for this signal instead of inferring
+    /// the first KILL from its own clock.
+    func testFirstKillSignalTurnsTrueInThePassThatSendsTheKillAndNotBefore() throws {
+        var ownerReady: [Int32] = [-1, -1]
+        XCTAssertEqual(pipe(&ownerReady), 0)
+        defer { for fd in ownerReady { Darwin.close(fd) } }
+        let owner = try MCPWorkerSpawn.child(executable: Self.fixture.get(), arguments: ["stopped-owner"],
+            environment: ProcessInfo.processInfo.environment, descriptors: [3: ownerReady[1]])
+        defer { _ = owner.retire() }
+        XCTAssertFalse(read(ownerReady[0]).isEmpty)
+        XCTAssertTrue(waitForState(owner.pid, state: SSTOP))
+        XCTAssertFalse(owner.firstKillSent, "Nothing has been signalled before retirement starts")
+        let termSentBy = ProcessInfo.processInfo.systemUptime
+        guard case .pending = owner.retire(timeout: 0) else { return XCTFail("First step released reservation") }
+        XCTAssertFalse(owner.firstKillSent, "The first step sends TERM only")
+        // Step until the signal turns true. The owner is stopped and ignores TERM, so only the KILL ends it.
+        let giveUp = ProcessInfo.processInfo.systemUptime + 10
+        var steps = 1
+        while !owner.firstKillSent, ProcessInfo.processInfo.systemUptime < giveUp {
+            usleep(10_000)
+            // Read before the step: the owner must still be alive in every step that has not sent the KILL.
+            XCTAssertEqual(try owner.observe(), .running, "The owner exited before the KILL was reported (step \(steps))")
+            let retirement = owner.retire(timeout: 0)
+            steps += 1
+            // The step that sends the KILL saw the owner alive, so it cannot have reaped it.
+            guard case .pending = retirement else { return XCTFail("Step \(steps) released reservation: \(retirement)") }
+        }
+        let reportedAfter = ProcessInfo.processInfo.systemUptime - termSentBy
+        XCTAssertTrue(owner.firstKillSent, "No step reported the first KILL within 10 s (\(steps) steps)")
+        // The product counts its 150 ms from a clock read later than `termSentBy`, so this cannot be early.
+        XCTAssertGreaterThanOrEqual(reportedAfter, 0.15, "The KILL was reported before the TERM grace had passed")
+        XCTAssertTrue(hasExited(owner.pid), "The signal was true but the stopped owner was not killed")
+        guard case .reaped(let status) = owner.retire(timeout: 3) else { return XCTFail("Retirement did not finish") }
+        XCTAssertEqual(status & 0x7f, SIGKILL)
+        XCTAssertTrue(owner.firstKillSent, "The signal stays true after the reservation is reaped")
+    }
+
     func testWorkerInheritsSupervisorGroupButNotLifetimeOrStatusDescriptors() throws {
         let pair = try launch()
         defer { _ = pair.child.retire() }

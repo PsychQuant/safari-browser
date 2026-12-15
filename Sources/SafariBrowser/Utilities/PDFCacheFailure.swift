@@ -49,6 +49,8 @@ enum PDFCacheFailure: Equatable, Sendable {
                 The WebKit cache at \(t(path)) has no 'Version 17' folder (found: \(found)).
                 pdf-cache only understands that layout: the record format is private to WebKit \
                 and changes between versions, so it stops instead of guessing.
+                For a PDF a Safari tab is showing, `safari-browser save-pdf <path>` with a tab flag \
+                saves what the tab holds without reading this cache or requesting the document.
                 """
         case .recordLayoutUnsupported(let detail):
             return """

@@ -113,6 +113,11 @@ The system SHALL verify that each `SafariBrowserError` case produces the correct
 - **WHEN** `SafariBrowserError.timeout(seconds: 30)` is created
 - **THEN** `errorDescription` is `"Timeout after 30 seconds"`
 
+#### Scenario: Timeout error that is not whole seconds
+
+- **WHEN** `SafariBrowserError.timeout(seconds: 0.2)` is created
+- **THEN** `errorDescription` is `"Timeout after 200 ms"`
+
 
 <!-- @trace
 source: test-infrastructure
