@@ -18,7 +18,7 @@ enum MCPStdioError: Error, LocalizedError, Equatable, Sendable {
         case .systemCall(let operation, let code):
             var message = [CChar](repeating: 0, count: 256)
             let result = strerror_r(code, &message, message.count)
-            let detail = result == 0 ? String(cString: message) : "unknown operating-system error"
+            let detail = result == 0 ? String(nulTerminated: message) : "unknown operating-system error"
             return "MCP \(operation) failed (errno \(code)): \(detail)."
         case .frameTooLarge:
             return "MCP frame exceeds the configured byte limit."
