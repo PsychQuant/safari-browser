@@ -551,6 +551,32 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(inside.javaScripts.count, 1, inside.transcript)
     }
 
+    /// #232: the timeout error says the `--timeout` the wait was given. It divided the
+    /// milliseconds by 1000 as integers, so `--timeout 200` read "Timeout after 0 seconds" and
+    /// `--timeout 1500` "Timeout after 1 seconds". A whole number of seconds still reads in
+    /// seconds, as it did. These timeouts end exactly on the virtual clock: 200 ms is one sleep,
+    /// the others are whole or half seconds.
+    func testTheTimeoutErrorSaysTheTimeoutTheWaitWasGiven() async {
+        let cases: [(timeout: String, message: String)] = [
+            ("200", "Timeout after 200 ms"),
+            ("1500", "Timeout after 1500 ms"),
+            ("0", "Timeout after 0 seconds"),
+            ("1000", "Timeout after 1 seconds"),
+            ("30000", "Timeout after 30 seconds"),
+        ]
+        for (timeout, message) in cases {
+            let js = FakeSafari()
+            let jsRun = await virtualRun(["--js", "window.ready", "--timeout=\(timeout)"], on: js)
+            guard case SafariBrowserError.timeout? = jsRun.error else { XCTFail("js \(timeout): \(String(describing: jsRun.error))"); continue }
+            XCTAssertEqual(jsRun.error?.localizedDescription, message, "js --timeout \(timeout)")
+
+            let url = FakeSafari()
+            let urlRun = await virtualRun(["--for-url", "never-matches", "--timeout=\(timeout)", "--url", "w1.example/53"], on: url)
+            guard case SafariBrowserError.timeout? = urlRun.error else { XCTFail("for-url \(timeout): \(String(describing: urlRun.error))"); continue }
+            XCTAssertEqual(urlRun.error?.localizedDescription, message, "--for-url --timeout \(timeout)")
+        }
+    }
+
     /// The default is stated in the help and in the `Default timeout` requirement.
     func testTheDefaultTimeoutIsThirtySeconds() throws {
         XCTAssertEqual(try WaitCommand.parse(["--js", "x"]).timeout, 30000)

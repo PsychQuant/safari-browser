@@ -162,10 +162,17 @@ The system SHALL poll a JavaScript expression every 500 ms until it evaluates to
 
 The system SHALL use a default timeout of 30000ms (30 seconds) for `--for-url` and `--js` wait operations when `--timeout` is not specified. The timeout has the meaning stated for the wait operations: it bounds when a poll after the first may start, not how long the command takes.
 
+The timeout error of these wait operations SHALL state the timeout that was given: in seconds when it is a whole number of seconds (`Timeout after 30 seconds`), otherwise in milliseconds (`Timeout after 200 ms`). It SHALL NOT cut the timeout down to whole seconds.
+
 #### Scenario: Default timeout applied
 
 - **WHEN** user runs `safari-browser wait --for-url "never"` without `--timeout`
 - **THEN** the CLI times out after 30 seconds (the requirement above says when it can end later)
+
+#### Scenario: the timeout error states a timeout that is not whole seconds
+
+- **WHEN** user runs `safari-browser wait --js "false" --timeout 200`, or `--timeout 1500`
+- **THEN** the error is `Timeout after 200 ms`, or `Timeout after 1500 ms`, and not `Timeout after 0 seconds` or `Timeout after 1 seconds`
 
 ---
 ### Requirement: Wait for a randomized duration
