@@ -350,7 +350,7 @@ final class URLTextTests: XCTestCase {
         do {
             _ = try SafariBridge.pickNativeTarget(.urlMatch(.contains("cdn")), in: windows)
             XCTFail("expected ambiguity")
-        } catch SafariBrowserError.ambiguousWindowMatch(_, let matches) {
+        } catch SafariBrowserError.ambiguousWindowMatch(_, let matches, _) {
             XCTAssertEqual(matches.map(\.tabIndex), [1, 2])
             XCTAssertEqual(matches.map(\.url), ["https://cdn.example.org/f.pdf?…", "https://cdn.example.org/f.pdf?…"])
             let text = SafariBrowserError.ambiguousWindowMatch(pattern: "cdn", matches: matches).errorDescription ?? ""

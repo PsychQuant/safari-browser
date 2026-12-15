@@ -362,7 +362,7 @@ The resolver SHALL execute entirely within a single Swift process invocation (no
 ---
 ### Requirement: Window ambiguity surfaces deterministic error
 
-When a `--url <pattern>` targeting flag matches the URLs of more than one tab (in one window or in several), the system SHALL reject the invocation with `SafariBrowserError.ambiguousWindowMatch(pattern: String, matches: [(windowIndex: Int, tabIndex: Int, url: String)])`. The error description MUST list every matching window index, tab index and URL (shown as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says) and MUST say that `safari-browser documents` prints the URLs in full, so the user can retarget with a more specific substring or with `--window N --tab-in-window M` (the numbers listed are Safari's own window and tab numbers; with `--profile`, the `--window` number counts only that profile's windows, and the message SHALL say so). The system SHALL NOT silently select the first match.
+When a `--url <pattern>` targeting flag matches the URLs of more than one tab (in one window or in several), the system SHALL reject the invocation with `SafariBrowserError.ambiguousWindowMatch(pattern: String, matches: [(windowIndex: Int, tabIndex: Int, url: String)])`. The error description MUST list every matching window index, tab index and URL (shown as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says) and MUST say that `safari-browser documents` prints the URLs in full, so the user can retarget with a more specific substring or with `--window N --tab-in-window M` (the numbers listed are Safari's own window and tab numbers). Under `--profile` (#370), where the `--window` number counts only that profile's windows, the error SHALL also carry `windowIDs: [Int?]`, one element per match in the order of `matches`, and each listed candidate SHALL name its window's id the way the listings of the requirement "Document not found surfaces discoverable error" do, `[window 2 tab 2 (window id 303)]`, or `(no window id)` for an enumeration record without one; the advice SHALL then be `--window-id W --tab-in-window M`, with or without `--profile`, for a candidate that names an id, and `--window N --tab-in-window M` without `--profile` for one marked `(no window id)`, and SHALL NOT tell the user to copy a listed window number into `--window` with `--profile`. Without `--profile`, `windowIDs` is nil and the listing and advice are unchanged. The system SHALL NOT silently select the first match.
 
 #### Scenario: Multiple windows match URL substring
 
@@ -371,6 +371,13 @@ When a `--url <pattern>` targeting flag matches the URLs of more than one tab (i
 - **THEN** the system SHALL throw `ambiguousWindowMatch` with `pattern: "plaud"` and `matches` containing both plaud window indices, tab indices and URLs
 - **AND** the error description SHALL contain both `https://web.plaud.ai/file/a` and `https://web.plaud.ai/file/b`
 - **AND** the system SHALL NOT perform any keystroke or window raise
+
+#### Scenario: Ambiguity under --profile names window ids
+
+- **WHEN** Safari window 1 belongs to profile `Home` and windows 2 and 3 (ids 303 and 404) to profile `Work`, and window 2's tab 2 and window 3's tab 1 show `https://web.plaud.ai/file/a` and `https://web.plaud.ai/file/b`
+- **AND** user runs `safari-browser js --url plaud --profile Work "1"`
+- **THEN** the system SHALL throw `ambiguousWindowMatch` whose description lists `[window 2 tab 2 (window id 303)]` and `[window 3 tab 1 (window id 404)]`
+- **AND** the description SHALL advise `--window-id W --tab-in-window M` and SHALL NOT advise copying a listed window number into `--window N` with `--profile`
 
 #### Scenario: Specific substring resolves ambiguity
 

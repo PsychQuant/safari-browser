@@ -37,7 +37,11 @@ enum SafariBrowserError: LocalizedError {
     case documentNotFound(pattern: String, availableDocuments: [String])
     /// `url` is already redacted by whoever builds the error (#227): the payload is what a daemon's
     /// wire error and log line print, and they do not go through `errorDescription`.
-    case ambiguousWindowMatch(pattern: String, matches: [(windowIndex: Int, tabIndex: Int, url: String)])
+    /// #370: `windowIDs` is nil when the candidates were not narrowed by `--profile`. Under `--profile` it holds
+    /// one element per match, in the order of `matches`: the id of that match's window, or nil for an enumeration
+    /// record without one. `windowIndex` stays Safari's own number, which `--window N` does not take under
+    /// `--profile`; the id is in the payload for the reason the redaction is.
+    case ambiguousWindowMatch(pattern: String, matches: [(windowIndex: Int, tabIndex: Int, url: String)], windowIDs: [Int?]? = nil)
     case backgroundTabNotCapturable(windowIndex: Int, tabIndex: Int)
     case noSafariWindow
     case guiSessionLocked
@@ -277,13 +281,21 @@ enum SafariBrowserError: LocalizedError {
                 path is interfering anyway; screenshot intentionally preserves non-interference
                 and refuses to switch tabs for you (see #26 non-interference spec).
                 """
-        case .ambiguousWindowMatch(let pattern, let matches):
+        case .ambiguousWindowMatch(let pattern, let matches, let windowIDs):
             let listing: String
             if matches.isEmpty {
                 listing = "  (internal error: empty matches array)"
             } else {
-                listing = matches
-                    .map { "  [window \($0.windowIndex) tab \($0.tabIndex)] \(URLText.redactURL($0.url))" }
+                // #370: under --profile each candidate also names its window's id, as the listings of
+                // `documentNotFound` do (#362); without it the label is what it was.
+                listing = matches.enumerated()
+                    .map { offset, match -> String in
+                        let label = SafariBridge.entryLabel(
+                            window: match.windowIndex, tab: match.tabIndex,
+                            windowID: windowIDs.flatMap { $0.indices.contains(offset) ? $0[offset] : nil },
+                            scoped: windowIDs != nil)
+                        return "  [\(label)] \(URLText.redactURL(match.url))"
+                    }
                     .joined(separator: "\n")
             }
             return """
@@ -292,7 +304,7 @@ enum SafariBrowserError: LocalizedError {
                 (\(URLText.shortenedNote))
                 Disambiguate by:
                   1. Use a more specific --url substring (e.g., "plaud.ai/file/abc" instead of "plaud"); the part that differs may be in the query or the fragment, which `safari-browser documents` shows.
-                  2. Use --window N --tab-in-window M, with the window and tab numbers listed above, to target a specific tab by position (with --profile, N counts only that profile's windows, whatever number is listed).
+                  2. \(SafariBrowserError.ambiguousTabAdvice(candidates: matches.count, windowIDs: windowIDs))
                   3. Pass --first-match to accept the first match (with a stderr warning listing all candidates).
                 """
         case .guiSessionLocked:
@@ -756,6 +768,27 @@ extension SafariBrowserError {
             kind = "an unexpected \(type(of: error))"
         }
         return "\(enumerationFailurePrefix): \(kind); nothing is known about what is open)"
+    }
+
+    /// #370: the second way out of `ambiguousWindowMatch`, naming one candidate's tab. Without `--profile`
+    /// (`windowIDs` nil) the numbers listed are the ones `--window N --tab-in-window M` takes. Under `--profile`,
+    /// `--window N` counts only that profile's windows while the candidates show Safari's numbers, so the advice
+    /// follows the rule of the `documentNotFound` listings (#362): a candidate that names a window id is
+    /// targeted with `--window-id W --tab-in-window M`, with or without `--profile`; one marked `(no window id)`
+    /// with `--window N --tab-in-window M` without `--profile`.
+    static func ambiguousTabAdvice(candidates: Int, windowIDs: [Int?]?) -> String {
+        guard let windowIDs else {
+            return "Use --window N --tab-in-window M, with the window and tab numbers listed above, to target a specific tab by position (with --profile, N counts only that profile's windows, whatever number is listed)."
+        }
+        // An id counts when `SafariBridge.windowIDNote` would print it.
+        let named = (0..<candidates).filter { $0 < windowIDs.count && (windowIDs[$0] ?? 0) > 0 }.count
+        if named == candidates {
+            return "Use --window-id W --tab-in-window M, with the window id and tab number listed above, to target a specific tab, with or without --profile (the window numbers listed are Safari's own; with --profile, --window N counts only that profile's windows, so do not copy them into --window). A window's id lasts only while it is open."
+        }
+        if named == 0 {
+            return "Use --window N --tab-in-window M without --profile, with the window and tab numbers listed above, to target a specific tab by position (the numbers listed are Safari's own; with --profile, N counts only that profile's windows). These candidates carry no window id to use with --window-id."
+        }
+        return "Target a candidate that names a window id with --window-id W --tab-in-window M, with or without --profile, and one marked (no window id) with --window N --tab-in-window M without --profile (the window numbers listed are Safari's own; with --profile, --window N counts only that profile's windows). A window's id lasts only while it is open."
     }
 
     /// #72: `No Safari document matches …` used to stop at the listing, which

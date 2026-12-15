@@ -3258,7 +3258,12 @@ enum SafariBridge {
             if matches.count > 1 {
                 throw SafariBrowserError.ambiguousWindowMatch(
                     pattern: matcher.description,
-                    matches: matches.map { (windowIndex: $0.windowIndex, tabIndex: $0.tabIndex, url: URLText.redactURL($0.url)) }
+                    matches: matches.map { (windowIndex: $0.windowIndex, tabIndex: $0.tabIndex, url: URLText.redactURL($0.url)) },
+                    // #370: candidates narrowed by a profile carry their windows' ids, because with
+                    // `--profile` the Safari numbers above are not what `--window N` takes.
+                    windowIDs: scoped ? matches.map { match in
+                        windows.first(where: { $0.windowIndex == match.windowIndex })?.windowID
+                    } : nil
                 )
             }
 

@@ -205,7 +205,7 @@ AI agent 在多視窗環境建議：先跑 `safari-browser documents` 看有哪�
 - `SafariBridge.ResolvedWindowTarget` / `WindowInfo` / `TabInWindow` structs（#26）
 - `TargetOptions` ParsableArguments — 全域 CLI flags via `@OptionGroup`（#23，#26 擴展到 window-only primitives）
 - `SafariBrowserError.documentNotFound(pattern:availableDocuments:)` — 錯誤路徑含 discovery（#23）
-- `SafariBrowserError.ambiguousWindowMatch(pattern:matches:)` — 多 match 錯誤含 window + tab + 脫敏後 URL 的列表（#26；tab 與脫敏見 #227）
+- `SafariBrowserError.ambiguousWindowMatch(pattern:matches:windowIDs:)` — 多 match 錯誤含 window + tab + 脫敏後 URL 的列表（#26；tab 與脫敏見 #227）；`--profile` 時 `windowIDs` 依 `matches` 順序帶每個候選的視窗 id，每列寫成 `window 2 tab 2 (window id 303)` 或 `(no window id)`，提示改成 `--window-id W --tab-in-window M`（沒 id 的候選：不加 `--profile` 的 `--window N --tab-in-window M`）；沒 `--profile` 時是 nil，文字不變（#370）
 
 完整 spec 見：
 - `openspec/specs/document-targeting/spec.md`
