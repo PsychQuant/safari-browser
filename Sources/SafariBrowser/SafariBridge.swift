@@ -2348,11 +2348,23 @@ enum SafariBridge {
             _ = try await doJavaScript(slot.storeScript(code), target: target, firstMatch: firstMatch, profile: profile)
 
             let lenStr = try await doJavaScript(slot.lengthScript, target: target, firstMatch: firstMatch)
-            // #76 INVARIANT: an unset length and an empty result both come back as "" and the slot is NOT
-            // removed here — JSCommand.runLargePath reads the slot's progress afterward to tell "the code
-            // ran and its result is empty" from "the wrapper never started". A caller that passed its own
-            // slot removes it itself.
+            // #76 INVARIANT: for a caller that passed its own slot, an unset length and an empty result both come
+            // back as "" and the slot is NOT removed here — JSCommand.runLargePath reads the slot's progress
+            // afterward to tell "the code ran and its result is empty" from "the wrapper never started", and
+            // removes the slot itself.
             guard let totalLen = ResultSlot.parseLength(lenStr), totalLen > 0 else {
+                // #272: a slot of this call's own whose length is unset is either there with nothing stored (the
+                // expression threw: an empty result, as before) or gone (the page was replaced between the store
+                // and this read, or the slot was reclaimed after a stall). Only this branch reads the progress, one
+                // more round trip; an empty result (length 0) does not. Only an answer of exactly `gone` is an error.
+                if ownsSlot, lenStr.trimmingCharacters(in: .whitespacesAndNewlines) == JSWrapper.lenUnsetSentinel,
+                   try await doJavaScript(slot.progressScript, target: target, firstMatch: firstMatch)
+                       .trimmingCharacters(in: .whitespacesAndNewlines) == "gone" {
+                    throw SafariBrowserError.appleScriptFailed(
+                        "\(ResultSlot.incompleteTransferPrefix): the result slot was gone when its length was read "
+                            + "(the page was replaced while the command ran, or the slot was removed after the call stalled). "
+                            + "Nothing was read back, and the expression was not run again.")
+                }
                 if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
                 return ""
             }
