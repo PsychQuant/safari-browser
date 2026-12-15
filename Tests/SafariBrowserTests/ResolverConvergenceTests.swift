@@ -53,7 +53,7 @@ final class ResolverConvergenceTests: XCTestCase {
         XCTAssertThrowsError(
             try SafariBridge.pickNativeTarget(.urlMatch(.contains("plaud")), in: windows)
         ) { error in
-            guard case SafariBrowserError.ambiguousWindowMatch(_, let matches) = error else {
+            guard case SafariBrowserError.ambiguousWindowMatch(_, let matches, _) = error else {
                 XCTFail("Expected ambiguousWindowMatch, got \(error)")
                 return
             }

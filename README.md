@@ -729,8 +729,10 @@ resolution and all protocol steps, including timeout diagnostics. Cache expiry,
 a changed window or forced refresh after that allowance is spent returns
 `unprobed`; it never extends an old clear/blocked verdict. A timeout retains its
 original error when no fresh evidence remains. Other commands retain their
-existing refresh behavior. The daemon's in-process `exec` JS dispatcher currently
-bypasses this subcommand wrapper and retains its original refresh policy.
+existing refresh behavior. A `js` step that the daemon runs in-process for `exec`
+has the same allowance, one per step: each step is a logical command with its
+own allowance, so one step's probe does not use up the next step's. The other
+in-process `exec` steps retain their existing refresh behavior.
 Checks skipped because the single-probe allowance was spent do not add an
 incomplete-inspection warning; debug mode labels them `skipped: invocation limit`.
 The underlying state remains `unprobed`. Time-budget exhaustion and genuinely
@@ -864,8 +866,8 @@ named profile, whose URL is then looked up in the default profile's cache (#243)
 
 URLs this command prints are shown without their query and fragment, because the
 query of a signed URL can be a credential. (When a tab flag matches no tab, the
-shared targeting error lists open tabs' URLs in full, as it does for every command;
-see #227.) `list` defaults to 50 rows (`--limit`).
+shared targeting error lists open tabs' URLs without query, fragment or credentials
+too, as it does for every command; see #227.) `list` defaults to 50 rows (`--limit`).
 
 The record layout is WebKit's private format; only `Version 17` is understood, and
 anything else fails with what was seen instead of reporting an empty cache. Each
@@ -1163,7 +1165,11 @@ continues to render in the client after its AppleScript requests.
 
 `tabs`, `tab <n>`, `tab new`, and `open --new-tab` only accept `--window`,
 `--window-id`, and `--profile` because they are window-level UI operations;
-`open --new-window` accepts no targeting flag. Supplying a flag that names a
+`open --new-window` accepts no targeting flag, and with `--profile` it fails
+without opening anything, because Safari cannot be told which profile a new
+window opens in (#383): use `open <url> --new-tab --profile P` to open the page
+in an existing window of that profile, or add `--allow-unscoped-window` to open
+a new window in whichever profile Safari picks. Supplying a flag that names a
 tab (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--tab`,
 `--document`, `--tab-in-window`) is rejected with a usage error.
 

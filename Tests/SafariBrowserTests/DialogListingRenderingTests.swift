@@ -146,7 +146,7 @@ final class DialogListingRenderingTests: XCTestCase {
                 let context = DaemonRequestContext(environment: disabled ? [BlockingDialogGate.optOutVariable: "1"] : [:])
                 let captures = ExecSubprocessOutputTests.Output()
                 try await DaemonRequestContext.$current.withValue(context) {
-                    try await DaemonRequestContext.$appleScriptRunner.withValue({ source in
+                    try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { source in
                         if source == SafariBridge.listAllWindowsScript {
                             return FakeEnumeration.sourceForm([.init(id: 72, name: "個人 — Fixture", tabs: [(url: "https://fixture.test", title: "Fixture")])])
                         }
@@ -212,7 +212,7 @@ final class DialogListingRenderingTests: XCTestCase {
             let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
             let command = try TabsCommand.parse(arguments)
             try await DaemonRequestContext.$current.withValue(context) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ source in
+                try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { source in
                     if source.contains("get id of") { return "72" }
                     if source.contains("count of tabs") { return "2" }
                     if source.contains("get name of") { return "Work" }
@@ -235,7 +235,7 @@ final class DialogListingRenderingTests: XCTestCase {
             let context = DaemonRequestContext(probe: { _ in entry.append("entry"); return .clear }, environment: [:])
             let command = try TabsCommand.parse(arguments)
             try await DaemonRequestContext.$current.withValue(context) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ source in
+                try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { source in
                     if source == SafariBridge.listAllWindowsScript {
                         return FakeEnumeration.sourceForm([.init(id: 72, name: "工作 — Work", tabs: [(url: "https://work.test", title: "Work")])])
                     }
@@ -269,7 +269,7 @@ final class DialogListingRenderingTests: XCTestCase {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in personal }) {
                     try await documents.run()
                 }
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in "0" }) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { _ in "0" }) {
                     try await tabs.run()
                 }
             }
