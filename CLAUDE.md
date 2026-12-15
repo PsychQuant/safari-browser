@@ -51,7 +51,7 @@ Supervisor 以唯一 host writer 的 lifetime pipe EOF 處理 host 死亡；actu
 
 `MCPProcessRunner` 也有可持續存活的serial owner，重用`MCPChildReservation`，所有reap都是非阻塞。Pending保留原reservation；`MCPPersistentRunner`長期持有同一個one-shot runner，選任一engine前先確認舊owner已退休，不能每次重新建runner來掩蓋未完成清理。Shutdown會取消active call，清理截止後回報failure；lost ownership永久停止訊號。Bootstrap透過私有管線取得parent原始environment，避免Foundation新增欄位縮小ARG_MAX接納邊界。
 
-兩種supervisor在spawn actual CLI前忽略TERM，讓lease monitor及CLI grace仍存活；`MCPWorkerSpawn`必須為actual CLI恢復TERM預設。`SAFARI_BROWSER_MCP_DIRECT`是私有context，值2保留給one-shot supervisor；沒有inherited channels的一般CLI會拒絕，不能當使用者設定。背景pending cleanup沒有總放棄期限，每次嘗試仍有界；KILL後的核心停頓不保證在host死亡後仍有userspace清理者。
+Persistent supervisor（`MCPWorkerSupervisor`）在spawn actual CLI前忽略TERM；one-shot supervisor（`MCPIsolatedBootstrap`）不忽略：host以spawn的signal mask讓它從出生起阻擋TERM並保留pending，spawn前的檢查看到pending TERM就不啟動actual CLI。兩者都讓lease monitor及CLI grace仍存活；`MCPWorkerSpawn`必須為actual CLI恢復TERM預設，且不帶阻擋TERM的mask。`SAFARI_BROWSER_MCP_DIRECT`是私有context，值2保留給one-shot supervisor；沒有inherited channels的一般CLI會拒絕，不能當使用者設定。背景pending cleanup沒有總放棄期限，每次嘗試仍有界；KILL後的核心停頓不保證在host死亡後仍有userspace清理者。
 
 `MCPSession.shutdown` 必須包含 idle runner cleanup，且清理未確認需由 terminalFailure 回報。`make test-mcp` 兩模式都跑；nested-process 測試在兩種模式都須檢查 host → supervisor → worker → nested CLI，PGID 屬於 supervisor。不得對僅由 ps／reply 找到、沒有 reservation 的 PID 盲目補送 kill。
 
@@ -649,8 +649,8 @@ Mutation gate 也以相同 helper 產生的完整 source 為輸入，因此把 p
 **改這支 guard 或改它的 suite，要跑的是 `make test-mutation-gate`，不是只看 suite 綠。**
 
 ```bash
-make test-mutation-gate                # 17/17 mutant 全殺才算過
-make test-install-signature-strict     # 49 斷言；需兩個 signing identity，拒絕部分執行
+make test-mutation-gate                # 18/18 mutant 全殺才算過
+make test-install-signature-strict     # 斷言數看結尾的 Passed: 行；需兩個 signing identity，拒絕部分執行
 ```
 
 ### 為什麼 suite 綠不算證據
@@ -659,8 +659,9 @@ make test-install-signature-strict     # 49 斷言；需兩個 signing identity�
 逐一退回：R5 的 `isOurInstall`、R7 的 `targetIsPrintable`、R8 的 entitlement 型別階梯，
 **每一個都是 35/35、exit 0**。Round 10 推廣後的數字是**十六個宣告的修法，八個存活**。
 
-（上面指令寫 17 不是 16：第十七個宣告是 round 10 自己修掉的 `isOurInstall` 路徑正規化
-缺陷——新斷言抓到的，當場補上宣告。先量到的是 16 個裡有 8 個存活，現在 gate 管 17 個。）
+（上面指令寫 18 不是 16：第十七個宣告是 round 10 自己修掉的 `isOurInstall` 路徑正規化
+缺陷——新斷言抓到的，當場補上宣告；第十八個是 #139 的 `all-architecture-seals`。先量到的是
+16 個裡有 8 個存活，現在 gate 管 18 個。）
 
 這是**一個**缺陷不是八個：每一輪都為「剛修好的那個輸入」加斷言，而從來沒有一輪問過那些
 斷言看不看得見修法被拿掉。所以 suite 綠從第一輪起就不是關於那些修法的證據，而九次連續
@@ -708,5 +709,5 @@ refactor 掉那段文字會讓 gate **報錯**，而不是安靜地無事可退�
    no-op 不會——實測 `swiftc` 對相同輸入**不是位元可重現**，比較編譯產物這條路不可用。
    看到存活者時，先確認那個 revert 真的改變了某個答案，再去補斷言。
 
-`make test-mutation-gate` 刻意不併入 `test-all`：18 次編譯＋跑 suite、需兩個 signing
-identity。Round 6 已經量過「為少數人設的閘把所有人的綠燈弄紅」的後果。
+`make test-mutation-gate` 刻意不併入 `test-all`：19 次編譯＋跑 suite（baseline 加 18 個
+mutant 各一次）、需兩個 signing identity。Round 6 已經量過「為少數人設的閘把所有人的綠燈弄紅」的後果。
