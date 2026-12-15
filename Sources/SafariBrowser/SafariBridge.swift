@@ -3652,8 +3652,19 @@ enum SafariBridge {
         if let window {
             return try await listTabs(in: resolveNativeTarget(from: .windowIndex(window), probeDialog: probeDialog), probeDialog: probeDialog)
         }
-        let id = await readWindowID(index: 1)
-        return try await readTabs(windowRef: id.map { "window id \($0)" } ?? "front window", windowID: id)
+        return try await listFrontTabs(windowID: await frontWindowID())
+    }
+
+    /// #367: the id of the front window (window 1), or nil when none answered in 1 second. `tabs` and `tab <N>` with
+    /// no flag read it once and then address the window by it, so a front window that closes during the command
+    /// can be told from other failures.
+    static func frontWindowID() async -> Int? {
+        await readWindowID(index: 1)
+    }
+
+    /// #367: the tabs of the window `frontWindowID` read, by that id (`front window` when it read none).
+    static func listFrontTabs(windowID id: Int?) async throws -> [TabInfo] {
+        try await readTabs(windowRef: id.map { "window id \($0)" } ?? "front window", windowID: id)
     }
 
     static func listTabs(in resolved: ResolvedWindowTarget, probeDialog: Bool = true) async throws -> [TabInfo] {
