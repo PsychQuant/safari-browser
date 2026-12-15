@@ -388,11 +388,19 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         var lifecycle = MCPPersistentRunner.Lifecycle()
         lifecycle.isolated.retire = { gate.isBlocked ? .pending : $0.retire(timeout: 0) }
         lifecycle.didLaunch = { _ in gate.launched() }
-        let runner = MCPPersistentRunner(executable: binary, environment: [:], timeout: 2, cleanupTimeout: 0.05, lifecycle: lifecycle)
+        // This test checks who owns a pending one-shot, not how fast a run is. The run budget was 2 s for a
+        // spawn with an argument list of about half of ARG_MAX; it is wide now (#268, as #258), and the
+        // messages say how long a run took. `cleanupTimeout: 0.05` is short on purpose and stays: leaving
+        // must not wait for a retirement that the gate holds.
+        let budget: TimeInterval = 30
+        let runner = MCPPersistentRunner(executable: binary, environment: [:], timeout: budget, cleanupTimeout: 0.05, lifecycle: lifecycle)
         let identifier = try image()
         let large = String(repeating: "0", count: sysconf(_SC_ARG_MAX) / 2 + 4096)
+        let firstStartedAt = ContinuousClock.now
         let first = await runner.run(arguments: ["wait", large], input: Data(), expectedImage: identifier)
-        XCTAssertTrue(first.failure?.contains("pending") == true)
+        let firstTook = firstStartedAt.duration(to: .now)
+        XCTAssertTrue(first.failure?.contains("pending") == true,
+                      "large-argument run took \(firstTook) of a \(budget) s budget; failure: \(first.failure ?? "none")")
         let script = Data("[{\"cmd\":\"wait\",\"args\":[\"0\"]}]".utf8)
         let rejected = await runner.run(arguments: ["exec"], input: script, expectedImage: identifier)
         XCTAssertTrue(rejected.failure?.contains("not executed") == true)
@@ -401,8 +409,10 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         let secondLarge = await runner.run(arguments: ["wait", large], input: Data(), expectedImage: identifier)
         XCTAssertTrue(secondLarge.failure?.contains("not executed") == true)
         gate.release()
+        let recoveredStartedAt = ContinuousClock.now
         let recovered = await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: identifier)
-        XCTAssertNil(recovered.failure)
+        let recoveredTook = recoveredStartedAt.duration(to: .now)
+        XCTAssertNil(recovered.failure, "recovered run took \(recoveredTook) of a \(budget) s budget")
         XCTAssertEqual(gate.launches, 1)
         let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
     }

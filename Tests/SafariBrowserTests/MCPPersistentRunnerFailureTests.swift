@@ -36,7 +36,13 @@ final class MCPPersistentRunnerFailureTests: XCTestCase, @unchecked Sendable {
         }
         return executable
     }
-    private func fixtureRunner(_ observer: Observer = Observer(), limit: Int = 2 * 1024 * 1024,
+    /// Run budget for tests that do not check a deadline (#268, as #258 did for `MCPIsolatedBootstrapTests`).
+    /// Their runs spawn with an argument list of about 1 MiB; in one measured full run every such spawn took
+    /// about 1.2 s instead of ~3 ms, and nothing afterwards reproduced it (#274). 30 s is a wide figure, not a
+    /// measured one: a run that really hangs fails after 30 s instead of 2 to 3 s. The default of 2 s stays
+    /// for every other test in this file, including the ones whose deadline must expire.
+    private static let speedBudget: TimeInterval = 30
+    private func fixtureRunner(_ observer: Observer = Observer(), limit: Int = 2 * 1024 * 1024, timeout: TimeInterval = 2,
                                cleanup: TimeInterval = 2, loseOwnership: Bool = false) throws -> (MCPPersistentRunner, String) {
         let executable = try Self.fixture.get()
         let image = try MCPExecutableIdentity.readImage(at: executable, architecture: MCPExecutableIdentity.currentArchitecture())
@@ -55,7 +61,7 @@ final class MCPPersistentRunnerFailureTests: XCTestCase, @unchecked Sendable {
             return child.retire(timeout: 0)
         }
         return (MCPPersistentRunner(executable: executable, environment: [:],
-                                     isolatedSupervisorExecutable: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser"), timeout: 2, outputLimit: limit,
+                                     isolatedSupervisorExecutable: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser"), timeout: timeout, outputLimit: limit,
                                      cleanupTimeout: cleanup, lifecycle: lifecycle), image)
     }
     private func directory() throws -> URL {
@@ -63,8 +69,8 @@ final class MCPPersistentRunnerFailureTests: XCTestCase, @unchecked Sendable {
         try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
         return path
     }
-    private func waitForFile(_ file: URL) async -> Bool {
-        for _ in 0..<400 {
+    private func waitForFile(_ file: URL, attempts: Int = 400) async -> Bool {
+        for _ in 0..<attempts {
             if FileManager.default.fileExists(atPath: file.path) { return true }
             try? await Task.sleep(for: .milliseconds(5))
         }
@@ -202,21 +208,29 @@ final class MCPPersistentRunnerFailureTests: XCTestCase, @unchecked Sendable {
     func testPrivateEncodingExpansionKeepsPublicInputAdmission() async throws {
         let count = 470_000
         try XCTSkipIf(sysconf(_SC_ARG_MAX) / 2 < count + 16_384, "This OS routes this argv before private encoding")
-        let (runner, image) = try fixtureRunner()
+        // This test checks that private encoding does not narrow the public input, not how fast a run is, so
+        // both runs have the wide budget (#268). The messages say how long each run took: a slow machine and
+        // a hang then read differently.
+        let budget = Self.speedBudget
+        let (runner, image) = try fixtureRunner(timeout: budget)
         let arguments = ["large", String(repeating: "\u{0001}", count: count)]
         let input = Data(repeating: 97, count: 4 * 1024 * 1024)
         // The public UTF-8 JSON input fits 8 MiB. Private base64 expansion does not.
         let publicInput = try JSONSerialization.data(withJSONObject: ["arguments": arguments, "stdin": String(decoding: input, as: UTF8.self)])
         XCTAssertLessThan(publicInput.count, 8 * 1024 * 1024)
-        let expected = await MCPProcessRunner(executable: try Self.fixture.get(), environment: [:], supervisorExecutable: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser"), timeout: 3)
+        let expectedStartedAt = ContinuousClock.now
+        let expected = await MCPProcessRunner(executable: try Self.fixture.get(), environment: [:], supervisorExecutable: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser"), timeout: budget)
             .run(arguments: arguments, input: input, expectedImage: image)
-        XCTAssertNil(expected.failure)
+        let expectedTook = expectedStartedAt.duration(to: .now)
+        XCTAssertNil(expected.failure, "original runner took \(expectedTook) of a \(budget) s budget")
         XCTAssertEqual(expected.stdout, Data("isolated\n".utf8))
+        let actualStartedAt = ContinuousClock.now
         let actual = await runner.run(arguments: arguments, input: input, expectedImage: image)
+        let actualTook = actualStartedAt.duration(to: .now)
         XCTAssertEqual(actual.exitCode, expected.exitCode)
         XCTAssertEqual(actual.stdout, expected.stdout)
         XCTAssertEqual(actual.stderr, expected.stderr)
-        XCTAssertNil(actual.failure)
+        XCTAssertNil(actual.failure, "persistent runner took \(actualTook) of a \(budget) s budget")
         let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
     }
 
@@ -224,7 +238,11 @@ final class MCPPersistentRunnerFailureTests: XCTestCase, @unchecked Sendable {
         let directory = try directory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let observer = Observer()
-        let (runner, image) = try fixtureRunner(observer)
+        // This test checks which runner a large argument list selects and that the selected run can be
+        // cancelled, not how fast a run is. It had three limits of about 2 s (the original runner, the
+        // runner under test, and the wait for the marker); all three now use the wide budget (#268).
+        let budget = Self.speedBudget
+        let (runner, image) = try fixtureRunner(observer, timeout: budget)
         _ = await runner.run(arguments: ["ok"], input: Data(), expectedImage: image)
         let maximum = sysconf(_SC_ARG_MAX)
         XCTAssertGreaterThan(maximum, 0)
@@ -232,18 +250,29 @@ final class MCPPersistentRunnerFailureTests: XCTestCase, @unchecked Sendable {
         // on a particular OS limit or exceeding a per-argument string limit.
         let padding = Array(repeating: String(repeating: "x", count: 4096), count: maximum / 2 / 4096 + 1)
         let arguments = ["large"] + padding
-        let expected = await MCPProcessRunner(executable: try Self.fixture.get(), environment: [:], supervisorExecutable: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser"), timeout: 2)
+        let expectedStartedAt = ContinuousClock.now
+        let expected = await MCPProcessRunner(executable: try Self.fixture.get(), environment: [:], supervisorExecutable: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser"), timeout: budget)
             .run(arguments: arguments, input: Data(), expectedImage: image)
+        let expectedTook = expectedStartedAt.duration(to: .now)
+        let actualStartedAt = ContinuousClock.now
         let actual = await runner.run(arguments: arguments, input: Data(), expectedImage: image)
-        XCTAssertEqual(actual.stdout, expected.stdout); XCTAssertEqual(actual.stderr, expected.stderr)
-        XCTAssertEqual(actual.exitCode, expected.exitCode); XCTAssertEqual(actual.failure, expected.failure)
+        let actualTook = actualStartedAt.duration(to: .now)
+        let timing = "original runner took \(expectedTook), persistent runner took \(actualTook), each of a \(budget) s budget"
+        // Two runs that both ran out of time would compare equal below without either having been admitted.
+        XCTAssertFalse(expected.failure?.contains("timed out") == true, "The budget, not kernel admission, ended the original run: \(timing)")
+        XCTAssertEqual(actual.stdout, expected.stdout, timing); XCTAssertEqual(actual.stderr, expected.stderr, timing)
+        XCTAssertEqual(actual.exitCode, expected.exitCode, timing); XCTAssertEqual(actual.failure, expected.failure, timing)
         XCTAssertEqual(observer.count, 1, "Large argv must select original runner, not another persistent pair")
         let marker = directory.appendingPathComponent("started")
+        let blockedStartedAt = ContinuousClock.now
         let active = Task { await runner.run(arguments: ["block", marker.path] + padding, input: Data(), expectedImage: image) }
-        let started = await waitForFile(marker); XCTAssertTrue(started, "Fixture must actually reach the isolated execution")
+        // The blocked run is cancelled only if shutdown reaches it before its own budget ends, so the wait
+        // for the marker lasts as long as that budget (5 ms a step) and no shorter.
+        let started = await waitForFile(marker, attempts: Int(budget * 200)); XCTAssertTrue(started, "Fixture must actually reach the isolated execution")
         let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
         let result = await active.value
-        XCTAssertTrue(result.cancelled); XCTAssertNotNil(result.failure)
+        let blockedTook = blockedStartedAt.duration(to: .now)
+        XCTAssertTrue(result.cancelled, "blocked run ended after \(blockedTook) of a \(budget) s budget; failure: \(result.failure ?? "none")"); XCTAssertNotNil(result.failure)
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "effect\n")
     }
 }
