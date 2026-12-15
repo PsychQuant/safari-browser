@@ -188,7 +188,7 @@ The query and fragment SHALL be located among Unicode scalars, so that a combini
 The command SHALL accept only the cache version directory `Version 17`. The failure classes below are a closed list of five; each SHALL fail with a message naming what was seen, and none SHALL be reinterpreted as a missing PDF:
 
 1. the WebKit cache folder does not exist;
-2. no `Version 17` directory exists (the message lists the `Version *` directories that do);
+2. no `Version 17` directory exists (the message lists the `Version *` directories that do, and names `save-pdf` for a PDF a tab is showing; Safari on macOS 27.3 was seen writing `Version 18`, whose record layout is not known, #375);
 3. a record selected for use does not begin with `uint32 version 17`, then the strings partition, `Resource`, and identifier, then the range (`0xFFFFFFFF` for none, otherwise a string) and a 20-byte hash whose hexadecimal form equals the record's file name (case-insensitive) where that name is exactly 40 ASCII hexadecimal characters, each string being `uint32 length`, one byte `is8Bit`, and the characters (UTF-16LE when `is8Bit` is 0), with each string at most 65536 characters and no unpaired surrogate in a 16-bit string, or it is truncated;
 4. PDF bodies exist and none of their records parse under class 3;
 5. the `Version 17` folder has no `Records` folder and is not a store WebKit has never written to (the message lists what it does hold, naming only entries whose names are plain (ASCII letters, digits, space, `.`, `_` and `-`, at most 64 characters) and counting the rest). A store that holds only an empty `Blobs` folder and `salt` has never been written to and is an empty cache, not class 5.
@@ -199,6 +199,7 @@ A record that fails class 3 while others parse SHALL be left out of `list` outpu
 
 - **WHEN** the cache folder contains `Version 18` and no `Version 17`
 - **THEN** the command fails naming `Version 18`
+- **AND** the message names `safari-browser save-pdf <path>` for a PDF a Safari tab is showing
 
 #### Scenario: drifted record layout
 

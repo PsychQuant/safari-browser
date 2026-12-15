@@ -42,7 +42,7 @@ struct TabSwitchCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-        let window = try await targetWindow()
+        var window = try await targetWindow()
         if tabArg.lowercased() == "new" {
             try await SafariBridge.openNewTab(in: window)
             return
@@ -52,12 +52,27 @@ struct TabSwitchCommand: AsyncParsableCommand {
             throw ValidationError("Expected a tab number or 'new', got '\(tabArg)'")
         }
 
+        // #367: with no flag, the front window is addressed by the id read for it now, so a front window that
+        // closes before the switch is reported as closed, not as a bad tab number (and no other window that has
+        // come to the front is switched). Without an id (no window open, or no answer in 1 second) it stays
+        // `front window`, as before.
+        var frontID: Int?
+        if window == .front, let id = await SafariBridge.frontWindowID() {
+            frontID = id
+            window = .id(id, activate: false)
+        }
+
         do {
             try await SafariBridge.switchToTab(index, in: window)
         } catch {
             // A window that closed since it was checked is not a bad tab number.
             if case .id(let id, _) = window {
-                try SafariBridge.checkWindowID(id, profile: documentTarget.resolveProfile(), in: await SafariBridge.listAllWindows())
+                do {
+                    try SafariBridge.checkWindowID(id, profile: documentTarget.resolveProfile(), in: await SafariBridge.listAllWindows())
+                } catch SafariBrowserError.documentNotFound(_, let available) where frontID == id {
+                    throw SafariBrowserError.documentNotFound(
+                        pattern: "window id \(id) (front window), closed during the command", availableDocuments: available)
+                }
             }
             throw SafariBrowserError.invalidTabIndex(index)
         }
@@ -68,7 +83,8 @@ struct TabSwitchCommand: AsyncParsableCommand {
     ///   addressed by id; `tab new` does not activate Safari.
     /// - `--profile P [--window k]`: the id the profile-scoped enumeration read (it used to be a position looked
     ///   up again in a later Apple event, the #351 class).
-    /// - `--window N`: the position (`tab new` reads its id before `activate`); nothing: the front window.
+    /// - `--window N`: the position (`tab new` reads its id before `activate`); nothing: the front window (`tab <N>`
+    ///   then reads its id, #367).
     private func targetWindow() async throws -> SafariBridge.NewTabWindow {
         let profile = documentTarget.resolveProfile()
         if let windowID = documentTarget.windowID {

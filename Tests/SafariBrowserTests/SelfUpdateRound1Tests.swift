@@ -8,15 +8,22 @@ import XCTest
 // MARK: - Helpers: real Mach-O fixtures, ad-hoc signed
 
 enum MachOFixture {
-    /// Compile `main` into `url` with `cc`, then ad-hoc sign it, optionally with
-    /// the hardened runtime. Throws XCTSkip without a compiler or codesign.
-    static func build(_ url: URL, main: String, runtime: Bool) throws {
+    /// Compile `main` into `url` with `cc` (for `arch` when given), then ad-hoc
+    /// sign it, optionally with the hardened runtime. Throws XCTSkip without a
+    /// compiler or codesign.
+    static func build(_ url: URL, main: String, runtime: Bool, arch: String? = nil) throws {
         let source = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".c")
         try Data("#include <stdio.h>\n#include <unistd.h>\nint main(void){ \(main) }\n".utf8).write(to: source)
-        try run("/usr/bin/cc", ["-o", url.path, source.path], skipIfMissing: "no C compiler")
+        try run("/usr/bin/cc", (arch.map { ["-arch", $0] } ?? []) + ["-o", url.path, source.path], skipIfMissing: "no C compiler")
         var sign = ["--force", "--sign", "-"]
         if runtime { sign += ["--options", "runtime"] }
         try run("/usr/bin/codesign", sign + [url.path], skipIfMissing: "codesign unavailable")
+    }
+
+    /// Join signed thin binaries into one universal file with `lipo`; each
+    /// slice keeps its own signature.
+    static func universal(_ url: URL, slices: [URL]) throws {
+        try run("/usr/bin/lipo", ["-create", "-output", url.path] + slices.map(\.path), skipIfMissing: "lipo unavailable")
     }
 
     private static func run(_ tool: String, _ arguments: [String], skipIfMissing: String) throws {

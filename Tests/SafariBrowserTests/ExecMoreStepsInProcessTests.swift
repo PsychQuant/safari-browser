@@ -364,8 +364,8 @@ final class ExecMoreStepsInProcessTests: XCTestCase, @unchecked Sendable {
         let text = "it's \"quoted\" \\ back\nline"
         let js = "'it\\'s \"quoted\" \\\\ back\\nline'"
         let cases: [(String, [String], String)] = [
-            ("fill", ["#q", text], "el.value = \(js);"),
-            ("type", ["#q", text], "el.value += \(js);"),
+            ("fill", ["#q", text], "var v = \(js);"),
+            ("type", ["#q", text], "var v = el.value + \(js);"),
             ("storage local set", ["k", text], "localStorage.setItem('k', \(js))"),
             ("storage session set", ["k", text], "sessionStorage.setItem('k', \(js))"),
             ("storage local get", [text], "localStorage.getItem(\(js)) || ''"),
@@ -403,7 +403,7 @@ final class ExecMoreStepsInProcessTests: XCTestCase, @unchecked Sendable {
         }
         let sent = javaScripts(fake).map(unescapedAppleScript)
         XCTAssertEqual(sent.count, 1)
-        XCTAssertTrue(sent[0].contains("el.value = 'x\\'\u{301};alert(1);//';"), sent[0])
+        XCTAssertTrue(sent[0].contains("var v = 'x\\'\u{301};alert(1);//';"), sent[0])
     }
 
     // MARK: - Nothing here may bring the daemon down
