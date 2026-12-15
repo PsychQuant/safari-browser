@@ -868,7 +868,9 @@ shared targeting error lists open tabs' URLs in full, as it does for every comma
 see #227.) `list` defaults to 50 rows (`--limit`).
 
 The record layout is WebKit's private format; only `Version 17` is understood, and
-anything else fails with what was seen instead of reporting an empty cache. Each
+anything else fails with what was seen instead of reporting an empty cache. Safari on
+macOS 27.3 was seen writing `Version 18` (#375), so there `pdf-cache` stops before reading
+anything; for a PDF a tab is showing, use `save-pdf` with that tab's flag instead. Each
 record must name itself (an embedded hash equal to its file name) and must describe
 the body file beside it (its recorded body length equals the file's size; one that does
 not means Safari was writing or replacing it, and it is left out and counted); a record
