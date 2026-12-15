@@ -23,7 +23,8 @@ final class FrontWindowClosedTests: XCTestCase, @unchecked Sendable {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         try await DaemonRequestContext.$current.withValue(context) {
             try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                // #265: `readTabs` sends one script; `perTab` answers it from the fake's per-tab reads, which are recorded.
+                try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { script in
                     sent.append(script)
                     if refuseSwitch && script.contains("set current tab of") {
                         throw SafariBrowserError.appleScriptFailed("execution error: Can’t get tab 9. Invalid index. (-1719)")
