@@ -1163,7 +1163,11 @@ continues to render in the client after its AppleScript requests.
 
 `tabs`, `tab <n>`, `tab new`, and `open --new-tab` only accept `--window`,
 `--window-id`, and `--profile` because they are window-level UI operations;
-`open --new-window` accepts no targeting flag. Supplying a flag that names a
+`open --new-window` accepts no targeting flag, and with `--profile` it fails
+without opening anything, because Safari cannot be told which profile a new
+window opens in (#383): use `open <url> --new-tab --profile P` to open the page
+in an existing window of that profile, or add `--allow-unscoped-window` to open
+a new window in whichever profile Safari picks. Supplying a flag that names a
 tab (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--tab`,
 `--document`, `--tab-in-window`) is rejected with a usage error.
 
