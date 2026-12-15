@@ -465,6 +465,20 @@ final class WebKitCacheReaderTests: XCTestCase {
         }
     }
 
+    /// #375: Safari on macOS 27.3 writes `Version 18`, which this command does not read. The stop says so
+    /// and names `save-pdf`, which reads a PDF from the tab showing it instead of from the cache.
+    func testAVersion18OnlyCacheStopsAndPointsAtSavePDF() throws {
+        try addRecord(version: "Version 18", key: "AAAA1111", identifier: "https://e.org/a.pdf", body: Self.pdfBody)
+        XCTAssertThrowsError(try WebKitCacheReader.scan(cacheRoot: root)) {
+            guard case SafariBrowserError.pdfCache(let failure) = $0, case .noSupportedVersion(_, let seen) = failure else {
+                return XCTFail("\($0)")
+            }
+            XCTAssertEqual(seen, ["Version 18"])
+            XCTAssertTrue(failure.message.contains("found: Version 18"), failure.message)
+            XCTAssertTrue(failure.message.contains("safari-browser save-pdf <path>"), failure.message)
+        }
+    }
+
     func testSupportedVersionIsUsedEvenWhenAnotherVersionIsPresent() throws {
         try addRecord(key: "AAAA1111", identifier: "https://e.org/a.pdf", body: Self.pdfBody)
         try addRecord(version: "Version 18", key: "FFFF6666", identifier: "https://e.org/z.pdf", body: Self.pdfBody)
