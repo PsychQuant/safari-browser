@@ -1,0 +1,94 @@
+# Temporary: builds and unit-tests a branch on a macOS runner so that work done
+# from a cloud session (no local macOS toolchain) can be compiled and tested.
+# Lives only on cloud-verify/** branches; it is not meant to be merged.
+name: Cloud verify (temporary)
+on:
+  push:
+    branches: ['cloud-verify/**']
+permissions:
+  contents: read
+concurrency:
+  group: cloud-verify-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  build-and-unit:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      # Script tests for scripts/stamp-version.sh and scripts/release.sh. They need no
+      # Swift build and no certificate: release-test.sh replaces swift, codesign,
+      # security and notarytool with PATH shims, so nothing is signed or submitted here.
+      - name: Shells on this runner
+        run: |
+          echo "/bin/bash: $(/bin/bash --version | head -1)"
+          echo "bash on PATH: $(command -v bash): $(bash --version | head -1)"
+          make --version | head -1
+          echo "TMPDIR=${TMPDIR:-<unset>}"
+      - name: stamp-version tests under /bin/bash (3.2)
+        if: ${{ !cancelled() }}
+        run: |
+          T="${TMPDIR:-/tmp}"
+          ls "$T" | grep -c '^stamp-version\.' || true
+          /bin/bash scripts/stamp-version-test.sh
+      - name: make test-stamp-version
+        if: ${{ !cancelled() }}
+        run: make test-stamp-version
+      - name: Backup files left in the real TMPDIR (after the 30 s a stray wrapper would sleep)
+        if: ${{ !cancelled() }}
+        run: |
+          sleep 40
+          T="${TMPDIR:-/tmp}"
+          LEFT="$(ls "$T" | grep '^stamp-version\.' || true)"
+          echo "left in $T: [${LEFT}]"
+          [ -z "$LEFT" ]
+      - name: make test-release (shims only, no signing)
+        if: ${{ !cancelled() }}
+        run: make test-release
+      # Read-only: shows what the real plutil, codesign and csreq answer for the forms
+      # scripts/release.sh relies on (#310). Nothing is signed; the binaries are Apple's own.
+      - name: What the real tools print (read-only, nothing is signed)
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          plutil -convert json -o - Sources/SafariBrowser/Entitlements.plist; echo " <- plutil json of Entitlements.plist (rc=$?)"
+          plutil -convert json -o - - < Sources/SafariBrowser/Entitlements.plist; echo " <- the same through stdin (rc=$?)"
+          plutil -extract CFBundleIdentifier raw -o - Sources/SafariBrowser/Info.plist; echo "rc=$?"
+          for B in /usr/bin/ssh /bin/ps /usr/bin/sudo /usr/bin/login /System/Applications/Calculator.app /Applications/Safari.app; do
+            lipo -archs "$B" 2>/dev/null || true
+            for A in arm64e x86_64; do
+              OUT="$(codesign -d --architecture "$A" --entitlements - --xml "$B" 2>/tmp/cs.err)"; RC=$?
+              echo "== $B [$A] rc=$RC stdout-bytes=${#OUT} stderr: $(head -c 200 /tmp/cs.err | tr '\n' '|')"
+              if [ -n "$OUT" ]; then
+                printf '%s' "$OUT" | head -c 240; echo
+                printf '%s' "$OUT" | plutil -convert json -o - - | head -c 300; echo " <- as json"
+              fi
+            done
+          done
+          REQ='identifier "com.apple.ls" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "ABCDE12345"'
+          csreq -r="$REQ" -t; echo "csreq parse rc=$?"
+          codesign --verify --strict --all-architectures -R='identifier "com.apple.ls" and anchor apple' /bin/ls; echo "ls, its own identifier and anchor apple: rc=$? (expect 0)"
+          codesign --verify --strict --all-architectures -R='identifier "safari-browser" and anchor apple' /bin/ls; echo "ls, a wrong identifier: rc=$? (expect non-zero)"
+          codesign --verify --strict --all-architectures -R="$REQ" /bin/ls; echo "ls, a Developer ID team requirement: rc=$? (expect non-zero)"
+          exit 0
+      - name: Build (debug)
+        if: ${{ !cancelled() }}
+        run: swift build 2>&1 | tail -n 200
+      - name: Smoke (no Safari)
+        if: ${{ !cancelled() }}
+        run: ./Tests/smoke-test.sh
+        env:
+          SAFARI_BROWSER_BIN: .build/debug/safari-browser
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: make test-unit
