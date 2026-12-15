@@ -1,0 +1,73 @@
+# Temporary: builds and unit-tests a branch on a macOS runner so that work done
+# from a cloud session (no local macOS toolchain) can be compiled and tested.
+# Lives only on cloud-verify/** branches; it is not meant to be merged.
+name: Cloud verify (temporary)
+on:
+  push:
+    branches: ['cloud-verify/**']
+permissions:
+  contents: read
+concurrency:
+  group: cloud-verify-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  build-and-unit:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      # Script tests for scripts/stamp-version.sh and scripts/release.sh. They need no
+      # Swift build and no certificate: release-test.sh replaces swift, codesign,
+      # security and notarytool with PATH shims, so nothing is signed or submitted here.
+      - name: Shells on this runner
+        run: |
+          echo "/bin/bash: $(/bin/bash --version | head -1)"
+          echo "bash on PATH: $(command -v bash): $(bash --version | head -1)"
+          make --version | head -1
+          echo "TMPDIR=${TMPDIR:-<unset>}"
+      - name: stamp-version tests under /bin/bash (3.2)
+        if: ${{ !cancelled() }}
+        run: |
+          T="${TMPDIR:-/tmp}"
+          ls "$T" | grep -c '^stamp-version\.' || true
+          /bin/bash scripts/stamp-version-test.sh
+      - name: make test-stamp-version
+        if: ${{ !cancelled() }}
+        run: make test-stamp-version
+      - name: Backup files left in the real TMPDIR (after the 30 s a stray wrapper would sleep)
+        if: ${{ !cancelled() }}
+        run: |
+          sleep 40
+          T="${TMPDIR:-/tmp}"
+          LEFT="$(ls "$T" | grep '^stamp-version\.' || true)"
+          echo "left in $T: [${LEFT}]"
+          [ -z "$LEFT" ]
+      - name: make test-release (shims only, no signing)
+        if: ${{ !cancelled() }}
+        run: make test-release
+      - name: Build (debug)
+        if: ${{ !cancelled() }}
+        run: swift build 2>&1 | tail -n 200
+      - name: Smoke (no Safari)
+        if: ${{ !cancelled() }}
+        run: ./Tests/smoke-test.sh
+        env:
+          SAFARI_BROWSER_BIN: .build/debug/safari-browser
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: make test-unit
+      # MCP stdio facade over the debug build (#281 item 2): lists the tools and routes every
+      # tool through --help; no Safari window is driven.
+      - name: make test-mcp
+        if: ${{ !cancelled() }}
+        run: make test-mcp
