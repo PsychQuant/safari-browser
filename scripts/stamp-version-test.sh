@@ -5,7 +5,8 @@
 # these tests run the wrapper around cheap commands (cat, false, sleep) inside
 # throwaway git repositories instead of building anything.
 #
-# Usage: bash scripts/stamp-version-test.sh
+# Usage: /bin/bash scripts/stamp-version-test.sh   (the Makefile runs it under /bin/bash,
+#                                                  the bash 3.2 that stamp-version.sh runs under)
 set -u
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/stamp-version.sh"
@@ -16,6 +17,11 @@ PASS=0
 FAIL=0
 TMPROOT="$(mktemp -d)"
 trap 'rm -rf "$TMPROOT"' EXIT
+# Every case runs with a TMPDIR inside the suite's own temp root: a backup file the wrapper
+# does not remove is then counted by the check at the end of this file, and cannot be left
+# in the caller's real TMPDIR (#311).
+export TMPDIR="$TMPROOT/tmp"
+mkdir -p "$TMPDIR"
 
 ok()   { PASS=$((PASS + 1)); echo "  ok   $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && echo "       $2"; }
@@ -85,8 +91,11 @@ R="$TMPROOT/code7"; new_repo "$R"
 assert_eq "exit status 7 is passed through unchanged" "7" "$CODE"
 
 # 6. TERM while the command runs: the placeholder comes back without waiting for the command
+# `exec`, so that $! is the wrapper: bash 5 execs the last command of a ( ... ) & list by
+# itself, bash 3.2 does not, and TERM then stopped only the subshell while the wrapper
+# lived on for its 30 s (#311).
 R="$TMPROOT/term"; new_repo "$R"
-( cd "$R" && "$SCRIPT" "$FILE" -- sleep 30 ) &
+( cd "$R" && mkdir -p tmp && TMPDIR="$R/tmp" exec "$SCRIPT" "$FILE" -- sleep 30 ) &
 PID=$!
 N=0; while [ $N -lt 50 ] && placeholder_back "$R"; do sleep 0.1; N=$((N + 1)); done
 if placeholder_back "$R"; then
@@ -101,8 +110,11 @@ if kill -0 "$PID" 2>/dev/null; then
 else
   ok "TERM ends the wrapper within 5 s"
 fi
-wait "$PID" 2>/dev/null
+wait "$PID" 2>/dev/null; CODE=$?
+assert_eq "the wrapper exits 143 after TERM" "143" "$CODE"
 placeholder_back "$R" && ok "placeholder restored after TERM" || fail "placeholder restored after TERM"
+LEFT="$(ls "$R/tmp" 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "no backup file leaked after TERM" "0" "$LEFT"
 pkill -P "$PID" 2>/dev/null || true   # only this test's own child, never other users of `sleep 30`
 
 # 7. no .git directory -> unknown, and the command still runs
@@ -156,6 +168,15 @@ ERR="$(cd "$R" && TMPDIR="$R/tmp" "$SCRIPT" "$FILE" -- sh -c "chmod 444 '$FILE';
 chmod 755 "$R/$(dirname "$FILE")" 2>/dev/null; chmod 644 "$R/$FILE" 2>/dev/null
 case "$ERR" in *"original is kept at"*) ok "restore failure names the kept backup" ;; *) fail "restore failure names the kept backup" "$ERR" ;; esac
 [ "$(ls "$R/tmp" | wc -l | tr -d ' ')" = "1" ] && ok "the backup survives a failed restore" || fail "the backup survives a failed restore"
+
+# 13. no case left a backup behind. Cases 6, 9 and 12 use a TMPDIR of their own and check it
+# themselves (12 keeps its backup on purpose); every other case used the suite's TMPDIR.
+LEFT="$(ls "$TMPDIR" 2>/dev/null | grep -c '^stamp-version\.')"
+assert_eq "no case left a backup file in the suite's TMPDIR" "0" "$LEFT"
+
+# 14. wiring: the Makefile runs this suite under /bin/bash, the shell stamp-version.sh names
+grep -Eq '^	/bin/bash scripts/stamp-version-test.sh' "$(dirname "$SCRIPT")/../Makefile" \
+  && ok "make test-stamp-version runs the suite under /bin/bash" || fail "make test-stamp-version runs the suite under /bin/bash"
 
 echo
 echo "$PASS passed, $FAIL failed"
