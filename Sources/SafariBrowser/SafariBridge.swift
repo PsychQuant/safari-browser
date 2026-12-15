@@ -2605,19 +2605,44 @@ enum SafariBridge {
     /// suitable for marker round-trip equality checks. This helper is
     /// the read-side counterpart used by `markTabIfRequested` /
     /// `tab is-marked` / unwrap-cleanup so wrap/unwrap match exactly.
+    ///
+    /// #329: the title comes back framed (`documentTitleScript`), because the
+    /// daemon trims whitespace from both ends of every answer and Foundation's
+    /// whitespace set includes U+200B, the marker itself: unframed, a
+    /// daemon-routed read lost the marker, the restore saw "title changed" and
+    /// left the marker on the tab.
     static func getDocumentTitle(
         target: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
     ) async throws -> String {
-        return try await doJavaScript(
-            "document.title",
+        let reply = try await doJavaScript(
+            documentTitleScript,
             target: target,
             firstMatch: firstMatch,
             warnWriter: warnWriter,
             profile: profile
         )
+        return parseDocumentTitleReply(reply)
+    }
+
+    /// `document.title` between a fixed prefix and U+001E, so neither end of the
+    /// title is an end of the answer: the stateless runner removes a trailing
+    /// newline and the daemon trims all whitespace (U+001E is neither).
+    static let documentTitleFramePrefix = "SBT:"
+    static let documentTitleScript = "'\(documentTitleFramePrefix)' + document.title + '\\u001e'"
+
+    /// The title inside the frame. A reply without the frame (a tab that runs no
+    /// scripts answers nothing) is returned as it came, as before #329.
+    /// Read by Unicode scalar: a title starting with a combining mark fuses with
+    /// the prefix's colon into one `Character` (#255).
+    static func parseDocumentTitleReply(_ reply: String) -> String {
+        let scalars = reply.unicodeScalars
+        let prefix = documentTitleFramePrefix.unicodeScalars
+        guard scalars.starts(with: prefix), scalars.count > prefix.count,
+              scalars.last == JSWrapper.inlineTerminator else { return reply }
+        return String(String.UnicodeScalarView(scalars.dropFirst(prefix.count).dropLast()))
     }
 
     /// Wrapper that orchestrates the marker wrap/run/unwrap lifecycle for
