@@ -97,8 +97,8 @@ enum JSWrapper {
     /// function's own (the page's global of that name is hidden, as before). The `--large` wrappers keep the code
     /// in `return ('' + (code))`, so the two paths can differ for an early `)` like `'A'), ('B'`. `JSSyntaxHint` compiles each path's shape
     /// (`JSSyntaxHint.Shape`); `JSInlineProtocolTests.testWhatChangedWithTheCallArgumentShape` pins the inline side of the first
-    /// three items of the list in the CHANGELOG entry of #259 (the third only for reading `r` and assigning it); the `arguments` note and the
-    /// difference between the two paths are not pinned (#285).
+    /// three items of the list in the CHANGELOG entry of #259 (reading, assigning and deleting `r` and `m`); the `arguments` note is pinned
+    /// for all four forms by `ResultSlotShadowingTests` (#285), and the difference between the two paths is deliberately not pinned.
     static func inlineExpression(_ code: String) -> String {
         """
         (function(){ try { return (function(r){ \(inlineTail) })('' + (

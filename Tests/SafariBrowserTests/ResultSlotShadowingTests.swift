@@ -45,14 +45,41 @@ final class ResultSlotShadowingTests: XCTestCase, @unchecked Sendable {
 
     func testLargeExpressionReadsPageGlobalsNamedLikeTheWrapperLocals() async throws {
         let page = pageWithGlobals()
-        let out = try await run(["--large"] + target + ["JSON.stringify(s) + r + k"], page: page)
-        XCTAssertEqual(out, "{\"pageName\":\"PAGE\"}PAGE-RPAGE-K\n")
+        let out = try await run(["--large"] + target + ["JSON.stringify(s) + r + k + m"], page: page)
+        XCTAssertEqual(out, "{\"pageName\":\"PAGE\"}PAGE-RPAGE-KPAGE-M\n")
     }
 
     func testLargeStatementReadsPageGlobalsNamedLikeTheWrapperLocals() async throws {
         let page = pageWithGlobals()
-        let out = try await run(["--large"] + target + ["return JSON.stringify(s) + r;"], page: page)
-        XCTAssertEqual(out, "{\"pageName\":\"PAGE\"}PAGE-R\n")
+        let out = try await run(["--large"] + target + ["return JSON.stringify(s) + r + k + m;"], page: page)
+        XCTAssertEqual(out, "{\"pageName\":\"PAGE\"}PAGE-RPAGE-KPAGE-M\n")
+    }
+
+    // MARK: - `arguments` (#285)
+
+    /// The spec says `arguments` is the one name that each of the four forms of `js` keeps hidden from the code: a
+    /// function of the wrapper binds it (the enclosing function in the expression forms, the function the code becomes
+    /// in the statement forms), so a page global of that name is not what the code reads. A wrapper written as an arrow
+    /// function would let the code read the page's global instead. Each case also checks that the form it names is the
+    /// one that was sent, so a change in which form runs does not make a case test another one.
+    func testEachFormOfJsReadsTheWrappersOwnArgumentsNotAPageGlobalOfThatName() async throws {
+        let expression = "typeof arguments + ':' + arguments.length"
+        let statement = "return typeof arguments + ':' + arguments.length;"
+        let forms: [(name: String, args: [String], sent: String)] = [
+            ("inline expression", target + [expression], "})('' + (\n\(expression)\n));"),
+            ("inline statement", target + [statement], "})('' + (function(){\n\(statement)\n})());"),
+            ("--large expression", ["--large"] + target + [expression], "return ('' + (\n\(expression)\n));"),
+            ("--large statement", ["--large"] + target + [statement], "return ('' + (function(){\n\(statement)\n})());"),
+        ]
+        for form in forms {
+            let page = FakePage()
+            _ = page.evaluate("var arguments = 'PAGE-ARGUMENTS';")
+            XCTAssertEqual(page.evaluate("typeof arguments + ':' + arguments.length"), "string:14", "the page global is set")
+            let out = try await run(form.args, page: page)
+            XCTAssertEqual(out, "object:0\n", "\(form.name) read a page global named arguments")
+            XCTAssertTrue(page.javaScripts.contains { $0.contains(form.sent) }, "\(form.name) was not the form that ran")
+            XCTAssertEqual(page.evaluate("arguments"), "PAGE-ARGUMENTS", "\(form.name) changed the page global")
+        }
     }
 
     func testLargeRuntimeErrorStillReachesTheSlotWhenThePageHasAGlobalS() async {
