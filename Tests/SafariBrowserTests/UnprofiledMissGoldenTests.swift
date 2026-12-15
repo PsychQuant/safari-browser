@@ -3,11 +3,15 @@ import XCTest
 
 /// #362 verify F16: the change claims that a listing without `--profile`, and its hint, are byte-identical to what
 /// they were before it, apart from the changes it makes on purpose. The first three tests are the exact messages of
-/// three such misses; each was rendered on the commit before #362 (ef8cdf7) and on this branch and found identical,
-/// and those three tests pass on both. A change to them is a change to the unprofiled messages, and needs its own
-/// reason. The fourth test pins one message #362 changed on purpose (verify round 2, finding B), so it fails on
-/// ef8cdf7: a URL miss with no tab listed, which there ended with the hint for a listing with entries ("coordinates
-/// are shown per entry"). The CHANGELOG entry for #362 lists every unprofiled change.
+/// three such misses; each was rendered on the commit before #362 (ef8cdf7) and on that branch and found identical.
+/// A change to them is a change to the unprofiled messages, and needs its own reason. The fourth test pins one
+/// message #362 changed on purpose (verify round 2, finding B), so it fails on ef8cdf7: a URL miss with no tab
+/// listed, which there ended with the hint for a listing with entries ("coordinates are shown per entry"). The
+/// CHANGELOG entry for #362 lists every unprofiled change.
+///
+/// #371 changed the third on purpose, so it no longer passes on ef8cdf7: the entries of a `--document N` beyond the
+/// last tab name windows, and its hint asked for `--window N --tab-in-window M`. The first two are still the
+/// messages of ef8cdf7.
 final class UnprofiledMissGoldenTests: XCTestCase {
     private static func tab(_ index: Int, _ url: String, current: Bool) -> SafariBridge.TabInWindow {
         SafariBridge.TabInWindow(tabIndex: index, url: url, title: "t", isCurrent: current)
@@ -75,7 +79,8 @@ final class UnprofiledMissGoldenTests: XCTestCase {
             """)
     }
 
-    func testADocumentOutOfRangeWithoutAProfileIsUnchanged() {
+    /// #371: the entries name windows, so the hint asks for `--window N` and no tab number. The listing is unchanged.
+    func testADocumentOutOfRangeWithoutAProfileAsksForAWindow() {
         XCTAssertEqual(message(.documentIndex(99)), """
             No Safari document matches "document 99 (only 4 tab(s) available)".
             (The flag is supported and did run — this is a targeting miss, not an unknown option.)
@@ -84,8 +89,8 @@ final class UnprofiledMissGoldenTests: XCTestCase {
               [2] window 2: https://work.example/a1?… (2 tab(s))
               [3] window 3: https://work.example/b1 (1 tab(s))
             (URLs are shown shortened — a query, fragment, credentials, path parameters or a long tail is replaced by `…`; `safari-browser documents` prints them in full.)
-            Hint: each entry above shows its own coordinates — target one with
-                  --window N --tab-in-window M. (With --profile, N counts only that
+            Hint: each entry above names a window, not a tab — target one with --window N, the
+                  number after `window` in its entry. (With --profile, N counts only that
                   profile's windows. --document N numbers the tabs as `safari-browser documents`
                   does, which can differ from the [N] shown above.)
             """)
