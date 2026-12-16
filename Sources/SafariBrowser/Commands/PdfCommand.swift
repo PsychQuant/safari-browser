@@ -204,9 +204,14 @@ struct PdfCommand: AsyncParsableCommand {
         }
         if let tab {
             open += SafariBridge.bringTabForwardStatements(windowReference: reference, tab: tab, guardClause: guardClause)
+            // The URL every later owner check compares with is read from the tab that was just bound and
+            // checked, not from whichever tab is current one statement later: a tab switch in between would
+            // make the other tab's URL the expected one.
+            open.append("set pdfPageURL to URL of _t")
+        } else {
+            open.append("set pdfPageURL to URL of current tab of \(reference)")
         }
         open += [
-            "set pdfPageURL to URL of current tab of \(reference)",
             "set index of \(reference) to 1",
             "activate",
         ]

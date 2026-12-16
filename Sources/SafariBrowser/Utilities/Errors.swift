@@ -694,7 +694,8 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .accessibilityNotGranted:
             return """
-                Accessibility permission required for `screenshot --window N`.
+                Accessibility permission required for `screenshot` with a targeting flag
+                (`--window`, `--window-id`, `--url` and its variants, `--tab`, `--document`, `--profile`).
                 The CLI uses the AXUIElement private SPI (_AXUIElementGetWindow) to
                 map AppleScript window indices to Core Graphics window IDs without
                 raising the window — this avoids the silent wrong-window failure

@@ -426,6 +426,14 @@ final class WindowLevelTargetTests: XCTestCase {
         XCTAssertEqual(tabGone.1.count, 1, "\(tabGone.1)")
         XCTAssertTrue(tabGone.1.first?.hasSuffix("(window id 5822): https://work.example/a1") == true, "\(tabGone.1)")
 
+        // The window is open, belongs to the profile and has no tab left: the note for a window without tabs,
+        // not an empty listing (which the error would render as "no Safari documents are open").
+        var noTabs = Fake.threeWindows
+        noTabs[1].tabs = []
+        let emptied = try await miss(.windowID(5822, tabInWindow: 1), profile: "Work", on: Fake(windows: noTabs))
+        XCTAssertEqual(emptied.0, "window id 5822 tab 1 (profile: \"Work\")")
+        XCTAssertEqual(emptied.1, [SafariBridge.windowWithoutTabsNote])
+
         // No window of the profile is left.
         let none = try await miss(.windowID(5822), profile: "Work", on: Fake(windows: [Fake.threeWindows[0]]))
         XCTAssertEqual(none.0, "window id 5822 (profile: \"Work\")")
@@ -678,5 +686,26 @@ final class WindowLevelTargetTests: XCTestCase {
             for: Resolved(windowIndex: 1, tabIndexInWindow: nil, windowID: 4711), named: .frontWindow, profile: nil), .windowIndex(1))
         XCTAssertEqual(SafariBridge.actedTarget(
             for: Resolved(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822), named: .frontWindow, profile: "Work"), .windowID(5822))
+    }
+
+    /// `wait`, `js` and `save-pdf` read an anchored current tab without the checks of a window-level step.
+    /// That script is the text sent before #353, character for character (#168, #180): the daemon's compile
+    /// cache keys on the text.
+    func testTheAnchoredURLReadWithoutStepChecksIsTheScriptSentBefore() async throws {
+        let fake = Fake()
+        _ = try await fake.drive {
+            try await SafariBridge.getCurrentURL(target: .anchoredCurrentTab(windowID: 5822, tabInWindow: 1, profile: nil))
+        }
+        XCTAssertEqual(fake.scripts.last, """
+            tell application "Safari"
+                set _w to window id 5822
+                if (index of current tab of _w) is not 1 then error "SB_TARGET_CHANGED: tab 1 is no longer the current tab of window id 5822" number 9001
+                get URL of tab 1 of _w
+            end tell
+            """)
+        let dispatch = SafariBridge.jsDispatchScript(
+            "1", docRef: "tab 1 of window id 5822", target: .anchoredCurrentTab(windowID: 5822, tabInWindow: 1, profile: nil), captureURL: false)
+        XCTAssertFalse(dispatch.contains("count of tabs"), dispatch)
+        XCTAssertFalse(dispatch.contains("URL of _t"), dispatch)
     }
 }

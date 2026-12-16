@@ -187,7 +187,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
             switch SafariBridge.appleScriptErrorCode(in: message) {
             case SafariBridge.WindowLevelMarker.targetChanged?:
                 throw SafariBrowserError.anchoredTargetChanged(
-                    target: "tab \(tab) of window id \(windowID) (the window's current tab when the screenshot started; it is no longer current, or no longer shows a URL the target matches)")
+                    target: "tab \(tab) of window id \(windowID) (the window's current tab when the screenshot started). The tab now at that position is not the window's current tab, or does not show the URL the target was found at; a tab closed or moved to its left also changes its position")
             case let code? where code == -1719 || code == -1728 || code == SafariBridge.WindowLevelMarker.tabGone:
                 throw try await SafariBridge.notFoundError(
                     for: capture?.missTarget ?? target, profile: capture?.profile, windowLevel: true)
@@ -211,6 +211,17 @@ struct ScreenshotCommand: AsyncParsableCommand {
         }
     }
 
+    /// The element-bounds read of `--element`: a page step like the others, in the document and with the
+    /// checks of the capture. `applyElementCrop` reads through here, so this is what a test runs.
+    static func readElementBounds(
+        selector: String, elementIndex: Int?, docTarget: SafariBridge.TargetDocument, capture: CaptureTarget?
+    ) async throws -> SafariBridge.ElementBoundsResult {
+        try await pageStep(docTarget, capture: capture) {
+            try await SafariBridge.getElementBoundsInViewport(
+                selector: selector, target: docTarget, elementIndex: elementIndex, stepChecks: capture?.pageChecks)
+        }
+    }
+
     /// Puts the page back where it was scrolled before a `--full` capture. The capture is already written, so
     /// a restore that fails does not fail the command; it is said on stderr, because the page is then left
     /// scrolled to the top (the checks of the step refused: the tab is no longer current, or is gone).
@@ -221,7 +232,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
         do {
             _ = try await runPageJS("window.scrollTo(\(x),\(y))", docTarget: docTarget, capture: capture)
         } catch {
-            warn("⚠️  The page's scroll position was not restored after the capture; the page may be left scrolled to the top.\n")
+            warn("⚠️  The page's scroll position was not restored after the capture; the page may be left scrolled to the top. If the tab stopped being its window's current tab, check that the capture shows the page you meant.\n")
         }
     }
 
@@ -680,14 +691,8 @@ struct ScreenshotCommand: AsyncParsableCommand {
             }
             let webAreaScreen = try SafariBridge.getAXWebAreaBounds(axWindow)
 
-            let result = try await Self.pageStep(docTarget, capture: capture) {
-                try await SafariBridge.getElementBoundsInViewport(
-                    selector: selector,
-                    target: docTarget,
-                    elementIndex: elementIndex,
-                    stepChecks: capture?.pageChecks
-                )
-            }
+            let result = try await Self.readElementBounds(
+                selector: selector, elementIndex: elementIndex, docTarget: docTarget, capture: capture)
 
             // viewport-relative + (webArea.origin − window.origin) = window-relative
             let elementRectInWindow = CGRect(

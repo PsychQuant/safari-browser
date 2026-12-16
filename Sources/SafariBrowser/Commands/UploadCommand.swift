@@ -265,8 +265,8 @@ struct UploadCommand: AsyncParsableCommand {
             profile: profile,
             effects: UploadCommand.nativeUploadEffects(
                 selector: selector, path: expandedPath, window: window, tab: dialogTab,
-                guardClause: dialogTab == nil ? nil
-                    : SafariBridge.tabGuardClause(named: named, matchedURL: resolved.matchedURL)))
+                // The same comparison the read and the click make: the URL the resolution read.
+                guardClause: dialogTab == nil ? nil : SafariBridge.stepChecks(for: resolved, named: named).urlGuard))
     }
 
     private func runNativeWithResolver(expandedPath: String) async throws {

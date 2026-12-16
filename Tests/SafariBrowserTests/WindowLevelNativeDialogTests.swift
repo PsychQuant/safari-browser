@@ -90,7 +90,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             "does not contain \"work.example/a2\"",
             "SB_TARGET_CHANGED",
             "set current tab of window id 5822 to _t",
-            "set pdfPageURL to URL of current tab of window id 5822",
+            "set pdfPageURL to URL of _t",
             "set index of window id 5822 to 1",
             "activate",
         ], in: byURL.script)
@@ -109,7 +109,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             "set _t to tab 1 of window id 5822",
             "does not contain \"work.example/a1\"",
             "SB_TARGET_CHANGED",
-            "set pdfPageURL to URL of current tab of window id 5822",
+            "set pdfPageURL to URL of _t",
             "set index of window id 5822 to 1",
         ], in: byCurrent.script)
         XCTAssertFalse(byCurrent.switchesTab)
@@ -137,7 +137,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             "if (count of tabs of window id 5822) < 2 then error \"SB_TAB_GONE\" number 9003",
             "set _t to tab 2 of window id 5822",
             "set current tab of window id 5822 to _t",
-            "set pdfPageURL to URL of current tab of window id 5822",
+            "set pdfPageURL to URL of _t",
             "set index of window id 5822 to 1",
             "activate",
         ], in: try openingBlock(of: byPosition.script))
@@ -240,6 +240,8 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         XCTAssertTrue(PdfCommand.needsRecoveryAdvice(
             after: SafariBrowserError.appleScriptFailed("execution error: Save dialog did not appear (-2700)")))
         XCTAssertTrue(PdfCommand.needsRecoveryAdvice(after: CancellationError()))
+        XCTAssertTrue(PdfCommand.needsRecoveryAdvice(
+            after: SafariBrowserError.processTimedOut(command: "osascript", seconds: 30)), "a timeout")
     }
 
     /// The same four rows through `runExportScript`, the function the command calls: what reaches stderr.
@@ -419,10 +421,10 @@ final class WindowLevelNativeDialogTests: XCTestCase {
                 "if (count of tabs of _w) < 2 then error \"SB_TAB_GONE\" number 9003",
                 "(index of current tab of _w) is not 2",
                 "set _t to tab 2 of _w",
-                "(URL of _t) does not contain \"work.example/a2\"",
+                "(URL of _t) is not equal to \"https://work.example/a2\"",
             ], in: script)
         }
-        XCTAssertEqual(byURL.plan.stepChecks, SafariBridge.AnchoredStepChecks(urlGuard: SafariBridge.urlGuardClause(for: .contains("work.example/a2"))))
+        XCTAssertEqual(byURL.plan.stepChecks, SafariBridge.AnchoredStepChecks(urlGuard: SafariBridge.exactURLGuardClause("https://work.example/a2")))
         XCTAssertNil(byNumber.plan.stepChecks, "a window target names no tab")
         XCTAssertTrue(byURL.dialogScript.contains("set index of window id 5822 to 1"))
 
@@ -441,7 +443,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             "if (count of tabs of window id 5822) < 2 then error \"SB_TAB_GONE\" number 9003",
             "set _t to tab 2 of window id 5822",
             "set uploadPageURL to URL of _t",
-            "if uploadPageURL does not contain \"work.example/a2\"",
+            "if uploadPageURL is not equal to \"https://work.example/a2\"",
             "if (index of current tab of window id 5822) is not 2 then error \"SB_TARGET_CHANGED\" number 9001",
             "set index of window id 5822 to 1",
         ], in: try openingBlock(ofDialog: byURL.dialogScript))
@@ -464,11 +466,31 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             let error = try await runOpeningBlock(ofDialog: byURL.dialogScript, on: fake)
             return (errorNumber(error), fake.actions)
         }
+        let byURLCommand = try UploadCommand.parse(["--native", "input[type=file]", uploadPath, "--url", "work.example/a2"])
         let navigated = try await dialogOutcome { $0[1].tabs[1] = "https://other.example/" }
         let notCurrent = try await dialogOutcome { $0[1].current = 1 }
         let tabGone = try await dialogOutcome { $0[1].tabs.removeLast(); $0[1].current = 1 }
         let windowGone = try await dialogOutcome { $0.removeAll { $0.id == 5822 } }
         XCTAssertEqual([navigated.0, notCurrent.0, tabGone.0, windowGone.0], [9001, 9001, 9003, 9002])
+        // A page that still satisfies --url but is another URL than the one the resolution read: stopped too.
+        let otherMatch = try await dialogOutcome { $0[1].tabs[1] = "https://work.example/a2?next" }
+        XCTAssertEqual(otherMatch.0, 9001)
+        // For 9003 and 9002 the miss is followed on stderr by the advice about a file dialog: the click came first.
+        for marker in ["execution error: SB_TAB_GONE (9003)", "execution error: SB_WINDOW_GONE (9002)"] {
+            let fake = Fake()
+            let plan = try await fake.drive { try await byURLCommand.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
+            var said: [String] = []
+            do {
+                try await fake.drive {
+                    try await byURLCommand.runNativeUpload(
+                        plan, ensureLive: {}, runDialogScript: { _, _ in throw SafariBrowserError.appleScriptFailed(marker) },
+                        warn: { said.append($0) })
+                }
+                XCTFail("the dialog script reported a miss")
+            } catch SafariBrowserError.documentNotFound {
+                XCTAssertEqual(said.last, UploadCommand.fileDialogMayBeOpenNote, marker)
+            }
+        }
         for outcome in [navigated, notCurrent, tabGone, windowGone] {
             XCTAssertEqual(outcome.1, [], "nothing is raised")
         }
@@ -799,10 +821,16 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         } catch SafariBrowserError.appleScriptFailed(let message) {
             XCTAssertEqual(SafariBridge.appleScriptErrorCode(in: message), SafariBridge.WindowLevelMarker.tabGone, message)
             XCTAssertEqual(shrunk.actions, [])
-            let miss = try await shrunk.drive {
-                try await SafariBridge.notFoundError(for: tabOfWindow.missTarget, profile: tabOfWindow.profile)
+        }
+        // What the command makes of that marker, through the function it calls.
+        do {
+            try await shrunk.drive {
+                try await PdfCommand.runExportScript(
+                    tabOfWindow, timeout: 30,
+                    run: { _, _ in throw SafariBrowserError.appleScriptFailed("execution error: SB_TAB_GONE (9003)") }, warn: { _ in })
             }
-            guard case .documentNotFound(let pattern, _) = miss else { return XCTFail("\(miss)") }
+            XCTFail("expected documentNotFound")
+        } catch SafariBrowserError.documentNotFound(let pattern, _) {
             XCTAssertEqual(pattern, "window id 5822 tab 2")
         }
 
@@ -810,7 +838,10 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         let pdfFake = Fake()
         let plan = try await exportPlan(["--url", "work.example/a2"], fake: pdfFake)
         XCTAssertEqual(switches(pdfFake), [])
-        assertOrder(["SB_TARGET_CHANGED", "set current tab of window id 5822 to _t", "set index of window id 5822 to 1"], in: plan.script)
+        assertOrder(["SB_TARGET_CHANGED", "set current tab of window id 5822 to _t",
+                     "set pdfPageURL to URL of _t", "set index of window id 5822 to 1"], in: plan.script)
+        XCTAssertFalse(try openingBlock(of: plan.script).contains("URL of current tab of"),
+                       "the URL the owner checks compare with is read from the tab that was bound and checked")
         let pdfActions = try await runOpeningBlock(of: plan, on: pdfFake)
         XCTAssertEqual(pdfActions, [.madeCurrent(windowID: 5822, tab: 2), .raised(windowID: 5822), .activated])
         let pdfCurrentFake = Fake()

@@ -1167,6 +1167,11 @@ enum SafariBridge {
             return .documentNotFound(pattern: pattern, availableDocuments: [SafariBrowserError.enumerationFailureNote(error)])
         }
         if tab != nil, let window = windows.first(where: { $0.windowID == windowID && $0.profile == profile }) {
+            // A window with no tab left gets the note of a single-window listing: an empty list would be
+            // rendered as "no Safari documents are open".
+            guard !window.tabs.isEmpty else {
+                return .documentNotFound(pattern: pattern, availableDocuments: [windowWithoutTabsNote])
+            }
             return .documentNotFound(pattern: pattern, availableDocuments: window.tabs.map {
                 "\(entryLabel(window: window.windowIndex, tab: $0.tabIndex, windowID: window.windowID, scoped: true)): \(URLText.redactURL($0.url))"
             })
@@ -2515,10 +2520,14 @@ enum SafariBridge {
         if case .anchoredCurrentTab(let windowID, let tab, _) = target {
             BlockingDialogGate.shared.check(.id(windowID))
             // #353: a window-level command's read also makes the other checks of a step in a named tab.
-            let lines = ["tell application \"Safari\"", "set _w to window id \(windowID)"]
+            // Without them the text is the script `wait` sent before #353, indentation included: the
+            // daemon's compile cache keys on the text.
+            let statements = ["set _w to window id \(windowID)"]
                 + anchoredStepStatements(windowID: windowID, tab: tab, checks: stepChecks)
-                + ["get URL of tab \(tab) of _w", "end tell"]
-            return try await runTargetedAppleScript(lines.joined(separator: "\n"), target: target)
+                + ["get URL of tab \(tab) of _w"]
+            let script = (["tell application \"Safari\""] + statements.map { "    " + $0 } + ["end tell"])
+                .joined(separator: "\n")
+            return try await runTargetedAppleScript(script, target: target)
         }
         let docRef = try await resolveToAppleScript(
             target,

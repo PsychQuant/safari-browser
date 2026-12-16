@@ -212,7 +212,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
             "if (count of tabs of _w) < 1 then error \"SB_TAB_GONE\" number 9003",
             "if (index of current tab of _w) is not 1 then error",
             "set _t to tab 1 of _w",
-            "(URL of _t) does not contain \"work.example/a1\"",
+            "(URL of _t) is not equal to \"https://work.example/a1\"",
             "do JavaScript",
         ], in: anchored[0])
         XCTAssertFalse(anchored.contains(where: Fake.isEnumeration), "the windows are not enumerated a second time")
@@ -253,6 +253,18 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
             try await ScreenshotCommand.runPageJS("1", docTarget: ambiguousPage, capture: ambiguous.capture)
         }
         XCTAssertEqual(ambiguousFake.scripts.filter(Fake.isEnumeration).count, enumerations, "no second resolution")
+        // The chosen tab is closed and the next matching tab takes its position and is current. It satisfies
+        // --url as well, so only a comparison with the URL the resolution read tells the two apart.
+        try await change(ambiguousFake) { $0[1].tabs.removeFirst() }
+        XCTAssertEqual(ambiguousFake.window(id: 5822)?.tabs, ["https://work.example/a2"])
+        do {
+            _ = try await ambiguousFake.drive {
+                try await ScreenshotCommand.runPageJS("1", docTarget: ambiguousPage, capture: ambiguous.capture)
+            }
+            XCTFail("the step ran in another tab that matches the same flag")
+        } catch SafariBrowserError.anchoredTargetChanged(let target) {
+            XCTAssertTrue(target.contains("tab 1 of window id 5822"), target)
+        }
 
         // The window closes: a miss on what was typed.
         let closing = Fake()
@@ -343,7 +355,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
             XCTFail("the step ran in the tab that took the closed tab's position")
         } catch SafariBrowserError.anchoredTargetChanged(let target) {
             XCTAssertTrue(target.contains("tab 1 of window id 5822"), target)
-            XCTAssertTrue(target.contains("no longer shows a URL the target matches"), target)
+            XCTAssertTrue(target.contains("does not show the URL the target was found at"), target)
             XCTAssertEqual(neighbour.scripts.count, beforeNeighbourStep + 1, "one script, and no second resolution")
         }
 
@@ -373,6 +385,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         XCTAssertEqual(SafariBridge.resolveDocumentReference(scopedDoc), "document of window id 5822")
 
         // --url-exact: a target like --url; the steps run in that tab after the three checks.
+        // ...and --first-match is covered above: the next matching tab does not receive the step.
         let exactFake = Fake()
         let exact = try await captureWindow(["--url-exact", "https://work.example/a1"], fake: exactFake)
         XCTAssertEqual(exact.received, [.id(5822)])
@@ -456,8 +469,10 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         XCTAssertFalse(body.contains("SafariBridge.doJavaScript("), "run() must send its page steps through runPageJS")
         XCTAssertEqual(source.components(separatedBy: "SafariBridge.doJavaScript(").count - 1, 1,
                        "the one doJavaScript call of this file is inside runPageJS")
-        XCTAssertTrue(source.contains("stepChecks: capture?.pageChecks\n                )"),
-                      "the element-bounds read carries the checks of the capture")
+        XCTAssertTrue(source.contains("let result = try await Self.readElementBounds(\n                selector: selector, elementIndex: elementIndex, docTarget: docTarget, capture: capture)"),
+                      "the element crop reads the bounds through readElementBounds, the function the tests run")
+        XCTAssertEqual(source.components(separatedBy: "getElementBoundsInViewport(").count - 1, 1,
+                       "the one bounds read of this file is inside readElementBounds")
         XCTAssertFalse(body.contains("target.resolveProfileScoped()"), "the page steps must not resolve the options again")
         XCTAssertFalse(source.contains("target: try await target.resolve"), "no page step resolves the options inline")
     }
@@ -505,7 +520,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
                 return XCTFail("\(label): expected the error that names the tab, got \(String(describing: outcome.error))", file: file, line: line)
             }
             XCTAssertTrue(target.contains("tab 1 of window id 5822"), target, file: file, line: line)
-            XCTAssertTrue(target.contains("no longer current, or no longer shows a URL the target matches"), target, file: file, line: line)
+            XCTAssertTrue(target.contains("is not the window's current tab, or does not show the URL the target was found at"), target, file: file, line: line)
             XCTAssertEqual(outcome.scripts.count, 1, "\(label): one script, no second resolution", file: file, line: line)
             XCTAssertFalse(outcome.scripts.contains(where: Fake.isEnumeration), label, file: file, line: line)
         }
@@ -539,6 +554,36 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         }
         XCTAssertEqual(emptiedPattern, "window id 6933 tab 1")
 
+        // A tab to the left of the named tab closes. The named tab is still open, current and at its URL, one
+        // position lower; a position is all the command has (#188), so the step does not run. When the named
+        // tab was the last one, position 2 is gone: a miss. Otherwise position 2 holds another tab, and the
+        // error says that a tab closed or moved to the left changes the position.
+        var second = Fake.threeWindows
+        second[1].current = 2
+        let lastFake = Fake(windows: second)
+        let last = try await captureWindow(["--url", "work.example/a2"], fake: lastFake)
+        let lastPage = try await lastFake.drive { try await ScreenshotCommand.pageTarget(capture: last.capture, options: last.options) }
+        XCTAssertEqual(lastPage, .anchoredCurrentTab(windowID: 5822, tabInWindow: 2, profile: nil))
+        try await self.change(lastFake) { $0[1].tabs.removeFirst(); $0[1].current = 1 }
+        do {
+            _ = try await lastFake.drive { try await ScreenshotCommand.runPageJS("1", docTarget: lastPage, capture: last.capture) }
+            XCTFail("position 2 is gone")
+        } catch SafariBrowserError.documentNotFound(let pattern, _) {
+            XCTAssertTrue(pattern.hasPrefix("window id 5822 tab 2"), pattern)
+        }
+        var middle = Fake.threeWindows
+        middle[0].current = 2
+        let middleFake = Fake(windows: middle)
+        let mid = try await captureWindow(["--url", "home.example/2"], fake: middleFake)
+        let midPage = try await middleFake.drive { try await ScreenshotCommand.pageTarget(capture: mid.capture, options: mid.options) }
+        try await self.change(middleFake) { $0[0].tabs.removeFirst(); $0[0].current = 1 }
+        do {
+            _ = try await middleFake.drive { try await ScreenshotCommand.runPageJS("1", docTarget: midPage, capture: mid.capture) }
+            XCTFail("position 2 now holds another tab")
+        } catch SafariBrowserError.anchoredTargetChanged(let target) {
+            XCTAssertTrue(target.contains("a tab closed or moved to its left also changes its position"), target)
+        }
+
         // The order of the checks: with one tab left, position 2 is neither there nor current, and the answer
         // is document-not-found. The read of a native upload makes the same checks.
         let shrinking = Fake()
@@ -570,21 +615,28 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         let sent = fake.scripts.count
         // The fake's JavaScript answer is not the JSON this read parses; only the script it sent matters here.
         _ = try? await fake.drive {
-            try await SafariBridge.getElementBoundsInViewport(selector: "#x", target: page, stepChecks: capture.capture?.pageChecks)
+            try await ScreenshotCommand.readElementBounds(selector: "#x", elementIndex: nil, docTarget: page, capture: capture.capture)
         }
         let script = try XCTUnwrap(fake.scripts.dropFirst(sent).first, fake.transcript)
         XCTAssertTrue(script.contains("(count of tabs of _w) < 1"), script)
-        XCTAssertTrue(script.contains("(URL of _t) does not contain \"work.example/a1\""), script)
+        XCTAssertTrue(script.contains("(URL of _t) is not equal to \"https://work.example/a1\""), script)
         // …and the read stops like any other step when the neighbour took the tab's position.
         try await change(fake) { $0[1].tabs.removeFirst() }
         do {
             _ = try await fake.drive {
-                try await ScreenshotCommand.pageStep(page, capture: capture.capture) {
-                    try await SafariBridge.getElementBoundsInViewport(selector: "#x", target: page, stepChecks: capture.capture?.pageChecks)
-                }
+                try await ScreenshotCommand.readElementBounds(selector: "#x", elementIndex: nil, docTarget: page, capture: capture.capture)
             }
             XCTFail("the read ran in the neighbour")
         } catch SafariBrowserError.anchoredTargetChanged {}
+        // A window target: the read runs in the document of that window, not in the front window.
+        let windowFake = Fake()
+        let byWindow = try await captureWindow(["--window", "2"], fake: windowFake)
+        let windowPage = try await windowFake.drive { try await ScreenshotCommand.pageTarget(capture: byWindow.capture, options: byWindow.options) }
+        let before = windowFake.scripts.count
+        _ = try? await windowFake.drive {
+            try await ScreenshotCommand.readElementBounds(selector: "#x", elementIndex: nil, docTarget: windowPage, capture: byWindow.capture)
+        }
+        XCTAssertTrue(windowFake.scripts.dropFirst(before).first?.contains("in document of window id 5822") == true, windowFake.transcript)
     }
 
     // spec-example: document-targeting / every targeting flag is a target

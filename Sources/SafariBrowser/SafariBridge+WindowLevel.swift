@@ -233,15 +233,23 @@ extension SafariBridge {
     /// resolution: `screenshot`'s page steps, and the read and the click of a native `upload`.
     ///
     /// By position and current-tab alone, a tab cannot be told from the neighbour that took its position when
-    /// it closed (Safari gives tabs no stable id). A tab found by its URL has one more piece of evidence, and
-    /// `urlGuard` is the check on it (`tabGuardClause`); `nil` for a tab named by its position.
+    /// it closed (Safari gives tabs no stable id). A tab found by its URL has one more piece of evidence: the
+    /// URL the resolution read for it. `urlGuard` compares with that URL (`exactURLGuardClause`), for all four
+    /// URL flags, and not with the flag: a neighbour can satisfy the same flag (`--first-match` with several
+    /// matching tabs is the plain case), and only its URL differs. Two tabs showing the identical URL cannot
+    /// be told apart by anything Safari's AppleScript offers. `nil` for a tab named by its position.
     struct AnchoredStepChecks: Sendable, Equatable {
         let urlGuard: String?
     }
 
     /// The checks of a step in the tab `resolved` names.
     static func stepChecks(for resolved: ResolvedWindowTarget, named: TargetDocument) -> AnchoredStepChecks {
-        AnchoredStepChecks(urlGuard: tabGuardClause(named: named, matchedURL: resolved.matchedURL))
+        guard case .urlMatch = named else { return AnchoredStepChecks(urlGuard: nil) }
+        guard let matchedURL = resolved.matchedURL else {
+            // Nothing to compare with: refuse rather than run the step unchecked.
+            return AnchoredStepChecks(urlGuard: "error \"SB_TARGET_CHANGED\" number \(WindowLevelMarker.targetChanged)")
+        }
+        return AnchoredStepChecks(urlGuard: exactURLGuardClause(matchedURL))
     }
 
     /// The statements an anchored script runs between binding `_w` and acting in `tab <tab> of _w`.
