@@ -78,6 +78,41 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
 
     /// `run()` reads the page (`--full`) through the options `resolveCapture()` returns, so they must be the
     /// pinned ones: `--window 2` has become the window's id.
+    /// The read by window id asks for source form (#363): the text runner here answers what the script
+    /// answered before, bounds + U+001F + name, and a read that went to it would not decode.
+    func testTheGeometryByWindowIDIsReadInSourceForm() async throws {
+        let name = "Work — Bank\u{1F}evil"
+        let expected = SafariBridge.windowBoundsAndNameScript(windowReference: "window id 5822")
+        let read = try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in "0,25,1200,900\u{1F}" + name }) {
+            try await DaemonRequestContext.$appleScriptSourceFormRunner.withValue({ script in
+                script == expected ? "{\"0,25,1200,900\", \"Work — Bank\u{1F}evil\"}" : ""
+            }) {
+                try await SafariBridge.readCaptureGeometry(window: .id(5822), missTarget: .windowID(5822), profile: nil)
+            }
+        }
+        XCTAssertEqual(read.bounds, "0,25,1200,900")
+        XCTAssertEqual(read.name, name, "the whole name, U+001F included")
+    }
+
+    /// The window read is a step of a window-level command: under --profile its miss on a typed window id
+    /// lists that profile's windows, as the command's other steps do.
+    func testTheGeometryReadWordsItsMissForTheProfile() async throws {
+        let fake = Fake()
+        let command = try ScreenshotCommand.parse(["--window-id", "5822", "--profile", "Work", "/tmp/out.png"])
+        let resolved = try await fake.drive { try await command.resolveCapture() }
+        let capture = try XCTUnwrap(resolved.capture)
+        try await change(fake) { $0.removeAll { $0.id == 5822 } }
+        do {
+            _ = try await fake.drive {
+                try await SafariBridge.readCaptureGeometry(window: capture.window, missTarget: capture.missTarget, profile: capture.profile)
+            }
+            XCTFail("the window closed")
+        } catch SafariBrowserError.documentNotFound(let pattern, let entries) {
+            XCTAssertEqual(pattern, "window id 5822 (profile: \"Work\")")
+            XCTAssertEqual(entries, ["window id 6933: https://work.example/b1"])
+        }
+    }
+
     func testResolveCaptureReturnsThePinnedOptions() async throws {
         let fake = Fake()
         let command = try ScreenshotCommand.parse(["--window", "2", "/tmp/out.png"])

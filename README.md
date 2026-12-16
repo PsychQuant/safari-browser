@@ -1260,12 +1260,15 @@ because a window screenshot shows only the tab that is visible. Switch
 to the tab first, or use document-scoped commands (`snapshot --url`,
 `get text --url`, `get source --url`) that read via JavaScript without
 touching window focus. With `--full` or `--element` the page is read and
-scrolled in the window that was resolved (for a tab target, only while
-that tab is still the window's current tab). Known gap: `screenshot`
-does not treat `--profile` alone, `--url-exact`, `--url-endswith` or
-`--url-regex` as a target and captures the front window (#233); with
-`--full` or `--element` the page is then read and scrolled in that
-front window too.
+scrolled in the window that was resolved. For a tab target each of those
+steps first checks, in the same script, that the tab is still there,
+that it is still the window's current tab and, for a tab found by its
+URL, that it still shows a URL the flag matches (for `--url-regex`: the
+URL that was matched); otherwise the step does not run. Every targeting
+flag counts as a target: `--profile` given alone, `--url-exact`,
+`--url-endswith` and `--url-regex` are resolved before anything is
+captured, and the window they name is the one captured (before #353
+`screenshot` captured the front window whatever they named, #233).
 
 `screenshot` (R7) uses the **AXUIElement private SPI**
 (`_AXUIElementGetWindow`) to map AppleScript window indices to CG
