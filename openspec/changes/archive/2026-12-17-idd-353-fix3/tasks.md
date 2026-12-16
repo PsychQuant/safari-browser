@@ -30,7 +30,7 @@
 ## 4. 文件與紀錄
 
 - [x] 4.1 `README.md`、`CHANGELOG.md`、`CLAUDE.md`：沒有 Accessibility 時的行為、第三項檢查的比對、`pdf` owner check 的界線、上一輪漏改的字句；三段 spec 來源註解補回。
-- [ ] 4.2 #391、#395 補記不在這裡修的列；更正上一輪 Implementation Complete 的兩節；issue 正文的 Key Decisions。
+- [x] 4.2 #391、#395 補記不在這裡修的列；更正上一輪 Implementation Complete 的兩節；issue 正文的 Key Decisions。
 
 ## 5. Mutation 清單
 
