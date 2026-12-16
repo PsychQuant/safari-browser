@@ -3638,6 +3638,35 @@ enum SafariBridge {
         return try decodeWindowEnumeration(text)
     }
 
+    /// How many times `listAllWindowsRereadingOnChange` reads the list before it gives up.
+    static let listingReadAttempts = 3
+
+    /// #389: `listAllWindows`, read again when a tab or window went away while the list was being read.
+    ///
+    /// `listAllWindowsScript` reads a window's tab count once. A tab that closes after that leaves the count one
+    /// too high: both whole-window reads come back shorter than the count and are refused, and the per-tab
+    /// fallback then asks for a tab that is no longer there (-1719, or -1728 for a window that closed). A second
+    /// run reads a fresh count, so the answer is to read the whole list again, not to drop a row from a list
+    /// whose other rows were read around the change. Any other failure (a timeout, a malformed answer) is
+    /// thrown as it is, on the first read.
+    ///
+    /// For commands that only list (`documents`). A command that resolves a target reads with `listAllWindows`.
+    static func listAllWindowsRereadingOnChange() async throws -> [WindowInfo] {
+        var attempt = 1
+        while true {
+            do {
+                return try await listAllWindows()
+            } catch SafariBrowserError.appleScriptFailed(let message) where isObjectNotFound(message) {
+                guard attempt < listingReadAttempts else {
+                    throw SafariBrowserError.appleScriptFailed(
+                        "a tab or window closed while Safari's tabs were being read, \(listingReadAttempts) times in a row, "
+                            + "so no list was read. Run the command again. Last error: \(message)")
+                }
+                attempt += 1
+            }
+        }
+    }
+
     /// Switch window N's current tab to tab T if T is non-nil and
     /// different from the current tab. Called by native-path commands
     /// after `resolveNativeTarget` identifies a target tab. The tab
