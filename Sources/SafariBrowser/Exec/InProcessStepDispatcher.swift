@@ -363,7 +363,9 @@ struct InProcessStepDispatcher: StepDispatcher {
             // Reuse the existing JSON encoder used by `documents --json`, and
             // its --profile filter (#47), which this path used to skip (verify R3).
             let profile = target.resolveProfile()
-            let documents = try await SafariBridge.listAllDocuments().filter { profile == nil || $0.profile == profile }
+            // #389: read again when a tab closes during the read, as `documents` does.
+            let documents = SafariBridge.flattenWindowsToDocuments(try await SafariBridge.listAllWindowsRereadingOnChange())
+                .filter { profile == nil || $0.profile == profile }
             guard !documents.isEmpty else { return "[]" }
             let observation = WindowDialogObservation.capture()
             DocumentsCommand.emitDialogWarning(DocumentsCommand.dialogWarnings(commandName: "documents",
