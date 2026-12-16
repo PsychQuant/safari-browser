@@ -5,6 +5,13 @@ import XCTest
 
 final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
     private var binary: URL { Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser") }
+    /// #380: how long a helper may take to start. Right after a fresh build its first launch has been seen
+    /// to take more than 1.5 s, and more than 3 s: with the old 3 s header deadline it then ended itself
+    /// before reading (65520 bytes sent, `kill` -1), and with 1.5 s to send the prefix the send gave up
+    /// while it was still starting. These waits are about launch speed, not about what the helper does, and
+    /// each one returns as soon as its condition holds, so a wide budget does not slow a passing run. The
+    /// checks that a cancellation, a cap or a lease EOF ends the helper promptly keep their short limits.
+    fileprivate static let startupBudget: TimeInterval = 30
     private final class Harness {
         let child: MCPChildReservation
         let metadata: MCPWorkerFD
@@ -26,7 +33,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
             } while ProcessInfo.processInfo.systemUptime < deadline
             return false
         }
-        @discardableResult func send(_ data: Data, within seconds: TimeInterval = 1.5) throws -> Int {
+        @discardableResult func send(_ data: Data, within seconds: TimeInterval = MCPBootstrapProcessTests.startupBudget) throws -> Int {
             let deadline = ProcessInfo.processInfo.systemUptime + seconds
             var offset = 0
             while offset < data.count, ProcessInfo.processInfo.systemUptime < deadline {
@@ -44,7 +51,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         let (leaseRead, leaseWrite) = try MCPWorkerFD.pipePair()
         let (outputRead, outputWrite) = try MCPWorkerFD.pipePair()
         let (statusRead, statusWrite) = try MCPWorkerFD.pipePair()
-        let header = try MCPIsolatedBootstrap.context(parent: getpid(), deadline: ProcessInfo.processInfo.systemUptime + 3)
+        let header = try MCPIsolatedBootstrap.context(parent: getpid(), deadline: ProcessInfo.processInfo.systemUptime + Self.startupBudget)
         let written = header.withUnsafeBytes { Darwin.write(metadataWrite.value, $0.baseAddress!, $0.count) }
         guard written == header.count else { throw MCPWorkerLaunchError.descriptors }
         try metadataWrite.nonblocking(); try outputRead.nonblocking(); try statusRead.nonblocking()
@@ -94,7 +101,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         let expectedLimit = 8 * 1024 * 1024
         let sent = try fixture.send(Data(repeating: 32, count: expectedLimit + 8192))
         XCTAssertGreaterThan(sent, expectedLimit)
-        XCTAssertTrue(try fixture.exited(within: 0.5), "Metadata limit must reject without waiting for EOF or the 3s deadline")
+        XCTAssertTrue(try fixture.exited(within: 0.5), "Metadata limit must reject without waiting for EOF or the deadline")
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
     }
 
@@ -116,10 +123,10 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         let size = 131072
         let runner = MCPProcessRunner(executable: URL(fileURLWithPath: "/usr/bin/python3"),
             environment: ["OWNED_PAYLOAD": String(repeating: "\u{0001}", count: size)], workerPrefix: ["-c"],
-            supervisorExecutable: binary, timeout: 3)
+            supervisorExecutable: binary, timeout: Self.startupBudget)
         let result = await runner.run(arguments: ["import os; v=os.environ['OWNED_PAYLOAD']; assert all(ord(c)==1 for c in v); print(len(v))"],
                                       input: Data(), expectedImage: "fixture")
-        XCTAssertEqual(result.stdout, Data("131072\n".utf8))
+        XCTAssertEqual(result.stdout, Data("131072\n".utf8), result.failure ?? "no failure")
         XCTAssertEqual(result.exitCode, 0)
         XCTAssertNil(result.failure)
         let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
@@ -135,7 +142,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         // Metadata and lease remain OPEN, and no host retirement/KILL runs
         // before the assertion. Only the read-loop cancellation check can
         // reject promptly; the final spawn gate is unreachable without EOF.
-        XCTAssertTrue(try fixture.exited(within: 0.5), "Partial metadata cancellation must not wait for the 3s deadline")
+        XCTAssertTrue(try fixture.exited(within: 0.5), "Partial metadata cancellation must not wait for the deadline")
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
     }
 
@@ -146,9 +153,13 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         // A consumed prefix larger than the pipe proves the helper reached the
         // environment loop, after installing its TERM policy and lease monitor.
         let prefix = Data(repeating: 32, count: 256 * 1024)
-        XCTAssertEqual(try fixture.send(prefix), prefix.count)
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        let sent = try fixture.send(prefix)
+        let took = ProcessInfo.processInfo.systemUptime - startedAt
+        XCTAssertEqual(sent, prefix.count, "The prefix took \(took) s of a \(Self.startupBudget) s budget")
+        guard sent == prefix.count else { return }
         XCTAssertEqual(kill(-fixture.child.pid, SIGSTOP), 0)
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+        let deadline = ProcessInfo.processInfo.systemUptime + Self.startupBudget
         var stopped = false
         repeat {
             var info = siginfo_t()
