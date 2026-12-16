@@ -312,35 +312,24 @@ extension SafariBridge {
 
     // MARK: - screenshot
 
-    /// Reads the bounds and the title of a window: `x1,y1,x2,y2` + U+001F + title. A title can contain a comma,
-    /// hence the unit separator (#91).
-    static func captureGeometryScript(windowReference: String) -> String {
-        """
-        tell application "Safari"
-            set b to bounds of \(windowReference)
-            set n to ""
-            try
-                set n to name of \(windowReference)
-                if n is missing value then set n to ""
-            end try
-            return ((item 1 of b) as string) & "," & ((item 2 of b) as string) & "," & ((item 3 of b) as string) & "," & ((item 4 of b) as string) & (character id 31) & n
-        end tell
-        """
-    }
-
-    /// The AppleScript half of finding the window to capture. By id it is one script, and a window that is gone
-    /// is `documentNotFound`; by position it is the two scripts sent before #353 (an existence probe that does
-    /// not depend on the window having a tab, #86, then the read).
-    static func readCaptureGeometry(window: ActingWindow, missTarget: TargetDocument, profile: String?) async throws -> String {
+    /// The AppleScript half of finding the window to capture: the window's bounds (`x1,y1,x2,y2`) and its name,
+    /// read as a list in source form so no character of the name is a separator (#363). By id it is one script,
+    /// and a window that is gone is `documentNotFound`; by position it is the two scripts sent before #353 (an
+    /// existence probe that does not depend on the window having a tab, #86, then the read).
+    static func readCaptureGeometry(
+        window: ActingWindow, missTarget: TargetDocument, profile: String?
+    ) async throws -> (bounds: String, name: String) {
+        let script = windowBoundsAndNameScript(windowReference: window.reference)
+        let text: String
         switch window {
         case .id:
-            return try await runTargetedAppleScript(
-                captureGeometryScript(windowReference: window.reference), target: missTarget, profile: profile)
+            text = try await runTargetedAppleScript(script, target: missTarget, profile: profile, sourceForm: true)
         case .position(let index):
             _ = try await runTargetedAppleScript(
                 windowExistenceValidationScript(windowIndex: index), target: .windowIndex(index))
-            return try await runAppleScript(captureGeometryScript(windowReference: window.reference))
+            text = try await runAppleScriptSourceForm(script)
         }
+        return try decodeWindowBoundsAndName(text, windowReference: window.reference)
     }
 
     // MARK: - open: reveal an existing tab

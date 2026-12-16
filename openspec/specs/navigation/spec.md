@@ -149,12 +149,24 @@ The system SHALL open a given URL in a new tab of the target window. When no tar
 ---
 ### Requirement: Open URL in new window
 
-The system SHALL open a URL in a new window when `--new-window` flag is provided.
+The system SHALL open a URL in a new window when `--new-window` flag is provided. Safari's new-window command has no profile selector, so when `--profile` is also given the system SHALL fail with a usage error before sending anything to Safari, open no window, and name the alternative (`open <url> --new-tab --profile <name>`, which opens the page in an existing window of that profile) and the opt-in flag (#383). With `--allow-unscoped-window` the system SHALL open the new window in whichever profile Safari picks and print a note on stderr saying that `--profile` was not applied. `--allow-unscoped-window` without both `--new-window` and `--profile` SHALL be rejected with a usage error.
 
 #### Scenario: New window flag
 
 - **WHEN** user runs `safari-browser open https://example.com --new-window`
 - **THEN** a new Safari window is created with the given URL
+
+#### Scenario: New window with a profile fails closed
+
+- **WHEN** user runs `safari-browser open https://example.com --new-window --profile Work`
+- **THEN** the command exits with non-zero status and no Safari window or tab is opened
+- **AND** the error names `open <url> --new-tab --profile "Work"` and `--allow-unscoped-window`
+
+#### Scenario: New window with a profile, opted in
+
+- **WHEN** user runs `safari-browser open https://example.com --new-window --profile Work --allow-unscoped-window`
+- **THEN** a new Safari window is created with the given URL, in whichever profile Safari picks
+- **AND** stderr contains a note that `--profile` was not applied
 
 ---
 ### Requirement: Navigate back

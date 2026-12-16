@@ -313,6 +313,62 @@ final class SaveImageTests: XCTestCase {
         ))
     }
 
+    // MARK: - refererHeader (#336)
+
+    private func referer(_ page: String, _ resource: String) -> String? {
+        SaveImageCommand.refererHeader(documentURL: page, requestURL: URL(string: resource)!)
+    }
+
+    func testRefererCrossOriginIsTheOriginOnly() {
+        // The leak in #336: a token in the page URL reached the CDN host.
+        XCTAssertEqual(
+            referer("https://site.example/conf/talk?token=SECRET#slide-3", "https://cdn.example.net/img/a.jpg"),
+            "https://site.example/")
+    }
+
+    func testRefererCrossOriginKeepsANonDefaultPort() {
+        XCTAssertEqual(
+            referer("https://site.example:8443/p?token=SECRET", "https://cdn.example.net/a.jpg"),
+            "https://site.example:8443/")
+    }
+
+    func testRefererSubdomainIsCrossOrigin() {
+        XCTAssertEqual(
+            referer("https://shop.example.com/product/42", "https://cdn.shop.example.com/assets/hero.jpg"),
+            "https://shop.example.com/")
+    }
+
+    func testRefererSameOriginIsTheFullURLWithoutTheFragment() {
+        XCTAssertEqual(
+            referer("https://site.example/conf/talk?token=SECRET#slide-3", "https://site.example/img/a.jpg"),
+            "https://site.example/conf/talk?token=SECRET")
+    }
+
+    func testRefererNeverCarriesCredentials() {
+        XCTAssertEqual(
+            referer("https://user:pw@site.example/p?q=1#f", "https://site.example/a.jpg"),
+            "https://site.example/p?q=1")
+        XCTAssertEqual(
+            referer("https://user:pw@site.example/p?q=1#f", "https://cdn.example.net/a.jpg"),
+            "https://site.example/")
+    }
+
+    func testRefererIsNotSentOnAnHTTPSToHTTPDowngrade() {
+        XCTAssertNil(referer("https://site.example/p?token=SECRET", "http://cdn.example.net/a.jpg"))
+        XCTAssertNil(referer("https://site.example/p?token=SECRET", "http://site.example/a.jpg"))
+    }
+
+    func testRefererFromAnHTTPPageToAnotherOriginIsTheOrigin() {
+        XCTAssertEqual(referer("http://site.example/p?x=1", "https://cdn.example.net/a.jpg"), "http://site.example/")
+        XCTAssertEqual(referer("http://site.example/p?x=1", "http://cdn.example.net/a.jpg"), "http://site.example/")
+    }
+
+    func testRefererFromANonHTTPDocumentIsNotSent() {
+        XCTAssertNil(referer("about:blank", "https://cdn.example.net/a.jpg"))
+        XCTAssertNil(referer("file:///Users/me/page.html", "https://cdn.example.net/a.jpg"))
+        XCTAssertNil(referer("", "https://cdn.example.net/a.jpg"))
+    }
+
     // MARK: - ResourceTrack validation
 
     func testResourceTrackParses() {

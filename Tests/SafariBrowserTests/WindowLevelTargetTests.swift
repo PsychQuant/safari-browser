@@ -535,8 +535,8 @@ final class WindowLevelTargetTests: XCTestCase {
         scripts.append(("close current tab by id", SafariBridge.closeTabScript(windowReference: "window id 5822", tab: nil, guardClause: nil)))
         scripts.append(("pdf export by id, no tab", PdfCommand.exportScript(path: "/tmp/staging/out.pdf", window: .id(5822))))
         scripts.append(("pdf export, front window", PdfCommand.exportScript(path: "/tmp/staging/out.pdf", window: .position(1))))
-        scripts.append(("geometry by id", SafariBridge.captureGeometryScript(windowReference: "window id 5822")))
-        scripts.append(("geometry by position", SafariBridge.captureGeometryScript(windowReference: "window 2")))
+        scripts.append(("geometry by id", SafariBridge.windowBoundsAndNameScript(windowReference: "window id 5822")))
+        scripts.append(("geometry by position", SafariBridge.windowBoundsAndNameScript(windowReference: "window 2")))
         for raise in [false, true] {
             for window in [SafariBridge.ActingWindow.id(5822), .position(2)] {
                 scripts.append(("reveal, raise \(raise), \(window.reference)", SafariBridge.focusExistingScript(

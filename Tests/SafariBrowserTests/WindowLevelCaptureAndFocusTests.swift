@@ -16,7 +16,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
 
     /// What `ScreenshotCommand.run()` does with its target before Accessibility is involved: pin, resolve, and
     /// read the geometry.
-    private func geometry(_ flags: [String], fake: Fake) async throws -> String {
+    private func geometry(_ flags: [String], fake: Fake) async throws -> (bounds: String, name: String) {
         let command = try ScreenshotCommand.parse(flags + ["/tmp/out.png"])
         return try await fake.drive {
             guard let capture = try await command.resolveCapture().capture else {
@@ -32,7 +32,8 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         // --window 2: one script reads bounds and title of window id 5822; nothing raises or switches.
         let pinned = Fake()
         let raw = try await geometry(["--window", "2"], fake: pinned)
-        XCTAssertEqual(raw, "0,25,1200,900\u{1F}Tab 1")
+        XCTAssertEqual(raw.bounds, "0,25,1200,900")
+        XCTAssertEqual(raw.name, "Tab 1")
         let reads = pinned.scripts.filter { $0.contains("bounds of") }
         XCTAssertEqual(reads.count, 1, pinned.transcript)
         XCTAssertTrue(reads[0].contains("set b to bounds of window id 5822"), reads[0])

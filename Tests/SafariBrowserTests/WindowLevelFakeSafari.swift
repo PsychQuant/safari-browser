@@ -312,7 +312,7 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
             }
             if line.hasPrefix("set b to bounds of ") {
                 guard let index = try windowIndex(in: line) else { return }
-                result = "0,25,1200,900\u{1F}Tab \(order[index].current)"
+                result = "{\"0,25,1200,900\", \"Tab \(order[index].current)\"}"
                 return
             }
             if line.hasPrefix("get URL of ") || line.hasPrefix("return URL of ") {

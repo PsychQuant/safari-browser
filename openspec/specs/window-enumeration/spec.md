@@ -143,4 +143,4 @@ The rows and window ids the system derives from the enumeration SHALL depend onl
 #### Scenario: text-mode output is outside this requirement
 
 - **WHEN** `documents` prints a title in text mode (`tabs` reads its titles with its own per-tab reads, not from this enumeration)
-- **THEN** this requirement makes no claim about how control characters in it are shown; escaping them is tracked in #369
+- **THEN** this requirement makes no claim about how control characters in it are shown; the document-listing requirement "List all Safari documents" and the tab-management requirement "List all tabs" say how text mode escapes them (#369)

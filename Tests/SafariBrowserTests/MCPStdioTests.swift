@@ -115,6 +115,14 @@ final class MCPStdioTests: XCTestCase, @unchecked Sendable {
         await writer.close()
     }
 
+    /// The detail comes out of a 256-byte buffer `strerror_r` fills (#393): the system's words, and nothing after them.
+    func testASystemCallFailureCarriesTheSystemsWords() {
+        for code in [EPIPE, EBADF, ENOENT] {
+            XCTAssertEqual(MCPStdioError.systemCall("write", code).errorDescription,
+                           "MCP write failed (errno \(code)): \(String(cString: strerror(code))).")
+        }
+    }
+
     func testLargeWriteUsesBackpressureAndReaderReassemblesChunks() async throws {
         let pipe = try Pipe()
         let reader = try MCPStdioReader(fileDescriptor: pipe.readFD)

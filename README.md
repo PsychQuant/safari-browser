@@ -729,8 +729,10 @@ resolution and all protocol steps, including timeout diagnostics. Cache expiry,
 a changed window or forced refresh after that allowance is spent returns
 `unprobed`; it never extends an old clear/blocked verdict. A timeout retains its
 original error when no fresh evidence remains. Other commands retain their
-existing refresh behavior. The daemon's in-process `exec` JS dispatcher currently
-bypasses this subcommand wrapper and retains its original refresh policy.
+existing refresh behavior. A `js` step that the daemon runs in-process for `exec`
+has the same allowance, one per step: each step is a logical command with its
+own allowance, so one step's probe does not use up the next step's. The other
+in-process `exec` steps retain their existing refresh behavior.
 Checks skipped because the single-probe allowance was spent do not add an
 incomplete-inspection warning; debug mode labels them `skipped: invocation limit`.
 The underlying state remains `unprobed`. Time-budget exhaustion and genuinely
@@ -864,11 +866,13 @@ named profile, whose URL is then looked up in the default profile's cache (#243)
 
 URLs this command prints are shown without their query and fragment, because the
 query of a signed URL can be a credential. (When a tab flag matches no tab, the
-shared targeting error lists open tabs' URLs in full, as it does for every command;
-see #227.) `list` defaults to 50 rows (`--limit`).
+shared targeting error lists open tabs' URLs without query, fragment or credentials
+too, as it does for every command; see #227.) `list` defaults to 50 rows (`--limit`).
 
 The record layout is WebKit's private format; only `Version 17` is understood, and
-anything else fails with what was seen instead of reporting an empty cache. Each
+anything else fails with what was seen instead of reporting an empty cache. Safari on
+macOS 27.3 was seen writing `Version 18` (#375), so there `pdf-cache` stops before reading
+anything; for a PDF a tab is showing, use `save-pdf` with that tab's flag instead. Each
 record must name itself (an embedded hash equal to its file name) and must describe
 the body file beside it (its recorded body length equals the file's size; one that does
 not means Safari was writing or replacing it, and it is left out and counted); a record
@@ -932,7 +936,7 @@ Three macOS permissions gate part of the CLI:
 
 | Permission | Needed for | Without it | Handled by `setup`? |
 |---|---|---|---|
-| **Accessibility** | window resolution for `screenshot` / `pdf` / `upload --native`, blocked-dialog detection | those paths refuse; front-window resolution falls back to a heuristic and says so | yes |
+| **Accessibility** (on macOS 27 shown as 覆蓋系統與 App 防護 in Traditional Chinese) | window resolution for `screenshot` / `pdf` / `upload --native`, blocked-dialog detection | those paths refuse; front-window resolution falls back to a heuristic and says so | yes |
 | **Screen Recording** | the pixel capture inside `screenshot` | `screenshot` refuses with guidance | yes |
 | **Full Disk Access** | reading `~/Library/Safari/` for `history` / `bookmarks` / `cloud-tabs` / `downloads`, and Safari's cache folders for `pdf-cache` | those commands refuse with guidance specific to how this binary is signed | **no** — see below |
 
@@ -962,7 +966,9 @@ Three things regularly look like bugs and are not:
   granting still says NOT granted. Re-run to confirm.
 - The grant attaches to whatever macOS holds responsible for the process, which
   for a shell-launched CLI is often the terminal app rather than the binary.
-  `setup` prints the binary path so you can check both names in Settings.
+  `setup` prints the binary path so you can check both names in Settings. The path is
+  that of the running executable with symlinks resolved, also when you run it by its bare
+  name through `PATH`.
 - macOS offers the Screen Recording prompt **once per app, ever**. If it never
   appears, use `--open-settings` and add the binary with `+`.
 
@@ -1160,7 +1166,11 @@ continues to render in the client after its AppleScript requests.
 
 `tabs`, `tab <n>`, `tab new`, and `open --new-tab` only accept `--window`,
 `--window-id`, and `--profile` because they are window-level UI operations;
-`open --new-window` accepts no targeting flag. Supplying a flag that names a
+`open --new-window` accepts no targeting flag, and with `--profile` it fails
+without opening anything, because Safari cannot be told which profile a new
+window opens in (#383): use `open <url> --new-tab --profile P` to open the page
+in an existing window of that profile, or add `--allow-unscoped-window` to open
+a new window in whichever profile Safari picks. Supplying a flag that names a
 tab (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--tab`,
 `--document`, `--tab-in-window`) is rejected with a usage error.
 

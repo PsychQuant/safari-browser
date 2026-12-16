@@ -355,7 +355,12 @@ enum SafariBridge {
     ) async {
         guard let target,
               let warning = BackgroundTabDiagnostics.warning(for: await BackgroundTabDiagnostics.inspect(target)) else { return }
-        let line = warning + "\n"
+        emitDiagnosticLine(warning, warnWriter: warnWriter)
+    }
+
+    /// One diagnostic line, to the command's writer, the daemon request, or stderr, in that order.
+    private static func emitDiagnosticLine(_ text: String, warnWriter: ((String) -> Void)?) {
+        let line = text + "\n"
         if let warnWriter { warnWriter(line) }
         else if let context = DaemonRequestContext.current { context.emit(line) }
         else { FileHandle.standardError.write(Data(line.utf8)) }
@@ -986,15 +991,25 @@ enum SafariBridge {
         dialogKey: BlockingDialogGate.WindowKey? = nil,
         diagnosticTarget: BackgroundTabDiagnosticTarget? = nil,
         warnWriter: ((String) -> Void)? = nil,
-        profile: String? = nil
+        profile: String? = nil,
+        sourceForm: Bool = false
     ) async throws -> String {
         do {
+            // #353 + #363: a script that answers a list is read in AppleScript source form; its
+            // misses are worded like those of any other targeted script.
+            if sourceForm {
+                return try await runAppleScriptSourceForm(script, timeout: timeout, warnWriter: warnWriter)
+            }
             return try await runAppleScript(script, timeout: timeout)
         } catch let error as SafariBrowserError {
             if case .processTimedOut = error {
                 if let key = dialogKey {
-                    BlockingDialogGate.shared.check(key, forceRefresh: true)
-                    try BlockingDialogGate.shared.throwIfBlocked(key)
+                    let gate = BlockingDialogGate.shared
+                    let after = gate.check(key, forceRefresh: true)
+                    try gate.throwIfBlocked(key)
+                    if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
+                        emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
+                    }
                 }
                 await emitBackgroundTabHint(for: diagnosticTarget, warnWriter: warnWriter)
             }
@@ -1041,9 +1056,12 @@ enum SafariBridge {
         }
         // #362: an enumeration that failed says so. An empty list here
         // would read as "nothing is open", a claim nobody checked.
-        var docs: [DocumentInfo]
+        // #373: the windows are kept beside their tabs (`listAllDocuments` is this
+        // enumeration, flattened), to tell a profile with no window from one whose
+        // windows have no tabs.
+        let windows: [WindowInfo]
         do {
-            docs = try await listAllDocuments()
+            windows = try await listAllWindows()
         } catch is CancellationError {
             throw CancellationError()
         } catch let failure {
@@ -1051,6 +1069,7 @@ enum SafariBridge {
                 pattern: targetDescription(target),
                 availableDocuments: [SafariBrowserError.enumerationFailureNote(failure)])
         }
+        var docs = flattenWindowsToDocuments(windows)
         // #352: a target resolved within a profile reports within it. #362 verify r2 A: so does a
         // raw target whose caller resolved it within `profile` and passed the profile separately
         // (`get url`, `get title`, `get source`, `js` on a window, `close`).
@@ -1059,9 +1078,10 @@ enum SafariBridge {
         if let scope {
             docs = docs.filter { $0.profile == scope }
             if docs.isEmpty {
+                let note = windows.contains(where: { $0.profile == scope })
+                    ? noTabNote(profile: scope) : "(no window of profile \"\(scope)\" is open)"
                 return SafariBrowserError.documentNotFound(
-                    pattern: targetDescription(target),
-                    availableDocuments: ["(no window of profile \"\(scope)\" is open)"])
+                    pattern: targetDescription(target), availableDocuments: [note])
             }
         }
         // #72: carry each tab's coordinates, not just its URL — the
@@ -1192,7 +1212,8 @@ enum SafariBridge {
             }
         }
         if tab != nil, let window = windows.first(where: { $0.windowID == windowID }) {
-            return .documentNotFound(pattern: pattern, availableDocuments: entries([window]))
+            return .documentNotFound(pattern: pattern,
+                                     availableDocuments: orNote(entries([window]), scope: scope, oneWindow: true))
         }
         guard let scope else {
             return .documentNotFound(pattern: pattern,
@@ -1202,7 +1223,7 @@ enum SafariBridge {
         guard !scoped.isEmpty else {
             return .documentNotFound(pattern: pattern, availableDocuments: ["(no window of profile \"\(scope)\" is open)"])
         }
-        return .documentNotFound(pattern: pattern, availableDocuments: entries(scoped))
+        return .documentNotFound(pattern: pattern, availableDocuments: orNote(entries(scoped), scope: scope))
     }
 
     // MARK: - Navigation
@@ -1243,7 +1264,7 @@ enum SafariBridge {
                         set URL of \(docRef) to "\(url.escapedForAppleScript)"
                     end try
             """
-        if let windowID {
+        if windowID != nil {
             // The reference is read first: `get` on a missing object raises
             // -1728 or -1719, a targeting miss, while the `set URL` fallback
             // below would raise -10006 (measured on a real Safari for a missing
@@ -1850,20 +1871,26 @@ enum SafariBridge {
     /// session. Used by `save-image --with-cookies` for authenticated
     /// resources that URLSession cannot access (no cookie jar).
     ///
-    /// Pipeline:
+    /// Pipeline (#341: every step uses a slot of this call's own, `ResultSlot`,
+    /// so two calls on one page never read or clear each other's transfer;
+    /// it used to be fixed page globals, `window.__sbResource*`):
     ///   1. JS start: async fetch → blob → FileReader.readAsDataURL →
-    ///      writes to `window.__sbResource`, sets `__sbResourceDone=true`
-    ///   2. Swift poll: 100ms intervals until `__sbResourceDone` is true
-    ///      (timeout at `timeoutSeconds`)
-    ///   3. Swift size check: `__sbResourceActualBytes` vs hard cap;
+    ///      writes the data URL to the slot (`text`, `len`), then `done`
+    ///   2. Swift poll: 100ms intervals until the slot says `done`
+    ///      (timeout at `timeoutSeconds`; a slot that is gone is an error)
+    ///   3. Swift size check: the slot's `actualBytes` vs hard cap;
     ///      throw `downloadSizeCapExceeded` if over
-    ///   4. Swift chunked read: 256KB substring slices of `__sbResource`
+    ///   4. Swift chunked read: `readResultSlot`, 256KB framed chunks
     ///      (V8-safe; inverse of `upload --js`'s chunked write from #24)
     ///   5. Swift parse: split data URL on first comma, base64 decode
     ///
     /// Size cap enforced in JS before FileReader runs: `Content-Length`
     /// header checked first, then `blob.size` as fallback. Avoids
     /// loading 100 MB into Safari memory just to reject.
+    ///
+    /// The slot is removed on every exit (best effort, `removeResultSlot`).
+    /// A fetch still running when the call gives up writes only to the slot
+    /// object it was given, so nothing reappears on `window`.
     ///
     /// - Parameters:
     ///   - url: resource URL; will be fetched with `credentials: 'include'`
@@ -1889,29 +1916,30 @@ enum SafariBridge {
         }
         let urlJS = String(urlJSONFull.dropFirst().dropLast())
 
+        let slot = ResultSlot.make()
+        let ref = "window.\(slot.key)"
+
         // Kick off async fetch. JS size check happens inside the promise
-        // chain so we never read a >10 MB blob through the bridge.
+        // chain so we never read a >10 MB blob through the bridge. The chain
+        // holds the slot object itself (`s`), never a name on `window`.
         let startJS = """
-        (function(){
+        (\(ResultSlot.sweepExpression), \(ref) = { u: \(ResultSlot.stampExpression), done: false, actualBytes: 0 }, (function(s){
           const HARD_CAP = \(sizeHardCapBytes);
-          window.__sbResource = null;
-          window.__sbResourceLen = 0;
-          window.__sbResourceActualBytes = 0;
-          window.__sbResourceDone = false;
-          window.__sbResourceError = null;
+          const fail = e => { s.error = (e && e.message) || String(e); s.done = true; };
+          try {
           fetch(\(urlJS), { credentials: 'include' })
             .then(r => {
               if (!r.ok) throw new Error('HTTP:' + r.status);
               const cl = r.headers.get('content-length');
               const parsedCL = cl ? parseInt(cl, 10) : NaN;
               if (!isNaN(parsedCL) && parsedCL > HARD_CAP) {
-                window.__sbResourceActualBytes = parsedCL;
+                s.actualBytes = parsedCL;
                 throw new Error('SIZE_CAP');
               }
               return r.blob();
             })
             .then(blob => {
-              window.__sbResourceActualBytes = blob.size;
+              s.actualBytes = blob.size;
               if (blob.size > HARD_CAP) throw new Error('SIZE_CAP');
               return new Promise((resolve, reject) => {
                 const reader = new FileReader();
@@ -1921,92 +1949,89 @@ enum SafariBridge {
               });
             })
             .then(dataURL => {
-              window.__sbResource = dataURL;
-              window.__sbResourceLen = dataURL.length;
-              window.__sbResourceDone = true;
+              s.text = dataURL;
+              s.len = dataURL.length;
+              s.done = true;
             })
-            .catch(e => {
-              window.__sbResourceError = (e && e.message) || String(e);
-              window.__sbResourceDone = true;
-            });
-        })()
+            .catch(fail);
+          } catch (e) { fail(e); }
+        })(\(ref)), 'started')
         """
-        _ = try await doJavaScript(startJS, target: target)
+        // One answer per step, each a string, read from the slot alone.
+        let doneJS = "(function(){ var s = \(ref); if (!s) { return 'gone'; } \(ResultSlot.touchStatement) return s.done ? 'true' : 'false'; })()"
+        let errorJS = "(function(){ var s = \(ref); return s && s.error !== undefined && s.error !== null ? 'E:' + s.error : 'undefined'; })()"
+        let actualBytesJS = "(function(){ var s = \(ref); return s ? '' + s.actualBytes : 'undefined'; })()"
 
-        // Poll for completion (100ms intervals, bounded by timeoutSeconds)
-        let pollIntervalNs: UInt64 = 100_000_000
-        let maxIterations = max(Int(timeoutSeconds * 10), 1)
-        var iterations = 0
-        while iterations < maxIterations {
-            let doneStr = try await doJavaScript("window.__sbResourceDone", target: target)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if doneStr == "true" { break }
-            try await Task.sleep(nanoseconds: pollIntervalNs)
-            iterations += 1
-        }
-        if iterations >= maxIterations {
-            try? await cleanupResourceState(target: target)
-            throw SafariBrowserError.downloadFailed(
-                url: url, statusCode: nil,
-                reason: "fetch did not complete within \(Int(timeoutSeconds)) seconds"
-            )
-        }
+        let dataURL: String
+        do {
+            _ = try await doJavaScript(startJS, target: target)
 
-        // Check for JS-side error
-        let errorRaw = try await doJavaScript("window.__sbResourceError", target: target)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let actualBytesStr = try await doJavaScript("window.__sbResourceActualBytes", target: target)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let actualBytes = Int(actualBytesStr) ?? 0
-
-        if errorRaw != "undefined" && errorRaw != "null" && !errorRaw.isEmpty {
-            try? await cleanupResourceState(target: target)
-            // Parse HTTP status from 'HTTP:404' prefix if present
-            if errorRaw == "SIZE_CAP" {
-                throw SafariBrowserError.downloadSizeCapExceeded(
-                    url: url, capBytes: sizeHardCapBytes, actualBytes: actualBytes
+            // Poll for completion (100ms intervals, bounded by timeoutSeconds)
+            let pollIntervalNs: UInt64 = 100_000_000
+            let maxIterations = max(Int(timeoutSeconds * 10), 1)
+            var iterations = 0
+            while iterations < maxIterations {
+                let doneStr = try await doJavaScript(doneJS, target: target)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if doneStr == "true" { break }
+                if doneStr == "gone" {
+                    throw SafariBrowserError.downloadFailed(
+                        url: url, statusCode: nil,
+                        reason: "the page was replaced before the fetch completed"
+                    )
+                }
+                try await Task.sleep(nanoseconds: pollIntervalNs)
+                iterations += 1
+            }
+            if iterations >= maxIterations {
+                throw SafariBrowserError.downloadFailed(
+                    url: url, statusCode: nil,
+                    reason: "fetch did not complete within \(Int(timeoutSeconds)) seconds"
                 )
             }
-            if let range = errorRaw.range(of: "HTTP:"),
-               let code = Int(errorRaw[range.upperBound...].prefix(while: { $0.isNumber })) {
-                throw SafariBrowserError.downloadFailed(url: url, statusCode: code, reason: errorRaw)
+
+            // Check for JS-side error
+            let errorRaw = try await doJavaScript(errorJS, target: target)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let actualBytesStr = try await doJavaScript(actualBytesJS, target: target)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let actualBytes = ResultSlot.parseLength(actualBytesStr) ?? 0
+
+            if let errorText = ResultSlot.parseError(errorRaw) {
+                // Parse HTTP status from 'HTTP:404' prefix if present
+                if errorText == "SIZE_CAP" {
+                    throw SafariBrowserError.downloadSizeCapExceeded(
+                        url: url, capBytes: sizeHardCapBytes, actualBytes: actualBytes
+                    )
+                }
+                if let range = errorText.range(of: "HTTP:"),
+                   let code = Int(errorText[range.upperBound...].prefix(while: { $0.isNumber })) {
+                    throw SafariBrowserError.downloadFailed(url: url, statusCode: code, reason: errorText)
+                }
+                throw SafariBrowserError.downloadFailed(url: url, statusCode: nil, reason: errorText)
             }
-            throw SafariBrowserError.downloadFailed(url: url, statusCode: nil, reason: errorRaw)
-        }
 
-        // Soft warn if over 5 MB
-        if actualBytes > sizeSoftWarnBytes {
-            let actualMB = Double(actualBytes) / 1_048_576.0
-            FileHandle.standardError.write(Data(
-                "⚠️  Resource \(String(format: "%.1f", actualMB)) MB via --with-cookies; JS bridge overhead may be significant\n".utf8
-            ))
-        }
+            // Soft warn if over 5 MB
+            if actualBytes > sizeSoftWarnBytes {
+                let actualMB = Double(actualBytes) / 1_048_576.0
+                FileHandle.standardError.write(Data(
+                    "⚠️  Resource \(String(format: "%.1f", actualMB)) MB via --with-cookies; JS bridge overhead may be significant\n".utf8
+                ))
+            }
 
-        // Read the data URL from JS in 256 KB chunks
-        let lenStr = try await doJavaScript("window.__sbResourceLen", target: target)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let dataURLLen = Int(lenStr), dataURLLen > 0 else {
-            try? await cleanupResourceState(target: target)
-            throw SafariBrowserError.downloadFailed(
-                url: url, statusCode: nil, reason: "empty or malformed data URL response"
-            )
+            // Read the data URL back in 256 KB framed chunks from this call's slot
+            let lenStr = try await doJavaScript(slot.lengthScript, target: target)
+            guard let dataURLLen = ResultSlot.parseLength(lenStr), dataURLLen > 0 else {
+                throw SafariBrowserError.downloadFailed(
+                    url: url, statusCode: nil, reason: "empty or malformed data URL response"
+                )
+            }
+            dataURL = try await readResultSlot(slot, length: dataURLLen, target: target)
+        } catch {
+            await removeResultSlot(slot, target: target, after: error)
+            throw error
         }
-
-        let chunkSize = 262_144
-        var dataURL = ""
-        dataURL.reserveCapacity(dataURLLen)
-        var offset = 0
-        while offset < dataURLLen {
-            let end = min(offset + chunkSize, dataURLLen)
-            let chunk = try await doJavaScript(
-                "window.__sbResource.substring(\(offset), \(end))",
-                target: target
-            )
-            dataURL += chunk
-            offset = end
-        }
-
-        try? await cleanupResourceState(target: target)
+        await removeResultSlot(slot, target: target)
 
         // Parse data URL: data:<mime>;base64,<payload>
         guard let commaRange = dataURL.range(of: ",") else {
@@ -2023,16 +2048,6 @@ enum SafariBridge {
             )
         }
         return decoded
-    }
-
-    /// #31: clean up `window.__sbResource*` globals after a
-    /// `fetchResourceWithCookies` completes (success, error, or timeout).
-    /// Best-effort — a failed cleanup does not block the outer call.
-    private static func cleanupResourceState(target: TargetDocument) async throws {
-        _ = try await doJavaScript(
-            "delete window.__sbResource; delete window.__sbResourceLen; delete window.__sbResourceActualBytes; delete window.__sbResourceDone; delete window.__sbResourceError",
-            target: target
-        )
     }
 
     /// NSNumber-safe double extraction — JSONSerialization returns
@@ -2394,11 +2409,23 @@ enum SafariBridge {
             _ = try await doJavaScript(slot.storeScript(code), target: target, firstMatch: firstMatch, profile: profile)
 
             let lenStr = try await doJavaScript(slot.lengthScript, target: target, firstMatch: firstMatch)
-            // #76 INVARIANT: an unset length and an empty result both come back as "" and the slot is NOT
-            // removed here — JSCommand.runLargePath reads the slot's progress afterward to tell "the code
-            // ran and its result is empty" from "the wrapper never started". A caller that passed its own
-            // slot removes it itself.
+            // #76 INVARIANT: for a caller that passed its own slot, an unset length and an empty result both come
+            // back as "" and the slot is NOT removed here — JSCommand.runLargePath reads the slot's progress
+            // afterward to tell "the code ran and its result is empty" from "the wrapper never started", and
+            // removes the slot itself.
             guard let totalLen = ResultSlot.parseLength(lenStr), totalLen > 0 else {
+                // #272: a slot of this call's own whose length is unset is either there with nothing stored (the
+                // expression threw: an empty result, as before) or gone (the page was replaced between the store
+                // and this read, or the slot was reclaimed after a stall). Only this branch reads the progress, one
+                // more round trip; an empty result (length 0) does not. Only an answer of exactly `gone` is an error.
+                if ownsSlot, lenStr.trimmingCharacters(in: .whitespacesAndNewlines) == JSWrapper.lenUnsetSentinel,
+                   try await doJavaScript(slot.progressScript, target: target, firstMatch: firstMatch)
+                       .trimmingCharacters(in: .whitespacesAndNewlines) == "gone" {
+                    throw SafariBrowserError.appleScriptFailed(
+                        "\(ResultSlot.incompleteTransferPrefix): the result slot was gone when its length was read "
+                            + "(the page was replaced while the command ran, or the slot was removed after the call stalled). "
+                            + "Nothing was read back, and the expression was not run again.")
+                }
                 if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
                 return ""
             }
@@ -2516,28 +2543,52 @@ enum SafariBridge {
 
     /// #168: the URLs of every tab of one window, in tab order, in one Apple
     /// event. A tab without a URL reads as "", as in `listAllWindows`.
+    ///
+    /// #366: the script answers with the list itself, read as AppleScript source form (#355) and
+    /// decoded by `decodeTabURLs`. It used to join the URLs with U+001D and the Swift side split
+    /// on it, so a URL holding U+001D would have become two entries and moved every later URL
+    /// one tab position along. Whether Safari's `URL of tab` can hold U+001D is not measured.
     static func tabURLs(windowID: Int) async throws -> [String] {
-        let raw = try await runAppleScript("""
-            tell application "Safari"
-                set GS to (character id 29)
-                set out to ""
-                -- Evaluate the list first: iterating the element reference
-                -- directly fails with -1700 on Safari (live check, #168).
-                set urls to URL of every tab of window id \(windowID)
-                repeat with i from 1 to count of urls
-                    set u to item i of urls
-                    if u is missing value then
-                        set out to out & GS
-                    else
-                        set out to out & u & GS
-                    end if
-                end repeat
-                return out
-            end tell
-            """)
-        var parts = raw.components(separatedBy: "\u{1D}")
-        if parts.last == "" { parts.removeLast() }
-        return parts
+        let text = try await runAppleScriptSourceForm(tabURLsScript(windowID: windowID))
+        return try decodeTabURLs(text, windowID: windowID)
+    }
+
+    /// The script `tabURLs(windowID:)` runs. The list is evaluated into a variable first, as the
+    /// enumeration does: handing out the element reference itself fails with -1700 on Safari when
+    /// it is iterated (live check, #168).
+    static func tabURLsScript(windowID: Int) -> String {
+        """
+        tell application "Safari"
+            set urls to URL of every tab of window id \(windowID)
+            return urls
+        end tell
+        """
+    }
+
+    /// Decode the answer of `tabURLsScript` (#366): a list whose items are text or
+    /// `missing value` (a tab without a URL, read as ""). One entry per item, with the characters
+    /// Safari reported. Any other shape fails the read; the message names positions and kinds
+    /// only, never a URL (#227).
+    static func decodeTabURLs(_ text: String, windowID: Int) throws -> [String] {
+        func unreadable(_ reason: String) -> SafariBrowserError {
+            .appleScriptFailed("the tab URLs of window id \(windowID) could not be read: \(reason)")
+        }
+        let value: AppleScriptValue
+        do {
+            value = try AppleScriptSourceForm.parse(text)
+        } catch let error as AppleScriptSourceForm.ParseError {
+            throw unreadable(error.description)
+        }
+        guard case .list(let items) = value else {
+            throw unreadable("the answer is not a list")
+        }
+        return try items.enumerated().map { offset, item -> String in
+            switch item {
+            case .text(let url): return url
+            case .missingValue: return ""
+            default: throw unreadable("item \(offset + 1) is not text")
+            }
+        }
     }
 
     /// Read the title of the target document. Document-scoped for modal bypass (#21).
@@ -2627,19 +2678,44 @@ enum SafariBridge {
     /// suitable for marker round-trip equality checks. This helper is
     /// the read-side counterpart used by `markTabIfRequested` /
     /// `tab is-marked` / unwrap-cleanup so wrap/unwrap match exactly.
+    ///
+    /// #329: the title comes back framed (`documentTitleScript`), because the
+    /// daemon trims whitespace from both ends of every answer and Foundation's
+    /// whitespace set includes U+200B, the marker itself: unframed, a
+    /// daemon-routed read lost the marker, the restore saw "title changed" and
+    /// left the marker on the tab.
     static func getDocumentTitle(
         target: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
     ) async throws -> String {
-        return try await doJavaScript(
-            "document.title",
+        let reply = try await doJavaScript(
+            documentTitleScript,
             target: target,
             firstMatch: firstMatch,
             warnWriter: warnWriter,
             profile: profile
         )
+        return parseDocumentTitleReply(reply)
+    }
+
+    /// `document.title` between a fixed prefix and U+001E, so neither end of the
+    /// title is an end of the answer: the stateless runner removes a trailing
+    /// newline and the daemon trims all whitespace (U+001E is neither).
+    static let documentTitleFramePrefix = "SBT:"
+    static let documentTitleScript = "'\(documentTitleFramePrefix)' + document.title + '\\u001e'"
+
+    /// The title inside the frame. A reply without the frame (a tab that runs no
+    /// scripts answers nothing) is returned as it came, as before #329.
+    /// Read by Unicode scalar: a title starting with a combining mark fuses with
+    /// the prefix's colon into one `Character` (#255).
+    static func parseDocumentTitleReply(_ reply: String) -> String {
+        let scalars = reply.unicodeScalars
+        let prefix = documentTitleFramePrefix.unicodeScalars
+        guard scalars.starts(with: prefix), scalars.count > prefix.count,
+              scalars.last == JSWrapper.inlineTerminator else { return reply }
+        return String(String.UnicodeScalarView(scalars.dropFirst(prefix.count).dropLast()))
     }
 
     /// Wrapper that orchestrates the marker wrap/run/unwrap lifecycle for
@@ -3006,10 +3082,13 @@ enum SafariBridge {
                 // into `--window N --profile <that profile>` counts that profile's windows and can select
                 // another one. Each entry also names its window's id, which selects it with or without
                 // `--profile`; `targetingHint` gives this miss its own hint, keyed on the pattern.
+                // #374: the id note comes before the bracketed profile. The profile is parsed from the window
+                // name, so it can hold any text a page title holds; everything before the bracket is written
+                // here from numbers, and that is the part `profileMissHint` reads the id from.
                 let available = windows.map { w -> String in
                     let cur = w.tabs.first(where: { $0.isCurrent }).map { URLText.redactURL($0.url) } ?? "(unknown)"
                     let p = w.profile ?? SafariBrowserError.noProfileLabel
-                    return "window \(w.windowIndex) [\(p)] \(windowIDNote(w.windowID)): \(cur)"
+                    return "\(entryLabel(window: w.windowIndex, tab: nil, windowID: w.windowID, scoped: true)) [\(p)]: \(cur)"
                 }
                 throw SafariBrowserError.documentNotFound(
                     pattern: SafariBrowserError.profileMissPrefix + profile + "\")",
@@ -3083,11 +3162,30 @@ enum SafariBridge {
         let scoped = windows.filter { profile == nil || $0.profile == profile }
         if let profile, scoped.isEmpty { return ["(no window of profile \"\(profile)\" is open)"] }
         let named = (profile ?? scope) != nil
-        return scoped.flatMap { w in
+        return orNote(scoped.flatMap { w in
             w.tabs.map {
                 "\(entryLabel(window: w.windowIndex, tab: $0.tabIndex, windowID: w.windowID, scoped: named)): \(URLText.redactURL($0.url))"
             }
-        }
+        }, scope: profile ?? scope)
+    }
+
+    /// #373: what a listing narrowed by `--profile` says when it has no tab to name. An empty listing renders as
+    /// `(no Safari documents are currently open)`, a claim nobody checked: Safari has windows open, that
+    /// profile's among them. The note says what the enumeration found, and is built here, at the producers,
+    /// like every entry (#227). Every caller has a window of `profile` in hand when it uses it.
+    static func noTabNote(profile: String) -> String {
+        "(no window of profile \"\(profile)\" has a tab)"
+    }
+
+    /// #373: the same for a listing of one window's tabs, when that window has none.
+    static let windowWithoutTabsNote = "(the window has no tabs)"
+
+    /// #373: `entries`, or, when there is none and the listing is narrowed by the profile `scope`, the one note
+    /// that says so: about the one window the listing is of (`oneWindow`), or about the profile's windows.
+    /// Without a profile an empty listing stays empty, as before.
+    private static func orNote(_ entries: [String], scope: String?, oneWindow: Bool = false) -> [String] {
+        guard let scope, entries.isEmpty else { return entries }
+        return [oneWindow ? windowWithoutTabsNote : noTabNote(profile: scope)]
     }
 
     /// #362: the label of an entry in a `documentNotFound` listing. The numbers stay Safari's own, the ones
@@ -3163,9 +3261,9 @@ enum SafariBridge {
             if let tab, tab < 1 || tab > window.tabs.count {
                 throw SafariBrowserError.documentNotFound(
                     pattern: windowIDDescription(windowID, tab: tab, pinnedFrom: pinnedFrom),
-                    availableDocuments: window.tabs.map {
+                    availableDocuments: orNote(window.tabs.map {
                         "window id \(windowID) tab \($0.tabIndex): \(URLText.redactURL($0.url))"
-                    }
+                    }, scope: scope, oneWindow: true)
                 )
             }
             // No anchor without `--tab-in-window`: the target is the window's
@@ -3208,11 +3306,11 @@ enum SafariBridge {
             if n < 1 {
                 throw SafariBrowserError.documentNotFound(
                     pattern: "document \(n)",
-                    availableDocuments: windows.flatMap { w in
+                    availableDocuments: orNote(windows.flatMap { w in
                         w.tabs.map {
                             "\(entryLabel(window: w.windowIndex, tab: $0.tabIndex, windowID: w.windowID, scoped: scoped)): \(URLText.redactURL($0.url))"
                         }
-                    }
+                    }, scope: scope)
                 )
             }
             // Map flat document index → (window, tab in window) by
@@ -3267,14 +3365,19 @@ enum SafariBridge {
                 }
                 throw SafariBrowserError.documentNotFound(
                     pattern: matcher.description,
-                    availableDocuments: allUrls
+                    availableDocuments: orNote(allUrls, scope: scope)
                 )
             }
 
             if matches.count > 1 {
                 throw SafariBrowserError.ambiguousWindowMatch(
                     pattern: matcher.description,
-                    matches: matches.map { (windowIndex: $0.windowIndex, tabIndex: $0.tabIndex, url: URLText.redactURL($0.url)) }
+                    matches: matches.map { (windowIndex: $0.windowIndex, tabIndex: $0.tabIndex, url: URLText.redactURL($0.url)) },
+                    // #370: candidates narrowed by a profile carry their windows' ids, because with
+                    // `--profile` the Safari numbers above are not what `--window N` takes.
+                    windowIDs: scoped ? matches.map { match in
+                        windows.first(where: { $0.windowIndex == match.windowIndex })?.windowID
+                    } : nil
                 )
             }
 
@@ -3306,7 +3409,7 @@ enum SafariBridge {
                 }
                 throw SafariBrowserError.documentNotFound(
                     pattern: "window \(w) tab \(t) (window has \(window.tabs.count) tab(s))",
-                    availableDocuments: availableSummary
+                    availableDocuments: orNote(availableSummary, scope: scope, oneWindow: true)
                 )
             }
             let tab = window.tabs[t - 1]
@@ -3595,8 +3698,19 @@ enum SafariBridge {
         if let window {
             return try await listTabs(in: resolveNativeTarget(from: .windowIndex(window), probeDialog: probeDialog), probeDialog: probeDialog)
         }
-        let id = await readWindowID(index: 1)
-        return try await readTabs(windowRef: id.map { "window id \($0)" } ?? "front window", windowID: id)
+        return try await listFrontTabs(windowID: await frontWindowID())
+    }
+
+    /// #367: the id of the front window (window 1), or nil when none answered in 1 second. `tabs` and `tab <N>` with
+    /// no flag read it once and then address the window by it, so a front window that closes during the command
+    /// can be told from other failures.
+    static func frontWindowID() async -> Int? {
+        await readWindowID(index: 1)
+    }
+
+    /// #367: the tabs of the window `frontWindowID` read, by that id (`front window` when it read none).
+    static func listFrontTabs(windowID id: Int?) async throws -> [TabInfo] {
+        try await readTabs(windowRef: id.map { "window id \($0)" } ?? "front window", windowID: id)
     }
 
     static func listTabs(in resolved: ResolvedWindowTarget, probeDialog: Bool = true) async throws -> [TabInfo] {
@@ -3607,40 +3721,92 @@ enum SafariBridge {
         return try await readTabs(windowRef: windowRef, windowID: resolved.windowID)
     }
 
-    private static func readTabs(windowRef: String, windowID: Int? = nil) async throws -> [TabInfo] {
-        let countStr = try await runAppleScript("""
-            tell application "Safari"
-                if (count of windows) = 0 then
-                    return "0"
+    /// #265: one AppleScript run reads the window's tabs, as `listAllWindowsScript` reads every window's (#180,
+    /// #355). It used to run `count of tabs`, then `name of tab i` and `URL of tab i` as two more runs per tab:
+    /// 1 + 2N `osascript` processes (or daemon requests) for N tabs. The read keeps the enumeration's guard:
+    /// `URL of every tab`, `name of every tab`, then the URLs again, accepted only when both lists have the
+    /// tab count and the two URL reads agree (a tab closed, opened or dragged between the reads would pair a
+    /// title with another tab's URL); two attempts, then one tab at a time, which fails on the exact tab as
+    /// before. The answer is `{urls, names}` read as AppleScript source form (`decodeTabLists`), so no
+    /// character of a title or URL separates anything. No window open at all answers two empty lists, as
+    /// the count script answered "0" before.
+    static func tabListsScript(windowRef: String) -> String {
+        """
+        tell application "Safari"
+            if (count of windows) = 0 then return {{}, {}}
+            set tabCount to count of tabs of \(windowRef)
+            set urls to {}
+            set names to {}
+            if tabCount > 0 then
+                set stable to false
+                repeat 2 times
+                    try
+                        set urls to URL of every tab of \(windowRef)
+                        set names to name of every tab of \(windowRef)
+                        set urls2 to URL of every tab of \(windowRef)
+                        if (count of urls) is tabCount and (count of names) is tabCount then
+                            considering case
+                                if urls = urls2 then set stable to true
+                            end considering
+                        end if
+                    end try
+                    if stable then exit repeat
+                end repeat
+                if not stable then
+                    set urls to {}
+                    set names to {}
+                    repeat with t from 1 to tabCount
+                        set end of urls to (URL of tab t of \(windowRef))
+                        set end of names to (name of tab t of \(windowRef))
+                    end repeat
                 end if
-                count of tabs of \(windowRef)
-            end tell
-            """)
+            end if
+            return {urls, names}
+        end tell
+        """
+    }
 
-        guard let count = Int(countStr.trimmingCharacters(in: .whitespacesAndNewlines)), count > 0 else {
-            return []
+    /// Decode the answer of `tabListsScript` (#265): a list of two lists of equal length, the URLs and the
+    /// titles, whose items are text or `missing value` (read as empty, as the window enumeration reads it).
+    /// Each title and URL is trimmed of surrounding whitespace and newlines, as the per-tab reads were. Any
+    /// other shape is one the script cannot produce and fails the read; the message names counts and kinds
+    /// only, never a title or URL (#227).
+    static func decodeTabLists(_ text: String, windowRef: String, windowID: Int?) throws -> [TabInfo] {
+        func unreadable(_ reason: String) -> SafariBrowserError {
+            .appleScriptFailed("the tabs of \(windowRef) could not be read: \(reason)")
         }
-
+        let value: AppleScriptValue
+        do {
+            value = try AppleScriptSourceForm.parse(text)
+        } catch let error as AppleScriptSourceForm.ParseError {
+            throw unreadable(error.description)
+        }
+        guard case .list(let fields) = value, fields.count == 2,
+              case .list(let urls) = fields[0], case .list(let titles) = fields[1] else {
+            throw unreadable("the answer is not a list of the URLs and the titles")
+        }
+        guard urls.count == titles.count else {
+            throw unreadable("\(urls.count) URLs and \(titles.count) titles")
+        }
+        func field(_ value: AppleScriptValue, _ what: String) throws -> String {
+            switch value {
+            case .text(let text): return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            case .missingValue: return ""
+            default: throw unreadable("\(what) is not text")
+            }
+        }
         var tabs: [TabInfo] = []
-        for i in 1...count {
-            let title = try await runAppleScript("""
-                tell application "Safari"
-                    get name of tab \(i) of \(windowRef)
-                end tell
-                """)
-            let url = try await runAppleScript("""
-                tell application "Safari"
-                    get URL of tab \(i) of \(windowRef)
-                end tell
-                """)
-            tabs.append(TabInfo(
-                index: i,
-                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-                url: url.trimmingCharacters(in: .whitespacesAndNewlines),
-                windowID: windowID
-            ))
+        for offset in urls.indices {
+            let title = try field(titles[offset], "title \(offset + 1)")
+            let url = try field(urls[offset], "URL \(offset + 1)")
+            tabs.append(TabInfo(index: offset + 1, title: title, url: url, windowID: windowID))
         }
         return tabs
+    }
+
+    private static func readTabs(windowRef: String, windowID: Int? = nil) async throws -> [TabInfo] {
+        let text = try await runAppleScriptSourceForm(tabListsScript(windowRef: windowRef))
+        return try decodeTabLists(text, windowRef: windowRef, windowID: windowID)
     }
 
     /// Switch the target window's current tab to tab `index`. `window: nil`
@@ -3756,6 +3922,73 @@ enum SafariBridge {
         return matches[0].offset
     }
 
+    /// #363: the script the screenshot path reads window N's bounds and name with. It answers a
+    /// list of two texts, `{"x1,y1,x2,y2", name}`, which is read as AppleScript source form
+    /// (`runAppleScriptSourceForm`, #355) and decoded by `decodeWindowBoundsAndName`. The name ends
+    /// with the current tab's page title; it used to follow the bounds after a U+001F in one
+    /// string, which the Swift side split on, so a title holding U+001F was cut there and the cut
+    /// title could equal the title of another window with the same bounds.
+    static func windowBoundsAndNameScript(windowIndex: Int) -> String {
+        windowBoundsAndNameScript(windowReference: "window \(windowIndex)")
+    }
+
+    /// The same read for any window reference: `window N`, or `window id W` once a window-level
+    /// command has resolved its target (#353).
+    static func windowBoundsAndNameScript(windowReference: String) -> String {
+        """
+        tell application "Safari"
+            set b to bounds of \(windowReference)
+            set n to ""
+            try
+                set n to name of \(windowReference)
+                if n is missing value then set n to ""
+            end try
+            \(windowBoundsAndNameReply)
+        end tell
+        """
+    }
+
+    /// What `windowBoundsAndNameScript` answers with, given the bounds in `b` and the name in `n`.
+    /// On its own so a test can run it through `osascript` without Safari.
+    static let windowBoundsAndNameReply =
+        #"return {((item 1 of b) as string) & "," & ((item 2 of b) as string) & "," & ((item 3 of b) as string) & "," & ((item 4 of b) as string), n}"#
+
+    /// Decode the answer of `windowBoundsAndNameScript` (#363): a list of exactly two elements,
+    /// the bounds as text and the window name as text or `missing value` (an empty name). The name
+    /// is returned with the characters Safari reported. Any other shape is one the script cannot
+    /// produce and fails the read; the message names kinds and counts only, never the name (#227).
+    static func decodeWindowBoundsAndName(_ text: String, windowIndex: Int) throws -> (bounds: String, name: String) {
+        try decodeWindowBoundsAndName(text, windowReference: "window \(windowIndex)")
+    }
+
+    /// The decoder for any window reference (`window N`, `window id W`); the reference is what the
+    /// message names.
+    static func decodeWindowBoundsAndName(_ text: String, windowReference: String) throws -> (bounds: String, name: String) {
+        func unreadable(_ reason: String) -> SafariBrowserError {
+            .appleScriptFailed("the bounds and name of \(windowReference) could not be read: \(reason)")
+        }
+        let value: AppleScriptValue
+        do {
+            value = try AppleScriptSourceForm.parse(text)
+        } catch let error as AppleScriptSourceForm.ParseError {
+            throw unreadable(error.description)
+        }
+        guard case .list(let fields) = value, fields.count == 2, case .text(let bounds) = fields[0] else {
+            throw unreadable("the answer is not a list of the bounds and the name")
+        }
+        switch fields[1] {
+        case .text(let name): return (bounds, name)
+        case .missingValue: return (bounds, "")
+        default: throw unreadable("the name is not text")
+        }
+    }
+
+    /// #363: window N's bounds (`"x1,y1,x2,y2"`) and name, one Apple event, read in source form.
+    static func readWindowBoundsAndName(windowIndex: Int) async throws -> (bounds: String, name: String) {
+        let text = try await runAppleScriptSourceForm(windowBoundsAndNameScript(windowIndex: windowIndex))
+        return try decodeWindowBoundsAndName(text, windowIndex: windowIndex)
+    }
+
     private static func getWindowIDViaAX(
         window: ActingWindow,
         missTarget: TargetDocument?,
@@ -3775,18 +4008,16 @@ enum SafariBridge {
         // same one, so it is a real second axis rather than another guess.
         // #353: by window id it is one script (`readCaptureGeometry`), and a window that closed is
         // `documentNotFound`; by position it is the existence probe (#86) and then the read, as before.
+        // #363: the two arrive as an AppleScript list read in source form, so
+        // the name is a field of its own and no character in it is a separator.
         let fallbackTarget: TargetDocument
         switch window {
         case .id(let id): fallbackTarget = .windowID(id)
         case .position(let index): fallbackTarget = .windowIndex(index)
         }
-        let asWindowRaw = try await readCaptureGeometry(
+        let (asBoundsRaw, asName) = try await readCaptureGeometry(
             window: window, missTarget: missTarget ?? fallbackTarget, profile: profile)
-        let unitSeparated = asWindowRaw.components(separatedBy: "\u{1F}")
-        let asBoundsRaw = unitSeparated.first ?? ""
-        let asTitle = unitSeparated.count > 1
-            ? unitSeparated[1].trimmingCharacters(in: .whitespacesAndNewlines)
-            : ""
+        let asTitle = asName.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = asBoundsRaw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         guard parts.count == 4 else {
             throw SafariBrowserError.noSafariWindow

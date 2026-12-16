@@ -248,7 +248,7 @@ final class WindowIndexResolverTests: XCTestCase {
         XCTAssertThrowsError(
             try SafariBridge.pickNativeTarget(.urlMatch(.contains("plaud")), in: windows)
         ) { error in
-            guard case let SafariBrowserError.ambiguousWindowMatch(pattern, matches) = error else {
+            guard case let SafariBrowserError.ambiguousWindowMatch(pattern, matches, _) = error else {
                 XCTFail("Expected ambiguousWindowMatch, got \(error)")
                 return
             }
@@ -283,7 +283,7 @@ final class WindowIndexResolverTests: XCTestCase {
         XCTAssertThrowsError(
             try SafariBridge.pickNativeTarget(.urlMatch(.contains("plaud")), in: windows)
         ) { error in
-            guard case let SafariBrowserError.ambiguousWindowMatch(_, matches) = error else {
+            guard case let SafariBrowserError.ambiguousWindowMatch(_, matches, _) = error else {
                 XCTFail("Expected ambiguousWindowMatch, got \(error)")
                 return
             }

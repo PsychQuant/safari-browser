@@ -112,6 +112,13 @@ When Accessibility permission is NOT granted, the screenshot command SHALL fall 
 - **THEN** the system SHALL emit a stderr warning describing how to enable Accessibility permission
 - **AND** SHALL attempt the legacy `screencapture -l` path against the resolved window ID
 
+#### Scenario: A window name cannot change which same-bounds window is captured
+
+- **WHEN** two Safari windows have identical bounds, their Accessibility titles are `Bank` and `Bank` followed by U+001F and `evil`, and the target resolves to the second window
+- **THEN** the system SHALL compare the second window's name as AppleScript reported it, cut at no character, with the Accessibility titles, and SHALL capture the second window
+- **AND** the window's bounds and name SHALL be read as an AppleScript list in source form, so that no character in the name separates fields
+- **AND** when the name equals no Accessibility title, or more than one, among the windows with those bounds, the system SHALL fail with `windowIdentityAmbiguous` and capture nothing
+
 ---
 ### Requirement: Crop Safari chrome with --content-only flag
 

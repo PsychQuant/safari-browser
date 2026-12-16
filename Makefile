@@ -23,9 +23,11 @@ export SAFARI_BROWSER_BIN
 build:
 	scripts/stamp-version.sh Sources/SafariBrowser/BuildVersion.swift -- swift build -c release
 
-# Behavior tests for the stamping wrapper (no Safari, no real build).
+# Behavior tests for the stamping wrapper (no Safari, no real build). Under /bin/bash,
+# the bash 3.2 that stamp-version.sh's own #! names: with a newer bash first on PATH the
+# suite passed while one of its cases failed under 3.2 (#311).
 test-stamp-version:
-	bash scripts/stamp-version-test.sh
+	/bin/bash scripts/stamp-version-test.sh
 
 # Behavior tests for the release script (#280). swift, codesign and notarytool are
 # replaced by shims: no certificate, no network, no real build.
@@ -200,6 +202,8 @@ install-signed: verify-developer-id build $(VERIFY_BIN)
 # `env -u` drops variables the script reads as private knobs (the tests use them) so an
 # ENTITLEMENTS or DIST_DIR exported for some other project cannot change what is signed
 # or where it lands. make itself passes command-line variables through to recipes.
+# EXPECTED_TEAM_ID (the team a release must be signed by, #310) is not dropped: the
+# script takes it from the environment or from the git-ignored .env, and refuses without it.
 NOTARIZE ?= 0
 NOTARY_PROFILE ?= che-mcps-notary
 release-signed: verify-developer-id $(VERIFY_BIN)

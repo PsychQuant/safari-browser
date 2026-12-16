@@ -58,6 +58,52 @@ final class OpenCommandTests: XCTestCase {
         XCTAssertEqual(cmd.target.window, 2)
     }
 
+    // MARK: - --new-window with --profile (#383)
+
+    /// Safari cannot be told which profile a new window opens in: with --profile the command fails before
+    /// anything is sent to Safari, and the message names the alternative and the opt-in.
+    func testNewWindowWithProfileFailsClosed() {
+        XCTAssertThrowsError(try OpenCommand.parse([
+            "https://example.com",
+            "--new-window",
+            "--profile", "Work",
+        ])) { error in
+            let msg = OpenCommand.message(for: error)
+            XCTAssertTrue(msg.contains("--new-tab --profile \"Work\""), msg)
+            XCTAssertTrue(msg.contains("--allow-unscoped-window"), msg)
+            XCTAssertTrue(msg.contains("nothing was opened"), msg)
+        }
+    }
+
+    func testNewWindowWithProfileAndTheOptInParses() throws {
+        let cmd = try OpenCommand.parse([
+            "https://example.com",
+            "--new-window",
+            "--profile", "Work",
+            "--allow-unscoped-window",
+        ])
+        XCTAssertTrue(cmd.newWindow)
+        XCTAssertTrue(cmd.allowUnscopedWindow)
+        XCTAssertEqual(cmd.target.profile, "Work")
+    }
+
+    func testNewWindowWithoutProfileStillParses() throws {
+        let cmd = try OpenCommand.parse(["https://example.com", "--new-window"])
+        XCTAssertTrue(cmd.newWindow)
+        XCTAssertFalse(cmd.allowUnscopedWindow)
+    }
+
+    /// The opt-in only means something for a new window under --profile; elsewhere it is a usage error, not a no-op.
+    func testAllowUnscopedWindowWithoutNewWindowAndProfileIsRejected() {
+        for args in [["--allow-unscoped-window"],
+                     ["--new-window", "--allow-unscoped-window"],
+                     ["--new-tab", "--profile", "Work", "--allow-unscoped-window"]] {
+            XCTAssertThrowsError(try OpenCommand.parse(["https://example.com"] + args), "\(args)") { error in
+                XCTAssertTrue(OpenCommand.message(for: error).contains("--allow-unscoped-window"), "\(args)")
+            }
+        }
+    }
+
     // MARK: - Existing validation regression
 
     func testNewTabRejectsTabInWindow() {

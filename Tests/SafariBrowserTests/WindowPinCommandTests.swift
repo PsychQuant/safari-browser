@@ -327,7 +327,7 @@ final class WindowPinCommandTests: XCTestCase {
             "WaitCommand": "anchors --window N itself (resolveToAnchoredTarget, #168)",
             "SavePDFCommand": "anchors --window N itself (resolveToAnchoredTarget, #344)",
             "TabsCommand": "lists the window's tabs by the id one enumeration read",
-            "TabSwitchCommand": "`tab <N>` is one Apple event (by position without --profile, by the enumeration's id with it); `tab new` reads the id itself (#351, #352)",
+            "TabSwitchCommand": "`tab <N>` is one Apple event (by position with --window, by the front window's id read just before it with no flag (#367), by the enumeration's id with --profile); `tab new` reads the id itself (#351, #352)",
             "TabFocusCommand": "resolves once and switches by the id the resolver read (#352)",
             "DocumentsCommand": "lists every tab and reads no single target",
             "PDFCacheGet": "reads one tab URL through its injected seam; nothing after it addresses the window",

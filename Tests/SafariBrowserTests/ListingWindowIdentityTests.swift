@@ -19,7 +19,7 @@ final class ListingWindowIdentityTests: XCTestCase, @unchecked Sendable {
 
     func testBareTabsPinsTheInitialWindowIdentityForEveryRead() async throws {
         let calls = ExecSubprocessOutputTests.Output()
-        let rows = try await DaemonRequestContext.$appleScriptRunner.withValue({ source in
+        let rows = try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { source in
             calls.append(source)
             if source.contains("get id of window 1") { return "71" }
             if source.contains("count of tabs") { return "2" }
@@ -34,7 +34,7 @@ final class ListingWindowIdentityTests: XCTestCase, @unchecked Sendable {
     func testExplicitTabsCarriesResolvedIDAndLegacyRowsRemainUnknown() async throws {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         let rows = try await DaemonRequestContext.$current.withValue(context) {
-            try await DaemonRequestContext.$appleScriptRunner.withValue({ source in
+            try await DaemonRequestContext.$appleScriptRunner.withValue(FakeTabLists.perTab { source in
                 source.contains("count of tabs") ? "1" : "value"
             }) {
                 try await SafariBridge.listTabs(in: .init(windowIndex: 4, tabIndexInWindow: nil, windowID: 91))
