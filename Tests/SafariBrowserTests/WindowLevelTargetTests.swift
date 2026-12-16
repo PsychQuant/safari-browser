@@ -708,4 +708,12 @@ final class WindowLevelTargetTests: XCTestCase {
         XCTAssertFalse(dispatch.contains("count of tabs"), dispatch)
         XCTAssertFalse(dispatch.contains("URL of _t"), dispatch)
     }
+
+    /// A capture with any targeting flag needs Accessibility; the error names the flags, not only `--window`.
+    func testTheAccessibilityErrorNamesEveryTargetingFlag() {
+        let text = SafariBrowserError.accessibilityNotGranted.localizedDescription
+        for flag in ["--window", "--window-id", "--url", "--tab", "--document", "--profile"] {
+            XCTAssertTrue(text.contains("`\(flag)`"), "\(flag) is not named:\n\(text)")
+        }
+    }
 }

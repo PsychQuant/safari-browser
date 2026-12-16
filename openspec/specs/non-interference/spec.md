@@ -290,6 +290,12 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 | tab 1 of window id 6933, another Space | 4 | no | no | a note; a new tab opens in the front window |
 | tab 2 of window id 5822, which shows another URL when the AppleScript runs | 3 | no | no | the command fails with a target-changed error |
 
+<!-- @trace
+source: tab-targeting-v2
+updated: 2026-04-18
+code:
+-->
+
 ---
 ### Requirement: Daemon process is passively interfering and user-terminable
 

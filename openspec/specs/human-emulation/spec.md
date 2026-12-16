@@ -169,6 +169,12 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 | `open https://work.example/b1`, window 3 on another Space | 4 | a new tab in the front window; window id 6933 is not named |
 | `open https://work.example/a2`, same Space, when tab 2 of window id 5822 shows another URL by the time the AppleScript runs | 3 | one, which fails its URL check: a target-changed error; no tab is made current, no window is raised, no new tab is opened, and no warning is written |
 
+<!-- @trace
+source: tab-targeting-v2
+updated: 2026-04-18
+code:
+-->
+
 ---
 ### Requirement: Daemon mode behavioural parity with stateless mode
 

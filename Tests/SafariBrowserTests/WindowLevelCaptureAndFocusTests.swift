@@ -418,6 +418,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         }
         XCTAssertEqual(restoreWarnings.count, 1, "\(restoreWarnings)")
         XCTAssertTrue(restoreWarnings.first?.contains("scroll position was not restored") == true, "\(restoreWarnings)")
+        XCTAssertTrue(restoreWarnings.first?.contains("check that the capture shows the page you meant") == true, "\(restoreWarnings)")
 
         // By position (no flag, or a window number whose id could not be read): the options, as before.
         let plainFake = Fake()
@@ -537,6 +538,10 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         assertChanged(try await pageStepOutcome(byURL) { $0[1].current = 2 }, "another tab is current")
         // Tab 1 navigated away.
         assertChanged(try await pageStepOutcome(byURL) { $0[1].tabs[0] = "https://other.example/" }, "the tab navigated")
+        // --first-match: the next tab that satisfies the same flag takes the position. Its URL is not the URL
+        // the resolution read.
+        assertChanged(try await pageStepOutcome(["--url", "work.example", "--first-match"]) { $0[1].tabs.removeFirst() },
+                      "a neighbour that satisfies the same flag")
         // --url-regex: a URL the pattern still matches is not the URL the resolution read.
         assertChanged(try await pageStepOutcome(["--url-regex", "a1$"]) { $0[1].tabs[0] = "https://work.example/x/a1" },
                       "the regex still matches, the URL differs")
@@ -597,6 +602,19 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
             XCTAssertEqual(pattern, "window id 5822 tab 2", shrinking.transcript)
             XCTAssertFalse(shrinking.scripts.contains { $0.contains("do JavaScript") }, "the file input is not clicked")
         }
+        // What the third check compares with: the URL the resolution read, for every URL flag; nothing for a
+        // tab named by its position; and a refusal when a URL match carries no URL to compare with.
+        let found = SafariBridge.ResolvedWindowTarget(
+            windowIndex: 2, tabIndexInWindow: nil, windowID: 5822, anchorTabIndex: 1, matchedURL: "https://work.example/a1")
+        for matcher in [SafariBridge.UrlMatcher.contains("work.example"), .exact("https://work.example/a1"), .endsWith("/a1")] {
+            XCTAssertEqual(SafariBridge.stepChecks(for: found, named: .urlMatch(matcher)).urlGuard,
+                           SafariBridge.exactURLGuardClause("https://work.example/a1"), "\(matcher)")
+        }
+        XCTAssertNil(SafariBridge.stepChecks(for: found, named: .windowID(5822, tabInWindow: 1)).urlGuard)
+        let unread = SafariBridge.ResolvedWindowTarget(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822, anchorTabIndex: 1)
+        let refusal = try XCTUnwrap(SafariBridge.stepChecks(for: unread, named: .urlMatch(.contains("work.example"))).urlGuard)
+        XCTAssertEqual(refusal, "error \"SB_TARGET_CHANGED\" number 9001", "no URL to compare with: the step is refused, not run unchecked")
+
         // The statements themselves: gone before current, the URL check last; and without checks, only the
         // one `js` makes (#180).
         XCTAssertEqual(SafariBridge.anchoredStepStatements(windowID: 5822, tab: 2, checks: nil).count, 1)

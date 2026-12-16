@@ -1249,7 +1249,7 @@ that position no longer satisfies the flag (for `--url-regex`: no longer
 shows the URL that was matched), the command fails with a "Target tab
 changed" error and does not look for the tab again. The error says what
 had been done by then: nothing, for `close`, `pdf` and `open`; for a
-native upload, whether the tab had already been made current or the file
+native upload, whether its tab script had already run or the file
 input had already been clicked. A tab that still satisfies `--url`,
 `--url-exact` or `--url-endswith` passes, even when it is another tab
 that took the position.
@@ -1263,8 +1263,9 @@ touching window focus. With `--full` or `--element` the page is read and
 scrolled in the window that was resolved. For a tab target each of those
 steps first checks, in the same script, that the tab is still there,
 that it is still the window's current tab and, for a tab found by its
-URL, that it still shows a URL the flag matches (for `--url-regex`: the
-URL that was matched); otherwise the step does not run. Every targeting
+URL, that it still shows the URL it was found at; otherwise the step
+does not run. A plain capture has no such step: nothing checks the tab
+again between the resolution and the capture. Every targeting
 flag counts as a target: `--profile` given alone, `--url-exact`,
 `--url-endswith` and `--url-regex` are resolved before anything is
 captured, and the window they name is the one captured (before #353
@@ -1304,8 +1305,12 @@ that don't need a CG window ID: `snapshot --url <pattern>`, `get text
 --url <pattern>`, `get source --url <pattern>`, etc. — these read DOM
 content via JavaScript without crossing the window-ID boundary.
 
-`screenshot` (no `--window` flag) still works without Accessibility —
+`screenshot` with no targeting flag still works without Accessibility —
 it captures the current front Safari window via legacy CG name match.
+With any targeting flag (`--window`, `--window-id`, `--url` and its
+variants, `--tab`, `--document`, or `--profile` alone) it needs
+Accessibility and fails without it; it does not capture the front
+window in the target's place.
 
 ### Wait
 
