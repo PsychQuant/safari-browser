@@ -762,28 +762,28 @@ final class WindowLevelNativeDialogTests: XCTestCase {
 
         // upload: after the tab script, the read and the click each check the tab again in their own script.
         // Tab 2 navigates between the read and the click: the click's script stops, and nothing is clicked.
-        let command = try UploadCommand.parse(["--native", "input[type=file]", uploadPath, "--url", "work.example/a2"])
-        let navigating = Fake()
-        navigating.after(script: 3) { $0[1].tabs[1] = "https://other.example/" }
-        let navigatingPlan = try await navigating.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
-        navigating.javaScriptResult = "CLICKED"
+        let recheck = try UploadCommand.parse(["--native", "input[type=file]", uploadPath, "--url", "work.example/a2"])
+        let renavigated = Fake()
+        renavigated.after(script: 3) { $0[1].tabs[1] = "https://other.example/" }
+        let renavigatedPlan = try await renavigated.drive { try await recheck.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
+        renavigated.javaScriptResult = "CLICKED"
         do {
-            try await navigating.drive {
-                try await command.runNativeUpload(navigatingPlan, ensureLive: {}, runDialogScript: { _, _ in XCTFail("no dialog script") }, warn: { _ in })
+            try await renavigated.drive {
+                try await recheck.runNativeUpload(renavigatedPlan, ensureLive: {}, runDialogScript: { _, _ in XCTFail("no dialog script") }, warn: { _ in })
             }
             XCTFail("tab 2 navigated before the click")
         } catch SafariBrowserError.targetChangedBeforeActing(_, let stage) {
             XCTAssertEqual(stage, .afterTabSwitch)
         }
         // Tab 2 is closed after the tab script, one tab is left: the read stops with a miss for tab 2.
-        let closing = Fake()
-        closing.after(script: 2) { $0[1].tabs.removeLast(); $0[1].current = 1 }
+        let tabClosing = Fake()
+        tabClosing.after(script: 2) { $0[1].tabs.removeLast(); $0[1].current = 1 }
         do {
-            _ = try await closing.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
+            _ = try await tabClosing.drive { try await recheck.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
             XCTFail("tab 2 is gone")
         } catch SafariBrowserError.documentNotFound(let pattern, _) {
             XCTAssertTrue(pattern.hasPrefix("window id 5822 tab 2"), pattern)
-            XCTAssertFalse(closing.scripts.contains { $0.contains("do JavaScript") }, "the file input is not clicked")
+            XCTAssertFalse(tabClosing.scripts.contains { $0.contains("do JavaScript") }, "the file input is not clicked")
         }
 
         // pdf: a tab named by its position that is gone when the export script runs: the script stops before
