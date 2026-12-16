@@ -2341,12 +2341,24 @@ enum SafariBridge {
         // each follow-up read re-resolved without `firstMatch` and an ambiguous `--url` failed on
         // the second read (`snapshot --first-match` on a page large enough to be read in chunks).
         // The warning is emitted by this one resolution, not by the reads.
+        //
+        // #372: with a profile, a positional target (`.frontWindow`, `.windowIndex`, `.windowTab`) is
+        // resolved ONCE here too. "Window N" means the profile's window N only while the profile is passed
+        // along, and the reads after the store do not pass it: they went to Safari's own window N (or its
+        // front window), where nothing was stored. The resolution names the window by its id, so every
+        // round trip below addresses the one the store did. A target that already names a window by id
+        // is left alone: the reads address that id as they are, and the store checks it against the profile.
         var target = initialTarget
         switch target {
         case .urlMatch, .documentIndex:
             target = try await resolveToConcreteTarget(
                 target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
-        default:
+        case .frontWindow, .windowIndex, .windowTab:
+            if profile != nil {
+                target = try await resolveToConcreteTarget(
+                    target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+            }
+        case .windowID, .resolvedTab, .anchoredCurrentTab:
             break
         }
 
