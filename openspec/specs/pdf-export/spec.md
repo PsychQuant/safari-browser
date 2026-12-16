@@ -94,3 +94,9 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 | any other error: an AppleScript error, a timeout, a cancellation | printed |
 
 `pdf` raises a target-changed error only before any action.
+
+<!-- @trace
+source: clipboard-path-input
+updated: 2026-04-07
+code:
+-->
