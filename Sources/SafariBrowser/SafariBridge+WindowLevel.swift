@@ -102,7 +102,7 @@ extension SafariBridge {
             return try await resolveNativeTarget(
                 from: named, firstMatch: firstMatch, warnWriter: warnWriter, profile: stillToCheck)
         } catch SafariBrowserError.documentNotFound where stillToCheck == nil && !(profile ?? "").isEmpty {
-            throw try await notFoundError(for: named, profile: profile)
+            throw try await notFoundError(for: named, profile: profile, windowLevel: true)
         }
     }
 
@@ -142,6 +142,14 @@ extension SafariBridge {
             "if \(comparison) then error \"SB_TARGET_CHANGED\" number 9001",
             "end considering",
         ].joined(separator: "\n")
+    }
+
+    /// A URL check clause (`tabGuardClause`) rewritten to compare a value the script already read into
+    /// `variable`, in place of reading `URL of _t` again. Only the comparison's own operand is replaced: the
+    /// first `(URL of _t)` of the clause; the pattern literal after it is left alone.
+    static func guardClause(_ clause: String, onValue variable: String) -> String {
+        guard let operand = clause.range(of: "(URL of _t)") else { return clause }
+        return clause.replacingCharacters(in: operand, with: variable)
     }
 
     /// The error numbers a window-level script ends with. `translatingWindowLevelMarkers` reads the number at
@@ -187,14 +195,14 @@ extension SafariBridge {
             case WindowLevelMarker.targetChanged?:
                 throw SafariBrowserError.targetChangedBeforeActing(expected: targetDescription(target), stage: stage)
             case WindowLevelMarker.windowGone?, WindowLevelMarker.tabGone?:
-                throw try await notFoundError(for: target, profile: profile)
+                throw try await notFoundError(for: target, profile: profile, windowLevel: true)
             case let code? where translateNotFound && (code == -1719 || code == -1728):
-                throw try await notFoundError(for: target, profile: profile)
+                throw try await notFoundError(for: target, profile: profile, windowLevel: true)
             default:
                 throw SafariBrowserError.appleScriptFailed(message)
             }
         } catch SafariBrowserError.documentNotFound where translateNotFound && rewordsMissUnderProfile(target, profile: profile) {
-            throw try await notFoundError(for: target, profile: profile)
+            throw try await notFoundError(for: target, profile: profile, windowLevel: true)
         }
     }
 
@@ -217,6 +225,39 @@ extension SafariBridge {
     /// System Events answer.
     static func tabGoneCheck(windowReference: String, tab: Int) -> String {
         "if (count of tabs of \(windowReference)) < \(tab) then error \"SB_TAB_GONE\" number \(WindowLevelMarker.tabGone)"
+    }
+
+    // MARK: - A step in a named tab
+
+    /// What a window-level command adds to a step that runs in a named tab of `window id W` after the
+    /// resolution: `screenshot`'s page steps, and the read and the click of a native `upload`.
+    ///
+    /// By position and current-tab alone, a tab cannot be told from the neighbour that took its position when
+    /// it closed (Safari gives tabs no stable id). A tab found by its URL has one more piece of evidence, and
+    /// `urlGuard` is the check on it (`tabGuardClause`); `nil` for a tab named by its position.
+    struct AnchoredStepChecks: Sendable, Equatable {
+        let urlGuard: String?
+    }
+
+    /// The checks of a step in the tab `resolved` names.
+    static func stepChecks(for resolved: ResolvedWindowTarget, named: TargetDocument) -> AnchoredStepChecks {
+        AnchoredStepChecks(urlGuard: tabGuardClause(named: named, matchedURL: resolved.matchedURL))
+    }
+
+    /// The statements an anchored script runs between binding `_w` and acting in `tab <tab> of _w`.
+    ///
+    /// Without `checks` it is the one check `js`, `wait` and `save-pdf` make (#180): the tab is still the
+    /// window's current tab. With them, three, in this order: the window has a tab at that position
+    /// (`SB_TAB_GONE`: with fewer tabs the position is neither there nor current, and the answer has to be
+    /// "gone"); that tab is current; and it passes the URL check when it was found by its URL.
+    static func anchoredStepStatements(windowID: Int, tab: Int, checks: AnchoredStepChecks?) -> [String] {
+        let current = "if (index of current tab of _w) is not \(tab) then error \"SB_TARGET_CHANGED: tab \(tab) is no longer the current tab of window id \(windowID)\" number \(WindowLevelMarker.targetChanged)"
+        guard let checks else { return [current] }
+        var lines = [tabGoneCheck(windowReference: "_w", tab: tab), current]
+        if let urlGuard = checks.urlGuard {
+            lines += ["set _t to tab \(tab) of _w", urlGuard]
+        }
+        return lines
     }
 
     // MARK: - close
@@ -252,7 +293,7 @@ extension SafariBridge {
             tab: resolved.anchorTabIndex,
             guardClause: tabGuardClause(named: named, matchedURL: resolved.matchedURL))
         try await translatingWindowLevelMarkers(target: target, profile: profile) {
-            _ = try await runTargetedAppleScript(script, target: target, profile: profile)
+            _ = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
         }
     }
 
@@ -291,7 +332,7 @@ extension SafariBridge {
             tab: tab,
             guardClause: tabGuardClause(named: named, matchedURL: resolved.matchedURL))
         try await translatingWindowLevelMarkers(target: target, profile: profile) {
-            _ = try await runTargetedAppleScript(script, target: target, profile: profile)
+            _ = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
         }
     }
 
@@ -323,7 +364,8 @@ extension SafariBridge {
         let text: String
         switch window {
         case .id:
-            text = try await runTargetedAppleScript(script, target: missTarget, profile: profile, sourceForm: true)
+            text = try await runTargetedAppleScript(
+                script, target: missTarget, profile: profile, sourceForm: true, windowLevel: true)
         case .position(let index):
             _ = try await runTargetedAppleScript(
                 windowExistenceValidationScript(windowIndex: index), target: .windowIndex(index))

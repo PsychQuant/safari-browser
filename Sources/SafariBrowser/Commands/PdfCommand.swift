@@ -117,15 +117,30 @@ struct PdfCommand: AsyncParsableCommand {
         // open to another app taking focus. The window always raises explicitly, even with no targeting flag
         // (a no-op for a window that is already frontmost). The navigation body is the fragment `upload`
         // embeds too (#105).
+        try await Self.runExportScript(plan, timeout: try deadline.remaining())
+    }
+
+    static let recoveryAdvice =
+        "PDF native export failed; inspect Safari and cancel any remaining save dialog before retrying. If the process was interrupted, the clipboard may need restoration.\n"
+
+    /// Runs the export script of `plan` and words what it reports: the markers its first Safari block ends
+    /// with become the miss or the target-changed error of the plan's target, and the advice about a save
+    /// dialog is printed only after an error that can have left one open. The runner and stderr are
+    /// parameters, so a test runs this function, wiring included, with no `osascript` (#353 verify r2).
+    static func runExportScript(
+        _ plan: ExportPlan,
+        timeout: TimeInterval,
+        run: (String, TimeInterval) async throws -> Void = { script, timeout in
+            try await SafariBridge.runFileDialogScript(script, timeout: timeout)
+        },
+        warn: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
+    ) async throws {
         do {
-            let remaining = try deadline.remaining()
             try await SafariBridge.translatingWindowLevelMarkers(target: plan.missTarget, profile: plan.profile) {
-                try await SafariBridge.runFileDialogScript(plan.script, timeout: remaining)
+                try await run(plan.script, timeout)
             }
         } catch {
-            if Self.needsRecoveryAdvice(after: error) {
-                FileHandle.standardError.write(Data("PDF native export failed; inspect Safari and cancel any remaining save dialog before retrying. If the process was interrupted, the clipboard may need restoration.\n".utf8))
-            }
+            if needsRecoveryAdvice(after: error) { warn(recoveryAdvice) }
             throw error
         }
     }

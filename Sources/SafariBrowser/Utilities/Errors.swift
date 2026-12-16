@@ -170,7 +170,7 @@ enum SafariBrowserError: LocalizedError {
             case .afterTabSwitch:
                 return """
                     Target tab changed before the upload read or clicked in it: expected \(expected), but that tab is no longer its window's current tab, or no longer shows a URL the target matches.
-                    The command had already made that tab current when it was not. The file input was not clicked, no window was raised and no keystroke was sent.
+                    The command's tab script had already run, so that tab was made current if it was not. The file input was not clicked, no window was raised and no keystroke was sent.
                     \(tail)
                     """
             case .afterFileDialog:

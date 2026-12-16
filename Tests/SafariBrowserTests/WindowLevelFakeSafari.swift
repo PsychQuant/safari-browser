@@ -207,6 +207,8 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
         /// `set _w to window id W`: the window the bridge's anchored scripts name `_w`.
         var boundWindow: Int?
         var skipping = false
+        /// Values a script read into a variable of its own (`set uploadPageURL to URL of _t`).
+        var variables: [String: String] = [:]
         /// Inside `considering case … end considering`.
         var consideringCase = false
         var result = "OK"
@@ -228,19 +230,28 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 return order[index].tabs.isEmpty
             }
             if text.hasPrefix("(count of tabs of "), let limit = Self.int(after: ") < ", in: text) {
-                guard let index = try windowIndex(in: String(text[..<text.range(of: ") < ")!.lowerBound])) else { return false }
+                guard let index = try window(in: String(text[..<text.range(of: ") < ")!.lowerBound]) + ")") else { return false }
                 return order[index].tabs.count < limit
             }
             if text.hasPrefix("not (exists window id ") {
                 guard let id = Self.int(after: "window id ", in: text) else { return false }
                 return !order.contains { $0.id == id }
             }
-            if text.hasPrefix("(URL of _t) ") {
+            if text.hasPrefix("(URL of _t) ") || text.hasPrefix("uploadPageURL ") {
                 guard let bound, let expected = Self.literal(in: text) else {
                     throw Failure(message: "a URL check on a tab that was never bound:\n\(script)")
                 }
                 // AppleScript ignores case unless the comparison sits inside `considering case`.
-                let shown = order[bound.window].tabs[bound.tab - 1]
+                // `uploadPageURL` is the value the script read from the bound tab (`set uploadPageURL to URL of _t`).
+                let shown: String
+                if text.hasPrefix("uploadPageURL ") {
+                    guard let read = variables["uploadPageURL"] else {
+                        throw Failure(message: "uploadPageURL is compared before it was read:\n\(script)")
+                    }
+                    shown = read
+                } else {
+                    shown = order[bound.window].tabs[bound.tab - 1]
+                }
                 let url = consideringCase ? shown : shown.lowercased()
                 let wanted = consideringCase ? expected : expected.lowercased()
                 if text.contains("does not contain") { return !url.contains(wanted) }
@@ -270,9 +281,14 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 return
             }
             if line.hasPrefix("set _t to tab ") {
-                guard let tab = Self.int(after: "set _t to tab ", in: line), let index = try windowIndex(in: line) else { return }
+                guard let tab = Self.int(after: "set _t to tab ", in: line), let index = try window(in: line) else { return }
                 guard tab >= 1, tab <= order[index].tabs.count else { throw Self.invalidIndex("tab \(tab)") }
                 bound = (index, tab)
+                return
+            }
+            if line == "set uploadPageURL to URL of _t" {
+                guard let bound else { throw Failure(message: "URL of _t with no tab bound:\n\(script)") }
+                variables["uploadPageURL"] = order[bound.window].tabs[bound.tab - 1]
                 return
             }
             if line == "close _t" {

@@ -91,13 +91,18 @@ struct ScreenshotCommand: AsyncParsableCommand {
         /// The document the page steps of `--full` / `--element` run in (`SafariBridge.pageTarget`); `nil`
         /// when the window is named by its position.
         let pageTarget: SafariBridge.TargetDocument?
+        /// The checks each page step makes before it runs, when `pageTarget` names a tab
+        /// (`SafariBridge.AnchoredStepChecks`); `nil` for a window target and by position.
+        let pageChecks: SafariBridge.AnchoredStepChecks?
     }
 
     /// Resolve an explicit target to the window to capture; `nil` when no targeting flag was given.
     ///
     /// Preserves the #23 legacy fallback: with no targeting flag and no Accessibility permission,
     /// `resolveWindowForCapture(window: nil)` takes the CG name-match path, which does not need AX. Only an
-    /// explicit target is resolved here. Which flags count is unchanged (safari-browser#233).
+    /// explicit target is resolved here. Every targeting flag counts, `--profile` given alone included
+    /// (#353 verify r2; this is safari-browser#233 item 2 for this command): a flag that names nothing, or
+    /// several tabs, fails here, before anything is captured, and the window captured is the one it names.
     ///
     /// #26 verify P1-2: a target that is a background tab is refused. Screenshot captures the window's visible
     /// pixels, so it would silently produce the current (wrong) tab; switching tabs would break the
@@ -114,13 +119,8 @@ struct ScreenshotCommand: AsyncParsableCommand {
     }
 
     private static func resolveCaptureTarget(_ target: TargetOptions) async throws -> CaptureTarget? {
-        let hasExplicitTarget = target.url != nil
-            || target.window != nil
-            || target.windowID != nil
-            || target.tab != nil
-            || target.document != nil
-        guard hasExplicitTarget else { return nil }
         let profile = target.resolveProfile()
+        guard target.hasExplicitTarget || !(profile ?? "").isEmpty else { return nil }
         let named = target.resolve()
         let resolved = try await SafariBridge.resolveWindowLevelTarget(
             named: named, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
@@ -134,7 +134,8 @@ struct ScreenshotCommand: AsyncParsableCommand {
             window: SafariBridge.actingWindow(for: resolved, named: named, profile: profile),
             missTarget: SafariBridge.actedTarget(for: resolved, named: named, profile: profile),
             profile: profile,
-            pageTarget: SafariBridge.pageTarget(for: resolved, named: named, profile: profile))
+            pageTarget: SafariBridge.pageTarget(for: resolved, named: named, profile: profile),
+            pageChecks: resolved.anchorTabIndex == nil ? nil : SafariBridge.stepChecks(for: resolved, named: named))
     }
 
     /// Resolve the target and find the window to capture: the resolution, then the capture resolver with the
@@ -155,10 +156,8 @@ struct ScreenshotCommand: AsyncParsableCommand {
     /// The document the page steps run in.
     ///
     /// - A window known by its id: the document the resolution fixed.
-    /// - No target was resolved (no flag, or only flags this command does not count as a target: `--profile`
-    ///   alone, `--url-exact`, `--url-endswith`, `--url-regex`, #233): the capture is Safari's front window, so
-    ///   the page steps read and scroll that same window. Resolving those flags here would run the steps in
-    ///   one window and capture another.
+    /// - No targeting flag at all: the capture is Safari's front window, and the page steps read and scroll
+    ///   that same window.
     /// - A window named by its position (`--window N` whose id could not be read): the options, resolved again,
     ///   as before #353.
     static func pageTarget(capture: CaptureTarget?, options: TargetOptions) async throws -> SafariBridge.TargetDocument {
@@ -167,10 +166,11 @@ struct ScreenshotCommand: AsyncParsableCommand {
         return try await options.resolveProfileScoped()
     }
 
-    /// Runs one page step. A step tied to a tab that had to be its window's current tab fails in one of two
-    /// ways, told apart by the number the AppleScript error ends with, never by its text: the tab is no longer
-    /// current (9001) is an error that names the tab; the window, or the tab, is gone (-1728, -1719) is the
-    /// document-not-found error the rest of the command gives for `capture`'s target.
+    /// Runs one page step. A step in a named tab fails in one of two ways, told apart by the number the
+    /// AppleScript error ends with, never by its text: the tab is no longer current, or no longer passes the
+    /// URL check it was found by (9001), is an error that names the tab; the window is gone, or has no tab at
+    /// that position (9003, -1728, -1719), is the document-not-found error the rest of the command gives for
+    /// `capture`'s target.
     ///
     /// A step on a window target takes no profile (so that the windows are not enumerated to check it again),
     /// and its miss comes back worded without one. Under `--profile` that miss is worded again with the
@@ -187,15 +187,41 @@ struct ScreenshotCommand: AsyncParsableCommand {
             switch SafariBridge.appleScriptErrorCode(in: message) {
             case SafariBridge.WindowLevelMarker.targetChanged?:
                 throw SafariBrowserError.anchoredTargetChanged(
-                    target: "tab \(tab) of window id \(windowID) (the window's current tab when the screenshot started)")
-            case let code? where code == -1719 || code == -1728:
-                throw try await SafariBridge.notFoundError(for: capture?.missTarget ?? target, profile: capture?.profile)
+                    target: "tab \(tab) of window id \(windowID) (the window's current tab when the screenshot started; it is no longer current, or no longer shows a URL the target matches)")
+            case let code? where code == -1719 || code == -1728 || code == SafariBridge.WindowLevelMarker.tabGone:
+                throw try await SafariBridge.notFoundError(
+                    for: capture?.missTarget ?? target, profile: capture?.profile, windowLevel: true)
             default:
                 throw SafariBrowserError.appleScriptFailed(message)
             }
         } catch SafariBrowserError.documentNotFound
             where capture.map({ SafariBridge.rewordsMissUnderProfile($0.missTarget, profile: $0.profile) }) == true {
-            throw try await SafariBridge.notFoundError(for: capture?.missTarget ?? target, profile: capture?.profile)
+            throw try await SafariBridge.notFoundError(
+                for: capture?.missTarget ?? target, profile: capture?.profile, windowLevel: true)
+        }
+    }
+
+    /// One JavaScript page step of `--full`: the size read, the scroll to the top. `run()` sends these through
+    /// here, so the wrapper, the document and the checks are what a test runs.
+    static func runPageJS(
+        _ js: String, docTarget: SafariBridge.TargetDocument, capture: CaptureTarget?
+    ) async throws -> String {
+        try await pageStep(docTarget, capture: capture) {
+            try await SafariBridge.doJavaScript(js, target: docTarget, stepChecks: capture?.pageChecks)
+        }
+    }
+
+    /// Puts the page back where it was scrolled before a `--full` capture. The capture is already written, so
+    /// a restore that fails does not fail the command; it is said on stderr, because the page is then left
+    /// scrolled to the top (the checks of the step refused: the tab is no longer current, or is gone).
+    static func restoreScroll(
+        x: Int, y: Int, docTarget: SafariBridge.TargetDocument, capture: CaptureTarget?,
+        warn: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
+    ) async {
+        do {
+            _ = try await runPageJS("window.scrollTo(\(x),\(y))", docTarget: docTarget, capture: capture)
+        } catch {
+            warn("⚠️  The page's scroll position was not restored after the capture; the page may be left scrolled to the top.\n")
         }
     }
 
@@ -301,10 +327,9 @@ struct ScreenshotCommand: AsyncParsableCommand {
         // legacy default path (no Accessibility + no --window).
 
         // Read page dimensions via JS (same window we're capturing).
-        let dims = try await Self.pageStep(docTarget, capture: capture) { try await SafariBridge.doJavaScript(
+        let dims = try await Self.runPageJS(
             "JSON.stringify({sw:document.documentElement.scrollWidth,sh:document.documentElement.scrollHeight,cw:document.documentElement.clientWidth,ch:document.documentElement.clientHeight,sx:window.scrollX,sy:window.scrollY})",
-            target: docTarget
-        ) }
+            docTarget: docTarget, capture: capture)
 
         var savedRect: CGRect? = nil
         var asBoundsRaw: String? = nil
@@ -346,9 +371,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
         var resizeError: Error?
         if let targetW, let targetH {
             do {
-                _ = try await Self.pageStep(docTarget, capture: capture) {
-                    try await SafariBridge.doJavaScript("window.scrollTo(0,0)", target: docTarget)
-                }
+                _ = try await Self.runPageJS("window.scrollTo(0,0)", docTarget: docTarget, capture: capture)
                 try await Task.sleep(nanoseconds: 300_000_000)
                 if let axWindow {
                     try SafariBridge.setAXWindowBounds(axWindow, x: 0, y: 0, width: Double(targetW), height: Double(targetH))
@@ -460,9 +483,9 @@ struct ScreenshotCommand: AsyncParsableCommand {
         }
 
         // Restore scroll position. Less critical (page state) so still
-        // best-effort; failure not warned.
+        // best-effort; a failure is said on stderr (#353 verify r2).
         if let sx = scrollX, let sy = scrollY {
-            _ = try? await SafariBridge.doJavaScript("window.scrollTo(\(sx),\(sy))", target: docTarget)
+            await Self.restoreScroll(x: sx, y: sy, docTarget: docTarget, capture: capture)
         }
 
         // R9 F58: if restore failed, warn on stderr regardless of
@@ -661,7 +684,8 @@ struct ScreenshotCommand: AsyncParsableCommand {
                 try await SafariBridge.getElementBoundsInViewport(
                     selector: selector,
                     target: docTarget,
-                    elementIndex: elementIndex
+                    elementIndex: elementIndex,
+                    stepChecks: capture?.pageChecks
                 )
             }
 

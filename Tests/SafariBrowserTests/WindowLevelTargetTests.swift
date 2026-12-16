@@ -87,15 +87,31 @@ final class WindowLevelTargetTests: XCTestCase {
             for: Resolved(windowIndex: 2, tabIndexInWindow: 2, windowID: 5822, anchorTabIndex: 2),
             named: .windowTab(window: 2, tabInWindow: 2), profile: nil), .position(2))
 
-        // `screenshot` does not count --profile alone, --url-exact, --url-endswith or --url-regex as a target
-        // (#233): no window is resolved, nothing is sent, and the front window is captured as before.
-        for flags in [["--profile", "Work"], ["--url-exact", "https://work.example/a1"],
-                      ["--url-endswith", "/a1"], ["--url-regex", "a1$"]] {
-            let fake = Fake()
-            let shot = try ScreenshotCommand.parse(flags + ["/tmp/out.png"])
-            let resolved = try await fake.drive { try await shot.resolveCapture() }
-            XCTAssertNil(resolved.capture, "\(flags)")
-            XCTAssertEqual(fake.scripts, [], "\(flags)")
+        // `screenshot --profile Work`: `--profile` alone is a target, as it is for `close` (the list of cases
+        // that keep the position has two entries, and this is not one of them).
+        let scopedShot = try ScreenshotCommand.parse(["--profile", "Work", "/tmp/out.png"])
+        let scopedCapture = try await Fake().drive { try await scopedShot.resolveCapture() }
+        XCTAssertEqual(scopedCapture.capture?.window, .id(5822))
+
+        // `pdf --window 2` whose id could not be read: `window 2`, and no existence check of its own, so a
+        // window that is gone ends the script with Safari's error, which is not turned into a miss.
+        let unreadPDF = Fake()
+        unreadPDF.anchorDoesNotAnswer = true
+        let pdf = try PdfCommand.parse(["--allow-hid", "--window", "2", "/tmp/out.pdf"])
+        let positional = try await unreadPDF.drive {
+            try await pdf.plannedExport(stagingPath: "/tmp/staging/out.pdf", remaining: { 30 })
+        }
+        XCTAssertTrue(positional.script.contains("set pdfWindowID to id of window 2"), positional.script)
+        XCTAssertFalse(positional.script.contains("SB_WINDOW_GONE"), positional.script)
+        let safariOwn = "execution error: Safari got an error: Can’t get window 2. Invalid index. (-1719)"
+        do {
+            try await unreadPDF.drive {
+                try await PdfCommand.runExportScript(
+                    positional, timeout: 30, run: { _, _ in throw SafariBrowserError.appleScriptFailed(safariOwn) }, warn: { _ in })
+            }
+            XCTFail("the script failed")
+        } catch SafariBrowserError.appleScriptFailed(let message) {
+            XCTAssertEqual(message, safariOwn, "by position the script's own error reaches the caller")
         }
 
         // `close`: no flag — the script is the one sent before, and it names `window 1`.
@@ -362,7 +378,7 @@ final class WindowLevelTargetTests: XCTestCase {
         let switched = await text(.afterTabSwitch)
         XCTAssertFalse(switched.contains("Nothing was done"), "a tab may have been made current by then:\n\(switched)")
         XCTAssertFalse(switched.contains("no tab was closed or switched"), switched)
-        XCTAssertTrue(switched.contains("had already made that tab current"), switched)
+        XCTAssertTrue(switched.contains("tab script had already run, so that tab was made current if it was not"), switched)
         XCTAssertTrue(switched.contains("The file input was not clicked"), switched)
         XCTAssertTrue(switched.contains("no longer its window's current tab"), switched)
 
@@ -380,7 +396,9 @@ final class WindowLevelTargetTests: XCTestCase {
     // spec-example: document-targeting / misses of window-level commands under a profile
     func testMissesOfWindowLevelCommandsUnderAProfile() async throws {
         func miss(_ target: SafariBridge.TargetDocument, profile: String?, on fake: Fake) async throws -> (String, [String]) {
-            let error = try await fake.drive { try await SafariBridge.notFoundError(for: target, profile: profile) }
+            let error = try await fake.drive {
+                try await SafariBridge.notFoundError(for: target, profile: profile, windowLevel: true)
+            }
             guard case .documentNotFound(let pattern, let entries) = error else {
                 XCTFail("expected documentNotFound, got \(error)")
                 return ("", [])
@@ -410,9 +428,11 @@ final class WindowLevelTargetTests: XCTestCase {
 
         // No window of the profile is left.
         let none = try await miss(.windowID(5822), profile: "Work", on: Fake(windows: [Fake.threeWindows[0]]))
+        XCTAssertEqual(none.0, "window id 5822 (profile: \"Work\")")
         XCTAssertEqual(none.1, ["(no window of profile \"Work\" is open)"])
         // A window of another profile is never listed, even when it is the window named and it is open.
         let foreign = try await miss(.windowID(4711, tabInWindow: 9), profile: "Work", on: Fake())
+        XCTAssertEqual(foreign.0, "window id 4711 tab 9 (profile: \"Work\")")
         XCTAssertEqual(foreign.1, ["window id 5822: https://work.example/a1", "window id 6933: https://work.example/b1"])
         for entries in [gone.1, goneTab.1, tabGone.1, none.1, foreign.1] {
             XCTAssertFalse(entries.contains { $0.contains("home.example") }, "another profile's tab is listed: \(entries)")
@@ -422,7 +442,35 @@ final class WindowLevelTargetTests: XCTestCase {
         let plain = Fake(windows: windows)
         let bare = try await miss(.windowID(5822), profile: nil, on: plain)
         XCTAssertEqual(bare.0, "window id 5822")
+        XCTAssertEqual(bare.1, [SafariBridge.windowIDMissNote(pinnedFrom: nil, tabs: true)], "exactly one note")
         XCTAssertEqual(plain.scripts, [])
+
+        // Only the window-level commands list the profile's windows for such a miss. Any other command keeps
+        // the one note it gave before #353: `get url --window-id 5822 --profile Work`, the window closing
+        // after the resolution checked it.
+        let other = Fake(windows: windows)
+        let otherMiss = try await other.drive { try await SafariBridge.notFoundError(for: .windowID(5822), profile: "Work") }
+        guard case .documentNotFound(let otherPattern, let otherEntries) = otherMiss else { return XCTFail("\(otherMiss)") }
+        XCTAssertEqual(otherPattern, "window id 5822", "no profile suffix outside the window-level commands")
+        XCTAssertEqual(otherEntries, [SafariBridge.windowIDMissNote(pinnedFrom: nil, tabs: true)])
+        XCTAssertEqual(other.scripts, [], "and nothing is enumerated for it")
+        let reading = Fake()
+        reading.after(script: 1) { $0.removeAll { $0.id == 5822 } }
+        do {
+            _ = try await reading.drive { try await SafariBridge.getCurrentURL(target: .windowID(5822), profile: "Work") }
+            XCTFail("the window closed after the resolution")
+        } catch SafariBrowserError.documentNotFound(let pattern, let entries) {
+            XCTAssertEqual(pattern, "window id 5822", reading.transcript)
+            XCTAssertEqual(entries, [SafariBridge.windowIDMissNote(pinnedFrom: nil, tabs: true)])
+        }
+        let scripting = Fake()
+        scripting.after(script: 1) { $0.removeAll { $0.id == 5822 } }
+        do {
+            _ = try await scripting.drive { try await SafariBridge.doJavaScript("1", target: .windowID(5822), profile: "Work") }
+            XCTFail("the window closed after the resolution")
+        } catch SafariBrowserError.documentNotFound(let pattern, _) {
+            XCTAssertEqual(pattern, "window id 5822", scripting.transcript)
+        }
 
         // close --window-id 5822 --profile Work, the window closes after the resolution.
         let closing = Fake()

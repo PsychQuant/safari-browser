@@ -200,6 +200,9 @@ struct UploadCommand: AsyncParsableCommand {
         /// The document the existence read and the file-input click address. For a named tab it is that tab
         /// only while it is still its window's current tab (`SafariBridge.clickTarget`).
         let jsTarget: SafariBridge.TargetDocument
+        /// The checks the read and the click make in their own script when `jsTarget` is a named tab of a
+        /// window known by its id (`SafariBridge.AnchoredStepChecks`); `nil` otherwise.
+        let stepChecks: SafariBridge.AnchoredStepChecks?
         /// The target a miss is worded for.
         let missTarget: SafariBridge.TargetDocument
         let profile: String?
@@ -230,6 +233,8 @@ struct UploadCommand: AsyncParsableCommand {
         let window = SafariBridge.actingWindow(for: resolved, named: named, profile: profile)
         let jsTarget = SafariBridge.clickTarget(for: resolved, named: named, profile: profile)
         let missTarget = SafariBridge.actedTarget(for: resolved, named: named, profile: profile)
+        var stepChecks: SafariBridge.AnchoredStepChecks?
+        if case .anchoredCurrentTab = jsTarget { stepChecks = SafariBridge.stepChecks(for: resolved, named: named) }
 
         // Tab switch is a passively interfering side effect transitively
         // authorized by --native / --allow-hid. The keyboard warning is the
@@ -240,16 +245,14 @@ struct UploadCommand: AsyncParsableCommand {
         }
         try await SafariBridge.bringResolvedTabForward(resolved, named: named, profile: profile)
 
-        // The read that checks the target exists. Its answer is compared with the flag: a tab found by its
-        // URL that has navigated since the tab script checked it stops the upload here (verify r1).
-        let shown = try await SafariBridge.translatingWindowLevelMarkers(
+        // The read that checks the target exists. In a named tab it makes the three checks of such a step in
+        // its own script (still there, still current, and the URL check of a tab found by its URL): a tab that
+        // closed, lost its place to a neighbour or navigated since the tab script stops the upload here. The
+        // URL check is the script's, the same rule the click and the dialog script apply (verify r2).
+        _ = try await SafariBridge.translatingWindowLevelMarkers(
             target: missTarget, profile: profile, translateNotFound: true, stage: .afterTabSwitch
         ) {
-            try await SafariBridge.getCurrentURL(target: jsTarget)
-        }
-        if case .urlMatch(let matcher) = named, !matcher.matches(shown) {
-            throw SafariBrowserError.targetChangedBeforeActing(
-                expected: SafariBridge.targetDescription(missTarget), stage: .afterTabSwitch)
+            try await SafariBridge.getCurrentURL(target: jsTarget, stepChecks: stepChecks)
         }
 
         // The dialog script checks a named tab once more, in its first Safari block, when it acts by id.
@@ -257,6 +260,7 @@ struct UploadCommand: AsyncParsableCommand {
         return NativeUploadPlan(
             window: window,
             jsTarget: jsTarget,
+            stepChecks: stepChecks,
             missTarget: missTarget,
             profile: profile,
             effects: UploadCommand.nativeUploadEffects(
@@ -337,7 +341,7 @@ struct UploadCommand: AsyncParsableCommand {
                 try await SafariBridge.translatingWindowLevelMarkers(
                     target: plan.missTarget, profile: plan.profile, translateNotFound: true, stage: .afterTabSwitch
                 ) {
-                    try await SafariBridge.doJavaScript(js, target: target)
+                    try await SafariBridge.doJavaScript(js, target: target, stepChecks: plan.stepChecks)
                 }
             },
             // Subprocess-level timeout (#19) bounds the whole invocation in case
@@ -345,13 +349,25 @@ struct UploadCommand: AsyncParsableCommand {
             // the inner `maxWait to 10` loops never progress. A check that fails in this
             // script's first Safari block comes after the click: a file dialog may be open.
             runScript: { script in
-                try await SafariBridge.translatingWindowLevelMarkers(
-                    target: plan.missTarget, profile: plan.profile, stage: .afterFileDialog
-                ) {
-                    try await runDialogScript(script, timeout)
+                do {
+                    try await SafariBridge.translatingWindowLevelMarkers(
+                        target: plan.missTarget, profile: plan.profile, stage: .afterFileDialog
+                    ) {
+                        try await runDialogScript(script, timeout)
+                    }
+                } catch SafariBrowserError.documentNotFound(let pattern, let listing) {
+                    // The window or the tab was gone when the dialog script started, and that is after the
+                    // click: the miss says nothing of the file dialog the click may have opened.
+                    warn(UploadCommand.fileDialogMayBeOpenNote)
+                    throw SafariBrowserError.documentNotFound(pattern: pattern, availableDocuments: listing)
                 }
             })
     }
+
+    /// Printed after a document-not-found error that comes from the dialog script: the file input was clicked
+    /// before that script ran.
+    static let fileDialogMayBeOpenNote =
+        "⚠️  The file input was clicked before the target was found missing: a file dialog may be open. Dismiss it (Esc) before retrying.\n"
 
     /// Executes the native path's effects in order.
     ///
@@ -468,14 +484,19 @@ struct UploadCommand: AsyncParsableCommand {
             let reference = "window id \(id)"
             var lines = ["tell application \"Safari\"", SafariBridge.windowGoneCheck(windowID: id)]
             if let tab {
+                // The page's URL is read once: the URL check is made on that value, and it is the value every
+                // later owner check compares with. A second read after the checks could pick up a page that
+                // navigated in between and make it the expected one.
                 lines.append(SafariBridge.tabGoneCheck(windowReference: reference, tab: tab))
                 lines.append("set _t to tab \(tab) of \(reference)")
-                if let guardClause { lines.append(guardClause) }
+                lines.append("set uploadPageURL to URL of _t")
+                if let guardClause { lines.append(SafariBridge.guardClause(guardClause, onValue: "uploadPageURL")) }
                 lines.append(
                     "if (index of current tab of \(reference)) is not \(tab) then error \"SB_TARGET_CHANGED\" number \(SafariBridge.WindowLevelMarker.targetChanged)")
+            } else {
+                lines.append("set uploadPageURL to URL of current tab of \(reference)")
             }
             lines += [
-                "set uploadPageURL to URL of current tab of \(reference)",
                 "set index of \(reference) to 1",
                 "end tell",
             ]

@@ -992,7 +992,8 @@ enum SafariBridge {
         diagnosticTarget: BackgroundTabDiagnosticTarget? = nil,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil,
-        sourceForm: Bool = false
+        sourceForm: Bool = false,
+        windowLevel: Bool = false
     ) async throws -> String {
         do {
             // #353 + #363: a script that answers a list is read in AppleScript source form; its
@@ -1030,7 +1031,7 @@ enum SafariBridge {
                 throw error
             }
             if case .appleScriptFailed(let msg) = error, isObjectNotFound(msg) {
-                throw try await notFoundError(for: target, profile: profile)
+                throw try await notFoundError(for: target, profile: profile, windowLevel: windowLevel)
             }
             throw error
         }
@@ -1039,13 +1040,21 @@ enum SafariBridge {
     /// What a targeted script's "object not found" (-1719 / -1728) becomes: `documentNotFound`, worded and
     /// listed for the kind of target. Shared by `runTargetedAppleScript` and by the window-level scripts that
     /// `osascript` runs directly and that announce a missing window themselves (#353).
-    static func notFoundError(for target: TargetDocument, profile: String?) async throws -> SafariBrowserError {
+    ///
+    /// `windowLevel` is true for the window-level commands only (`close`, `pdf`, `screenshot`, native `upload`,
+    /// `open`'s reveal). It decides one thing: whether a miss on a window id that was typed, or that a
+    /// `--profile` resolution produced, lists that profile's windows. Every other command keeps the one note
+    /// it gave before #353 (document-targeting, "Document not found surfaces discoverable error", item 2).
+    static func notFoundError(
+        for target: TargetDocument, profile: String?, windowLevel: Bool = false
+    ) async throws -> SafariBrowserError {
         if case .windowID(let windowID, let tab, let pinnedFrom) = target {
             guard let pinnedFrom else {
                 // #353 verify r1: under `--profile` a miss on a window id lists that profile's windows, as the
                 // same miss does when the id is resolved (`checkWindowID`). Without it, `close --profile P`
                 // lost the listing it had before the window-level commands named windows by id.
-                if let scope = profile, !scope.isEmpty {
+                // verify r2: only for those commands; `get url --window-id W --profile P` is not one.
+                if windowLevel, let scope = profile, !scope.isEmpty {
                     return try await windowIDMiss(windowID: windowID, tab: tab, profile: scope)
                 }
                 return SafariBrowserError.documentNotFound(
@@ -1471,7 +1480,8 @@ enum SafariBridge {
     static func getElementBoundsInViewport(
         selector: String,
         target: TargetDocument = .frontWindow,
-        elementIndex: Int? = nil
+        elementIndex: Int? = nil,
+        stepChecks: AnchoredStepChecks? = nil
     ) async throws -> ElementBoundsResult {
         // JSON-encode the selector so backslashes/quotes/Unicode survive
         // injection into the JS source. Wrap in an array because
@@ -1536,7 +1546,7 @@ enum SafariBridge {
         })())
         """
 
-        let jsonString = try await doJavaScript(js, target: target)
+        let jsonString = try await doJavaScript(js, target: target, stepChecks: stepChecks)
         return try parseElementBoundsResponse(jsonString, selector: selector)
     }
 
@@ -2174,7 +2184,8 @@ enum SafariBridge {
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil,
-        captureURL: Bool = false
+        captureURL: Bool = false,
+        stepChecks: AnchoredStepChecks? = nil
     ) async throws -> String {
         // #79 normalization (verify finding): a raw `.urlMatch` /
         // `.documentIndex` arriving here would get an identity-anchored
@@ -2201,7 +2212,7 @@ enum SafariBridge {
         // instead of letting osascript find out after its 30 s timeout (#108).
         try BlockingDialogGate.shared.throwIfBlocked(scriptTarget.key)
         do {
-            return try await dispatchJS(code, docRef: scriptTarget.reference, target: target, dialogKey: scriptTarget.key, diagnosticTarget: scriptTarget.diagnosticTarget, warnWriter: warnWriter, captureURL: captureURL, profile: profile)
+            return try await dispatchJS(code, docRef: scriptTarget.reference, target: target, dialogKey: scriptTarget.key, diagnosticTarget: scriptTarget.diagnosticTarget, warnWriter: warnWriter, captureURL: captureURL, profile: profile, stepChecks: stepChecks)
         } catch let error as SafariBrowserError {
             // #79 bounded retry: the identity-anchored ref dangled
             // (window closed / tab moved / guard tripped). Re-resolve the
@@ -2268,7 +2279,7 @@ enum SafariBridge {
         docRef: String,
         target: TargetDocument, dialogKey: BlockingDialogGate.WindowKey,
         diagnosticTarget: BackgroundTabDiagnosticTarget?, warnWriter: ((String) -> Void)?,
-        captureURL: Bool = false, profile: String? = nil
+        captureURL: Bool = false, profile: String? = nil, stepChecks: AnchoredStepChecks? = nil
     ) async throws -> String {
         // Regex matcher: Swift-side pre-check. The gap between check and
         // dispatch is far narrower than resolve-to-execute was, and a miss
@@ -2286,7 +2297,7 @@ enum SafariBridge {
             }
         }
         return try await runTargetedAppleScript(
-            jsDispatchScript(code, docRef: docRef, target: target, captureURL: captureURL),
+            jsDispatchScript(code, docRef: docRef, target: target, captureURL: captureURL, stepChecks: stepChecks),
             target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
             profile: profile)
     }
@@ -2300,8 +2311,13 @@ enum SafariBridge {
     ///
     /// With `captureURL` (#255) the URL read comes BEFORE any guard, so the guard and the
     /// `do JavaScript` stay adjacent: whatever the guard confirmed is what the code runs in.
+    ///
+    /// `stepChecks` (#353) is given by the window-level commands for a step in a named tab: the anchored
+    /// script then also stops when the window has no tab at that position, before the current-tab check, and
+    /// runs the URL check of a tab found by its URL after it (`anchoredStepStatements`).
     static func jsDispatchScript(
-        _ code: String, docRef: String, target: TargetDocument, captureURL: Bool
+        _ code: String, docRef: String, target: TargetDocument, captureURL: Bool,
+        stepChecks: AnchoredStepChecks? = nil
     ) -> String {
         let body: [String]
         if case .anchoredCurrentTab(let windowID, let tab, _) = target {
@@ -2309,7 +2325,7 @@ enum SafariBridge {
             body = [
                 "set _w to window id \(windowID)",
                 urlCaptureStatement(in: ref, captureURL: captureURL),
-                "if (index of current tab of _w) is not \(tab) then error \"SB_TARGET_CHANGED: tab \(tab) is no longer the current tab of window id \(windowID)\" number 9001",
+            ] + anchoredStepStatements(windowID: windowID, tab: tab, checks: stepChecks) + [
                 doJavaScriptStatement(code, in: ref, captureURL: captureURL),
             ]
         } else if case .resolvedTab(_, _, .some(let matcher), _) = target,
@@ -2488,7 +2504,8 @@ enum SafariBridge {
         target: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
-        profile: String? = nil
+        profile: String? = nil,
+        stepChecks: AnchoredStepChecks? = nil
     ) async throws -> String {
         // #168: an anchored current tab is read with the same current-tab
         // check `dispatchJS` gives `js` (#180), in the same AppleScript. A bare
@@ -2497,13 +2514,11 @@ enum SafariBridge {
         // (verify R2): a wait stuck behind a dialog must keep warning.
         if case .anchoredCurrentTab(let windowID, let tab, _) = target {
             BlockingDialogGate.shared.check(.id(windowID))
-            return try await runTargetedAppleScript("""
-                tell application "Safari"
-                    set _w to window id \(windowID)
-                    if (index of current tab of _w) is not \(tab) then error "SB_TARGET_CHANGED: tab \(tab) is no longer the current tab of window id \(windowID)" number 9001
-                    get URL of tab \(tab) of _w
-                end tell
-                """, target: target)
+            // #353: a window-level command's read also makes the other checks of a step in a named tab.
+            let lines = ["tell application \"Safari\"", "set _w to window id \(windowID)"]
+                + anchoredStepStatements(windowID: windowID, tab: tab, checks: stepChecks)
+                + ["get URL of tab \(tab) of _w", "end tell"]
+            return try await runTargetedAppleScript(lines.joined(separator: "\n"), target: target)
         }
         let docRef = try await resolveToAppleScript(
             target,
