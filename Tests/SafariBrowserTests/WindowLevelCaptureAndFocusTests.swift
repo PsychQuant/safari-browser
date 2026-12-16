@@ -527,6 +527,31 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
                      "set _t to tab 2 of _w", "(URL of _t) does not contain \"a2\""], in: three)
     }
 
+    /// The element-bounds read of `--element` is a page step too: it carries the capture's checks.
+    func testTheElementBoundsReadMakesTheChecksOfTheCapture() async throws {
+        let fake = Fake()
+        let capture = try await captureWindow(["--url", "work.example/a1"], fake: fake)
+        let page = try await fake.drive { try await ScreenshotCommand.pageTarget(capture: capture.capture, options: capture.options) }
+        let sent = fake.scripts.count
+        // The fake's JavaScript answer is not the JSON this read parses; only the script it sent matters here.
+        _ = try? await fake.drive {
+            try await SafariBridge.getElementBoundsInViewport(selector: "#x", target: page, stepChecks: capture.capture?.pageChecks)
+        }
+        let script = try XCTUnwrap(fake.scripts.dropFirst(sent).first, fake.transcript)
+        XCTAssertTrue(script.contains("(count of tabs of _w) < 1"), script)
+        XCTAssertTrue(script.contains("(URL of _t) does not contain \"work.example/a1\""), script)
+        // …and the read stops like any other step when the neighbour took the tab's position.
+        try await change(fake) { $0[1].tabs.removeFirst() }
+        do {
+            _ = try await fake.drive {
+                try await ScreenshotCommand.pageStep(page, capture: capture.capture) {
+                    try await SafariBridge.getElementBoundsInViewport(selector: "#x", target: page, stepChecks: capture.capture?.pageChecks)
+                }
+            }
+            XCTFail("the read ran in the neighbour")
+        } catch SafariBrowserError.anchoredTargetChanged {}
+    }
+
     // spec-example: document-targeting / every targeting flag is a target
     func testEveryTargetingFlagIsATarget() async throws {
         /// What `screenshot <flags>` does before Accessibility: the window it reads, or the error.
