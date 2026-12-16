@@ -2883,8 +2883,11 @@ enum SafariBridge {
     /// enumeration is consistent with the native-path resolver (per the
     /// `human-emulation` ground-truth requirement — `documents`
     /// subcommand and `upload --native` see the same universe of tabs).
+    ///
+    /// #389: for a caller that only lists (the `documents` step of `exec`), so the list is read with
+    /// `listAllWindowsRereadingOnChange`, as the `documents` command reads it.
     static func listAllDocuments() async throws -> [DocumentInfo] {
-        let windows = try await listAllWindows()
+        let windows = try await listAllWindowsRereadingOnChange()
         return flattenWindowsToDocuments(windows)
     }
 
@@ -3641,26 +3644,43 @@ enum SafariBridge {
     /// How many times `listAllWindowsRereadingOnChange` reads the list before it gives up.
     static let listingReadAttempts = 3
 
-    /// #389: `listAllWindows`, read again when a tab or window went away while the list was being read.
+    /// #389: `listAllWindows`, read again when the list changed while it was being read.
     ///
     /// `listAllWindowsScript` reads a window's tab count once. A tab that closes after that leaves the count one
     /// too high: both whole-window reads come back shorter than the count and are refused, and the per-tab
-    /// fallback then asks for a tab that is no longer there (-1719, or -1728 for a window that closed). A second
-    /// run reads a fresh count, so the answer is to read the whole list again, not to drop a row from a list
-    /// whose other rows were read around the change. Any other failure (a timeout, a malformed answer) is
-    /// thrown as it is, on the first read.
+    /// fallback then asks for a tab that is no longer there. Safari answers -1719 (an index past what is left)
+    /// or -1728 (an object it cannot get). A second run reads a fresh count, so the answer is to read the whole
+    /// list again, not to drop a row from a list whose other rows were read around the change. A list in which
+    /// one window was read twice (`windowsChanged`: a window opened or was raised during the read) is read again
+    /// for the same reason.
     ///
-    /// For commands that only list (`documents`). A command that resolves a target reads with `listAllWindows`.
+    /// The two codes do not say why the object was not there. A tab that Safari cannot read at all answers the
+    /// same way on every read, so the error after the last read states what was seen and names both causes.
+    /// Any other failure (a timeout, an answer that is not a list) is thrown as it is, on the first read. A tab
+    /// that opens during a read is not an error and is not read again: it can be missing from the list, as before.
+    ///
+    /// For callers that only list (`documents`, `listAllDocuments`). A command that resolves a target reads
+    /// with `listAllWindows`.
     static func listAllWindowsRereadingOnChange() async throws -> [WindowInfo] {
         var attempt = 1
         while true {
             do {
                 return try await listAllWindows()
-            } catch SafariBrowserError.appleScriptFailed(let message) where isObjectNotFound(message) {
-                guard attempt < listingReadAttempts else {
-                    throw SafariBrowserError.appleScriptFailed(
-                        "a tab or window closed while Safari's tabs were being read, \(listingReadAttempts) times in a row, "
-                            + "so no list was read. Run the command again. Last error: \(message)")
+            } catch let error as SafariBrowserError {
+                switch error {
+                case .appleScriptFailed(let message) where isObjectNotFound(message):
+                    guard attempt < listingReadAttempts else {
+                        throw SafariBrowserError.appleScriptFailed(
+                            "Safari answered that a tab or window was not there on each of \(listingReadAttempts) reads of its tabs, "
+                                + "so no list was read. A tab or window that closes during a read does this: run the command again. "
+                                + "If the same error comes back every time, Safari has a tab or window it cannot read. "
+                                + "Last error: \(message)")
+                    }
+                case .windowEnumerationCorrupt(_, .windowsChanged):
+                    // Its own message says what happened and to run the command again.
+                    guard attempt < listingReadAttempts else { throw error }
+                default:
+                    throw error
                 }
                 attempt += 1
             }
