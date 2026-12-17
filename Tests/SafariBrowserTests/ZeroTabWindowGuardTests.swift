@@ -30,10 +30,14 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         return script[start.upperBound..<endIf.lowerBound]
     }
 
-    /// The first non-whitespace content immediately after a keyword.
+    /// The first statement immediately after a keyword: whitespace and `--` comment lines are skipped.
     private func firstStatement(_ script: String, after keyword: String) -> Substring? {
         guard let start = script.range(of: keyword) else { return nil }
-        return script[start.upperBound...].drop(while: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        var rest = script[start.upperBound...].drop(while: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        while rest.hasPrefix("--") {
+            rest = rest.drop(while: { $0 != "\n" }).drop(while: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        }
+        return rest
     }
 
     // MARK: - #85 listAllWindows enumeration
