@@ -4,7 +4,7 @@ import XCTest
 /// #395 item 2 — the native upload pastes the file path into the file dialog's
 /// Go to Folder panel, which resolves a relative path against the folder the
 /// dialog shows. `resolvedFilePath` makes the path absolute against the working
-/// directory first, so the existence check and the dialog name the same file.
+/// directory first, so the existence check and the dialog start from the same folder.
 final class UploadPathResolutionTests: XCTestCase {
 
     func testRelativePathIsJoinedToTheWorkingDirectory() {
@@ -51,10 +51,85 @@ final class UploadPathResolutionTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: resolved))
     }
 
-    func testTheNavigationScriptCarriesTheAbsolutePath() {
-        let resolved = UploadCommand.resolvedFilePath("notes.txt", workingDirectory: "/Users/a/project")
-        let script = SafariBridge.fileDialogNavigationScript(path: resolved)
-        XCTAssertTrue(script.contains("/Users/a/project/notes.txt"))
+    func testATrailingSlashIsKeptSoAFileNamedThatWayStillFailsTheExistenceCheck() {
+        XCTAssertEqual(UploadCommand.resolvedFilePath("notes.txt/", workingDirectory: "/w"), "/w/notes.txt/")
+        XCTAssertEqual(UploadCommand.resolvedFilePath("notes.txt/.", workingDirectory: "/w"), "/w/notes.txt/")
+        XCTAssertEqual(UploadCommand.resolvedFilePath("/", workingDirectory: "/w"), "/")
+    }
+
+    func testARelativePathWithoutAnAbsoluteWorkingDirectoryResolvesToNothing() {
+        // An unreadable working directory comes back empty; `notes.txt` must not become `/notes.txt`.
+        XCTAssertEqual(UploadCommand.resolvedFilePath("notes.txt", workingDirectory: ""), "")
+        XCTAssertEqual(UploadCommand.resolvedFilePath("notes.txt", workingDirectory: "relative/dir"), "")
+        XCTAssertEqual(UploadCommand.resolvedFilePath("/a.txt", workingDirectory: ""), "/a.txt")
+    }
+
+    func testACombiningMarkAfterASlashDoesNotHideIt() {
+        // `/` followed by U+0301 is one Character; the path is still absolute and still split there.
+        XCTAssertEqual(UploadCommand.resolvedFilePath("/\u{301}a/b.txt", workingDirectory: "/w"), "/\u{301}a/b.txt")
+        XCTAssertEqual(UploadCommand.resolvedFilePath("x/\u{301}a", workingDirectory: "/w"), "/w/x/\u{301}a")
+    }
+
+    // MARK: the command uses the resolved path
+
+    /// A file of `bytes` bytes (sparse) with a unique name in a new temporary folder.
+    private func sparseFile(bytes: UInt64) throws -> (dir: URL, name: String) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("upload-395-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let name = "big-\(UUID().uuidString).bin"
+        let url = dir.appendingPathComponent(name)
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: bytes)
+        try handle.close()
+        return (dir, name)
+    }
+
+    /// `--js`'s size check (at parse time) reads the file at the resolved path: a relative name that exists only
+    /// in the working directory the command resolves against is found and capped. The process's own working
+    /// directory does not hold the file, so a check of the raw argument would find nothing and pass.
+    func testTheJSSizeCheckReadsTheResolvedPath() throws {
+        let (dir, name) = try sparseFile(bytes: 11 * 1_048_576)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: name), "the process's working directory must not hold the file")
+        UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
+            XCTAssertThrowsError(try UploadCommand.parse(["input[type=file]", name, "--js"])) { error in
+                XCTAssertTrue(UploadCommand.message(for: error).contains("capped at 10 MB"), "\(error)")
+            }
+        }
+    }
+
+    /// `run`'s existence check and its no-Accessibility fallback read the resolved path too: the command gets as
+    /// far as the size cap (before any Safari call) instead of failing with "File not found".
+    func testRunChecksTheResolvedPath() async throws {
+        let (dir, name) = try sparseFile(bytes: 11 * 1_048_576)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let command = try UploadCommand.parse(["input[type=file]", name])
+        do {
+            try await UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
+                try await command.run(accessibilityProbe: { false })
+            }
+            XCTFail("expected the size cap")
+        } catch {
+            XCTAssertTrue(UploadCommand.message(for: error).contains("capped at 10 MB"), "\(error)")
+        }
+        // And a name that is not in that folder is not found, whatever the process's own folder holds.
+        let missing = try UploadCommand.parse(["input[type=file]", "absent-\(UUID().uuidString).bin"])
+        do {
+            try await UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
+                try await missing.run(accessibilityProbe: { false })
+            }
+            XCTFail("expected File not found")
+        } catch SafariBrowserError.fileNotFound {
+        } catch {
+            XCTFail("expected File not found, got \(error)")
+        }
+    }
+
+    func testTheStaleDialogAdviceAsksForTheFullPath() {
+        let text = UploadCommand.staleDialogGuidance(forErrorText: "Go to Folder panel did not appear")
+        XCTAssertNotNil(text)
+        XCTAssertTrue(text?.contains("full path (starting with /)") ?? false, text ?? "")
     }
 
     func testHelpSaysRelativePathsUseTheWorkingDirectory() {

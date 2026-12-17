@@ -10,7 +10,7 @@ struct UploadCommand: AsyncParsableCommand {
     @Argument(help: "CSS selector of the file input element")
     var selector: String
 
-    @Argument(help: "Path to the file to upload. A relative path is resolved against the current working directory, not against the folder the file dialog shows.")
+    @Argument(help: "Path to the file to upload. A relative path is resolved against the working directory of the safari-browser process (for `mcp`, the directory the server started in), not against the folder the file dialog shows.")
     var filePath: String
 
     @Flag(name: .long, help: "Use JS DataTransfer injection instead of native file dialog (no Accessibility permission needed, but slow for large files)")
@@ -83,23 +83,45 @@ struct UploadCommand: AsyncParsableCommand {
     /// The native path pastes this value into the file dialog's Go to Folder panel,
     /// which resolves a relative path against the folder the dialog shows, not
     /// against the working directory the existence check used. Making it absolute
-    /// here keeps the check and the dialog on the same file.
+    /// here keeps the check and the dialog on the same folder.
     ///
-    /// Only `.` and empty components are dropped. `..` is left for the file system
-    /// to resolve, because removing it as text would change the meaning of a path
-    /// that goes through a symbolic link.
+    /// Only `.` and empty components are dropped. `..` is kept as given, because
+    /// removing it as text would change the meaning of a path that goes through a
+    /// symbolic link; how the Go to Folder panel reads a `..` after a symbolic link
+    /// written in the argument (`link/../b.txt`) has not been measured.
+    ///
+    /// A trailing `/` (or `/.`) is kept, so `notes.txt/` still fails the existence
+    /// check as it did. When the argument is relative and the working directory is
+    /// not an absolute path (empty when it cannot be read), the result is empty, so
+    /// the command fails with "File not found" instead of looking at `/`.
+    /// Components are split on the `/` code unit, not on characters, so a combining
+    /// mark after a `/` does not hide it.
     static func resolvedFilePath(_ filePath: String, workingDirectory: String) -> String {
         let expanded = (filePath as NSString).expandingTildeInPath
         // An empty argument stays empty, so the existence check still fails on it
         // instead of finding the working directory.
         if expanded.isEmpty { return expanded }
-        let joined = expanded.hasPrefix("/") ? expanded : workingDirectory + "/" + expanded
-        let parts = joined.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
-        return "/" + parts.joined(separator: "/")
+        let slash = UInt8(ascii: "/")
+        let joined: String
+        if expanded.utf8.first == slash {
+            joined = expanded
+        } else {
+            guard workingDirectory.utf8.first == slash else { return "" }
+            joined = workingDirectory + "/" + expanded
+        }
+        let parts = (joined as NSString).components(separatedBy: "/").filter { !$0.isEmpty && $0 != "." }
+        let trailing = joined.hasSuffix("/") || joined.hasSuffix("/.")
+        let path = "/" + parts.joined(separator: "/")
+        return trailing && path != "/" ? path + "/" : path
     }
 
+    /// Test seam: the working directory `resolvedPath` resolves against, in place of the process's (#395).
+    @TaskLocal static var workingDirectoryOverride: String?
+
     private var resolvedPath: String {
-        UploadCommand.resolvedFilePath(filePath, workingDirectory: FileManager.default.currentDirectoryPath)
+        UploadCommand.resolvedFilePath(
+            filePath,
+            workingDirectory: UploadCommand.workingDirectoryOverride ?? FileManager.default.currentDirectoryPath)
     }
 
     func validate() throws {
@@ -283,7 +305,7 @@ struct UploadCommand: AsyncParsableCommand {
         Recover by either:
           • Dismiss any open file dialog (press Esc), then retry from a clean state.
           • Complete it manually: drag-and-drop the file into the upload area, OR switch to an
-            English input source, press Cmd+Shift+G, and paste the path.
+            English input source, press Cmd+Shift+G, and paste the file's full path (starting with /).
         Note: --js (DataTransfer) is capped at 10 MB (#24), so it is not a fallback for large files.
         """
     }
