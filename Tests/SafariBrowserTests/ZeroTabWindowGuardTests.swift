@@ -30,23 +30,31 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         return script[start.upperBound..<endIf.lowerBound]
     }
 
-    /// The first non-whitespace content immediately after a keyword.
+    /// The first statement immediately after a keyword: whitespace and `--` comment lines are skipped.
     private func firstStatement(_ script: String, after keyword: String) -> Substring? {
         guard let start = script.range(of: keyword) else { return nil }
-        return script[start.upperBound...].drop(while: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        var rest = script[start.upperBound...].drop(while: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        while rest.hasPrefix("--") {
+            rest = rest.drop(while: { $0 != "\n" }).drop(while: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        }
+        return rest
     }
 
     // MARK: - #85 listAllWindows enumeration
 
     func testListAllWindowsScript_countsTabsBeforeReadingCurrentTab() {
+        // #379: a window is counted and read by its id, or by its position
+        // when it has none; in both the count comes before the current tab.
         let script = SafariBridge.listAllWindowsScript
-        guard let countRange = script.range(of: "count of tabs of window w"),
-              let currentRange = script.range(of: "current tab of window w") else {
-            return XCTFail("script missing expected tab / current-tab references")
+        for ref in ["window w", "window id winID"] {
+            guard let countRange = script.range(of: "count of tabs of \(ref)"),
+                  let currentRange = script.range(of: "current tab of \(ref)") else {
+                return XCTFail("script missing expected tab / current-tab references for `\(ref)`")
+            }
+            XCTAssertLessThan(
+                countRange.lowerBound, currentRange.lowerBound,
+                "must count tabs BEFORE reading current tab so 0-tab windows are skipped (#85): \(ref)")
         }
-        XCTAssertLessThan(
-            countRange.lowerBound, currentRange.lowerBound,
-            "must count tabs BEFORE reading current tab so 0-tab windows are skipped (#85)")
     }
 
     func testListAllWindowsScript_guardsZeroTabWindows() {
@@ -59,12 +67,23 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         // #88 re-verify L5/L7: prove the read is INSIDE the guard, not merely
         // after the keyword. Moving `set currentIdx` past `end if` (still in the
         // loop but outside the guard) reopens the -1728 crash — this must fail then.
-        guard let after = firstStatement(SafariBridge.listAllWindowsScript, after: "if tabCount > 0 then") else {
-            return XCTFail("script missing `if tabCount > 0 then` guard")
+        // #379: two reading branches, one for a window read by position (its
+        // id was `missing value`) and one for a window read by id; each reads
+        // the current tab first, inside its `tabCount > 0` guard.
+        let s = SafariBridge.listAllWindowsScript
+        let guards: [(String, String)] = [
+            ("if tabCount > 0 and winID is missing value then", "set currentIdx to index of current tab of window w"),
+            ("else if tabCount > 0 then", "set currentIdx to index of current tab of window id winID"),
+        ]
+        for (keyword, read) in guards {
+            guard let after = firstStatement(s, after: keyword) else {
+                return XCTFail("script missing `\(keyword)` guard")
+            }
+            XCTAssertTrue(after.hasPrefix(read),
+                          "current-tab read must be the FIRST statement inside `\(keyword)` (#85)")
         }
-        XCTAssertTrue(
-            after.hasPrefix("set currentIdx to index of current tab of window w"),
-            "current-tab read must be the FIRST statement inside the `if tabCount > 0` guard (#85)")
+        XCTAssertEqual(s.components(separatedBy: "current tab of window").count - 1, 2,
+                       "no current-tab read outside the two guarded branches")
     }
 
     // MARK: - #86 getWindowIDViaAX existence validation
@@ -149,21 +168,28 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         // silently shifted every positional lookup after the hole. The guard
         // must have an else branch that still emits the window's slot.
         let s = SafariBridge.listAllWindowsScript
-        guard let shell = s.range(of: "set end of output to {w, winID, winName, 0, {}, {}}") else {
+        let all = s.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let shell = all.firstIndex(of: "set end of output to {w, winID, winName, 0, {}, {}}") else {
             return XCTFail("0-tab windows must emit a tab-less shell record (current tab 0, empty lists), not be skipped")
         }
-        guard let guardStart = s.range(of: "if tabCount > 0 then") else {
-            return XCTFail("script missing `if tabCount > 0 then` guard")
+        guard let guardStart = all.firstIndex(of: "if tabCount > 0 and winID is missing value then"),
+              let idBranch = all.firstIndex(of: "else if tabCount > 0 then") else {
+            return XCTFail("script missing the `if tabCount > 0` reading branches")
         }
-        // The shell record only runs for 0-tab windows if it sits on the guard's
-        // else path. Anchoring on the nearest preceding `else` (rather than the
-        // first one in the script) skips any inner branch.
-        guard let elseRange = s.range(of: "else", options: .backwards,
-                                      range: guardStart.upperBound..<shell.lowerBound) else {
+        // The shell record only runs for 0-tab windows if it sits on the
+        // `else` that ends the `if tabCount > 0 … else if tabCount > 0` chain.
+        // #379: that `else` is the first bare `else` after the window-id
+        // branch at the chain's own indentation; the shell branch's name read
+        // has an inner `else` of its own, which must not be taken for it.
+        let indent = { (line: Int) in s.components(separatedBy: "\n")[line].prefix { $0 == " " }.count }
+        guard guardStart < idBranch, idBranch < shell,
+              let chainElse = all[idBranch..<shell].indices.first(where: {
+                  all[$0] == "else" && indent($0) == indent(idBranch)
+              }) else {
             return XCTFail("shell record is not on the `if tabCount > 0` else path — it would run for every window")
         }
         XCTAssertFalse(
-            s[elseRange.upperBound..<shell.lowerBound].contains("current tab"),
+            all[chainElse..<shell].contains { $0.contains("current tab") },
             "the shell-record branch must stay free of `current tab` — that read is what raises -1728")
     }
 
@@ -181,19 +207,21 @@ final class ZeroTabWindowGuardTests: XCTestCase {
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.hasPrefix("set end of output to {w,") }
-        XCTAssertEqual(emissions.count, 2,
-                       "expected exactly two emission sites (window record + shell record), got \(emissions.count)")
+        // #379: window record by id, window record by position (id `missing
+        // value`), shell record.
+        XCTAssertEqual(emissions.count, 3,
+                       "expected exactly three emission sites (two window records + shell record), got \(emissions.count)")
         let elementCounts = emissions.map { emission -> Int in
             guard let open = emission.firstIndex(of: "{"), emission.hasSuffix("}") else { return -1 }
             // Count top-level commas of the record literal (`{}` items hold none).
             return emission[emission.index(after: open)..<emission.index(before: emission.endIndex)]
                 .filter { $0 == "," }.count + 1
         }
-        XCTAssertEqual(elementCounts, [6, 6],
-                       "both records must carry the same six elements — a shifted element silently drops profile / window id: \(emissions)")
+        XCTAssertEqual(elementCounts, [6, 6, 6],
+                       "all records must carry the same six elements — a shifted element silently drops profile / window id: \(emissions)")
         for emission in emissions {
             XCTAssertTrue(emission.hasPrefix("set end of output to {w, winID, winName, "),
-                          "window number, id and name come first in both records: \(emission)")
+                          "window number, id and name come first in every record: \(emission)")
         }
     }
 

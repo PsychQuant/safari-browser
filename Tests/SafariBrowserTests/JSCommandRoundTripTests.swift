@@ -111,7 +111,11 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         var window1Tab1URL: String?
         private var window1Tab1Closed = false
         private var windowReads = 0
-        var windowURLReads: [String] { scripts.filter { $0.contains("URL of every tab of window id ") } }
+        /// Whole-window URL reads by id. #379: the window enumeration reads the same way (`window id winID`), and is
+        /// not one of them.
+        var windowURLReads: [String] {
+            scripts.filter { $0.contains("URL of every tab of window id ") && $0 != SafariBridge.listAllWindowsScript }
+        }
         var javaScripts: [String] { scripts.filter { $0.contains("do JavaScript") } }
         /// One line per script sent, for assertion messages.
         var transcript: String {
@@ -148,7 +152,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 throw SafariBrowserError.appleScriptFailed(
                     "execution error: SB_TARGET_CHANGED: the anchored tab is no longer current (9001)")
             }
-            if script.contains("URL of every tab of window id "),
+            if script != SafariBridge.listAllWindowsScript, script.contains("URL of every tab of window id "),
                let id = Self.firstInt(after: "URL of every tab of window id ", in: script) {
                 let number = lock.withLock { () -> Int in urlPolls += 1; return urlPolls }
                 let delay = number <= windowURLReadDelays.count ? windowURLReadDelays[number - 1] : windowURLReadDelay

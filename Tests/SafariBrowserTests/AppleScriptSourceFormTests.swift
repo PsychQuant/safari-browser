@@ -69,4 +69,39 @@ final class AppleScriptSourceFormTests: XCTestCase {
             XCTAssertFalse("\(error)".contains("SECRET"), "\(error)")
         }
     }
+
+    // MARK: - #379 item 11
+
+    func testListsNestedPastTheLimitThrowTooDeepAndThreeLevelsParse() throws {
+        XCTAssertEqual(try parse("{{{\"a\"}}}"), .list([.list([.list([.text("a")])])]))
+        let limit = AppleScriptSourceForm.maxDepth
+        let atLimit = String(repeating: "{", count: limit) + String(repeating: "}", count: limit)
+        XCTAssertNoThrow(try parse(atLimit))
+        let past = String(repeating: "{", count: limit + 1) + String(repeating: "}", count: limit + 1)
+        XCTAssertThrowsError(try parse(past)) { error in
+            guard case AppleScriptSourceForm.ParseError.tooDeep = error else {
+                return XCTFail("expected tooDeep, got \(error)")
+            }
+        }
+        // A deep value is refused before it is read to its end: no stack
+        // overflow for a much deeper one either.
+        let deep = String(repeating: "{", count: 100_000)
+        XCTAssertThrowsError(try parse(deep))
+    }
+
+    func testAFourCharacterCodeIsWrittenAsTextOnlyWhenItCannotEndTheAtom() {
+        func code(_ s: String) -> FourCharCode {
+            s.utf8.reduce(0) { ($0 << 8) | FourCharCode($1) }
+        }
+        XCTAssertEqual(AppleScriptSourceForm.fourCharacters(code("doub")), "doub")
+        XCTAssertEqual(AppleScriptSourceForm.fourCharacters(code("utf8")), "utf8")
+        XCTAssertEqual(AppleScriptSourceForm.fourCharacters(code("ab c")), "ab c")
+        for unsafe in ["ab,c", "ab}c", "a\"bc", "a{bc", "a\\bc"] {
+            let rendered = AppleScriptSourceForm.fourCharacters(code(unsafe))
+            XCTAssertEqual(rendered, String(format: "%08X", code(unsafe)), unsafe)
+            XCTAssertFalse(rendered.contains { ",{}\"\\".contains($0) }, rendered)
+        }
+        // A code with a byte outside ASCII (here `»`'s lead byte) is hex too.
+        XCTAssertEqual(AppleScriptSourceForm.fourCharacters(0x61C2_6263), "61C26263")
+    }
 }
