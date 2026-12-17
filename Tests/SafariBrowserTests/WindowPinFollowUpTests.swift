@@ -58,7 +58,7 @@ final class WindowPinFollowUpTests: XCTestCase {
         let long = String(repeating: "x", count: 21)
         XCTAssertFalse(message(long).contains(long))
         XCTAssertTrue(message(long).contains("an answer of 21 Unicode scalars"), message(long))
-        XCTAssertTrue(message("\u{2028}").contains("an answer of 1 Unicode scalar,"), message("\u{2028}"))
+        XCTAssertTrue(message("\u{2028}").contains("an answer of 1 Unicode scalar for "), message("\u{2028}"))
         // Not quoted: a line break of any kind, a quote, a backslash, a combining mark, a direction override, and
         // a short-looking answer of many scalars.
         let unsafe = ["1\nwindow id 9", "1\u{2028}window id 9", "1\u{2029}x", "1\u{85}x", "1\"window id 9",
