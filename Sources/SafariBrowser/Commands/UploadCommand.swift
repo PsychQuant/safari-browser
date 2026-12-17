@@ -94,23 +94,37 @@ struct UploadCommand: AsyncParsableCommand {
     /// check as it did. When the argument is relative and the working directory is
     /// not an absolute path (empty when it cannot be read), the result is empty, so
     /// the command fails with "File not found" instead of looking at `/`.
-    /// Components are split on the `/` code unit, not on characters, so a combining
-    /// mark after a `/` does not hide it.
+    /// Components are split on the `/` byte, not on characters, so a combining
+    /// mark after a `/` does not hide it. Only a leading `~` component goes through
+    /// `expandingTildeInPath`, because that call also drops a trailing `/` and
+    /// treats a `/` followed by a combining mark as part of a character.
     static func resolvedFilePath(_ filePath: String, workingDirectory: String) -> String {
-        let expanded = (filePath as NSString).expandingTildeInPath
         // An empty argument stays empty, so the existence check still fails on it
         // instead of finding the working directory.
-        if expanded.isEmpty { return expanded }
+        if filePath.isEmpty { return filePath }
         let slash = UInt8(ascii: "/")
-        let joined: String
-        if expanded.utf8.first == slash {
-            joined = expanded
-        } else {
-            guard workingDirectory.utf8.first == slash else { return "" }
-            joined = workingDirectory + "/" + expanded
+        func components(_ s: String) -> [String] {
+            Array(s.utf8).split(separator: slash, omittingEmptySubsequences: false)
+                .map { String(decoding: $0, as: UTF8.self) }
         }
-        let parts = (joined as NSString).components(separatedBy: "/").filter { !$0.isEmpty && $0 != "." }
-        let trailing = joined.hasSuffix("/") || joined.hasSuffix("/.")
+        var argument = components(filePath)
+        var base: String? = nil
+        if filePath.utf8.first == slash {
+            base = ""
+        } else if argument[0].hasPrefix("~") {
+            let home = (argument[0] as NSString).expandingTildeInPath
+            if home.utf8.first == slash {
+                base = home
+                argument.removeFirst()
+            }
+        }
+        if base == nil {
+            guard workingDirectory.utf8.first == slash else { return "" }
+            base = workingDirectory
+        }
+        let all = components(base!) + argument
+        let parts = all.filter { !$0.isEmpty && $0 != "." }
+        let trailing = argument.count > 1 && (argument.last == "" || argument.last == ".")
         let path = "/" + parts.joined(separator: "/")
         return trailing && path != "/" ? path + "/" : path
     }
