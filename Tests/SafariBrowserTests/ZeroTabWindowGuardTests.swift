@@ -59,12 +59,23 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         // #88 re-verify L5/L7: prove the read is INSIDE the guard, not merely
         // after the keyword. Moving `set currentIdx` past `end if` (still in the
         // loop but outside the guard) reopens the -1728 crash — this must fail then.
-        guard let after = firstStatement(SafariBridge.listAllWindowsScript, after: "if tabCount > 0 then") else {
-            return XCTFail("script missing `if tabCount > 0 then` guard")
+        // #379: two reading branches, one for a window read by position (its
+        // id was `missing value`) and one for a window read by id; each reads
+        // the current tab first, inside its `tabCount > 0` guard.
+        let s = SafariBridge.listAllWindowsScript
+        let guards: [(String, String)] = [
+            ("if tabCount > 0 and winID is missing value then", "set currentIdx to index of current tab of window w"),
+            ("else if tabCount > 0 then", "set currentIdx to index of current tab of window id winID"),
+        ]
+        for (keyword, read) in guards {
+            guard let after = firstStatement(s, after: keyword) else {
+                return XCTFail("script missing `\(keyword)` guard")
+            }
+            XCTAssertTrue(after.hasPrefix(read),
+                          "current-tab read must be the FIRST statement inside `\(keyword)` (#85)")
         }
-        XCTAssertTrue(
-            after.hasPrefix("set currentIdx to index of current tab of window w"),
-            "current-tab read must be the FIRST statement inside the `if tabCount > 0` guard (#85)")
+        XCTAssertEqual(s.components(separatedBy: "current tab of window").count - 1, 2,
+                       "no current-tab read outside the two guarded branches")
     }
 
     // MARK: - #86 getWindowIDViaAX existence validation
@@ -181,19 +192,21 @@ final class ZeroTabWindowGuardTests: XCTestCase {
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.hasPrefix("set end of output to {w,") }
-        XCTAssertEqual(emissions.count, 2,
-                       "expected exactly two emission sites (window record + shell record), got \(emissions.count)")
+        // #379: window record by id, window record by position (id `missing
+        // value`), shell record.
+        XCTAssertEqual(emissions.count, 3,
+                       "expected exactly three emission sites (two window records + shell record), got \(emissions.count)")
         let elementCounts = emissions.map { emission -> Int in
             guard let open = emission.firstIndex(of: "{"), emission.hasSuffix("}") else { return -1 }
             // Count top-level commas of the record literal (`{}` items hold none).
             return emission[emission.index(after: open)..<emission.index(before: emission.endIndex)]
                 .filter { $0 == "," }.count + 1
         }
-        XCTAssertEqual(elementCounts, [6, 6],
-                       "both records must carry the same six elements — a shifted element silently drops profile / window id: \(emissions)")
+        XCTAssertEqual(elementCounts, [6, 6, 6],
+                       "all records must carry the same six elements — a shifted element silently drops profile / window id: \(emissions)")
         for emission in emissions {
             XCTAssertTrue(emission.hasPrefix("set end of output to {w, winID, winName, "),
-                          "window number, id and name come first in both records: \(emission)")
+                          "window number, id and name come first in every record: \(emission)")
         }
     }
 

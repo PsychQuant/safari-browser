@@ -414,7 +414,7 @@ enum SafariBridge {
     ///   (fires `warnWriter` at most once) and collapse to `.resolvedTab`
     ///   when a specific tab is known, or `.windowID` when only the window is
     ///   known (tab defaults to current-of-window); `.windowTab` / `.windowIndex`
-    ///   only when the enumeration carried no window id (`missing value`: a window with no tabs whose id could not be read).
+    ///   only when the enumeration carried no window id (`missing value`: Safari answered `missing value` for the id, or a window with no tabs whose id could not be read).
     static func resolveToConcreteTarget(
         _ target: TargetDocument,
         firstMatch: Bool = false,
@@ -489,7 +489,8 @@ enum SafariBridge {
             return .windowTab(window: resolved.windowIndex, tabInWindow: tab)
         }
         // #351 / #305: a window-level resolution keeps the id it read, so no
-        // later Apple event looks a position up again. Legacy records have none.
+        // later Apple event looks a position up again. A record without one (Safari answered `missing value`,
+        // or a window with no tabs whose id could not be read) falls back to the position.
         if let windowID = resolved.windowID {
             return .windowID(windowID)
         }
@@ -2920,7 +2921,7 @@ enum SafariBridge {
         /// `windowIndex` (a z-order position that dangles when the user
         /// clicks another window), the id stays fixed for the window's
         /// lifetime, so `tab T of window id W` references survive z-order
-        /// churn. `nil` when the enumeration carried `missing value` (a window with no tabs whose id could not be read); since #355 a record that is not six elements fails the enumeration.
+        /// churn. `nil` when the enumeration carried `missing value` (Safari answered `missing value` for the id, or a window with no tabs whose id could not be read); since #355 a record that is not six elements fails the enumeration.
         let windowID: Int?
 
         /// Backwards-compatible initializer with `profile` / `windowID`
@@ -3518,9 +3519,11 @@ enum SafariBridge {
     /// tab's fields into text with GS (U+001D) and RS (U+001E); page titles and
     /// window names keep those characters on a real Safari, so a page could
     /// forge rows, profiles and window ids. Now page text is only ever an
-    /// AppleScript text value inside the list: the script never joins, reads,
-    /// replaces or tests its characters, and its cost is linear in the titles'
-    /// length. `listAllWindows` receives the list as AppleScript source form
+    /// AppleScript text value inside the list: the script never joins,
+    /// replaces or reads its characters one by one, and its cost is linear in
+    /// the titles' length. The one test of page text is the comparison of the
+    /// two URL lists inside `considering case` (Verify R2), which compares whole
+    /// lists and builds nothing from them (#379). `listAllWindows` receives the list as AppleScript source form
     /// (`osascript -s s` on the stateless path; the daemon converts the
     /// descriptor to the same text) and `decodeWindowEnumeration` checks its
     /// shape. Measurements: openspec change `structured-window-enumeration`,
@@ -3550,18 +3553,49 @@ enum SafariBridge {
             set windowCount to count of windows
             set output to {}
             repeat with w from 1 to windowCount
-                set tabCount to count of tabs of window w
+                -- #379: the window's id is read first, and every later read
+                -- names the window by that id. Read by position, a window
+                -- raised between two reads paired one window's id with
+                -- another's name (its profile) or tabs. Only the id read
+                -- uses the position w. A window whose id cannot be read is
+                -- counted by position; with tabs, its id is read again
+                -- without `try`, so a read that raises fails the enumeration
+                -- as it did before #379, and a `missing value` answer reads
+                -- the window by position as before, one tab at a time.
+                set winID to missing value
+                try
+                    set winID to id of window w
+                end try
+                if winID is missing value then
+                    set tabCount to count of tabs of window w
+                else
+                    set tabCount to count of tabs of window id winID
+                end if
                 if tabCount > 0 then
+                    if winID is missing value then set winID to id of window w
+                end if
+                if tabCount > 0 and winID is missing value then
+                    -- Safari answered `missing value` for the id of a window
+                    -- with tabs: no id to name it by, so it is read by
+                    -- position, one tab at a time (no batched read: this
+                    -- case is not known to occur).
                     set currentIdx to index of current tab of window w
+                    set winName to name of window w
+                    set urls to {}
+                    set names to {}
+                    repeat with t from 1 to tabCount
+                        set end of urls to (URL of tab t of window w)
+                        set end of names to (name of tab t of window w)
+                    end repeat
+                    set end of output to {w, winID, winName, currentIdx, urls, names}
+                else if tabCount > 0 then
+                    set currentIdx to index of current tab of window id winID
                     -- Window-level title carries the profile prefix
                     -- (e.g. "個人 — Plaud Web") on Safari 17+ multi-profile
                     -- setups. Per-tab `name of tab` does NOT include the
                     -- prefix, so we read the window name once per window.
                     -- `missing value` is left for the decoder (→ "").
-                    set winName to name of window w
-                    -- #79: stable window id — unlike the z-order index w,
-                    -- it doesn't dangle when the user raises another window.
-                    set winID to id of window w
+                    set winName to name of window id winID
                     -- #180: read every tab's URL / name with batched Apple
                     -- events per window instead of two per tab (109 tabs:
                     -- ~218 events → 3 per window in the common case, at most
@@ -3582,9 +3616,9 @@ enum SafariBridge {
                     set stable to false
                     repeat 2 times
                         try
-                            set urls to URL of every tab of window w
-                            set names to name of every tab of window w
-                            set urls2 to URL of every tab of window w
+                            set urls to URL of every tab of window id winID
+                            set names to name of every tab of window id winID
+                            set urls2 to URL of every tab of window id winID
                             if (count of urls) is tabCount and (count of names) is tabCount then
                                 considering case
                                     if urls = urls2 then set stable to true
@@ -3597,8 +3631,8 @@ enum SafariBridge {
                         set urls to {}
                         set names to {}
                         repeat with t from 1 to tabCount
-                            set end of urls to (URL of tab t of window w)
-                            set end of names to (name of tab t of window w)
+                            set end of urls to (URL of tab t of window id winID)
+                            set end of names to (name of tab t of window id winID)
                         end repeat
                     end if
                     -- #355: the lists go into the record as they are; no
@@ -3610,17 +3644,18 @@ enum SafariBridge {
                     -- entirely makes the enumeration sparse, and the
                     -- positional lookups in pickNativeTargetCore then resolve
                     -- `--window N` to the wrong Safari window instead of
-                    -- failing loudly. Reads below are tab-independent
-                    -- (`name` / `id`), but stay defensive — a ghost window
-                    -- that cannot answer them degrades to an anonymous slot
-                    -- (`missing value`) rather than killing enumeration.
+                    -- failing loudly. The name read stays defensive — a ghost
+                    -- window that cannot answer it degrades to an anonymous
+                    -- slot (`missing value`) rather than killing enumeration.
+                    -- With an id it is read by the id (#379); without one,
+                    -- by the position, as before.
                     set winName to missing value
                     try
-                        set winName to name of window w
-                    end try
-                    set winID to missing value
-                    try
-                        set winID to id of window w
+                        if winID is missing value then
+                            set winName to name of window w
+                        else
+                            set winName to name of window id winID
+                        end if
                     end try
                     set end of output to {w, winID, winName, 0, {}, {}}
                 end if

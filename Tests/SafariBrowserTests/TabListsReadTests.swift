@@ -160,7 +160,7 @@ final class TabListsReadTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The batched read and its guard are the window enumeration's (#180 verify R2), line for line, with the
-    /// window reference in place of `window w`: both lists checked against the tab count, the URLs read again and
+    /// window reference in place of `window id winID` (#379): both lists checked against the tab count, the URLs read again and
     /// compared case-sensitively, two attempts, then one tab at a time.
     func testTheGuardIsTheWindowEnumerationsLineForLine() throws {
         /// From `set stable to false` to the `end if` that closes the per-tab fallback, without indentation.
@@ -175,7 +175,7 @@ final class TabListsReadTests: XCTestCase, @unchecked Sendable {
         let enumeration = try guardLines(SafariBridge.listAllWindowsScript)
         let read = try guardLines(SafariBridge.tabListsScript(windowRef: ref))
         XCTAssertEqual(enumeration.count, 22, enumeration.joined(separator: "\n"))
-        XCTAssertEqual(read, enumeration.map { $0.replacingOccurrences(of: "window w", with: ref) })
+        XCTAssertEqual(read, enumeration.map { $0.replacingOccurrences(of: "window id winID", with: ref) })
         XCTAssertTrue(read.contains("set urls2 to URL of every tab of \(ref)"), read.joined(separator: "\n"))
     }
 

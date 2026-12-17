@@ -18,9 +18,12 @@ extension SafariBridge {
     /// A list the script cannot produce fails the command with `windowEnumerationCorrupt`
     /// (maintainer decision for #355: fail rather than drop rows). So does one state the script
     /// produces only while Safari's windows change under it: two windows reporting one id (a window
-    /// opened or raised mid-enumeration is read at two z-order positions). That check does not catch a
-    /// window raised between the read of its own id and the reads of its tabs, which pairs the id with
-    /// the tabs of the window then at that position; the reads keep the order they had before #355.
+    /// opened or raised mid-enumeration is read at two z-order positions). That check catches only a
+    /// window whose id is read at two positions. Since #379 the script reads each window's id first and
+    /// names the window by that id in every later read, so every field of a record comes from one
+    /// window; a window raised or opened mid-enumeration can still be read twice (caught here) or, when
+    /// a window opened, leave the last window unread (not caught). A window whose id Safari answers as
+    /// `missing value` is still read by position, and its fields can still come from two windows.
     /// The checks:
     /// 1. the text parses as source form and is a list (an empty text is not; no windows is `{}`);
     /// 2. every item is a list of six elements;
