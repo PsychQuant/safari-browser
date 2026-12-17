@@ -160,22 +160,34 @@ final class TabListsReadTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The batched read and its guard are the window enumeration's (#180 verify R2), line for line, with the
-    /// window reference in place of `window id winID` (#379): both lists checked against the tab count, the URLs read again and
+    /// window reference in place of `window id winID` (#379), or of `window w` in the enumeration's branch
+    /// for a window without an id: both lists checked against the tab count, the URLs read again and
     /// compared case-sensitively, two attempts, then one tab at a time.
     func testTheGuardIsTheWindowEnumerationsLineForLine() throws {
-        /// From `set stable to false` to the `end if` that closes the per-tab fallback, without indentation.
-        func guardLines(_ script: String) throws -> [String] {
+        /// Every block from `set stable to false` to the `end if` that closes its per-tab fallback, without
+        /// indentation.
+        func guardBlocks(_ script: String) throws -> [[String]] {
             let all = script.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-            let start = try XCTUnwrap(all.firstIndex(of: "set stable to false"))
-            let fallback = try XCTUnwrap(all[start...].firstIndex(of: "if not stable then"))
-            let end = try XCTUnwrap(all[fallback...].firstIndex(of: "end if"))
-            return Array(all[start...end])
+            var blocks: [[String]] = []
+            var cursor = all.startIndex
+            while let start = all[cursor...].firstIndex(of: "set stable to false") {
+                let fallback = try XCTUnwrap(all[start...].firstIndex(of: "if not stable then"))
+                let end = try XCTUnwrap(all[fallback...].firstIndex(of: "end if"))
+                blocks.append(Array(all[start...end]))
+                cursor = end + 1
+            }
+            return blocks
         }
         let ref = "window id 4711"
-        let enumeration = try guardLines(SafariBridge.listAllWindowsScript)
-        let read = try guardLines(SafariBridge.tabListsScript(windowRef: ref))
-        XCTAssertEqual(enumeration.count, 22, enumeration.joined(separator: "\n"))
-        XCTAssertEqual(read, enumeration.map { $0.replacingOccurrences(of: "window id winID", with: ref) })
+        let enumeration = try guardBlocks(SafariBridge.listAllWindowsScript)
+        let read = try XCTUnwrap(guardBlocks(SafariBridge.tabListsScript(windowRef: ref)).first)
+        XCTAssertEqual(enumeration.count, 2, "the window read by position and the window read by its id")
+        for block in enumeration {
+            XCTAssertEqual(block.count, 22, block.joined(separator: "\n"))
+            XCTAssertEqual(read, block.map {
+                $0.replacingOccurrences(of: "window id winID", with: ref).replacingOccurrences(of: "window w", with: ref)
+            })
+        }
         XCTAssertTrue(read.contains("set urls2 to URL of every tab of \(ref)"), read.joined(separator: "\n"))
     }
 

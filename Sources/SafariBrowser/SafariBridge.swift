@@ -3557,11 +3557,13 @@ enum SafariBridge {
                 -- names the window by that id. Read by position, a window
                 -- raised between two reads paired one window's id with
                 -- another's name (its profile) or tabs. Only the id read
-                -- uses the position w. A window whose id cannot be read is
-                -- counted by position; with tabs, its id is read again
-                -- without `try`, so a read that raises fails the enumeration
-                -- as it did before #379, and a `missing value` answer reads
-                -- the window by position as before, one tab at a time.
+                -- uses the position w. A window whose first id read raised
+                -- is counted by position; with tabs, its id is read again
+                -- without `try` (a read that raises fails the enumeration
+                -- as it did before #379) and, when that gives an id, its
+                -- tabs are counted again by the id. A window that still has
+                -- no id (Safari answered `missing value`, or a 0-tab window
+                -- whose id read raised) is read by position, as before #379.
                 set winID to missing value
                 try
                     set winID to id of window w
@@ -3572,21 +3574,44 @@ enum SafariBridge {
                     set tabCount to count of tabs of window id winID
                 end if
                 if tabCount > 0 then
-                    if winID is missing value then set winID to id of window w
+                    if winID is missing value then
+                        set winID to id of window w
+                        if winID is not missing value then set tabCount to count of tabs of window id winID
+                    end if
                 end if
                 if tabCount > 0 and winID is missing value then
                     -- Safari answered `missing value` for the id of a window
                     -- with tabs: no id to name it by, so it is read by
-                    -- position, one tab at a time (no batched read: this
-                    -- case is not known to occur).
+                    -- position, as before #379, with the same batched reads
+                    -- and guard as a window read by its id (#180, Verify R2).
+                    -- A window raised between two of these reads can still
+                    -- lend this record its name or tabs.
                     set currentIdx to index of current tab of window w
                     set winName to name of window w
                     set urls to {}
                     set names to {}
-                    repeat with t from 1 to tabCount
-                        set end of urls to (URL of tab t of window w)
-                        set end of names to (name of tab t of window w)
+                    set stable to false
+                    repeat 2 times
+                        try
+                            set urls to URL of every tab of window w
+                            set names to name of every tab of window w
+                            set urls2 to URL of every tab of window w
+                            if (count of urls) is tabCount and (count of names) is tabCount then
+                                considering case
+                                    if urls = urls2 then set stable to true
+                                end considering
+                            end if
+                        end try
+                        if stable then exit repeat
                     end repeat
+                    if not stable then
+                        set urls to {}
+                        set names to {}
+                        repeat with t from 1 to tabCount
+                            set end of urls to (URL of tab t of window w)
+                            set end of names to (name of tab t of window w)
+                        end repeat
+                    end if
                     set end of output to {w, winID, winName, currentIdx, urls, names}
                 else if tabCount > 0 then
                     set currentIdx to index of current tab of window id winID

@@ -19,27 +19,29 @@ final class WindowEnumerationBatchingTests: XCTestCase {
                       "hot path must read all names of a window in one Apple event")
     }
 
-    func testPerTabReadsSurviveOnlyInsideTheErrorFallback() {
+    func testPerTabReadsSurviveOnlyInsideTheErrorFallback() throws {
         // The batched reads keep a per-tab fallback (a tab mid-load or a
         // ghost tab could make the whole-window read raise). That fallback
-        // must be the ONLY place per-tab reads remain in the window-id
-        // branch: any occurrence before the fallback would mean the hot path
-        // is still O(tabs). #379: the other per-tab reads are the positional
-        // ones of a window whose id Safari answered as `missing value`.
+        // must be the ONLY place per-tab reads remain: any occurrence before
+        // the fallback would mean the hot path is still O(tabs). #379: this
+        // holds in both reading branches, the window read by its id and the
+        // window read by position because Safari answered `missing value`
+        // for its id.
         let s = SafariBridge.listAllWindowsScript
-        guard let onError = s.range(of: "if not stable then") else {
-            return XCTFail("batched reads need a fallback to the per-tab loop when no stable batch was read")
-        }
-        for needle in ["URL of tab t of window id winID", "name of tab t of window id winID"] {
-            var occurrences = 0
-            var cursor = s.startIndex
-            while let found = s.range(of: needle, range: cursor..<s.endIndex) {
-                occurrences += 1
-                XCTAssertTrue(found.lowerBound > onError.lowerBound,
-                              "`\(needle)` appears before the fallback — hot path is still per-tab")
-                cursor = found.upperBound
+        let byID = try lines(s, from: "else if tabCount > 0 then", to: "else")
+        let positional = try lines(s, from: "if tabCount > 0 and winID is missing value then",
+                                   to: "else if tabCount > 0 then")
+        let branches = [("window id winID", byID), ("window w", positional)]
+        for (ref, branch) in branches {
+            let onError = try XCTUnwrap(branch.firstIndex(of: "if not stable then"),
+                                        "\(ref): batched reads need a fallback to the per-tab loop")
+            XCTAssertTrue(branch.contains("set urls to URL of every tab of \(ref)"), ref)
+            for needle in ["URL of tab t of \(ref)", "name of tab t of \(ref)"] {
+                XCTAssertEqual(s.components(separatedBy: needle).count - 1, 1,
+                               "expected exactly one fallback read of `\(needle)`")
+                let at = try XCTUnwrap(branch.firstIndex { $0.contains(needle) }, needle)
+                XCTAssertGreaterThan(at, onError, "`\(needle)` appears before the fallback — hot path is still per-tab")
             }
-            XCTAssertEqual(occurrences, 1, "expected exactly one fallback read of `\(needle)`, got \(occurrences)")
         }
     }
 
@@ -132,31 +134,57 @@ final class WindowEnumerationBatchingTests: XCTestCase {
                       idBranch.joined(separator: "\n"))
     }
 
-    func testPositionalPerTabReadsAppearOnlyForAWindowWithoutAnID() throws {
+    func testAWindowWithoutAnIDIsReadByPositionWithTheSameBatchedGuard() throws {
         // #379 item 1: a window whose id Safari answered as `missing value`
         // has no id to name it by. That branch, and only it, reads by
-        // position; it is guarded by the id check, not by `tabCount` alone.
+        // position, and it reads as before #379: the batched reads and the
+        // guard of the window read by its id, line for line, with `window w`
+        // in place of `window id winID` (window-enumeration spec,
+        // requirement 1).
         let s = SafariBridge.listAllWindowsScript
         let positional = try lines(s, from: "if tabCount > 0 and winID is missing value then",
                                    to: "else if tabCount > 0 then")
-        for needle in ["URL of tab t of window w", "name of tab t of window w"] {
-            XCTAssertEqual(s.components(separatedBy: needle).count - 1, 1, needle)
-            XCTAssertTrue(positional.contains { $0.contains(needle) }, needle)
-        }
+        let byID = try lines(s, from: "else if tabCount > 0 then", to: "else")
         XCTAssertEqual(positional.first { !$0.hasPrefix("--") }, "set currentIdx to index of current tab of window w",
                        "the current tab is read first inside the guard (#85)")
-        XCTAssertFalse(positional.contains { $0.contains("every tab") },
-                       "no batched read in the positional branch: \(positional)")
+        XCTAssertFalse(positional.contains { $0.contains("window id") }, positional.joined(separator: "\n"))
+        func guardBlock(_ branch: [String]) throws -> [String] {
+            let start = try XCTUnwrap(branch.firstIndex(of: "set stable to false"))
+            let fallback = try XCTUnwrap(branch[start...].firstIndex(of: "if not stable then"))
+            let end = try XCTUnwrap(branch[fallback...].firstIndex(of: "end if"))
+            return Array(branch[start...end])
+        }
+        let positionalGuard = try guardBlock(positional)
+        XCTAssertEqual(positionalGuard.count, 22, positionalGuard.joined(separator: "\n"))
+        XCTAssertEqual(positionalGuard,
+                       try guardBlock(byID).map { $0.replacingOccurrences(of: "window id winID", with: "window w") })
     }
 
     func testAWindowWithTabsWhoseIDReadRaisedIsReadAgainWithoutTry() throws {
         // #379 item 1: the first id read sits in `try` so a 0-tab ghost window
         // cannot fail the enumeration. A window with tabs reads its id again
         // outside `try`, so a read that raises still fails the enumeration as
-        // before #379 instead of quietly falling back to positions.
+        // before #379 instead of quietly falling back to positions; an id
+        // read that way recounts the tabs by the id, so the count and the
+        // tabs come from one window. Wrapping any of these lines in `try`
+        // changes the lines and fails this test.
         let s = SafariBridge.listAllWindowsScript
         let guarded = try lines(s, from: "if tabCount > 0 then", to: "end if")
-        XCTAssertEqual(guarded, ["if winID is missing value then set winID to id of window w"])
+        XCTAssertEqual(guarded, [
+            "if winID is missing value then",
+            "set winID to id of window w",
+            "if winID is not missing value then set tabCount to count of tabs of window id winID",
+        ])
+    }
+
+    func testTheShellRecordReadsTheNameByTheIDWhenItHasOne() throws {
+        // #379 item 1: a 0-tab window with an id reads its name, and so its
+        // profile, by the id; only a window without one reads it by position.
+        let s = SafariBridge.listAllWindowsScript
+        XCTAssertEqual(s.components(separatedBy: "set winName to name of window id winID").count - 1, 2,
+                       "the window read by id and the shell record both read the name by the id")
+        XCTAssertEqual(s.components(separatedBy: "set winName to name of window w").count - 1, 2,
+                       "only the positional window and the id-less shell record read the name by position")
     }
 
     func testTheEnumerationScriptCompiles() {

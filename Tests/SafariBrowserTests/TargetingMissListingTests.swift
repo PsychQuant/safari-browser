@@ -177,7 +177,7 @@ final class TargetingMissListingTests: XCTestCase, @unchecked Sendable {
     // MARK: verify F8, F10, F13 — what the hint says about the entries it points at
 
     /// Verify F8: `checkWindowID` labels a record without an id the way `entryLabel` does, so a `--window-id`
-    /// miss under `--profile` on legacy records gets the no-id hint, not `--window N` with the profile still set.
+    /// miss under `--profile` on records without window ids gets the no-id hint, not `--window N` with the profile still set.
     func testAWindowIDMissOnLegacyRecordsUnderAProfileSaysTheyHaveNoID() throws {
         let found = miss(.windowID(999), profile: "Work", in: Self.windows(ids: false))
         XCTAssertEqual(found.entries, [

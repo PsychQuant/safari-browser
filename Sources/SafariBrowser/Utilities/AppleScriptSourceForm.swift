@@ -56,8 +56,10 @@ enum AppleScriptSourceForm {
     }
 
     /// How deep lists may nest (#379 item 11). The values this tool reads nest three deep at most (the
-    /// window enumeration: the list, a window, its URL or title list); the limit keeps a value of
-    /// another shape from recursing without bound if the parser is reused for it.
+    /// window enumeration: the list, a window, its URL or title list). The limit keeps a reply of
+    /// another shape from recursing without bound: one the parser is reused for, or a forged reply from
+    /// a process that answered on the daemon's socket in its place (#379 item 9), which before this
+    /// limit could overflow the stack and now fails with a parse error.
     static let maxDepth = 32
 
     /// Parse source form text. The scan works on UTF-8 bytes: `"`, `\`, `{`, `}` and `,` are ASCII

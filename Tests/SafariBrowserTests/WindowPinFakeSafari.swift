@@ -10,7 +10,7 @@ import XCTest
 /// - `raiseAfterScripts = k`: after the k-th script, the LAST window is moved to the front, so every
 ///   position names another window from then on.
 /// - `closeAfterScripts = (k, id)`: after the k-th script, window `id` closes.
-/// - `withoutIDs`: the enumeration carries no window ids (a legacy record).
+/// - `withoutIDs`: the enumeration carries no window ids (records without an id).
 final class PinFakeSafari: @unchecked Sendable {
     typealias Window = (id: Int, profile: String, tabs: [String])
 
