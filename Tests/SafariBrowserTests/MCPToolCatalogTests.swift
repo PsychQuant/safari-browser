@@ -30,6 +30,20 @@ final class MCPToolCatalogTests: XCTestCase {
         XCTAssertEqual(schema["properties"]?["positionals"]?["required"], .array([.string("url")]))
     }
 
+    /// #390: save-pdf keeps --allow-service-worker over MCP (decision 2026-12-04), and its description names the cost.
+    /// spec-example: save-pdf / the MCP option
+    func testSavePDFOffersAllowServiceWorkerAndNamesTheCost() throws {
+        let tool = try XCTUnwrap(current().tools.first { $0.name == "safari.save-pdf" })
+        let option = try XCTUnwrap(tool.descriptor["inputSchema"]?["properties"]?["options"]?["properties"]?["allow-service-worker"])
+        XCTAssertEqual(option["type"], .string("boolean"))
+        guard case .string(let description)? = option["description"] else { return XCTFail("no description: \(option)") }
+        XCTAssertTrue(description.contains("the service worker can then see the read"), description)
+        guard case .string(let summary)? = tool.descriptor["description"] else { return XCTFail("no tool description") }
+        XCTAssertTrue(summary.contains("its service worker may answer the read"), summary)
+        // The tool description is the abstract alone, so it carries where the check comes from (#390 verify r3 row 4).
+        XCTAssertTrue(summary.contains("the page's own JavaScript"), summary)
+    }
+
     func testLiteralValuesAndStdinStaySeparate() throws {
         let actual = try current().invocation(toolName: "safari.open", input: .object([
             "positionals": .object(["url": .string("-quoted 'URL' $(noop)\n")]),
