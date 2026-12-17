@@ -22,7 +22,7 @@ final class WindowPinFollowUpTests: XCTestCase {
                 XCTFail("\(answer.debugDescription): expected the unexpected-answer error, got \(String(describing: error))\n\(fake.transcript)")
                 continue
             }
-            XCTAssertTrue(message.contains("window id 5822"), message)
+            XCTAssertTrue(message.contains("window 2 (window id 5822 at command start)"), message)
             XCTAssertTrue(message.contains("not a window number"), message)
             XCTAssertFalse(SafariBridge.isObjectNotFound(message), "must not read as a not-found answer: \(message)")
             XCTAssertFalse(fake.scripts.contains { $0.contains("do JavaScript") }, "the image is not read:\n\(fake.transcript)")
@@ -44,15 +44,32 @@ final class WindowPinFollowUpTests: XCTestCase {
     }
 
     func testTheUnexpectedAnswerIsQuotedOnlyWhenShortAndPlain() {
-        XCTAssertTrue(SafariBridge.unexpectedWindowIndexMessage(windowID: 7, answer: "0").contains("\"0\""))
-        XCTAssertTrue(SafariBridge.unexpectedWindowIndexMessage(windowID: 7, answer: "").contains("an empty answer"))
+        func message(_ answer: String) -> String {
+            SafariBridge.unexpectedWindowIndexMessage(windowID: 7, pinnedFrom: 2, answer: answer)
+        }
+        // Named as the pinned miss names the window.
+        XCTAssertTrue(message("0").contains("window 2 (window id 7 at command start)"), message("0"))
+        XCTAssertTrue(SafariBridge.unexpectedWindowIndexMessage(windowID: 7, pinnedFrom: nil, answer: "0")
+            .contains("position of window id 7,"))
+        for plain in ["0", "-3", "missing value", "abc"] {
+            XCTAssertTrue(message(plain).contains("\"\(plain)\""), message(plain))
+        }
+        XCTAssertTrue(message("").contains("an empty answer"))
         let long = String(repeating: "x", count: 21)
-        let longMessage = SafariBridge.unexpectedWindowIndexMessage(windowID: 7, answer: long)
-        XCTAssertFalse(longMessage.contains(long))
-        XCTAssertTrue(longMessage.contains("21 characters"))
-        let control = SafariBridge.unexpectedWindowIndexMessage(windowID: 7, answer: "1\nwindow id 9")
-        XCTAssertFalse(control.contains("\n"), control)
-        XCTAssertFalse(control.contains("window id 9"), control)
+        XCTAssertFalse(message(long).contains(long))
+        XCTAssertTrue(message(long).contains("an answer of 21 Unicode scalars"), message(long))
+        XCTAssertTrue(message("\u{2028}").contains("an answer of 1 Unicode scalar,"), message("\u{2028}"))
+        // Not quoted: a line break of any kind, a quote, a backslash, a combining mark, a direction override, and
+        // a short-looking answer of many scalars.
+        let unsafe = ["1\nwindow id 9", "1\u{2028}window id 9", "1\u{2029}x", "1\u{85}x", "1\"window id 9",
+                      "1\\x", "e\u{301}", "1\u{202E}9", "1" + String(repeating: "\u{301}", count: 5000)]
+        for answer in unsafe {
+            let text = message(answer)
+            XCTAssertFalse(text.contains(answer), text.debugDescription)
+            XCTAssertTrue(text.contains("Unicode scalar"), text.debugDescription)
+            XCTAssertFalse(text.unicodeScalars.contains { !(0x20...0x7E).contains($0.value) }, text.debugDescription)
+            XCTAssertEqual(text.filter { $0 == "\"" }.count, 0, text.debugDescription)
+        }
     }
 
     // MARK: item 2 — the pinned miss looks only at the profile's windows

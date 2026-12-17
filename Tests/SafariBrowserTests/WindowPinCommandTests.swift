@@ -158,6 +158,10 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertFalse(after.isEmpty, "the navigation was attempted:\n\(fake.transcript)")
         XCTAssertFalse(after.contains(where: namesAPosition), "nothing after the pin names a position:\n\(fake.transcript)")
         XCTAssertFalse(after.contains { $0.contains("window id 6933") }, "the window now in position 2 is not addressed:\n\(fake.transcript)")
+        // Nor does it fall back to another window: the front one, the first document, or another id.
+        for other in ["front window", "document 1", "window id 4711"] {
+            XCTAssertFalse(after.contains { $0.contains(other) }, "`\(other)` is addressed after the pin:\n\(fake.transcript)")
+        }
         XCTAssertFalse(fake.scripts.contains { $0.contains("make new document") || $0.contains("make new tab") },
                        "no window or tab is created:\n\(fake.transcript)")
     }
@@ -368,7 +372,7 @@ final class WindowPinCommandTests: XCTestCase {
                 seen.insert(name)
                 // A call, with or without the `note:` argument `exec` passes. Comments and string literals are
                 // blanked first, so a mention of the call in either does not count as a call (#377 item 5).
-                if Self.code(block).contains(".pinWindowAtStart(") { continue }
+                if Self.pinsTheWindow(block) { continue }
                 if known[name] == nil { missing.append("\(file): \(name)") }
             }
         }
@@ -376,10 +380,27 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertEqual(Set(known.keys).subtracting(seen), [], "a known exception that no longer exists")
     }
 
+    /// #377 item 5: whether a command struct's source calls `pinWindowAtStart`, with or without the `note:`
+    /// argument `exec` passes, in its code: a mention in a comment or a string literal does not count.
+    static func pinsTheWindow(_ block: String) -> Bool {
+        code(block).contains(".pinWindowAtStart(")
+    }
+
+    func testTheShapeCheckCountsOnlyACallInCode() {
+        XCTAssertTrue(Self.pinsTheWindow("func run() async throws {\n    try await target.pinWindowAtStart()\n}"))
+        XCTAssertTrue(Self.pinsTheWindow("try await target.pinWindowAtStart(note: n) // pins"))
+        XCTAssertFalse(Self.pinsTheWindow("// try await target.pinWindowAtStart()\nlet x = 1"))
+        XCTAssertFalse(Self.pinsTheWindow("/* target.pinWindowAtStart() */ let x = 1"))
+        XCTAssertFalse(Self.pinsTheWindow("let help = \"call target.pinWindowAtStart() first\""))
+        XCTAssertFalse(Self.pinsTheWindow("let doc = #\"target.pinWindowAtStart()\"#"))
+    }
+
     /// #377 item 5: Swift source with its comments and the contents of its string literals replaced by spaces,
     /// so a shape check reads only code. Handles `//` and nested `/* */` comments, `"…"` and `"""…"""` literals
-    /// with backslash escapes, and raw strings (`#"…"#`). Interpolations inside a literal are blanked with it,
-    /// which errs on the side of a missing call, not a hidden one.
+    /// with backslash escapes, and raw strings (`#"…"#`). Interpolations inside a literal are blanked with it.
+    /// Not handled: a string literal inside an interpolation (`"\(f("x"))"`). Its quotes end and reopen the outer
+    /// literal, so text after it can be read as code (a mention would count as a call) or code blanked (a call
+    /// would be missed). No command source has one today.
     static func code(_ source: String) -> String {
         let c = Array(source)
         var out = c

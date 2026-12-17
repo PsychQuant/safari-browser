@@ -376,7 +376,8 @@ enum SafariBridge {
             let raw = try await runAppleScript("tell application \"Safari\" to get index of window id \(windowID)", timeout: 2)
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let index = Int(text), index > 0 else {
-                throw SafariBrowserError.appleScriptFailed(unexpectedWindowIndexMessage(windowID: windowID, answer: text))
+                throw SafariBrowserError.appleScriptFailed(
+                    unexpectedWindowIndexMessage(windowID: windowID, pinnedFrom: pinnedFrom, answer: text))
             }
             return index
         } catch SafariBrowserError.appleScriptFailed(let message) where isObjectNotFound(message) {
@@ -387,18 +388,24 @@ enum SafariBridge {
             availableDocuments: [windowIDMissNote(pinnedFrom: pinnedFrom, tabs: false)])
     }
 
-    /// #377 item 9: the error for an index read that answered something other than a positive whole number. The
-    /// answer is quoted only when it is short and holds no control characters, so a reply cannot shape the message.
-    static func unexpectedWindowIndexMessage(windowID: Int, answer: String) -> String {
+    /// #377 item 9: the error for an index read that answered something other than a positive whole number. It
+    /// names the window as the pinned miss does. The answer is quoted only when it is at most 20 Unicode scalars,
+    /// each printable ASCII other than `"` and `\`, so a reply cannot add a line, a quote or a combining mark to
+    /// the message; any other answer is described by its length.
+    static func unexpectedWindowIndexMessage(windowID: Int, pinnedFrom: PinnedFrom?, answer: String) -> String {
+        let scalars = answer.unicodeScalars
         let shown: String
-        if answer.isEmpty {
+        if scalars.isEmpty {
             shown = "an empty answer"
-        } else if answer.count <= 20, !answer.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+        } else if scalars.count <= 20,
+                  scalars.allSatisfy({ (0x20...0x7E).contains($0.value) && $0 != "\"" && $0 != "\\" }) {
             shown = "\"\(answer)\""
         } else {
-            shown = "an answer of \(answer.count) characters"
+            shown = "an answer of \(scalars.count) Unicode scalar\(scalars.count == 1 ? "" : "s")"
         }
-        return "Safari answered \(shown) for the position of window id \(windowID), not a window number; the window was not looked up again"
+        return "Safari answered \(shown) for the position of "
+            + "\(windowIDDescription(windowID, tab: nil, pinnedFrom: pinnedFrom)), not a window number; "
+            + "the window was not looked up again"
     }
 
     /// Identity lookup is separate from the AX probe budget.
