@@ -16,7 +16,8 @@
 #
 # The new window opens in the profile of the window in front (#383), so before it opens anything the run checks
 # the front window's profile (when Safari has a window), and before any case it checks the new window's; it stops,
-# counted as a failure, when either is not E2E_SAVE_PDF_PROFILE (default 個人). With
+# counted as a failure, when either is not E2E_SAVE_PDF_PROFILE (default 個人), or when Safari does not answer the
+# question about its windows. It records the windows already open and never adopts or closes one of them. With
 # E2E_SAVE_PDF_PROFILE=- the other cases run in the front window's profile and the service-worker cases are
 # skipped.
 #
@@ -24,7 +25,8 @@
 # port chosen for the run, unless E2E_SAVE_PDF_PORT is set; the run prints it at the start) in that profile, and
 # unregister those two before the window closes, also when the run stops early on an error or a signal it can
 # trap. They are not registered on an origin that already has registrations for those scopes, which only a port
-# given in E2E_SAVE_PDF_PORT can have. A run killed with SIGKILL leaves them registered on that origin: remove
+# given in E2E_SAVE_PDF_PORT can have, nor when the page that looks for them does not answer. A run killed with
+# SIGKILL leaves them registered on that origin: remove
 # 127.0.0.1 in Safari's Settings, Privacy, Manage Website Data. A run that cannot confirm they are gone fails.
 #
 # Exit 77 (automake skip) when the guard is not set, Safari is not running, or E2E_SAVE_PDF_PROFILE=- skipped the
@@ -39,12 +41,20 @@ pgrep -x Safari >/dev/null || { echo "Safari is not running; skipping"; exit 77;
 
 SB="${SAFARI_BROWSER_BIN:-.build/debug/safari-browser}"
 WANT_PROFILE="${E2E_SAVE_PDF_PROFILE:-個人}"
-PORT="${E2E_SAVE_PDF_PORT:-$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}"
+# The port is settled before the temporary folder exists, so a run that stops here leaves nothing behind.
+if [[ -n "${E2E_SAVE_PDF_PORT:-}" ]]; then
+    PORT="$E2E_SAVE_PDF_PORT"
+    [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "E2E_SAVE_PDF_PORT must be a port number"; exit 2; }
+else
+    PORT="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])' 2>/dev/null)"
+    [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "could not choose a free port on 127.0.0.1"; exit 2; }
+fi
 WORK="$(mktemp -d)"
 SERVER_PID=""
-[[ "$PORT" =~ ^[0-9]+$ ]] || { echo "E2E_SAVE_PDF_PORT must be a port number"; exit 2; }
 WINDOW=""
 OPENED=""
+# Safari's window ids before the run opens its own, as an AppleScript list body ("12,34"); set before the open.
+KNOWN_WINDOWS=""
 WORKERS_REGISTERED=""
 passed=0
 failed=0
@@ -54,18 +64,23 @@ pass() { passed=$((passed + 1)); echo "  ✓ $1"; return 0; }
 fail() { failed=$((failed + 1)); echo "  ✗ $1"; [[ -n "${2:-}" ]] && echo "      $2"; return 0; }
 note() { echo "  - $1"; }
 
+# The fixture window is a window on this origin that was not open before the run: a window of the user's on the same
+# origin (a port given in E2E_SAVE_PDF_PORT can be reused) is never taken for it.
 fixture_window() {
     osascript -e "tell application \"Safari\"
+        set knownIDs to {$KNOWN_WINDOWS}
         repeat with w in windows
             try
-                if URL of current tab of w starts with \"http://127.0.0.1:$PORT/\" then return id of w
+                if knownIDs does not contain (id of w) then
+                    if URL of current tab of w starts with \"http://127.0.0.1:$PORT/\" then return id of w
+                end if
             end try
         end repeat
     end tell" 2>/dev/null
 }
 
 cleanup() {
-    # Only a window this run opened is adopted: a window of the user's on this origin is left alone.
+    # Only a window this run opened is adopted (fixture_window skips every window that was open before it).
     [[ -z "$WINDOW" && -n "$OPENED" ]] && WINDOW="$(fixture_window)"
     [[ -n "$WORKERS_REGISTERED" && -n "$WINDOW" ]] && unregister_workers
     [[ -n "$WINDOW" ]] && osascript -e "tell application \"Safari\" to close window id $WINDOW" >/dev/null 2>&1
@@ -241,17 +256,19 @@ no_new_request() { [[ "$(requests)" == "$1" ]] && pass "no request reached the s
 # Each call opens its own address, so a second call (from the EXIT trap) never matches the first call's tab.
 CLEANUPS=0
 # The main path passes "main": there an unconfirmed cleanup is a failure. The EXIT trap only warns.
-# Prints found:N, the registrations for the test's two scopes on this origin, or whatever the page said instead.
+# Sets WORKERS_FOUND to found:N, the registrations for the test's two scopes on this origin, or to whatever the page
+# said instead (nothing, or "cleaning" when it never answered). It runs in this shell, not in $( ), so CLEANUPS counts.
+WORKERS_FOUND=""
 check_workers() {
-    local i state="" page
+    local i page
+    WORKERS_FOUND=""
     CLEANUPS=$((CLEANUPS + 1)); page="sw-cleanup.html?check=1&run=$CLEANUPS-$$"
     open_tab "$page"
     for i in $(seq 1 40); do
-        state=$("$SB" js "document.getElementById('s') ? document.getElementById('s').textContent : ''" --url "127.0.0.1:$PORT/$page" 2>/dev/null)
-        [[ "$state" == found:* ]] && break
+        WORKERS_FOUND=$("$SB" js "document.getElementById('s') ? document.getElementById('s').textContent : ''" --url "127.0.0.1:$PORT/$page" 2>/dev/null)
+        [[ "$WORKERS_FOUND" == found:* ]] && break
         sleep 0.5
     done
-    echo "$state"
 }
 unregister_workers() {
     local i state="" page strict="${1:-}"
@@ -293,19 +310,28 @@ window_in_profile() { # window_in_profile [id]: the fixture window by default
 echo "Safari has $(osascript -e 'tell application "Safari" to count windows' 2>/dev/null) window(s) open; this test adds one."
 
 echo "=== a no-store PDF ==="
-# #383: the new window opens in the front window's profile, so that profile is checked before anything opens.
-if [[ "$WANT_PROFILE" != "-" ]]; then
-    front=$(osascript -e 'tell application "Safari" to if (count windows) > 0 then return id of front window' 2>/dev/null)
-    if [[ -n "$front" ]]; then
-        if ! in_profile=$(window_in_profile "$front"); then
-            echo "could not list the documents of the profile $WANT_PROFILE, so nothing was opened"; exit 1
-        elif [[ "$in_profile" != "True" ]]; then
-            echo "the front Safari window is not in the profile $WANT_PROFILE, so nothing was opened; bring a window of that profile to the front, or set E2E_SAVE_PDF_PROFILE=- to run the other cases in the front window's profile"; exit 1
-        fi
+# The windows already open are recorded first: they are never adopted or closed, and they tell "no window" from a
+# query that failed. A query that fails stops the run before anything opens.
+if ! KNOWN_WINDOWS=$(osascript -e 'tell application "Safari" to get id of every window' 2>/dev/null); then
+    echo "could not ask Safari for its windows, so nothing was opened"; exit 1
+fi
+KNOWN_WINDOWS=$(printf '%s' "$KNOWN_WINDOWS" | tr -d ' \n')
+[[ -z "$KNOWN_WINDOWS" || "$KNOWN_WINDOWS" =~ ^[0-9]+(,[0-9]+)*$ ]] \
+    || { echo "Safari's window ids came back as '$KNOWN_WINDOWS', so nothing was opened"; exit 1; }
+# #383: the new window opens in the front window's profile, so that profile is checked before anything opens. With no
+# window open Safari picks the profile, and the check after the open catches a wrong one.
+if [[ "$WANT_PROFILE" != "-" && -n "$KNOWN_WINDOWS" ]]; then
+    if ! front=$(osascript -e 'tell application "Safari" to return id of front window' 2>/dev/null) || ! [[ "$front" =~ ^[0-9]+$ ]]; then
+        echo "could not ask Safari for its front window, so nothing was opened"; exit 1
+    fi
+    if ! in_profile=$(window_in_profile "$front"); then
+        echo "could not list the documents of the profile $WANT_PROFILE, so nothing was opened"; exit 1
+    elif [[ "$in_profile" != "True" ]]; then
+        echo "the front Safari window is not in the profile $WANT_PROFILE, so nothing was opened; bring a window of that profile to the front, or set E2E_SAVE_PDF_PROFILE=- to run the other cases in the front window's profile"; exit 1
     fi
 fi
 OPENED=1
-"$SB" open --new-window "$base/nostore.pdf" >/dev/null 2>&1
+"$SB" open --new-window "$base/nostore.pdf" >/dev/null 2>&1 || { fail "open --new-window failed"; exit 1; }
 sleep 1
 WINDOW="$(fixture_window)"
 [[ -n "$WINDOW" ]] || { fail "the fixture window did not open"; exit 1; }
@@ -494,13 +520,19 @@ SW_SCOPES="pass net"
 # line. The navigation report is the positive control for that; the replaced address below is the positive
 # control for the verdict.
 # A port given in E2E_SAVE_PDF_PORT can carry registrations of an earlier run, which the cleanup could not tell from
-# this run's, so the cases do not run then.
+# this run's, so the cases do not run then. A check page that does not answer says nothing about registrations, and
+# the cases do not run then either.
 if [[ -n "$SW_SCOPES" ]]; then
-    found=$(check_workers)
-    if [[ "$found" != "found:0" ]]; then
-        fail "127.0.0.1:$PORT already has a service worker for the test's scopes (${found:-no answer}), so the service-worker cases did not run" "remove 127.0.0.1 in Safari's Settings, Privacy, Manage Website Data, or leave E2E_SAVE_PDF_PORT unset"
-        SW_SCOPES=""
-    fi
+    check_workers
+    case "$WORKERS_FOUND" in
+        found:0) ;;
+        found:*)
+            fail "127.0.0.1:$PORT already has a service worker for the test's scopes ($WORKERS_FOUND), so the service-worker cases did not run" "remove 127.0.0.1 in Safari's Settings, Privacy, Manage Website Data, or leave E2E_SAVE_PDF_PORT unset"
+            SW_SCOPES="" ;;
+        *)
+            fail "the page that looks for earlier registrations on 127.0.0.1:$PORT did not answer (${WORKERS_FOUND:-nothing}), so the service-worker cases did not run"
+            SW_SCOPES="" ;;
+    esac
 fi
 for scope in $SW_SCOPES; do
     WORKERS_REGISTERED=1

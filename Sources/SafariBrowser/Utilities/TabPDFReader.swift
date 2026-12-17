@@ -147,12 +147,13 @@ enum TabPDFReader {
     }
 
     /// The page's record for a failed read made with the flag: no service worker for a tab it recorded as
-    /// uncontrolled, the verdict for a controlled one, and unknown for anything else.
+    /// uncontrolled (`no:none`, the only record the page writes for one), the verdict for a controlled one, and unknown
+    /// for anything else (#390 verify r5 row 14).
     static func serviceWorkerPart(record: String) -> SavePDFFailure.ServiceWorkerPart {
         let parts = record.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2 else { return .unknown }
         switch String(parts[0]) {
-        case "no": return .none
+        case "no": return parts[1] == "none" ? .none : .unknown
         case "yes":
             if let verdict = ServiceWorkerVerdict(rawValue: String(parts[1])), verdict != .none { return .verdict(verdict) }
             return .unknown
@@ -250,7 +251,8 @@ enum TabPDFReader {
     /// this call could not produce, and nothing is transferred. With the flag the refusal is the reply this call could
     /// not produce. A failure of a read made with the flag carries the page's record: nothing for a tab it recorded as
     /// uncontrolled, the read's verdict for a controlled one, and unknown when the record cannot be read back.
-    private static func awaitCompletion(
+    /// Internal, not private, so a test can drive it with a fake page (#390 verify r5 row 9).
+    static func awaitCompletion(
         slot: ResultSlot, deadline: ContinuousClock.Instant, deadlineSeconds: Double, allowServiceWorker: Bool,
         run: (String) async throws -> String
     ) async throws -> (bytes: Int, length: Int, verdict: ServiceWorkerVerdict) {
@@ -264,12 +266,16 @@ enum TabPDFReader {
                     throw SafariBrowserError.savePDF(.damagedReply(detail: "the service-worker refusal for a read made with --allow-service-worker"))
                 }
                 // Only a read made with the flag on a controlled tab can have reached a service worker (#390 fix2,
-                // fix3). The record is read only for the failures that report it; a cancellation stays a cancellation.
+                // fix3). The record is read only for the failures that report it, and only before the deadline, so the
+                // read stays within it; past the deadline the part is unknown. A cancellation stays a cancellation, also
+                // one that came while the record was read (#390 verify r5 row 9).
                 guard failure.withServiceWorker(.unknown) != failure else { throw SafariBrowserError.savePDF(failure) }
-                let record: String
-                do { record = try await run(controlledScript(slot: slot)) } catch {
-                    if error is CancellationError || Task.isCancelled { throw error }
-                    record = ""
+                var record = ""
+                if ContinuousClock.now < deadline {
+                    do { record = try await run(controlledScript(slot: slot)) } catch {
+                        if error is CancellationError || Task.isCancelled { throw error }
+                    }
+                    try Task.checkCancellation()
                 }
                 throw SafariBrowserError.savePDF(failure.withServiceWorker(serviceWorkerPart(record: record)))
             case .gone: throw SafariBrowserError.savePDF(.pageReplaced)
