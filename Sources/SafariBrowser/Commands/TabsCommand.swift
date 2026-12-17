@@ -47,8 +47,10 @@ struct TabsCommand: AsyncParsableCommand {
         do {
             try SafariBridge.checkWindowID(id, profile: profile, in: windows)
         } catch SafariBrowserError.documentNotFound(_, let available) where target.windowID == nil {
-            let typed = [target.window.map { "--window \($0)" }, profile.map { "--profile \"\($0)\"" }]
+            let flags = [target.window.map { "--window \($0)" }, profile.map { "--profile \"\($0)\"" }]
                 .compactMap { $0 }.joined(separator: " ")
+            // #367: no flag names the front window whose id was read at command start.
+            let typed = flags.isEmpty ? "front window" : flags
             throw SafariBrowserError.documentNotFound(
                 pattern: "window id \(id) (\(typed)), closed during the command", availableDocuments: available)
         }
@@ -80,7 +82,16 @@ struct TabsCommand: AsyncParsableCommand {
             // `readTabs` answers "no tabs" when no window is open at all.
             if tabs.isEmpty { try await requireOpen(resolved, typed: base, profile: profile) }
         } else {
-            tabs = try await SafariBridge.listTabs(probeDialog: false)
+            // #367: the front window is read by the id read for it, so one that closes before its tabs are read
+            // is reported as closed, not as a raw -1728. A window that was the last one open is no tabs, as before.
+            let frontID = await SafariBridge.frontWindowID()
+            do {
+                tabs = try await SafariBridge.listFrontTabs(windowID: frontID)
+            } catch where frontID != nil && Self.isObjectNotFound(error) {
+                let front = SafariBridge.ResolvedWindowTarget(windowIndex: 1, tabIndexInWindow: nil, windowID: frontID)
+                try await requireOpen(front, typed: .frontWindow, profile: nil, after: error)
+                throw error
+            }
         }
         guard !tabs.isEmpty else {
             if json { print("[]") }
@@ -120,7 +131,9 @@ struct TabsCommand: AsyncParsableCommand {
         _ tabs: [SafariBridge.TabInfo], observation: WindowDialogObservation
     ) -> [String] {
         tabs.map { tab in
-            let row = "\(tab.index)\t\(tab.title)\t\(tab.url)"
+            // #369: the title is page text; escaped (TAB, line breaks, controls) so it stays one TSV field
+            // on one line. `--json` keeps it as Safari returned it.
+            let row = "\(tab.index)\t\(TerminalText.escaped(tab.title))\t\(tab.url)"
             guard let suffix = observation.status(for: tab.windowID).textSuffix else { return row }
             return row + "\t" + suffix
         }

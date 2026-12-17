@@ -770,6 +770,36 @@ final class SavePDFPublishTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging.path), [])
     }
 
+    /// `mkdtemp` writes the private folder's name into a C buffer, and the path read back from that buffer is
+    /// the folder that is staged in and removed (#393). A root whose name is not ASCII puts bytes above 0x7F
+    /// in the buffer: the document is still published, and the root is left empty, so the path read back was
+    /// the folder `mkdtemp` made.
+    func testThePrivateFolderIsMadeUsedAndRemovedUnderARootWhoseNameIsNotASCII() throws {
+        let root = folder.appendingPathComponent("暫存 é ü")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let bytes = TabPDFFixture.pdf()
+        let result = try TabPDFReader.publish(.init(bytes: bytes, url: TabPDFFixture.signedURL),
+                                              to: folder.appendingPathComponent("out.pdf").path, force: false, stagingRoot: root,
+                                              protectedFolder: folder.appendingPathComponent("no-such-folder"))
+        XCTAssertEqual(result.pages, 1)
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("out.pdf")), bytes)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
+    /// A root that is not there fails in `mkdtemp`, with the system's own words and nothing written.
+    func testARootThatIsNotThereIsAStagingFailure() {
+        let missing = folder.appendingPathComponent("no-such-root")
+        XCTAssertThrowsError(try TabPDFReader.publish(
+            .init(bytes: TabPDFFixture.pdf(), url: TabPDFFixture.signedURL),
+            to: folder.appendingPathComponent("out.pdf").path, force: false, stagingRoot: missing,
+            protectedFolder: folder.appendingPathComponent("no-such-folder"))) { error in
+            guard case SafariBrowserError.savePDF(.stagingFailed(let detail)) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(detail, String(cString: strerror(ENOENT)))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("out.pdf").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
+    }
+
     func testBytesThatAreNotAPDFLeaveNothing() throws {
         XCTAssertThrowsError(try publish(Data("<html>".utf8))) { error in
             guard case SafariBrowserError.savePDF(.bytesNotPDF) = error else { return XCTFail("\(error)") }

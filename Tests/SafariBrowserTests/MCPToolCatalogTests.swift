@@ -179,6 +179,30 @@ extension MCPToolCatalogTests {
         XCTAssertThrowsError(try catalog.invocation(toolName: "safari.fixture", input: .object(["options": .object(["mode": .string("other")])])) )
     }
 
+    // #281: ArgumentParser adds --version to every command, but it is not an option of the
+    // tool: a client that set it got the build version instead of the command. -h/--help
+    // stays (the stdio test routes every tool through it), and so does the `help` tool.
+    func testBuiltInVersionFlagIsNotAToolOption() throws {
+        let catalog = try current()
+        for tool in catalog.tools {
+            let options = tool.descriptor["inputSchema"]?["properties"]?["options"]?["properties"]?.objectValue ?? [:]
+            XCTAssertNil(options["version"], tool.name)
+        }
+        let open = try XCTUnwrap(catalog.tools.first { $0.name == "safari.open" })
+        XCTAssertNotNil(open.descriptor["inputSchema"]?["properties"]?["options"]?["properties"]?["help"])
+        XCTAssertTrue(catalog.tools.contains { $0.name == "safari.help" })
+        XCTAssertThrowsError(try catalog.invocation(toolName: "safari.open", input: .object([
+            "positionals": .object(["url": .string("https://example.com")]), "options": .object(["version": .bool(true)])
+        ])))
+        // Only that flag is dropped: a flag of another name stays, and so does an option (it
+        // takes a value) that a command might call `version`.
+        let flags = try MCPToolCatalog(metadata: fixture(arguments: [argument("version", kind: "flag"), argument("verbose", kind: "flag")]))
+        let flagOptions = flags.tools[0].descriptor["inputSchema"]?["properties"]?["options"]?["properties"]?.objectValue ?? [:]
+        XCTAssertEqual(Set(flagOptions.keys), ["verbose"])
+        let option = try MCPToolCatalog(metadata: fixture(arguments: [argument("version", kind: "option")]))
+        XCTAssertEqual(try option.invocation(toolName: "safari.fixture", input: .object(["options": .object(["version": .string("2")])])).arguments, ["fixture", "--version=2"])
+    }
+
     func testEveryPublicLeafSchemaMapsAndRoutesSafeHelp() throws {
         let metadata = Data(SafariBrowser._dumpHelp().utf8)
         let catalog = try MCPToolCatalog(metadata: metadata)
