@@ -10,7 +10,7 @@ struct UploadCommand: AsyncParsableCommand {
     @Argument(help: "CSS selector of the file input element")
     var selector: String
 
-    @Argument(help: "Path to the file to upload")
+    @Argument(help: "Path to the file to upload. A relative path is resolved against the current working directory, not against the folder the file dialog shows.")
     var filePath: String
 
     @Flag(name: .long, help: "Use JS DataTransfer injection instead of native file dialog (no Accessibility permission needed, but slow for large files)")
@@ -77,6 +77,31 @@ struct UploadCommand: AsyncParsableCommand {
     }
     private static let jsSoftWarnBytes = 5 * 1_048_576   // 5 MB
 
+    /// The path every step of the command uses: `~` expanded, then made absolute
+    /// against the working directory (#395).
+    ///
+    /// The native path pastes this value into the file dialog's Go to Folder panel,
+    /// which resolves a relative path against the folder the dialog shows, not
+    /// against the working directory the existence check used. Making it absolute
+    /// here keeps the check and the dialog on the same file.
+    ///
+    /// Only `.` and empty components are dropped. `..` is left for the file system
+    /// to resolve, because removing it as text would change the meaning of a path
+    /// that goes through a symbolic link.
+    static func resolvedFilePath(_ filePath: String, workingDirectory: String) -> String {
+        let expanded = (filePath as NSString).expandingTildeInPath
+        // An empty argument stays empty, so the existence check still fails on it
+        // instead of finding the working directory.
+        if expanded.isEmpty { return expanded }
+        let joined = expanded.hasPrefix("/") ? expanded : workingDirectory + "/" + expanded
+        let parts = joined.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
+        return "/" + parts.joined(separator: "/")
+    }
+
+    private var resolvedPath: String {
+        UploadCommand.resolvedFilePath(filePath, workingDirectory: FileManager.default.currentDirectoryPath)
+    }
+
     func validate() throws {
         // Mirror runProcessWithTimeout's bounds so invalid CLI input surfaces
         // with a user-friendly ArgumentParser usage error before reaching the
@@ -108,7 +133,7 @@ struct UploadCommand: AsyncParsableCommand {
     /// from validate() for explicit `--js` and from run() when falling
     /// back to JS without Accessibility permission.
     internal func checkJsSizeCap() throws {
-        let expandedPath = (filePath as NSString).expandingTildeInPath
+        let expandedPath = resolvedPath
         // Missing file is a separate error thrown in run(); don't double-error.
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: expandedPath),
               let size = attrs[.size] as? Int else {
@@ -145,7 +170,7 @@ struct UploadCommand: AsyncParsableCommand {
     /// `accessibilityProbe` is a seam: without permission and without `--native` the command
     /// falls back to the JS path, which a test cannot otherwise reach (#231).
     func run(accessibilityProbe: () -> Bool) async throws {
-        let expandedPath = (filePath as NSString).expandingTildeInPath
+        let expandedPath = resolvedPath
         guard FileManager.default.fileExists(atPath: expandedPath) else {
             throw SafariBrowserError.fileNotFound(filePath)
         }
