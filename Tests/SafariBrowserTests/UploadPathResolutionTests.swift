@@ -92,7 +92,7 @@ final class UploadPathResolutionTests: XCTestCase {
         let (dir, name) = try sparseFile(bytes: 11 * 1_048_576)
         defer { try? FileManager.default.removeItem(at: dir) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: name), "the process's working directory must not hold the file")
-        UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
+        try UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
             XCTAssertThrowsError(try UploadCommand.parse(["input[type=file]", name, "--js"])) { error in
                 XCTAssertTrue(UploadCommand.message(for: error).contains("capped at 10 MB"), "\(error)")
             }
