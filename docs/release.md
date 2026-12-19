@@ -265,13 +265,11 @@ them and `make release-signed` removes them from the environment. Run directly, 
 script still refuses a `BINARY_NAME` with a `/`, any of them (or `VERIFY_BIN`,
 `NOTARY_PROFILE`) starting with `-`, and a `VERIFY_BIN` without a `/`.
 
-Not measured: these checks have run against the test suite's stand-ins for `codesign`,
-and the forms they rely on were read from the real `plutil` and `codesign` on a CI Mac
-(the JSON line of `Entitlements.plist`; the property list alone on stdout for each slice
-of Apple's own binaries; the pinned requirement parsed, and refused for a binary of
-another signer). No Developer ID signature has met them yet: the next rehearsal is the
-first run that can pass them; if one of them refuses a good binary, the rehearsal shows it
-before anything goes to Apple.
+Measured: the rehearsal of v2.10.0 (2026-12-20, `RELEASE_TIMESTAMP=none`, nothing
+submitted) was the first run in which these checks met a real Developer ID signature, and
+it passed all of them. Before that they had run against the test suite's stand-ins for
+`codesign`, with the forms they rely on read from the real `plutil` and `codesign` on a CI
+Mac.
 
 ## Why a zip is built and then thrown away
 

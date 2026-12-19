@@ -290,7 +290,7 @@ final class WindowPinRound1Tests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         let fake = PinFakeSafari()
         fake.raiseAfterScripts = 1
-        var command = try UploadCommand.parse(["input[type=file]", file.path, "--window", "2"])
+        let command = try UploadCommand.parse(["input[type=file]", file.path, "--window", "2"])
         do {
             try await fake.drive { try await command.run(accessibilityProbe: { false }) }
         } catch {
