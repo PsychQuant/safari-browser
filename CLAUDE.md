@@ -577,7 +577,7 @@ used to read the target tab's URL when a tab flag is given).
   （建置前比檔案、簽完比每個切片實際帶的），改 `Entitlements.plist` 要同一個 commit 改那一行；team 由
   `EXPECTED_TEAM_ID` 指定，來自環境變數或 repo 根目錄被 git 忽略的 `.env`（**team ID 不寫進 repo**），沒有就拒絕；
   簽完再要求簽章滿足「`Info.plist` 的 identifier ＋ 該 team 的 Developer ID」這條 requirement。`.env` 只讀那一行，
-  **不要改成 `source`**。這些檢查目前只對 shim 跑過（真的 `plutil`／`codesign` 輸出格式在 CI Mac 上唯讀核對過），還沒遇過真的 Developer ID 簽章（下一次預演才是第一次）。
+  **不要改成 `source`**。這些檢查在 2026-12-20 的 v2.10.0 預演（`RELEASE_TIMESTAMP=none`、沒有公證）第一次遇到真的 Developer ID 簽章，全部通過。
 
 ## Self-update (`self-update`, #314)
 

@@ -59,7 +59,7 @@ final class MCPExecutableIdentityTests: XCTestCase {
         }
         return result
     }
-    func reject(_ data: Data, architecture: Architecture? = nil, file: StaticString = #file, line: UInt = #line) {
+    func reject(_ data: Data, architecture: Architecture? = nil, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertThrowsError(try probe(data, architecture: architecture), file: file, line: line) { error in
             XCTAssertEqual(String(describing: error), "MCP image identity unavailable; restart the server with a supported executable", file: file, line: line)
         }
