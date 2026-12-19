@@ -194,14 +194,14 @@ final class JSInlineProtocolTests: XCTestCase {
         // `new Function(body)` compiles; it must not execute the body. `for(;;){}` is a function
         // body that parses and never returns: if the hint ran it, this call would never come back,
         // which the deadline turns into a failure instead of a hung suite.
-        var forms: [JSSyntaxHint.Form]?
+        let forms = FormsBox()
         let done = expectation(description: "the hint returns")
         DispatchQueue.global().async {
-            forms = JSSyntaxHint.formsToTry(for: "for(;;){}")
+            forms.set(JSSyntaxHint.formsToTry(for: "for(;;){}"))
             done.fulfill()
         }
         wait(for: [done], timeout: 10)
-        XCTAssertEqual(forms, [.statement])
+        XCTAssertEqual(forms.value, [.statement])
     }
 
     func testAHugeInputSkipsTheHintInsteadOfCompilingIt() {
@@ -534,4 +534,12 @@ final class JSInlineProtocolTests: XCTestCase {
             }
         }
     }
+}
+
+/// What a background queue hands back to the test that waits for it.
+private final class FormsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [JSSyntaxHint.Form]?
+    var value: [JSSyntaxHint.Form]? { lock.withLock { stored } }
+    func set(_ forms: [JSSyntaxHint.Form]) { lock.withLock { stored = forms } }
 }

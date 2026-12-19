@@ -71,7 +71,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     // MARK: 3.1 / 3.3 what `open` sends
 
     private func open(_ args: [String], on fake: Fake) async throws {
-        var command = try OpenCommand.parse(args)
+        let command = try OpenCommand.parse(args)
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         try await DaemonRequestContext.$current.withValue(context) {
             try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {

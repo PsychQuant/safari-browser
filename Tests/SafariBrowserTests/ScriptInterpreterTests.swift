@@ -297,7 +297,7 @@ final class ScriptInterpreterTests: XCTestCase {
     private func assertEvaluatorThrows(
         _ expression: String,
         store: VariableStore,
-        file: StaticString = #file,
+        file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         do {
