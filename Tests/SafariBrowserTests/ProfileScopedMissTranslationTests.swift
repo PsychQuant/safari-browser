@@ -40,21 +40,21 @@ final class ProfileScopedMissTranslationTests: XCTestCase, @unchecked Sendable {
 
     func testGetURLWithAWindowNumberUnderAProfile() async {
         await assertScopedMiss("get url --window 2 --profile Work") { fake in
-            var command = try GetURL.parse(["--window", "2", "--profile", "Work"])
+            let command = try GetURL.parse(["--window", "2", "--profile", "Work"])
             try await fake.drive { try await command.run() }
         }
     }
 
     func testGetTitleWithAURLUnderAProfile() async {
         await assertScopedMiss("get title --url b1 --profile Work") { fake in
-            var command = try GetTitle.parse(["--url", "b1", "--profile", "Work"])
+            let command = try GetTitle.parse(["--url", "b1", "--profile", "Work"])
             try await fake.drive { try await command.run() }
         }
     }
 
     func testGetSourceWithAWindowNumberUnderAProfile() async {
         await assertScopedMiss("get source --window 2 --profile Work") { fake in
-            var command = try GetSource.parse(["--window", "2", "--profile", "Work"])
+            let command = try GetSource.parse(["--window", "2", "--profile", "Work"])
             try await fake.drive { try await command.run() }
         }
     }
@@ -69,7 +69,7 @@ final class ProfileScopedMissTranslationTests: XCTestCase, @unchecked Sendable {
 
     func testCloseUnderAProfile() async {
         await assertScopedMiss("close --window 2 --profile Work") { fake in
-            var command = try CloseCommand.parse(["--window", "2", "--profile", "Work"])
+            let command = try CloseCommand.parse(["--window", "2", "--profile", "Work"])
             try await fake.drive { try await command.run() }
         }
     }
@@ -87,7 +87,7 @@ final class ProfileScopedMissTranslationTests: XCTestCase, @unchecked Sendable {
         let fake = FakeSafari(windows: FakeSafari.workIsTwoAndThree)
         fake.readError = SafariBrowserError.appleScriptFailed("execution error: Can’t get window 3. (-1728)")
         do {
-            var command = try CloseCommand.parse(["--window", "3"])
+            let command = try CloseCommand.parse(["--window", "3"])
             try await fake.drive { try await command.run() }
             XCTFail("the close failed")
         } catch SafariBrowserError.documentNotFound(let pattern, let entries) {

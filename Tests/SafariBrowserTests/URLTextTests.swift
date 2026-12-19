@@ -423,7 +423,7 @@ final class URLTextTests: XCTestCase {
             guard script.contains("location.href.split") else { return "" }
             return reads.next() == 1 ? "https://app.example/a?token=A\(secret)" : "https://app.example/b?token=B\(secret)"
         }
-        var command = try UploadCommand.parse(["input", file, "--js"])
+        let command = try UploadCommand.parse(["input", file, "--js"])
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         do {
             try await DaemonRequestContext.$current.withValue(context) {

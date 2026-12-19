@@ -210,7 +210,7 @@ final class ManagedAtomicFlag: @unchecked Sendable {
 
 // MARK: - B1 / B3: network bounds, exercised through URLSession with a stub protocol
 
-final class StubURLProtocol: URLProtocol {
+final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var responses: [String: (status: Int, headers: [String: String], body: Data)] = [:]
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
