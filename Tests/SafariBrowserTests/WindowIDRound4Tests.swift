@@ -191,7 +191,7 @@ final class WindowIDRound4Tests: XCTestCase, @unchecked Sendable {
     /// cannot tell a stale id from a live one, and hiding the line for both hid it for the window it was meant for.
     func testAWindowIDKeepsTheProbeWarning() async throws {
         let fake = Fake()
-        var command = try GetURL.parse(["--window-id", "101"])
+        let command = try GetURL.parse(["--window-id", "101"])
         let context = DaemonRequestContext(probe: { _ in .unprobed }, environment: [:])
         do {
             try await DaemonRequestContext.$current.withValue(context) {
