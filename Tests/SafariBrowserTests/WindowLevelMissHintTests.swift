@@ -107,7 +107,7 @@ final class WindowLevelMissHintTests: XCTestCase, @unchecked Sendable {
     private func tabsMiss(_ args: [String], on fake: FakeSafari,
                           file: StaticString = #filePath, line: UInt = #line) async -> String {
         do {
-            var command = try TabsCommand.parse(args)
+            let command = try TabsCommand.parse(args)
             try await fake.drive { try await command.run() }
             XCTFail("\(args) must miss", file: file, line: line)
         } catch let error as SafariBrowserError {

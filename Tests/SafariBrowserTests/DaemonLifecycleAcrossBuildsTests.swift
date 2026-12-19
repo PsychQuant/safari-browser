@@ -36,8 +36,7 @@ final class DaemonLifecycleAcrossBuildsTests: XCTestCase {
                 }
             }
             guard rc == 0, listen(listener, 1) == 0 else { close(listener); throw POSIXError(.EIO) }
-            var header = DaemonProtocol.encodeHandshake(version: version)
-            header.append(10)
+            let header = DaemonProtocol.encodeHandshake(version: version) + [10]
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 defer { close(listener); done.signal() }
                 let client = accept(listener, nil, nil)
