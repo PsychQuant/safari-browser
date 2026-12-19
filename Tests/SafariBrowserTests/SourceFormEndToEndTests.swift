@@ -162,7 +162,7 @@ final class SourceFormEndToEndTests: XCTestCase {
         do {
             _ = try await withDaemonEnvironment(name: daemon.name, daemon: true) {
                 try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
-                    try await SafariBridge.decodeWindowEnumeration(
+                    try SafariBridge.decodeWindowEnumeration(
                         try await SafariBridge.runAppleScriptSourceForm("return {}", warnWriter: { warnings.append($0) }))
                 }
             }
