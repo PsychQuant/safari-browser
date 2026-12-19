@@ -575,7 +575,7 @@ final class PDFCacheSafetyTests: XCTestCase {
         }
         for given in [false, true] {
             let seen = Seen()
-            var command = try PDFCacheGet.parse(["\(dir.path)/out-\(given).pdf", "--url", "example.org"] + (given ? ["--first-match"] : []))
+            let command = try PDFCacheGet.parse(["\(dir.path)/out-\(given).pdf", "--url", "example.org"] + (given ? ["--first-match"] : []))
             try await command.run(paths: c.paths, tabURL: { target, firstMatch in
                 seen.targets.append(target); seen.firstMatch.append(firstMatch)
                 return "https://example.org/0.pdf"
@@ -588,7 +588,7 @@ final class PDFCacheSafetyTests: XCTestCase {
 
     func testGetWithNoTabFlagNeverReadsATab() async throws {
         let c = try cache()
-        var command = try PDFCacheGet.parse(["\(dir.path)/out.pdf", "--key", String(c.recordURL.lastPathComponent.prefix(12))])
+        let command = try PDFCacheGet.parse(["\(dir.path)/out.pdf", "--key", String(c.recordURL.lastPathComponent.prefix(12))])
         try await command.run(paths: c.paths, tabURL: { _, _ in
             XCTFail("a --key selection must not ask Safari for anything")
             return ""

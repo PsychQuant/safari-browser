@@ -22,15 +22,15 @@ final class DaemonLogFileTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("owned.log"), closes = Counter()
         var owner: DaemonLogFile? = try XCTUnwrap(DaemonLogFile(path: url.path, onClose: { closes.hit() }))
-        weak var observed = owner
+        let observed = { [weak owner] in owner }
         var writer: (@Sendable (String) -> Void)? = { [file = owner!] line in file.write(line) }
         owner = nil
-        XCTAssertNotNil(observed)
+        XCTAssertNotNil(observed())
         XCTAssertEqual(closes.value, 0)
         writer?("late-owned-record\n")
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "late-owned-record\n")
         writer = nil
-        XCTAssertNil(observed)
+        XCTAssertNil(observed())
         XCTAssertEqual(closes.value, 1)
     }
 
