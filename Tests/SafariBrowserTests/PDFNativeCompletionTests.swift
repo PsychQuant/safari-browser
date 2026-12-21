@@ -49,4 +49,22 @@ final class PDFNativeCompletionTests: XCTestCase {
         try script.write(to: source, atomically: true, encoding: .utf8)
         _ = try await SafariBridge.runShell("/usr/bin/osacompile", ["-o", dir.appendingPathComponent("script.scpt").path, source.path], timeout: 5)
     }
+
+    /// #395 item 3 — the owner check compares the page URL case-sensitively, like
+    /// the Swift matcher and the upload's owner check.
+    func testOwnerCheckComparesTheURLInsideConsideringCase() {
+        let script = PdfCommand.exportScript(path: "/tmp/capture.pdf", windowIndex: 1, timeout: 60)
+        guard let start = script.range(of: "on verifyPDFOwner"),
+              let end = script.range(of: "end verifyPDFOwner") else {
+            return XCTFail("verifyPDFOwner handler not found")
+        }
+        let handler = String(script[start.upperBound..<end.lowerBound])
+        let lines = handler.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let urlLine = lines.firstIndex(where: { $0.contains("is not expectedURL") }) else {
+            return XCTFail("URL comparison not found")
+        }
+        XCTAssertGreaterThan(urlLine, 0)
+        XCTAssertEqual(lines[urlLine - 1], "considering case")
+        XCTAssertEqual(lines[urlLine + 1], "end considering")
+    }
 }
