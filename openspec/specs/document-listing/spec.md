@@ -139,11 +139,11 @@ Every tab that a `documentNotFound` listing names by window and tab number SHALL
 ---
 ### Requirement: The document list is read again when it changed during the read
 
-`documents`, and the `documents` step of `exec`, SHALL read the window enumeration again when a read of it fails in one of two ways, and only these two: Safari answers AppleScript error -1719 or -1728 (it could not get a tab or a window, as when a tab closes after its window's tabs were counted), or the decoder refuses the list because one window was read at two positions (the window-enumeration requirement "The enumeration decoder fails closed"). The system SHALL make at most 3 reads for one listing. A list SHALL be printed only from a read that succeeded: a row that could not be read SHALL NOT be left out of a printed list.
+`documents`, and the `documents` step of `exec`, SHALL read the window enumeration again when a read of it fails in one of two ways, and only these two: Safari answers AppleScript error -1719 or -1728 (it could not get a tab or a window, as when a tab closes between the count of its window's tabs and the read of them), or the decoder refuses the list because one window was read at two positions (the window-enumeration requirement "The enumeration decoder fails closed"). The system SHALL make at most 3 reads for one listing. A list SHALL be printed only from a read that succeeded: a row that could not be read SHALL NOT be left out of a printed list.
 
 When the last read fails with -1719 or -1728, the command SHALL fail with an error that says on how many of the reads Safari gave that answer (on each of them, or on some of them with one window read twice on the rest), that a tab or window closing during a read does this, and that the same error every time points at a tab or window Safari cannot read, and that ends with Safari's last error. When the last read is refused because one window was read at two positions, the command SHALL fail with the decoder's error for that read. Any other failure (a timeout, a list that fails any other check of the decoder) SHALL NOT be read again and SHALL fail the command as it is, on the read it happens on.
 
-This requirement applies to these two callers only. A command that resolves a target (`tab`, `open`, the targeting flags) reads the enumeration once and fails on either of the two failures above. A tab that opens in a window after that window's tabs were counted is not an error and is not read again: the list then lacks that window's last tab.
+This requirement applies to these two callers only. A command that resolves a target (`tab`, `open`, the targeting flags) reads the enumeration once and fails on either of the two failures above. A tab that opens in a window after the last count of that window's tabs is not an error and is not read again: the list then lacks one tab of that window, its last one when the tab opened before the window's tabs were read, and the new one when it opened after.
 
 #### Scenario: a tab closes during the read
 
@@ -168,7 +168,7 @@ This requirement applies to these two callers only. A command that resolves a ta
 
 #### Scenario: the last read has one window at two positions
 
-- **WHEN** the third read has one window at two positions, whatever the first two were
+- **WHEN** the first two reads each fail in one of the two ways above, in either order, and the third read has one window at two positions
 - **THEN** the command fails with the decoder's error, which says the windows changed while they were read and to run the command again
 
 #### Scenario: a timeout is not read again
