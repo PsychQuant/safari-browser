@@ -3707,8 +3707,9 @@ enum SafariBridge {
     /// #389: `listAllWindows`, read again when the list changed while it was being read.
     ///
     /// `listAllWindowsScript` counts a window's tabs before it reads them. A tab that closes after the count,
-    /// before the tabs are read, leaves the count one too high: both whole-window reads come back shorter than the count and are refused, and the per-tab
-    /// fallback then asks for a tab that is no longer there. Safari answers -1719 (an index past what is left)
+    /// before the tabs are read, leaves the count one too high: both whole-window reads come back shorter than
+    /// the count and are refused, and the per-tab fallback then asks for a tab that is no longer there. Safari
+    /// answers -1719 (an index past what is left)
     /// or -1728 (an object it cannot get). A second run reads a fresh count, so the answer is to read the whole
     /// list again, not to drop a row from a list whose other rows were read around the change. A list in which
     /// one window was read twice (`windowsChanged`: a window opened or was raised during the read) is read again
