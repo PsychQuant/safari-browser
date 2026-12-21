@@ -18,9 +18,16 @@ extension SafariBridge {
     /// A list the script cannot produce fails the command with `windowEnumerationCorrupt`
     /// (maintainer decision for #355: fail rather than drop rows). So does one state the script
     /// produces only while Safari's windows change under it: two windows reporting one id (a window
-    /// opened or raised mid-enumeration is read at two z-order positions). That check does not catch a
-    /// window raised between the read of its own id and the reads of its tabs, which pairs the id with
-    /// the tabs of the window then at that position; the reads keep the order they had before #355.
+    /// opened or raised mid-enumeration is read at two z-order positions). That check catches only a
+    /// window whose id is read at two positions. Since #379 the script reads each window's id first and
+    /// names the window by that id in every later read, so the name (and so the profile), current tab
+    /// and tabs of a record with an id come from the window with that id. The record's position is the
+    /// window's place when its id was read: a window raised after that leaves the positions stale, and
+    /// a caller that acts on a position can reach another window, as before #379. A window raised or
+    /// opened mid-enumeration can also be read twice (caught here) or, when a window opened, leave the
+    /// last window unread (not caught). A record without an id (Safari answered `missing value` for the
+    /// id, or the id of a window with no tabs could not be read) is read by position, so its fields,
+    /// its name and profile included, can come from two windows.
     /// The checks:
     /// 1. the text parses as source form and is a list (an empty text is not; no windows is `{}`);
     /// 2. every item is a list of six elements;
