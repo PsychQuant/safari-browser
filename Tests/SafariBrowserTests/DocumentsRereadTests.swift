@@ -140,12 +140,12 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
     /// only the reads Safari answered "not there" on; it said "on each of 3 reads" whatever the others were.
     func testFailuresOfTwoKindsAreCountedByKind() async throws {
         let twice: Error? = nil
-        let orders: [(failing: [Error?], notThere: Int)] = [
-            ([Self.tabGone, twice, Self.tabGone], 2),
-            ([twice, Self.tabGone, Self.objectNotGot], 2),
-            ([twice, twice, Self.tabGone], 1),
+        let orders: [(failing: [Error?], notThere: Int, last: String)] = [
+            ([Self.tabGone, twice, Self.tabGone], 2, "Can’t get tab 12 of window 1. Invalid index. (-1719)"),
+            ([twice, Self.tabGone, Self.objectNotGot], 2, "Can’t get name of window 3. (-1728)"),
+            ([twice, twice, Self.tabGone], 1, "Can’t get tab 12 of window 1. Invalid index. (-1719)"),
         ]
-        for (failing, notThere) in orders {
+        for (failing, notThere, last) in orders {
             let flaky = FlakyListing(failing: failing)
             do {
                 _ = try await drive(flaky) { try await SafariBridge.listAllWindowsRereadingOnChange() }
@@ -157,7 +157,9 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
                     message)
                 XCTAssertFalse(message.contains("on each of"), "not every read ended that way: \(message)")
                 XCTAssertTrue(message.contains("If the same error comes back every time"), message)
-                XCTAssertTrue(message.contains("Last error: "), "the last AppleScript error is kept: \(message)")
+                let kept = message.components(separatedBy: "Last error: ")
+                XCTAssertEqual(kept.count, 2, message)
+                XCTAssertTrue(kept.last?.hasSuffix(last) == true, "the error of the last read is the one kept: \(message)")
             }
             XCTAssertEqual(flaky.listings, SafariBridge.listingReadAttempts)
         }
@@ -172,8 +174,9 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
             do {
                 _ = try await drive(flaky) { try await SafariBridge.listAllWindowsRereadingOnChange() }
                 XCTFail("every read failed")
-            } catch SafariBrowserError.windowEnumerationCorrupt(_, let kind) {
+            } catch SafariBrowserError.windowEnumerationCorrupt(let reason, let kind) {
                 XCTAssertEqual(kind, .windowsChanged)
+                XCTAssertTrue(reason.contains("report the same window id"), "the decoder's own reason: \(reason)")
             }
             XCTAssertEqual(flaky.listings, SafariBridge.listingReadAttempts)
         }
