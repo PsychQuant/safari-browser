@@ -31,7 +31,9 @@ struct DocumentsCommand: AsyncParsableCommand {
         // them. The note goes to stderr because stdout is a parseable tab list
         // (#46, #53) and a synthetic row would corrupt it for every existing
         // consumer.
-        let windows = try await SafariBridge.listAllWindows()
+        // #389: a tab that closes while the list is read (a download link's short-lived tab) used to fail the
+        // whole command with -1719; the list is read again instead.
+        let windows = try await SafariBridge.listAllWindowsRereadingOnChange()
         let allDocuments = SafariBridge.flattenWindowsToDocuments(windows)
         // Apply --profile filter (Issue #47) at the listing layer so
         // `documents --profile X` enumerates only the requested
