@@ -3720,8 +3720,8 @@ enum SafariBridge {
     /// counts the reads that ended that way: the reads before the last can have had one window twice instead
     /// (verify F1). When the last read is the one with a window twice, the decoder's error is thrown as it is.
     /// Any other failure (a timeout, an answer that is not a list) is not read again: it is thrown as it is, by
-    /// the read it happens on. A tab that opens in a window after that window's tabs were counted is not an
-    /// error and is not read again. The list then lacks one tab of that window, as before: its last one when
+    /// the read it happens on. A tab that opens in a window after the last count of that window's tabs is not
+    /// an error and is not read again. The list then lacks one tab of that window, as before: its last one when
     /// the tab opened before the window's tabs were read (the count is one too low), the new one when it
     /// opened after.
     ///
