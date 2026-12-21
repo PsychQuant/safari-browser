@@ -3706,32 +3706,46 @@ enum SafariBridge {
 
     /// #389: `listAllWindows`, read again when the list changed while it was being read.
     ///
-    /// `listAllWindowsScript` reads a window's tab count once. A tab that closes after that leaves the count one
-    /// too high: both whole-window reads come back shorter than the count and are refused, and the per-tab
-    /// fallback then asks for a tab that is no longer there. Safari answers -1719 (an index past what is left)
+    /// `listAllWindowsScript` counts a window's tabs before it reads them. A tab that closes after the count,
+    /// before the tabs are read, leaves the count one too high: both whole-window reads come back shorter than
+    /// the count and are refused, and the per-tab fallback then asks for a tab that is no longer there. Safari
+    /// answers -1719 (an index past what is left)
     /// or -1728 (an object it cannot get). A second run reads a fresh count, so the answer is to read the whole
     /// list again, not to drop a row from a list whose other rows were read around the change. A list in which
     /// one window was read twice (`windowsChanged`: a window opened or was raised during the read) is read again
     /// for the same reason.
     ///
     /// The two codes do not say why the object was not there. A tab that Safari cannot read at all answers the
-    /// same way on every read, so the error after the last read states what was seen and names both causes.
-    /// Any other failure (a timeout, an answer that is not a list) is thrown as it is, on the first read. A tab
-    /// that opens during a read is not an error and is not read again: it can be missing from the list, as before.
+    /// same way on every read, so the error after the last read states what was seen and names both causes. It
+    /// counts the reads that ended that way: the reads before the last can have had one window twice instead
+    /// (verify F1). When the last read is the one with a window twice, the decoder's error is thrown as it is.
+    /// Any other failure (a timeout, an answer that is not a list) is not read again: it is thrown as it is, by
+    /// the read it happens on. A tab that opens in a window after the last count of that window's tabs is not
+    /// an error and is not read again. The list then lacks one tab of that window, as before: its last one when
+    /// the tab opened before the window's tabs were read (the count is one too low), the new one when it
+    /// opened after.
     ///
     /// For callers that only list (`documents`, `listAllDocuments`). A command that resolves a target reads
     /// with `listAllWindows`.
     static func listAllWindowsRereadingOnChange() async throws -> [WindowInfo] {
         var attempt = 1
+        // Reads that ended with -1719 or -1728. When the last read is one of them, every read not counted here
+        // had one window twice: any other failure was thrown at once.
+        var notThere = 0
         while true {
             do {
                 return try await listAllWindows()
             } catch let error as SafariBrowserError {
                 switch error {
                 case .appleScriptFailed(let message) where isObjectNotFound(message):
+                    notThere += 1
                     guard attempt < listingReadAttempts else {
+                        let seen = notThere == listingReadAttempts
+                            ? "on each of \(listingReadAttempts) reads of its tabs"
+                            : "on \(notThere) of \(listingReadAttempts) reads of its tabs, the last read included, "
+                                + "and one window was read twice on the rest"
                         throw SafariBrowserError.appleScriptFailed(
-                            "Safari answered that a tab or window was not there on each of \(listingReadAttempts) reads of its tabs, "
+                            "Safari answered that a tab or window was not there \(seen), "
                                 + "so no list was read. A tab or window that closes during a read does this: run the command again. "
                                 + "If the same error comes back every time, Safari has a tab or window it cannot read. "
                                 + "Last error: \(message)")
