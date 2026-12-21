@@ -11,19 +11,24 @@ import XCTest
 /// an answer, not that a real Safari gives it.
 final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
 
-    /// Answers like the `FakeSafari` it wraps, except that the first `failures` reads of the window list fail.
+    /// Answers like the `FakeSafari` it wraps, except that the first reads of the window list fail, each in
+    /// the way `failing` gives for it.
     private final class FlakyListing: @unchecked Sendable {
         private let lock = NSLock()
         private let fake: FakeSafari
-        private let error: Error?
-        private var remaining: Int
+        private var failing: [Error?]
         private var count = 0
 
-        /// `error` nil: a failed read answers a list in which one window was read twice.
-        init(failures: Int, error: Error?) {
+        /// One item for each failed read, in order. `nil`: that read answers a list in which one window was
+        /// read twice.
+        init(failing: [Error?]) {
             self.fake = FakeSafari(windows: FakeSafari.workIsTwoAndThree)
-            self.remaining = failures
-            self.error = error
+            self.failing = failing
+        }
+
+        /// `failures` failed reads of one kind.
+        convenience init(failures: Int, error: Error?) {
+            self.init(failing: Array(repeating: error, count: failures))
         }
 
         /// What Safari answers when a window is raised during the read: window id 303 at two positions.
@@ -38,14 +43,13 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
 
         func run(_ script: String) throws -> String {
             if script.contains("set windowCount to count of windows") {
-                let fails = lock.withLock { () -> Bool in
+                // `.some(nil)`: this read fails by answering one window twice. `nil`: it does not fail.
+                let failure = lock.withLock { () -> Error?? in
                     count += 1
-                    guard remaining > 0 else { return false }
-                    remaining -= 1
-                    return true
+                    return failing.isEmpty ? nil : .some(failing.removeFirst())
                 }
-                if fails {
-                    if let error { throw error }
+                if let failure {
+                    if let error = failure { throw error }
                     return Self.oneWindowTwice
                 }
             }
@@ -130,6 +134,55 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(kind, .windowsChanged, "the decoder's own error, as it was")
         }
         XCTAssertEqual(never.listings, SafariBridge.listingReadAttempts)
+    }
+
+    /// Verify F1 of #389: the reads can fail for two reasons in one run. The error after the last read counts
+    /// only the reads Safari answered "not there" on; it said "on each of 3 reads" whatever the others were.
+    func testFailuresOfTwoKindsAreCountedByKind() async throws {
+        let twice: Error? = nil
+        let orders: [(failing: [Error?], notThere: Int)] = [
+            ([Self.tabGone, twice, Self.tabGone], 2),
+            ([twice, Self.tabGone, Self.objectNotGot], 2),
+            ([twice, twice, Self.tabGone], 1),
+        ]
+        for (failing, notThere) in orders {
+            let flaky = FlakyListing(failing: failing)
+            do {
+                _ = try await drive(flaky) { try await SafariBridge.listAllWindowsRereadingOnChange() }
+                XCTFail("every read failed")
+            } catch SafariBrowserError.appleScriptFailed(let message) {
+                XCTAssertTrue(
+                    message.hasPrefix("Safari answered that a tab or window was not there on \(notThere) of 3 reads of its tabs, "
+                        + "the last read included, and one window was read twice on the rest, so no list was read."),
+                    message)
+                XCTAssertFalse(message.contains("on each of"), "not every read ended that way: \(message)")
+                XCTAssertTrue(message.contains("If the same error comes back every time"), message)
+                XCTAssertTrue(message.contains("Last error: "), "the last AppleScript error is kept: \(message)")
+            }
+            XCTAssertEqual(flaky.listings, SafariBridge.listingReadAttempts)
+        }
+    }
+
+    /// When the last read is the one that had a window twice, the error is the decoder's own, whatever the
+    /// reads before it were; and reads of two kinds followed by a good one give the list.
+    func testTheLastReadDecidesTheErrorAndAGoodReadEndsTheReads() async throws {
+        let twice: Error? = nil
+        for failing in [[Self.tabGone, Self.tabGone, twice], [Self.tabGone, twice, twice]] {
+            let flaky = FlakyListing(failing: failing)
+            do {
+                _ = try await drive(flaky) { try await SafariBridge.listAllWindowsRereadingOnChange() }
+                XCTFail("every read failed")
+            } catch SafariBrowserError.windowEnumerationCorrupt(_, let kind) {
+                XCTAssertEqual(kind, .windowsChanged)
+            }
+            XCTAssertEqual(flaky.listings, SafariBridge.listingReadAttempts)
+        }
+        for failing in [[Self.tabGone, twice], [twice, Self.tabGone]] {
+            let flaky = FlakyListing(failing: failing)
+            let windows = try await drive(flaky) { try await SafariBridge.listAllWindowsRereadingOnChange() }
+            XCTAssertEqual(windows.map { $0.windowID }, [101, 303, 404])
+            XCTAssertEqual(flaky.listings, 3)
+        }
     }
 
     /// A timeout or any other failure says nothing about a tab that went away; reading again would only
