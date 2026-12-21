@@ -313,7 +313,7 @@ code:
 
 The daemon SHALL rely on filesystem permissions as its sole authentication mechanism for incoming requests. Specifically:
 
-1. The daemon SHALL NOT perform any caller-identity check, capability handshake, or secret exchange beyond the OS-enforced filesystem permissions on the socket file defined by the Socket and pid file permissions requirement.
+1. The daemon SHALL NOT perform any caller-identity check, capability handshake, or secret exchange beyond the OS-enforced filesystem permissions on the socket file defined by the Socket and pid file permissions requirement. The `capabilities` list of the requirement "Daemon announces its capabilities in the handshake" is not such a handshake: it lists daemon features, is not caller authentication and authorizes nothing (safari-browser#379).
 2. The daemon MUST NOT expose its IPC interface over TCP, UDP, WebSocket, HTTP, Unix abstract-namespace sockets, or any transport other than the filesystem-backed Unix domain socket.
 3. Any future proposal to add network-accessible transports (SSH forwarding, TLS tunnel, etc.) SHALL first require a separate authentication design approved via `/spectra-propose`; the current spec SHALL treat network exposure as out-of-scope and blocking at the implementation level.
 

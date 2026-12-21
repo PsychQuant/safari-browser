@@ -10,7 +10,7 @@ import XCTest
 /// - `raiseAfterScripts = k`: after the k-th script, the LAST window is moved to the front, so every
 ///   position names another window from then on.
 /// - `closeAfterScripts = (k, id)`: after the k-th script, window `id` closes.
-/// - `withoutIDs`: the enumeration carries no window ids (a legacy record).
+/// - `withoutIDs`: the enumeration carries no window ids (records without an id).
 final class PinFakeSafari: @unchecked Sendable {
     typealias Window = (id: Int, profile: String, tabs: [String])
 
@@ -32,6 +32,8 @@ final class PinFakeSafari: @unchecked Sendable {
     private var enumerations = 0
     /// Thrown by the position read of a window id (`get index of window id W`): a Safari that does not answer it.
     var indexReadError: Error?
+    /// When set, the position read of a window id answers this text instead of the window's position (#377).
+    var indexAnswer: String?
     /// Scripts that `isAnchor`-style reads answer with this error instead (an anchor query that does not answer).
     var anchorError: Error?
     /// When set, only the first k anchor reads fail with `anchorError`; later ones answer.
@@ -121,6 +123,7 @@ final class PinFakeSafari: @unchecked Sendable {
         // `readWindowIndex(windowID:)`.
         if let id = Self.int(after: "get index of window id ", in: script) {
             if let indexReadError { throw indexReadError }
+            if let indexAnswer { return indexAnswer }
             guard let i = windows.firstIndex(where: { $0.id == id }) else { throw Self.notFound("window id \(id)") }
             return "\(i + 1)"
         }
