@@ -2373,20 +2373,38 @@ enum SafariBridge {
         // each follow-up read re-resolved without `firstMatch` and an ambiguous `--url` failed on
         // the second read (`snapshot --first-match` on a page large enough to be read in chunks).
         // The warning is emitted by this one resolution, not by the reads.
+        //
+        // #372: with a profile, a positional target (`.frontWindow`, `.windowIndex`, `.windowTab`) is
+        // resolved ONCE here too. "Window N" means the profile's window N only while the profile is passed
+        // along, and the reads after the store do not pass it: they went to Safari's own window N (or its
+        // front window), where nothing was stored. The resolution names the window by its id (by Safari's
+        // own number for a record without an id), so every round trip below addresses the one the store
+        // does. The profile has been applied by then, and the store is not given it again: given it, the
+        // store would count a number that is already Safari's own within the profile a second time, and
+        // would list the windows once more to check an id that was read from the profile's windows a moment
+        // ago. A target that already names a window by id is left alone, and the store is given the profile
+        // with it as before.
         var target = initialTarget
+        var storeProfile = profile
         switch target {
         case .urlMatch, .documentIndex:
             target = try await resolveToConcreteTarget(
                 target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
-        default:
+        case .frontWindow, .windowIndex, .windowTab:
+            if profile != nil {
+                target = try await resolveToConcreteTarget(
+                    target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+                storeProfile = nil
+            }
+        case .windowID, .resolvedTab, .anchoredCurrentTab:
             break
         }
 
         let slot = givenSlot ?? ResultSlot.make()
         let ownsSlot = givenSlot == nil
         do {
-            // Park the result in the slot. The profile is validated at the resolution above.
-            _ = try await doJavaScript(slot.storeScript(code), target: target, firstMatch: firstMatch, profile: profile)
+            // Park the result in the slot. `storeProfile` is nil when the resolution above applied the profile (#372).
+            _ = try await doJavaScript(slot.storeScript(code), target: target, firstMatch: firstMatch, profile: storeProfile)
 
             let lenStr = try await doJavaScript(slot.lengthScript, target: target, firstMatch: firstMatch)
             // #76 INVARIANT: for a caller that passed its own slot, an unset length and an empty result both come
