@@ -229,7 +229,7 @@ This list is closed: no other listing is promised to name window ids, by analogy
 
 - the window-out-of-range misses of `--window N` and `--window N --tab-in-window M` label each window by the profile's own ordinal, adding `(Safari window N)` where the two differ, and `--window N` takes that ordinal correctly under `--profile`; their hint asks for `--window N` alone (see the paragraph on entries that name a window below);
 - a `--window-id` miss under `--profile` (whose listing `tabs` also reports when the window it read closed) and `--window-id W --tab-in-window M` with a tab out of range name each window that has an id by that id alone (`window id 303: …`), with no Safari number beside it. A record without an id is named by Safari's number instead (`window 3 (no window id): …`), and the hint treats these entries as it treats the entries of the list above, with and without an id;
-- the translation for callers that hand it a positional target without the profile, which are not yet scoped; they list every profile's tabs with Safari's numbers. `upload --native` and `upload --allow-hid` (the preflight URL read and the click) and the window check of `screenshot` build that target from the Safari window number the resolver produced, whatever target flag was given; only #353 (native-path commands by window id) removes it. The follow-up reads (length, chunks, cleanup) of a large JavaScript result (`doJavaScriptLarge`, which `snapshot` uses) were such callers until #372; they now receive the target that the call resolved within the profile before it stored the result (the requirement "A large JavaScript result under a profile is read from the window it was stored in"). Where that resolution is still a position, because the enumeration record carries no window id, a miss on those reads lists every profile's tabs with Safari's numbers, as before;
+- the translation for callers that hand it a positional target without the profile, which are not yet scoped; they list every profile's tabs with Safari's numbers. `upload --native` and `upload --allow-hid` (the preflight URL read and the click) and the window check of `screenshot` build that target from the Safari window number the resolver produced, whatever target flag was given; only #353 (native-path commands by window id) removes it. The follow-up reads (length, progress, chunks, cleanup) of a large JavaScript result (`doJavaScriptLarge`, which `snapshot` uses) were such callers until #372; they now receive the target that the call resolved within the profile before it stored the result (the requirement "A large JavaScript result under a profile resolves a positional target once"). Where that resolution is still a position, because the enumeration record carries no window id, a miss that those reads report lists every profile's tabs with Safari's numbers, as before;
 - `ambiguousWindowMatch` is a different error, and it is outside the scope of #362 by the maintainer's decision. Under `--profile` its candidates still show Safari's numbers beside advice about `--window N`, which is tracked in #370;
 - the translation in item 2 for a target that `--profile` resolved to a position because its enumeration record carries no window id, when the target reaches the translation without the profile (as through `get text`): it lists every profile's tabs with Safari's numbers and no ids (#368);
 - the listing that the `--first-match` fallback gives when nothing matches names every window, not only the profile's, and it is reached only after the profile's windows matched more than once, so it is not reached;
@@ -1225,37 +1225,37 @@ The id read at command start is not carried to the next command: a second comman
 - **THEN** no AppleScript is sent to resolve a window id before the command's own steps
 
 ---
-### Requirement: A large JavaScript result under a profile is read from the window it was stored in
+### Requirement: A large JavaScript result under a profile resolves a positional target once
 
-A JavaScript result too large for one answer is stored in the page and read back over several round trips: the store, the length read, one read per chunk, and the cleanup (`doJavaScriptLarge`, which `snapshot` falls back to). When such a call carries a profile and a positional target (no target flag, `--window N`, or `--window N --tab-in-window M`), the system SHALL resolve the target within the profile once, before the store, and SHALL address every round trip of the call to the window that resolution names: by its window id when the enumeration record carries one, and by Safari's own window number when it carries none. The resolution has applied the profile, so the store SHALL NOT be given the profile again: given it, a number that is already Safari's own would be counted within the profile a second time. A target that already names a window by its id (`--window-id`, a resolved tab, or a `--window N` that was resolved to its id at command start) is not resolved here, and the store is given the profile with it. Without a profile a positional target is passed on as it is and no enumeration is read for it.
+A JavaScript result too large for one answer is stored in the page and read back by one call of the bridge (`doJavaScriptLarge`, which `snapshot` falls back to) over several round trips: the store first, then a read of the length and the reads of the chunks. Depending on the answers and on whose slot it is, the call also reads the progress of the stored code and removes the slot. When the bridge is called with a profile and a target that is still a position (the front window, window N, or tab M of window N), it SHALL resolve the target within the profile once, before the store, and SHALL give every round trip of the call that resolution: the window's id when the enumeration record carries one, and Safari's own window number when it carries none. The resolution has applied the profile, so the store SHALL NOT be given the profile again: given it, a number that is already Safari's own would be counted within the profile a second time. A target that already names a window by its id is not resolved here, and the store is given the profile with it; `--window-id`, a resolved tab, and a `--window N` whose id was read at command start (#354) arrive that way. Without a profile a positional target is passed on as it is, and no enumeration is read to resolve it.
 
-A miss on a round trip after the resolution is reported for the resolved target: `window id W` where the record carried an id, not the `--window N` that was typed. For a record without a window id the resolved target is still a position: each round trip looks that position up again, and a miss names Safari's own window number and lists every profile's tabs (the exception named in the requirement "Document not found surfaces discoverable error").
+With a window id, every round trip addresses the window the result was stored in, and a miss that a round trip after the resolution reports names `window id W`, not the `--window N` that was typed (a failure to remove the slot is not reported). Without one (the record carried no id) the resolution is a position, not a window: each round trip looks that position up again, so a window raised during the call can move the later round trips to another window, and a miss that a round trip reports names Safari's own window number and lists every profile's tabs (the exception named in the requirement "Document not found surfaces discoverable error").
 
-A window-level target (no target flag, or `--window N`) is resolved to a window, not to a tab: each round trip reads the tab that is current in that window at that moment, as it does without a profile.
+A window-level target (the front window, or window N) is resolved to a window, not to a tab: each round trip reads the tab that is current in that window at that moment, as it does without a profile.
 
-`snapshot` makes its first read with one call that resolves the typed target by itself, and makes the read of this requirement only when that answer is empty or is not JSON. The two resolve separately, so a miss on the first read names the typed target and a miss on the second names the resolved one.
+`snapshot` makes its first read with one call of its own and calls this read, with the same target, only when that answer is empty or is not a JSON object or array. With a profile, when that target is still a position, the two calls resolve it separately, each within the profile: the second can fail in a resolution of its own after the first call succeeded, and that failure is the resolver's `documentNotFound`, not a miss of a read.
 
 #### Scenario: a window number under a profile
 
 - **WHEN** the windows of the profile `Work` are Safari windows 2 and 3, with ids 303 and 404, and Safari's front window belongs to another profile
-- **AND** a large result is read with `--window 2 --profile Work`
+- **AND** the bridge's large read is called with window 2 as a position and the profile `Work` (a `--window 2 --profile Work` whose window id could not be read at command start)
 - **THEN** the store, the length read, every chunk read and the cleanup address window id 404
 - **AND** the windows are listed once for the call
 
 #### Scenario: a profile with no other target flag
 
 - **WHEN** the windows of the profile `Work` are Safari windows 2 and 3, with ids 303 and 404, and Safari's front window belongs to another profile
-- **AND** a large result is read with `--profile Work` and no other target flag
+- **AND** the bridge's large read is called with the front window and the profile `Work` (`--profile Work` and no other target flag)
 - **THEN** every round trip addresses window id 303, and none addresses Safari's front window
 
 #### Scenario: an enumeration record without a window id
 
 - **WHEN** the enumeration carries no window ids and the first window of the profile `Work` is Safari's window 2
-- **AND** a large result is read with `--window 1 --profile Work`
+- **AND** the bridge's large read is called with window 1 as a position and the profile `Work`, and no window is raised during the call
 - **THEN** every round trip addresses Safari's window 2
 - **AND** the store does not take that 2 for the second window of `Work`
 
 #### Scenario: without a profile
 
-- **WHEN** a large result is read with `--window 2` and no profile
+- **WHEN** the bridge's large read is called with window 2 as a position and no profile, and the read succeeds
 - **THEN** every round trip addresses Safari's window 2, and no enumeration is read
