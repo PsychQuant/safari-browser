@@ -368,16 +368,44 @@ enum SafariBridge {
 
     /// #354: the current position of the window whose id `pinWindowAtStart` read. A window that is gone is the
     /// pinned miss (`window N (window id W at command start)`); any other failure is thrown as it is.
-    private static func readWindowIndex(windowID: Int, pinnedFrom: PinnedFrom) async throws -> Int {
+    ///
+    /// #377 item 9: only a not-found answer (-1719, -1728) means the window is gone. An answer that is not a
+    /// positive whole number is an error of its own, so an unexpected reply is not reported as a closed window.
+    static func readWindowIndex(windowID: Int, pinnedFrom: PinnedFrom) async throws -> Int {
         do {
             let raw = try await runAppleScript("tell application \"Safari\" to get index of window id \(windowID)", timeout: 2)
-            if let index = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)), index > 0 { return index }
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let index = Int(text), index > 0 else {
+                throw SafariBrowserError.appleScriptFailed(
+                    unexpectedWindowIndexMessage(windowID: windowID, pinnedFrom: pinnedFrom, answer: text))
+            }
+            return index
         } catch SafariBrowserError.appleScriptFailed(let message) where isObjectNotFound(message) {
             // Falls through to the miss below.
         }
         throw SafariBrowserError.documentNotFound(
             pattern: windowIDDescription(windowID, tab: nil, pinnedFrom: pinnedFrom),
             availableDocuments: [windowIDMissNote(pinnedFrom: pinnedFrom, tabs: false)])
+    }
+
+    /// #377 item 9: the error for an index read that answered something other than a positive whole number. It
+    /// names the window as the pinned miss does. The answer is quoted only when it is at most 20 Unicode scalars,
+    /// each printable ASCII other than `"` and `\`, so a reply cannot add a line, a quote or a combining mark to
+    /// the message; any other answer is described by its length.
+    static func unexpectedWindowIndexMessage(windowID: Int, pinnedFrom: PinnedFrom?, answer: String) -> String {
+        let scalars = answer.unicodeScalars
+        let shown: String
+        if scalars.isEmpty {
+            shown = "an empty answer"
+        } else if scalars.count <= 20,
+                  scalars.allSatisfy({ (0x20...0x7E).contains($0.value) && $0 != "\"" && $0 != "\\" }) {
+            shown = "\"\(answer)\""
+        } else {
+            shown = "an answer of \(scalars.count) Unicode scalar\(scalars.count == 1 ? "" : "s")"
+        }
+        return "Safari answered \(shown) for the position of "
+            + "\(windowIDDescription(windowID, tab: nil, pinnedFrom: pinnedFrom)), not a window number; "
+            + "the window was not looked up again"
     }
 
     /// Identity lookup is separate from the AX probe budget.
@@ -1119,7 +1147,7 @@ enum SafariBridge {
     /// miss on one window's tab lists that window's tabs); a window that is gone lists, under `--profile`, that
     /// profile's tabs labelled with their window ids (#362), and otherwise only a note — never another window's
     /// tabs as if it were the target. Only these cases enumerate; a failed enumeration says so (#362).
-    private static func pinnedWindowMiss(windowID: Int, tab: Int?, pinnedFrom: PinnedFrom, profile: String?) async throws -> SafariBrowserError {
+    static func pinnedWindowMiss(windowID: Int, tab: Int?, pinnedFrom: PinnedFrom, profile: String?) async throws -> SafariBrowserError {
         let pattern = windowIDDescription(windowID, tab: tab, pinnedFrom: pinnedFrom)
         let scope = (profile ?? "").isEmpty ? nil : profile
         guard tab != nil || scope != nil else {
@@ -1143,7 +1171,10 @@ enum SafariBridge {
                 }
             }
         }
-        if tab != nil, let window = windows.first(where: { $0.windowID == windowID }) {
+        // #377 item 2: under `--profile`, only that profile's windows are searched, so no tab of another
+        // profile's window can be listed even if a caller reaches here without checking the id's profile first.
+        let inScope = scope.map { scope in windows.filter { $0.profile == scope } } ?? windows
+        if tab != nil, let window = inScope.first(where: { $0.windowID == windowID }) {
             return .documentNotFound(pattern: pattern,
                                      availableDocuments: orNote(entries([window]), scope: scope, oneWindow: true))
         }
@@ -1151,7 +1182,7 @@ enum SafariBridge {
             return .documentNotFound(pattern: pattern,
                                      availableDocuments: [windowIDMissNote(pinnedFrom: pinnedFrom, tabs: false)])
         }
-        let scoped = windows.filter { $0.profile == scope }
+        let scoped = inScope
         guard !scoped.isEmpty else {
             return .documentNotFound(pattern: pattern, availableDocuments: ["(no window of profile \"\(scope)\" is open)"])
         }
