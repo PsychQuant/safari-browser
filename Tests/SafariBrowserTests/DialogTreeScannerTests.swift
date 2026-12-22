@@ -23,6 +23,8 @@ final class DialogTreeScannerTests: XCTestCase {
         var minimumRoleTimeout: Float = 0
         var failFirstRoleOf: Int?
         let reads = CurrentWindowDialogProbeTests.Reads()
+        var firstChildrenOfRoot: [Int]?
+        let listings = CurrentWindowDialogProbeTests.Reads()
         func check(_ op: String) throws {
             if delayedOperation == op { Thread.sleep(forTimeInterval: delay) }
             if fail == op { throw DialogProbeReadError.unavailable }
@@ -48,6 +50,7 @@ final class DialogTreeScannerTests: XCTestCase {
         }
         func children(_ node: Int, timeout: Float) throws -> [Int] {
             try check("children")
+            if node == 1, let firstChildrenOfRoot, listings.next() == 1 { return firstChildrenOfRoot }
             return nodes[node]!.children
         }
         func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? {
@@ -247,6 +250,19 @@ final class DialogTreeScannerTests: XCTestCase {
         XCTAssertFalse(result.isComplete)
         XCTAssertEqual(result.candidates.map(\.element), [1])
         XCTAssertEqual(result.candidates.first?.dialog.buttons, ["OK"])
+        var browser = browserWindow()
+        browser.nodes[1]!.children = [4, 2] // 4 could not be read when the window was judged
+        browser.nodes[4] = Node()
+        browser.failFirstRoleOf = 4
+        XCTAssertEqual(scan(browser).scanResult, .inspectionIncomplete)
+    }
+
+    /// The second read of the children would have a toolbar in it.
+    func testTheDetailsAreReadFromTheChildrenTheWindowWasJudgedBy() {
+        var p = browserWindow()
+        p.nodes[7] = Node(role: "AXButton", title: "OK")
+        p.firstChildrenOfRoot = [7]
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["OK"])))
         XCTAssertEqual(result.scanResult, .inspectionIncomplete)
     }
 

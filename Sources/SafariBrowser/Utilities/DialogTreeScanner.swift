@@ -69,9 +69,9 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         for child in children.prefix(max(0, maxNodes)) {
             do {
                 let role = try provider.role(child, timeout: remaining(deadline))
-                if DialogCandidate.isChromeRole(role) { return (true, true) }
+                if DialogCandidate.isChromeRole(role) { return (true, complete) }
                 guard role == DialogCandidate.tabBar.role else { continue }
-                if try provider.subrole(child, timeout: remaining(deadline)) == DialogCandidate.tabBar.subrole { return (true, true) }
+                if try provider.subrole(child, timeout: remaining(deadline)) == DialogCandidate.tabBar.subrole { return (true, complete) }
             } catch { complete = false }
         }
         return (false, complete && children.count <= max(0, maxNodes))
@@ -107,7 +107,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     if window?.complete != true { snapshot.isComplete = false }
                 }
                 if dialog {
-                    let detail = details(node, id: id, provider: provider, deadline: deadline, visited: &visited)
+                    let detail = details(node, children: known, id: id, provider: provider, deadline: deadline, visited: &visited)
                     for candidate in [detail.candidate] + detail.nested {
                         if snapshot.candidates.contains(where: { $0.element == candidate.element }) {
                             snapshot.isComplete = false
@@ -132,7 +132,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     }
 
     private func details(
-        _ element: P.Node, id: Int, provider: P, deadline: DispatchTime, visited: inout Set<P.Node>
+        _ element: P.Node, children known: [P.Node]?, id: Int, provider: P, deadline: DispatchTime, visited: inout Set<P.Node>
     ) -> (candidate: CapturedDialog<P.Node>, nested: [CapturedDialog<P.Node>], complete: Bool) {
         var pending: [(P.Node, Int)] = [(element, 0)]
         var inspected = 0
@@ -178,7 +178,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 {
                     buttons.append((node, title))
                 }
-                let children = try provider.children(node, timeout: remaining(deadline))
+                let children = try (depth == 0 ? known : nil) ?? provider.children(node, timeout: remaining(deadline))
                 if depth >= max(0, maxDetailDepth) {
                     if !children.isEmpty { complete = false }
                 } else {
