@@ -4,8 +4,8 @@
 # The strict build stops at the first module that has a warning, so the warnings of the
 # modules that depend on it (the tests) stay unseen. When it fails, the package is built
 # again from nothing without the flag, which compiles as much as it can. The strict build's
-# output and the warnings and errors of the second build are both printed: which of them
-# explains the failure is left to the reader. The builds have folders of their own: the flag
+# output is printed, and then the warnings of the second build; when that one fails too, its
+# whole output is printed first. Which of them explains the failure is left to the reader. The builds have folders of their own: the flag
 # is part of every compile command, so sharing .build would rebuild everything each time the
 # two alternate.
 set -u
@@ -16,8 +16,9 @@ STRICT=.build/strict
 
 # swift build writes colours and hyperlinks into its output even when it is not a terminal.
 plain() { perl -pe 's/\e\[[0-9;]*m//g; s/\e\]8;;.*?(\e\\|\a)//g'; }
-# one line for each; the lines that quote the source start with a space or a bar
-diagnostics() { grep -E "^([^ |].*: )?($1): " | sort -u; }
+# One line for each: what comes first in a line says what it is, so an error that speaks of a
+# "warning: " is an error. The lines that quote the source start with a space or a bar.
+warnings() { perl -ne 'print if !/^[ |]/ && /^(?:.*?: )?(warning|error): / && $1 eq "warning"' | sort -u; }
 
 echo "→ swift build --build-tests -Xswiftc -warnings-as-errors"
 OUTPUT="$(swift build --build-tests --scratch-path "$STRICT" -Xswiftc -warnings-as-errors 2>&1)"
@@ -37,11 +38,13 @@ trap 'rm -rf "$LISTING"' EXIT
 LISTED="$(swift build --build-tests --scratch-path "$LISTING" 2>&1)"
 LISTED_STATUS=$?
 LISTED="$(printf '%s\n' "$LISTED" | plain)"
-WARNINGS="$(printf '%s\n' "$LISTED" | diagnostics warning)"
-ERRORS="$(printf '%s\n' "$LISTED" | diagnostics error)"
+WARNINGS="$(printf '%s\n' "$LISTED" | warnings)"
+if [ "$LISTED_STATUS" != 0 ]; then
+  printf '%s\n' "$LISTED" >&2
+  echo "strict-build: that was the second build, which failed too; its warnings are:" >&2
+fi
 [ -z "$WARNINGS" ] || printf '%s\n' "$WARNINGS" >&2
-[ -z "$ERRORS" ] || printf '%s\n' "$ERRORS" >&2
 echo "strict-build: $(printf '%s' "$WARNINGS" | grep -c '') warning(s) in that build (exit status $LISTED_STATUS)" >&2
-[ "$LISTED_STATUS" = 0 ] || echo "  It failed too, so warnings can be missing from the list." >&2
+[ "$LISTED_STATUS" = 0 ] || echo "  It failed, and what depends on code that does not compile was not built: warnings there are missing from the list." >&2
 echo "  A newer toolchain can bring new warnings; they are fixed like any other." >&2
 exit 1
