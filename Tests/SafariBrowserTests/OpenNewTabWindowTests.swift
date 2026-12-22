@@ -158,7 +158,22 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         try await open(["https://own.example/2", "--profile", "個人"], on: fake)
         XCTAssertEqual(navigations(fake), [])
         XCTAssertEqual(newTabScripts(fake), [])
-        XCTAssertTrue(fake.scripts.contains { $0.contains("set current tab") && $0.contains("tab 2") }, "\(fake.scripts)")
+        XCTAssertTrue(fake.scripts.contains(SafariBridge.focusTabScript(window: 1, windowID: 101, tab: 2, raise: false)), "\(fake.scripts)")
+    }
+
+    /// The window is behind another one: raising it must not make the tab switch land in the other window.
+    func testATabInABackgroundWindowIsFocusedByItsWindowsID() async throws {
+        let fake = Fake()
+        try await open(["https://work.example/2", "--profile", "Work"], on: fake)
+        XCTAssertEqual(newTabScripts(fake), [])
+        XCTAssertTrue(fake.scripts.contains(SafariBridge.focusTabScript(window: 2, windowID: 202, tab: 2, raise: true)), "\(fake.scripts)")
+        for id in [202, nil] {
+            let script = SafariBridge.focusTabScript(window: 2, windowID: id, tab: 2, raise: true)
+            let tab = try XCTUnwrap(script.range(of: "set current tab")), raise = try XCTUnwrap(script.range(of: "set index"))
+            XCTAssertLessThan(tab.lowerBound, raise.lowerBound, "raising renumbers the windows")
+            var error: NSDictionary?
+            XCTAssertTrue(NSAppleScript(source: script)!.compileAndReturnError(&error), "\(error ?? [:])")
+        }
     }
 
     // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / another profile has the page
@@ -180,9 +195,10 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
 
     // MARK: #360 — a page under a dialog is not navigated away
 
-    private func openUnderDialog(_ args: [String], state: BlockingDialogState, on fake: Fake) async throws {
+    /// `state` is that of `window`; every other window is free of dialogs.
+    private func openUnderDialog(_ args: [String], state: BlockingDialogState, window: BlockingDialogGate.WindowKey = .id(202), on fake: Fake) async throws {
         let command = try OpenCommand.parse(args)
-        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in state }, environment: [:])) {
+        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { $0 == window ? state : .clear }, environment: [:])) {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) { try await command.run() }
         }
     }
@@ -193,7 +209,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         for args in [["--replace-tab"], ["--window-id", "202"], ["--url", "work.example/2"]] {
             let fake = Fake()
             do {
-                try await openUnderDialog(["https://n.example/"] + args, state: dialog, on: fake)
+                try await openUnderDialog(["https://n.example/"] + args, state: dialog, window: args == ["--replace-tab"] ? .front : .id(202), on: fake)
                 XCTFail("\(args): the dialog would be gone")
             } catch let error as NavigationUnderDialog {
                 let text = error.localizedDescription
@@ -208,6 +224,9 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let fake = Fake()
         try await openUnderDialog(["https://n.example/", "--window-id", "202"], state: .unprobed, on: fake)
         XCTAssertEqual(navigations(fake).count, 1)
+        let elsewhere = Fake() // the dialog is on another window
+        try await openUnderDialog(["https://n.example/", "--window-id", "202"], state: .present(.init(message: "x", buttons: [])), window: .id(101), on: elsewhere)
+        XCTAssertEqual(navigations(elsewhere).count, 1)
         let other = Fake()
         try await openUnderDialog(["https://n.example/", "--new-tab", "--window-id", "202"],
                                   state: .present(.init(message: "x", buttons: [])), on: other)

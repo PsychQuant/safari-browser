@@ -818,10 +818,10 @@ enum SafariBridge {
     /// so `open` does not focus unrelated pages that share a prefix.
     static func findExactMatch(
         url: String, in windows: [WindowInfo], profile: String? = nil
-    ) -> (window: Int, tabInWindow: Int, isCurrent: Bool)? {
+    ) -> (window: Int, windowID: Int?, tabInWindow: Int, isCurrent: Bool)? {
         for window in windows where profile == nil || window.profile == profile {
             for tab in window.tabs where tab.url == url {
-                return (window.windowIndex, tab.tabIndex, tab.isCurrent)
+                return (window.windowIndex, window.windowID, tab.tabIndex, tab.isCurrent)
             }
         }
         return nil
@@ -831,7 +831,7 @@ enum SafariBridge {
     /// URL match. Used by `open` default dispatch (focus-existing) to
     /// decide between revealing the existing tab and opening a new one.
     /// With `profile` (#360) only that profile's windows are searched.
-    static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (window: Int, tabInWindow: Int, isCurrent: Bool)? {
+    static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (window: Int, windowID: Int?, tabInWindow: Int, isCurrent: Bool)? {
         let windows = try await listAllWindows()
         return findExactMatch(url: url, in: windows, profile: profile)
     }
@@ -941,18 +941,17 @@ enum SafariBridge {
         return detectSpace(cgWindowID: cgID)
     }
 
-    /// Raise (activate) AppleScript `window N` so it becomes the
-    /// frontmost Safari window. Used by spatial gradient Layer 3.
-    /// AppleScript `set index of window N to 1` reorders windows; the
-    /// subsequent `activate` of the application brings Safari to the
-    /// foreground if it isn't already.
-    static func activateWindow(_ n: Int) async throws {
-        try await runAppleScript("""
+    /// Makes a tab the current one of its window and, with `raise`, brings that window and Safari to the front
+    /// (spatial gradient Layers 2 and 3). The window is named by its id. The tab is switched before the window is
+    /// raised: raising renumbers the windows, so a position (a listing without ids) would then name another one (#360).
+    static func focusTabScript(window: Int, windowID: Int?, tab: Int, raise: Bool) -> String {
+        let ref = windowID.map { "window id \($0)" } ?? "window \(window)"
+        return """
             tell application "Safari"
-                set index of window \(n) to 1
-                activate
+                set current tab of \(ref) to tab \(tab) of \(ref)
+                \(raise ? "set index of \(ref) to 1\n    activate" : "")
             end tell
-            """)
+            """
     }
 
     /// Focus an existing tab by applying the spatial-interference
@@ -971,9 +970,11 @@ enum SafariBridge {
     /// pass the match URL for consistency.
     static func focusExistingTab(
         window: Int,
+        windowID: Int? = nil,
         tabInWindow: Int,
         isCurrent: Bool,
         url: String = "",
+        profile: String? = nil,
         newTabWindow: () async throws -> NewTabWindow = { .front },
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
@@ -988,13 +989,12 @@ enum SafariBridge {
         case .noop:
             return
         case .sameWindowTabSwitch:
-            try await performTabSwitchIfNeeded(window: window, tab: tabInWindow)
+            try await runAppleScript(focusTabScript(window: window, windowID: windowID, tab: tabInWindow, raise: false))
         case .sameSpaceRaise:
             warnWriter?("warning: open --focus-existing raised window \(window) to front (the matching tab lives in a background window).\n")
-            try await activateWindow(window)
-            try await performTabSwitchIfNeeded(window: window, tab: tabInWindow)
+            try await runAppleScript(focusTabScript(window: window, windowID: windowID, tab: tabInWindow, raise: true))
         case .crossSpaceNewTab:
-            warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in the current Space.\n")
+            warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in \(profile == nil ? "the current Space" : "the front window of the profile").\n")
             try await openURLInNewTab(url, window: newTabWindow())
         }
     }

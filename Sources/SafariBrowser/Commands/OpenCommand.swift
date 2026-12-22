@@ -130,9 +130,11 @@ struct OpenCommand: AsyncParsableCommand {
         if let match = try await SafariBridge.findExactMatchingTab(url: url, profile: profile) {
             try await SafariBridge.focusExistingTab(
                 window: match.window,
+                windowID: match.windowID,
                 tabInWindow: match.tabInWindow,
                 isCurrent: match.isCurrent,
                 url: url,
+                profile: profile,
                 newTabWindow: { try await newTabWindow() },
                 warnWriter: { msg in
                     FileHandle.standardError.write(Data(msg.utf8))

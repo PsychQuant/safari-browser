@@ -450,7 +450,7 @@ safari-browser back / forward / reload / close
 With `--profile P` it does the same within P's windows; the page P shows now is
 left alone. `--replace-tab`, or a flag that names a tab or a window, puts the
 page in that tab instead. That fails when the window is known to have a dialog
-open, because the dialog would go away with the page: answer it first, or use
+open, because another page can take the dialog away: answer it first, or use
 `--new-tab`.
 
 ### Element Discovery (Snapshot + @ref)
