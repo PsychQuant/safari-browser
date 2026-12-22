@@ -77,6 +77,7 @@
 #     cannot take a stapled ticket, measured on v2.7.0; see docs/release.md). It is built in a
 #     rehearsal too, so a ditto or TMPDIR problem shows up before the real run.
 set -u
+unset CDPATH   # with it, `cd <relative path>` can lead to another folder of that name
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BINARY_NAME="${BINARY_NAME:-safari-browser}"
@@ -251,16 +252,7 @@ FILE_ENTITLEMENTS="$(entitlements_json < "$ENTITLEMENTS")" \
   expected: $EXPECTED_ENTITLEMENTS_JSON
   found:    $FILE_ENTITLEMENTS
 (if the change is meant, change EXPECTED_ENTITLEMENTS_JSON in scripts/release.sh in the same reviewed commit)"
-BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$INFO_PLIST" 2>/dev/null)" \
-  || die "could not read CFBundleIdentifier from $INFO_PLIST"
-BUNDLE_ID_SHAPE='^[A-Za-z0-9][A-Za-z0-9.-]*$'
-[[ "$BUNDLE_ID" =~ $BUNDLE_ID_SHAPE ]] \
-  || die "CFBundleIdentifier in $INFO_PLIST is not a plain identifier (got '$BUNDLE_ID')."
 [ -x "$VERIFY_BIN" ] || die "install-signature guard not built: $VERIFY_BIN (make $VERIFY_BIN)"
-# `make release-signed` rebuilds it when needed; this script can be run without make.
-for GUARD_SOURCE in scripts/verify-install-signature.swift Sources/SafariBrowser/Utilities/SignatureAssessment.swift scripts/build-signature-guard.py; do
-  [ ! "$GUARD_SOURCE" -nt "$VERIFY_BIN" ] || die "$VERIFY_BIN is older than $GUARD_SOURCE (make $VERIFY_BIN)"
-done
 [ -f Package.resolved ] || die "there is no Package.resolved here, so the build would take whatever dependency versions are newest today.
 Make it with: swift package resolve
 (git ignores the file; the release is built with exactly the versions it names, and carries a copy)"
@@ -271,6 +263,8 @@ if [ "$NOTARIZE" = 1 ]; then
 $PROBE
 (set it up once with: xcrun notarytool store-credentials $NOTARY_PROFILE — see docs/release.md)"
   OUT="$DIST_DIR/$TAG"
+  # Asked now, with the user's configuration: that is what their `git push` will go by.
+  ORIGIN_URL="$(git remote get-url --push origin 2>/dev/null)" || ORIGIN_URL=""
 else
   OUT="$DIST_DIR/$TAG-DRYRUN"
 fi
@@ -280,12 +274,17 @@ mkdir -p .build || die "cannot create .build"
 # know of, and that stops the next run; it is held back for these few lines.
 PENDING=""
 trap 'PENDING=130' INT; trap 'PENDING=131' QUIT; trap 'PENDING=143' TERM; trap 'PENDING=129' HUP
-mkdir .build/release-checkout 2>/dev/null && WORK=".build/release-checkout"
+# Ctrl-C reaches mkdir too, which could make the folder and still end as failed.
+(trap '' INT QUIT TERM HUP; exec mkdir .build/release-checkout) 2>/dev/null && WORK=".build/release-checkout"
 trap 'exit 130' INT; trap 'exit 131' QUIT; trap 'exit 143' TERM; trap 'exit 129' HUP
 [ -z "$PENDING" ] || exit "$PENDING"
 [ -n "$WORK" ] \
   || die ".build/release-checkout already exists (or cannot be created): another release is being built here, or one was killed. Delete it if no release is running."
 
+# A path that goes down and up again may lead through the release checkout, and no longer be there afterwards.
+DIST_REST="$DIST_DIR/"
+while case "$DIST_REST" in ../*|./*|/*) true ;; *) false ;; esac; do DIST_REST="${DIST_REST#*/}"; done
+case "/$DIST_REST" in */../*) die "DIST_DIR must not go up (..) after a folder (got '$DIST_DIR')." ;; esac
 [ ! -L "$DIST_DIR" ] || die "$DIST_DIR is a symlink; the result would be written outside the repository."
 mkdir -p "$DIST_DIR" || die "cannot create $DIST_DIR"
 case "$(cd "$DIST_DIR" && pwd -P)/" in
@@ -304,17 +303,27 @@ SRC="$WORK/src"
 # From here on git reads no configuration or attributes of the user or the system: a
 # smudge/clean pair there changes files on checkout, and git status still reports nothing.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+# The attributes file git reads by default, and the hooks of core.hooksPath: one could add files.
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.attributesFile GIT_CONFIG_VALUE_0=/dev/null GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null
 echo "→ copying $TAG into $SRC"
-# No hooks, neither of the user's template directory nor of core.hooksPath: one could add files.
-# Checked out by commit: --branch would prefer a branch of the tag's name.
-{ git -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null clone --quiet --template= --no-recurse-submodules --no-checkout -- "$TOP" "$SRC" \
-  && git -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null -c advice.detachedHead=false -C "$SRC" checkout --quiet --detach "$COMMIT"; } 2>"$WORK/clone.log" \
+# --template=: no hooks of the user's template directory either. Checked out by commit: --branch would prefer a branch of the tag's name.
+{ git clone --quiet --template= --no-recurse-submodules --no-checkout -- "$TOP" "$SRC" \
+  && git -c advice.detachedHead=false -C "$SRC" checkout --quiet --detach "$COMMIT"; } 2>"$WORK/clone.log" \
   || die "could not make a copy of $TAG: $(cat "$WORK/clone.log")"
 # What else the run takes from the live checkout is taken now, once: it may change meanwhile.
 cp Package.resolved "$WORK/Package.resolved" && cp "$WORK/Package.resolved" "$SRC/Package.resolved" \
-  && cp "$ENTITLEMENTS" "$WORK/Entitlements.plist" && cp "$VERIFY_BIN" "$WORK/verify-install-signature" && mkdir "$WORK/swiftpm-config" || die "could not prepare $SRC"
+  && cp "$ENTITLEMENTS" "$WORK/Entitlements.plist" && cp -p "$VERIFY_BIN" "$WORK/verify-install-signature" && mkdir "$WORK/swiftpm-config" || die "could not prepare $SRC"
 [ "$(entitlements_json < "$WORK/Entitlements.plist")" = "$EXPECTED_ENTITLEMENTS_JSON" ] \
   || die "$ENTITLEMENTS changed while this run was starting."
+# `make release-signed` rebuilds the guard when needed; this script can be run without make.
+for GUARD_SOURCE in scripts/verify-install-signature.swift Sources/SafariBrowser/Utilities/SignatureAssessment.swift scripts/build-signature-guard.py; do
+  [ ! "$GUARD_SOURCE" -nt "$WORK/verify-install-signature" ] || die "$VERIFY_BIN is older than $GUARD_SOURCE (make $VERIFY_BIN)"
+done
+sha256_of() { # file
+  local line; line="$(shasum -a 256 < "$1")" || return 1
+  [[ "${line%% *}" =~ ^[0-9a-f]{64}$ ]] && printf '%s' "${line%% *}"
+}
+RESOLVED_HASH="$(sha256_of "$WORK/Package.resolved")" || die "could not hash Package.resolved"
 SWIFTPM_CONFIG="$(cd "$WORK/swiftpm-config" && pwd -P)" || die "could not prepare $WORK"
 
 # Is the copy still the tag's commit, with nothing changed or added?
@@ -327,8 +336,13 @@ check_copy() { # when
 $(printf '%s\n' "$changed" | head -5)"
 }
 check_copy "before the build"
-[ ! -e "$SRC/.swiftpm/configuration" ] || die "$TAG tracks .swiftpm/configuration, which can redirect a dependency to another place; a release is not built with it."
+[ ! -e "$SRC/.swiftpm/configuration" ] && [ ! -L "$SRC/.swiftpm/configuration" ] || die "$TAG tracks .swiftpm/configuration, which can redirect a dependency to another place; a release is not built with it."
+LINKS="$(git -C "$SRC" ls-files -s -- Sources Package.swift)" || die "git ls-files failed in $SRC"
+LINKS="$(printf '%s\n' "$LINKS" | grep '^120000 ')"
+[ -z "$LINKS" ] || die "$TAG tracks symbolic links that the build would follow, to a file that may not be the tag's:
+$LINKS"
 # The identifier the signature is held to is the one of the code that is built.
+BUNDLE_ID_SHAPE='^[A-Za-z0-9][A-Za-z0-9.-]*$'
 BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$SRC/$INFO_PLIST" 2>/dev/null)" && [[ "$BUNDLE_ID" =~ $BUNDLE_ID_SHAPE ]] \
   || die "CFBundleIdentifier in $INFO_PLIST of $TAG is not a plain identifier (got '$BUNDLE_ID')."
 
@@ -401,12 +415,11 @@ REPORTED="$("$SHIPPED" --version 2>&1)" \
 
 # --- what it was built from ---------------------------------------------------------
 
-RESOLVED_HASH="$(shasum -a 256 < "$WORK/Package.resolved")" || die "could not hash Package.resolved"
 PROVENANCE="tag: $TAG
 commit: $COMMIT
 swift: $(printf '%s' "$SWIFT_VERSION" | tr '\n' ' ')
 macos-sdk: $SDK_VERSION
-package-resolved-sha256: ${RESOLVED_HASH%% *}"
+package-resolved-sha256: $RESOLVED_HASH"
 for want in arm64 x86_64; do
   SHOWN="$(codesign -d -vvv --architecture "$want" "$SHIPPED" 2>&1)" || SHOWN=""
   CDHASH="$(printf '%s\n' "$SHOWN" | sed -n 's/^CDHash=//p')"
@@ -420,7 +433,7 @@ done
 # compared. A difference is the maintainer's to judge: a new Xcode is one.
 if [ "$NOTARIZE" = 1 ]; then
   REHEARSED="$DIST_DIR/$TAG-DRYRUN/PROVENANCE"
-  if [ ! -f "$REHEARSED" ] || [ -L "$REHEARSED" ]; then
+  if [ ! -f "$REHEARSED" ] || [ -L "$REHEARSED" ] || [ -L "$DIST_DIR/$TAG-DRYRUN" ]; then
     echo "→ there is no record of a rehearsal of $TAG to compare with ($REHEARSED is not there)"
   elif CHANGED="$(diff <(grep -v '^sha256: ' "$REHEARSED") <(printf '%s\n' "$PROVENANCE"))"; then
     echo "→ same as the rehearsal: commit, toolchain, dependencies and cdhashes"
@@ -479,6 +492,7 @@ HASH="${HASH_LINE%% *}"
 printf '%s\n' "$HASH" > "$STAGE/$BINARY_NAME.sha256" || die "could not write the checksum"
 printf '%s\nsha256: %s\n' "$PROVENANCE" "$HASH" > "$STAGE/PROVENANCE" \
   && cp "$WORK/Package.resolved" "$STAGE/Package.resolved" || die "could not write what the binary was built from"
+[ "$(sha256_of "$STAGE/Package.resolved")" = "$RESOLVED_HASH" ] || die "the Package.resolved to deliver is not the one of the start."
 
 # bash runs a trap only after the foreground command returns, so a signal that arrives
 # during the move used to reach the cleanup with $OUT still marked as reserved, and the
@@ -509,7 +523,6 @@ if [ "$NOTARIZE" = 1 ]; then
   # the release go to the same place. Only a github.com owner/name of plain characters
   # is used; anything else is left out and said.
   REPO_SLUG=""
-  ORIGIN_URL="$(git remote get-url origin 2>/dev/null)" || ORIGIN_URL=""
   ORIGIN_URL="${ORIGIN_URL%/}"; ORIGIN_URL="${ORIGIN_URL%.git}"
   ORIGIN_SHAPE='(^|[@/])github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$'
   [[ "$ORIGIN_URL" =~ $ORIGIN_SHAPE ]] && REPO_SLUG="${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
@@ -523,7 +536,7 @@ if [ "$NOTARIZE" = 1 ]; then
   echo "commit BEFORE creating the release (for an annotated tag the commit is on the line"
   echo "ending in ^{}; the other line is the tag object). --verify-tag makes gh refuse a tag"
   echo "that is not on the remote (otherwise it creates one at the tip of the default branch):"
-  printf '  git push origin %q\n' "$TAG"
+  printf '  git push origin refs/tags/%q\n' "$TAG"   # in full: a branch may have the tag's name
   # TAG passed TAG_SHAPE ([0-9A-Za-z.-] only), so plain single quotes are safe and readable here
   printf "  git ls-remote origin 'refs/tags/%s' 'refs/tags/%s^{}'\n" "$TAG" "$TAG"
   echo "  (the commit it shows for the tag must be $COMMIT)"

@@ -124,7 +124,7 @@ Running them is yours: the push and the release are visible to everyone and cann
 taken back.
 
 ```bash
-git push origin v2.7.0
+git push origin refs/tags/v2.7.0
 git ls-remote origin 'refs/tags/v2.7.0' 'refs/tags/v2.7.0^{}'
 shasum -a 256 dist/v2.7.0/safari-browser
 gh release create v2.7.0 --verify-tag [--prerelease] --repo <owner>/<name> dist/v2.7.0/safari-browser dist/v2.7.0/safari-browser.sha256 --title v2.7.0 --notes '…team <TEAM_ID>…'

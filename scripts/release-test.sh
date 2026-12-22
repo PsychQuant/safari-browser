@@ -140,11 +140,11 @@ case "$sub" in
     done
     [ "$listing" = 1 ] || refuse "tag $*" ;;
   remote)
-    [ "${1:-}" = get-url ] && [ $# -eq 2 ] || refuse "remote $*" ;;
+    [ "$*" = "get-url --push origin" ] || refuse "remote $*" ;;
   clone)
     # the copy a release is built in (#309), and only there: it reads this repository
     for last; do :; done
-    [ "$last" = .build/release-checkout/src ] || refuse "clone $*" ;;
+    [ "$last" = .build/release-checkout/src ] && [ "$(pwd -P)" = "$(cd "$(dirname "$FAKE_LOG")/repo" && pwd -P)" ] || refuse "clone $*" ;;
   checkout)
     # ... and putting that copy, never the live checkout, on the commit
     case " ${ORIG[*]} " in *" -C .build/release-checkout/src checkout --quiet --detach "*) ;; *) refuse "checkout $*" ;; esac ;;
@@ -374,7 +374,7 @@ EOF
 echo "shasum $*" >> "$FAKE_LOG"
 # The knobs are about the checksum of the signed binary, not about the hash of Package.resolved.
 INPUT="$(mktemp "${TMPDIR:-/tmp}/fake-shasum.XXXXXX")"; trap 'rm -f "$INPUT"' EXIT; cat > "$INPUT"
-if ! grep -q '^# SIGNED$' "$INPUT"; then /usr/bin/shasum "$@" < "$INPUT"; exit; fi
+if ! grep -q '^# SIGNED$' "$INPUT"; then [ -n "${FAKE_PINS_HASH:-}" ] && { echo "$FAKE_PINS_HASH"; exit 0; }; /usr/bin/shasum "$@" < "$INPUT"; exit; fi
 [ -n "${FAKE_SHASUM_FAIL:-}" ] && { echo "fake shasum: read error" >&2; exit 1; }
 [ -n "${FAKE_SHASUM_GARBAGE:-}" ] && { echo "not-a-hash  -"; exit 0; }
 if [ -n "${FAKE_SHASUM_LATE_FAIL:-}" ]; then /usr/bin/shasum "$@" < "$INPUT"; exit 1; fi
@@ -386,6 +386,15 @@ if [ -n "${FAKE_SHASUM_LOCK_STAGE:-}" ]; then
   exit 0
 fi
 /usr/bin/shasum "$@" < "$INPUT"
+EOF
+
+  # mkdir: FAKE_MKDIR_SIGNAL sends INT to the whole process group, as Ctrl-C does, when the
+  # folder of the isolated checkout has just been made.
+  cat > "$1/mkdir" <<'EOF'
+#!/bin/bash
+/bin/mkdir "$@" || exit
+[ -n "${FAKE_MKDIR_SIGNAL:-}" ] && [ "$*" = .build/release-checkout ] && { kill -INT 0; sleep 0.2; }
+exit 0
 EOF
 
   # mv: the final move into the reserved output directory. FAKE_MV_SIGNAL sends TERM to
@@ -1009,7 +1018,7 @@ no_artifacts "$C" && ok "17c no artifacts were left" || fail "17c no artifacts w
 # assertion for that is at the end of this file, over every run.
 C="$NOTARIZED_CASE"
 COMMIT="$("$REAL_GIT" -C "$C/repo" rev-parse 'v1.2.3^{commit}')"
-assert_has "18 it tells the user how to push the tag" "git push origin v1.2.3" "$C/stdout"
+assert_has "18 it tells the user how to push the tag" "git push origin refs/tags/v1.2.3" "$C/stdout"
 assert_has "18 it tells the user how to see what the remote has" "git ls-remote origin 'refs/tags/v1.2.3' 'refs/tags/v1.2.3^{}'" "$C/stdout"
 assert_has "18 it prints the commit the tag must show" "$COMMIT" "$C/stdout"
 assert_has "18 it tells the user how to create the release" "gh release create v1.2.3" "$C/stdout"
@@ -1347,7 +1356,7 @@ C="$(new_case retag)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
   FAKE_BUILD_HOOK='cd "$LIVE" && echo later > other.txt && "$GIT" commit -qam later && "$GIT" tag -f v1.2.3 >/dev/null'
 assert_refused "29b a tag moved during the build is refused" "$RC"
-assert_has "29b the refusal names the tag" "v1.2.3 no longer points at" "$C/stderr"
+assert_has "29b the refusal names the tag and the commit" "v1.2.3 no longer points at $("$REAL_GIT" -C "$C/repo" rev-parse HEAD~1)" "$C/stderr"
 no_artifacts "$C" && ok "29b no artifacts were left" || fail "29b no artifacts were left"
 assert_lacks "29b nothing was signed" "codesign --force" "$C/calls.log"
 
@@ -1378,6 +1387,12 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.bu
 assert_refused "29b a DIST_DIR inside the release checkout is refused" "$RC"
 assert_has "29b the refusal names DIST_DIR" "DIST_DIR is inside" "$C/stderr"
 
+C="$(new_case dist-through-checkout)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.build/release-checkout/../out
+assert_refused "29b a DIST_DIR that leads through the release checkout is refused" "$RC"
+assert_has "29b the refusal names DIST_DIR (..)" "DIST_DIR" "$C/stderr"
+nothing_built "29b (..)" "$C"
+
 # 29c. something writes into the isolated checkout itself
 C="$(new_case touched-copy)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='echo changed > other.txt'
@@ -1407,6 +1422,38 @@ assert_refused "29d a tag that tracks SwiftPM configuration is refused" "$RC"
 assert_has "29d the refusal names it" ".swiftpm/configuration" "$C/stderr"
 nothing_built "29d" "$C"
 
+# ... also when it is a link that leads nowhere yet
+C="$(new_case tracked-dangling-mirrors)"
+mkdir -p "$C/repo/.swiftpm" && ln -s /nowhere/configuration "$C/repo/.swiftpm/configuration"
+(cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m mirrors && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "29d a tracked link to SwiftPM configuration is refused" "$RC"
+nothing_built "29d (link)" "$C"
+
+# ... and a source file that is a link would be compiled from wherever it points
+C="$(new_case tracked-link)"
+ln -s "$C/outside.swift" "$C/repo/Sources/SafariBrowser/Linked.swift"
+(cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m link && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "29d a symbolic link under Sources/ is refused" "$RC"
+assert_has "29d the refusal names the link" "Sources/SafariBrowser/Linked.swift" "$C/stderr"
+nothing_built "29d (source link)" "$C"
+
+# 29j. a folder of the same name on the caller's CDPATH is not where the build runs
+C="$(new_case cdpath)"
+mkdir -p "$C/other-place/.build/release-checkout/src"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" CDPATH="$C/other-place"
+assert_ok "29j a run with CDPATH set succeeds" "$RC"
+assert_lacks "29j nothing ran in the other folder" "build-dir $C/other-place" "$C/calls.log"
+
+# 29k. Ctrl-C reaches mkdir as well: the folder it has made is still removed
+C="$(new_case interrupted-mkdir)"
+RUN_ASYNC=1 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_MKDIR_SIGNAL=1
+wait "$ASYNC_PID"; RC=$?
+post_run_checks "$C"
+assert_eq "29k the run ends with 130" 130 "$RC"
+assert_absent "29k the folder is gone" "$C/repo/.build/release-checkout"
+
 # 29f. the user's git configuration cannot change what is checked out: a clean/smudge pair
 # rewrites the files and git status still reports nothing
 C="$(new_case smudge)"
@@ -1417,6 +1464,14 @@ echo 'other.txt filter=flip' > "$C/attributes"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" GIT_CONFIG_GLOBAL="$C/gitconfig"
 assert_ok "29f a run under such a configuration succeeds" "$RC"
 assert_eq "29f the build saw the file of the tag" "a" "$(cat "$C/products/built-other" 2>/dev/null)"
+
+# ... nor can the attributes file git reads without any configuration, also when the copy is looked at again
+C="$(new_case default-attributes)"
+mkdir -p "$C/xdg/git" && echo 'other.txt ident' > "$C/xdg/git/attributes"   # git would take "$Id: x$" for a change
+( cd "$C/repo" && echo '$Id: x$' > other.txt && "$REAL_GIT" commit -qam ident && "$REAL_GIT" tag -f v1.2.3 >/dev/null \
+  && touch -t 200001010000 other.txt && "$REAL_GIT" update-index -q --refresh )
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" XDG_CONFIG_HOME="$C/xdg" FAKE_BUILD_HOOK='touch other.txt'
+assert_ok "29f the default attributes file of the user does not matter" "$RC"
 
 # 29g. the signature guard that runs is the one that was checked, and no other compiler is used
 C="$(new_case guard-replaced)"
@@ -1473,6 +1528,16 @@ cdhash-arm64: $(cdhash_of aaaa arm64)
 cdhash-x86_64: $(cdhash_of aaaa x86_64)
 sha256: $(cat "$D/safari-browser.sha256" 2>/dev/null)" "$(cat "$D/PROVENANCE" 2>/dev/null)"
 
+# ... the hash is a hash, of the file that is delivered
+C="$(new_case pins-hash)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_PINS_HASH=nothex
+assert_refused "30 a hash of the pins that is none is refused" "$RC"
+nothing_built "30 (hash)" "$C"
+C="$(new_case pins-replaced)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='echo other > ../Package.resolved && cp ../Package.resolved Package.resolved'
+assert_refused "30 pins that were replaced in both copies are refused" "$RC"
+no_artifacts "$C" && ok "30 no artifacts were left" || fail "30 no artifacts were left"
+
 # 30b. no pins: the build would take whatever is newest today
 # spectra-scenario: build-and-install / No dependency versions to build with / a missing file
 C="$(new_case no-pins)"
@@ -1513,6 +1578,21 @@ C="$(new_case unrehearsed)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
 assert_ok "32c no rehearsal is not an error" "$RC"
 assert_has "32c and is said" "no record of a rehearsal of v1.2.3" "$C/stdout"
+
+C="$(new_case rehearsal-elsewhere)"
+mkdir -p "$C/repo/dist" "$C/private" && echo "SECRET" > "$C/private/PROVENANCE" && ln -s "$C/private" "$C/repo/dist/v1.2.3-DRYRUN"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+assert_ok "32c a rehearsal folder that is a link is no error" "$RC"
+assert_has "32c and is not taken for a rehearsal" "no record of a rehearsal of v1.2.3" "$C/stdout"
+assert_lacks "32c what it leads to is not shown" "SECRET" "$C/stderr"
+
+# 32d. the repository is named as git push resolves it, with the user's own configuration
+C="$(new_case instead-of)"
+"$REAL_GIT" -C "$C/repo" remote add origin gh:example-owner/example-repo
+"$REAL_GIT" config -f "$C/gitconfig" url.https://github.com/.insteadOf gh:
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 GIT_CONFIG_GLOBAL="$C/gitconfig"
+assert_ok "32d a run with a rewritten origin succeeds" "$RC"
+assert_has "32d the gh line names the repository git pushes to" "--repo example-owner/example-repo" "$C/stdout"
 
 # 33. a guard binary older than the policy it is built from (the script run without make)
 C="$(new_case stale-guard)"
