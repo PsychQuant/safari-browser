@@ -169,6 +169,7 @@ chmod 755 "$R/$(dirname "$FILE")" 2>/dev/null; chmod 644 "$R/$FILE" 2>/dev/null
 case "$ERR" in *"original is kept at"*) ok "restore failure names the kept backup" ;; *) fail "restore failure names the kept backup" "$ERR" ;; esac
 [ "$(ls "$R/tmp" | wc -l | tr -d ' ')" = "1" ] && ok "the backup survives a failed restore" || fail "the backup survives a failed restore"
 
+# spectra-scenario: build-and-install / Two builds at once in one tree take turns
 # 13. two runs at once in one tree (#281): the second waits until the first has put the
 # placeholder back. Without that, the second described the tree while the first one's stamp
 # was in it (so `-dirty`), backed that stamp up as the original and "restored" it at the end.
