@@ -1318,21 +1318,23 @@ enum SafariBridge {
         var stayed = false
         var last = false
         while !last {
-            // The last read is made when the wait ends, so that a warning does not rest on an older answer. It may
-            // take a second longer: less is too short for a busy machine.
-            let left = deadline - wait.now()
-            guard left > 0 else { break }
+            // The last read begins when the wait has ended, so that a warning does not rest on an older answer. It may
+            // take a second longer: less is too short for a busy machine. It takes the mark away: a PDF that stays
+            // would gather one for each `open`.
+            let left = max(0, deadline - wait.now())
             last = left <= wait.interval
             do { try await wait.sleep(min(wait.interval, left)) } catch { return }
             let answerBy = deadline + 1 - wait.now()
             guard answerBy > 0 else { stayed = false; break }
             do {
                 let answer = try await runAppleScript(
-                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.\(mark) === 1 ? 'old' : 'new')\" in \(docRef)",
+                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.\(mark) === 1 ? (\(last ? "delete window.\(mark), " : "")'old') : 'new')\" in \(docRef)",
                     timeout: answerBy)
-                guard wait.now() <= deadline + 1 else { stayed = false; break }
+                let answered = wait.now()
+                guard answered <= deadline + 1 else { stayed = false; break }
                 if answer == locationMark + "new" { return }
                 stayed = answer == locationMark + "old"
+                if answered > deadline { break } // it was under way when the wait ended
             } catch is CancellationError {
                 return
             } catch {
@@ -1346,7 +1348,7 @@ enum SafariBridge {
             although Safari may already give it the new address. The new page may only be slow to answer; if it does \
             not appear, open it with `--new-tab`. Until then `js` and the other commands act on the PDF.
             """
-            : uncheckedPDFNote("it did not answer within \(seconds) s"), warnWriter: warnWriter)
+            : uncheckedPDFNote("it gave no answer when the \(seconds) s ended"), warnWriter: warnWriter)
     }
 
     /// Open `url` in a new tab of the window `window` names. Only window-level

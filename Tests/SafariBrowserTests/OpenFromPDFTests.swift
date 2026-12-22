@@ -44,6 +44,8 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         }
 
         func advance(_ seconds: TimeInterval) { clock += seconds }
+        /// The marks that are on the document now.
+        var markedProperties: [String] { document.evaluateScript("Object.getOwnPropertyNames(window).filter(function (n) { return n.indexOf('__sbLeftPDF') === 0; })").toArray() as? [String] ?? ["?"] }
 
         func respond(_ script: String) throws -> String {
             sent.append(script)
@@ -107,7 +109,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
 
     // spectra-scenario: navigation / A tab that shows a PDF cannot be asked / no answer, no mark
     func testADocumentThatCannotBeReadOrMarkedIsNotCalledOld() async throws {
-        for (tab, why) in [(Tab("https://conf.example/p.pdf", failing: nil), "it did not answer within 5 s"),
+        for (tab, why) in [(Tab("https://conf.example/p.pdf", failing: nil), "it gave no answer when the 5 s ended"),
                            (Tab("https://conf.example/p.pdf", mark: .fixed), "the PDF could not be marked"),
                            (Tab("https://conf.example/p.pdf", mark: .throwsWhenSet), "the PDF could not be marked")] {
             let printed = try await open("https://conf.example/news", tab)
@@ -161,6 +163,33 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(tab.clock, 5.75, accuracy: 0.001, "five times a pause of 0.25 s and a read of 0.9 s")
     }
 
+    /// The 5 seconds end between two reads: one more is made, and the page that came up is seen.
+    func testAReadIsMadeAfterTheEndWhenNoneWasUnderWay() async throws {
+        final class Calls: @unchecked Sendable { var afterTheRead = 0 }
+        let calls = Calls()
+        let tab = Tab("https://conf.example/p.pdf", .after(reads: 1, URL(string: "https://conf.example/news")!))
+        // The first read is answered at 4.98 s; when the time is asked for again it is 5.01 s.
+        let wait = SafariBridge.PDFReadBack(now: {
+            if tab.reads == 1 { calls.afterTheRead += 1; if calls.afterTheRead == 2 { tab.advance(0.03) } }
+            return tab.clock
+        }, sleep: { tab.advance(tab.reads == 0 ? 4.98 : $0) })
+        try await SafariBridge.$pdfReadBack.withValue(wait) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.respond($0) }) {
+                try await SafariBridge.openURL("https://conf.example/news", target: .windowID(7, tabInWindow: 2), warnWriter: { XCTFail($0) })
+            }
+        }
+        XCTAssertEqual(tab.reads, 2)
+        XCTAssertEqual(tab.clock, 5.01, accuracy: 0.001)
+    }
+
+    /// The document that stays is left as it was: the last read takes the mark away.
+    func testTheMarkIsTakenAwayAtTheEnd() async throws {
+        let tab = Tab("https://conf.example/p.pdf")
+        for _ in 0..<3 { _ = try await open("https://conf.example/news", tab) }
+        XCTAssertEqual(tab.marks.count, 3)
+        XCTAssertEqual(tab.markedProperties, [])
+    }
+
     /// An answer that comes more than a second after the 5 seconds says nothing about them.
     func testAnAnswerThatComesTooLateIsNotUsed() async throws {
         let printed = try await open("https://conf.example/news", Tab("https://conf.example/p.pdf", readTakes: 3))
@@ -180,26 +209,30 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
     /// Two `open` on one PDF at the same time: each looks for its own mark, so neither takes the other's for a new page.
     func testTheMarkOfAnotherOpenIsNotANewDocument() async throws {
         let tab = Tab("https://conf.example/p.pdf")
-        let both = ExecSubprocessOutputTests.Output(), second = ExecSubprocessOutputTests.Output()
+        let first = ExecSubprocessOutputTests.Output(), second = ExecSubprocessOutputTests.Output()
+        let begun = ExecSubprocessOutputTests.Output()
         let target = SafariBridge.TargetDocument.resolvedTab(windowID: 7, tabInWindow: 2, rematch: nil, profile: nil)
         // The second one navigates while the first one waits for its first read.
         let inner = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { tab.advance($0) })
         let outer = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { pause in
-            if second.text.isEmpty {
-                second.append("started ")
+            if begun.text.isEmpty {
+                begun.append("yes")
                 try await SafariBridge.$pdfReadBack.withValue(inner) {
-                    try await SafariBridge.openURL("https://conf.example/b", target: target, warnWriter: { both.append($0) })
+                    try await SafariBridge.openURL("https://conf.example/b", target: target, warnWriter: { second.append($0) })
                 }
             }
             tab.advance(pause)
         })
         try await SafariBridge.$pdfReadBack.withValue(outer) {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.respond($0) }) {
-                try await SafariBridge.openURL("https://conf.example/a", target: target, warnWriter: { both.append($0) })
+                try await SafariBridge.openURL("https://conf.example/a", target: target, warnWriter: { first.append($0) })
             }
         }
         XCTAssertEqual(Set(tab.marks).count, 2, "\(tab.marks)")
-        XCTAssertTrue(both.text.hasPrefix("Warning: after 5 s"), both.text)
+        for said in [first.text, second.text] {
+            XCTAssertTrue(said.hasPrefix("Warning: after 5 s"), said)
+            XCTAssertEqual(said.components(separatedBy: "Warning:").count, 2, said)
+        }
         XCTAssertFalse(tab.sent.contains { $0.contains("window.__sbLeftPDF ") }, "no name that two calls share")
     }
 
