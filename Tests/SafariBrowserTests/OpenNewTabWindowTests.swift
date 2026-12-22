@@ -161,6 +161,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(fake.scripts.contains(SafariBridge.focusTabScript(window: 1, windowID: 101, tab: 2, raise: false)), "\(fake.scripts)")
     }
 
+    // spectra-scenario: human-emulation / Open URL that is already open
     /// The window is behind another one: raising it must not make the tab switch land in the other window.
     func testATabInABackgroundWindowIsFocusedByItsWindowsID() async throws {
         let fake = Fake()
@@ -209,7 +210,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         for args in [["--replace-tab"], ["--window-id", "202"], ["--url", "work.example/2"]] {
             let fake = Fake()
             do {
-                try await openUnderDialog(["https://n.example/"] + args, state: dialog, window: args == ["--replace-tab"] ? .front : .id(202), on: fake)
+                try await openUnderDialog(["https://n.example/"] + args, state: dialog, window: .id(args == ["--replace-tab"] ? 101 : 202), on: fake)
                 XCTFail("\(args): the dialog would be gone")
             } catch let error as NavigationUnderDialog {
                 let text = error.localizedDescription
