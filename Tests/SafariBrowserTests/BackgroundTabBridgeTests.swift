@@ -20,7 +20,7 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: background-tab-diagnostics / Background timeout / a script on tab 2 of 3
     func testTimeoutAddsBackgroundHintAndPreservesOriginalError() async {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
-        let observations = ExecSubprocessOutputTests.Output()
+        let observations = ExecSubprocessOutputTests.Output(), printed = ExecSubprocessOutputTests.Output()
         let fixed = SafariBridge.TargetDocument.resolvedTab(windowID: 71, tabInWindow: 2, rematch: .exact("https://fixture/"), profile: nil)
         do {
             _ = try await DaemonRequestContext.$current.withValue(context) {
@@ -30,18 +30,24 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
                     try await BackgroundTabDiagnostics.$query.withValue({ source in
                         observations.append(source)
                         return "1\u{1d}3\u{1d}https://fixture/"
-                    }) { try await SafariBridge.doJavaScript("1+1", target: fixed) }
+                    }) { try await SafariBridge.doJavaScript("1+1", target: fixed, warnWriter: { printed.append($0) }) }
                 }
             }
             XCTFail("Expected original timeout")
-        } catch SafariBrowserError.processTimedOut(let command, let seconds) {
-            XCTAssertEqual(command, "fixture"); XCTAssertEqual(seconds, 30)
-            XCTAssertEqual(SafariBrowserError.processTimedOut(command: command, seconds: seconds).errorDescription, """
-                Process timed out after 30 seconds: fixture
-                Hint: if this recurs, check Console.app for System Events or Apple Event dispatcher issues.
-                """)
-        } catch { XCTFail("Unexpected replacement error: \(error)") }
-        XCTAssertEqual(context.diagnostics, [BackgroundTabDiagnostics.warning(for: .background, after: .timeout)! + "\n"])
+        } catch {
+            // What the command line prints of a failure, after what the bridge wrote.
+            printed.append("Error: " + ((error as? SafariBrowserError)?.errorDescription ?? "\(error)"))
+        }
+        XCTAssertEqual(printed.text, """
+            Warning: the command ran out of time, and its target was a background tab when checked. Safari may \
+            have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
+            observation does not prove any of them. Before the Console.app hint below, recheck the target, \
+            run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. Try the \
+            command again only if it is safe to repeat: it may have taken effect.
+            Error: Process timed out after 30 seconds: fixture
+            Hint: if this recurs, check Console.app for System Events or Apple Event dispatcher issues.
+            """)
+        XCTAssertEqual(context.diagnostics, [], "the writer given is the only place the warning goes")
         XCTAssertTrue(observations.text.contains("window id 71"))
     }
 
@@ -56,7 +62,11 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
             }
         }
         XCTAssertEqual(result, "")
-        XCTAssertEqual(context.diagnostics, [BackgroundTabDiagnostics.warning(for: .background, after: .emptyText)! + "\n"])
+        XCTAssertEqual(context.diagnostics, ["""
+            Warning: the resolved target was in the background when checked. A pending dialog \
+            may be hidden; this observation does not prove that a dialog exists. Recheck the \
+            target, run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`.\n
+            """])
     }
 
     func testSuccessfulNonemptyTextDoesNotStartBackgroundQuery() async throws {

@@ -131,9 +131,9 @@ final class BackgroundTabDiagnosticsTests: XCTestCase {
         XCTAssertEqual(BackgroundTabDiagnostics.warning(for: .background, after: .timeout),
             "Warning: the command ran out of time, and its target was a background tab when checked. "
             + "Safari may have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; "
-            + "this observation does not prove any of them. Before the Console.app hint below, recheck the target and run "
-            + "`safari-browser tab focus` with the same target flags, then try again if the command is safe to repeat "
-            + "(it may have taken effect); if it still fails, run `safari-browser dialog list`.")
+            + "this observation does not prove any of them. Before the Console.app hint below, recheck the target, run "
+            + "`safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. Try the "
+            + "command again only if it is safe to repeat: it may have taken effect.")
     }
 
     func testGeneratedAppleScriptCompilesWithoutRunningSafari() throws {
