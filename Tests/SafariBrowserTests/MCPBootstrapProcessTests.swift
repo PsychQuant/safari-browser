@@ -10,11 +10,11 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
     /// returned -1, whose errno was not recorded. A helper that had ended, for instance at its deadline, fits
     /// that; it was not shown. These waits are not what the tests check, and each returns as soon as
     /// its condition holds, so a wide budget does not slow a passing run. The checks that a cancellation, a
-    /// cap, a lease EOF or malformed metadata ends the helper promptly have `promptBudget`, and each checks
-    /// that the helper's own deadline is still far off, so that a helper ending at its deadline cannot pass
+    /// cap or a lease EOF ends the helper promptly have `promptBudget` (malformed metadata has the start-up
+    /// budget, because that wait includes the start-up), and each checks that the helper's own deadline is still far off, so that a helper ending at its deadline cannot pass
     /// for a prompt exit.
     fileprivate static let startupBudget: TimeInterval = 30
-    /// The helper's own deadline, written in its header. No test has more than four waits, so a
+    /// The helper's own deadline, written in its header. No test has more than four waits of the start-up budget, so a
     /// step that takes its whole budget is what fails, and is named, before the deadline is reached.
     fileprivate static let helperDeadline: TimeInterval = 5 * startupBudget
     /// How long a helper that has to end at once may take. What it is told apart from is the deadline, at
@@ -90,11 +90,17 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         let null = open("/dev/null", O_RDONLY | O_CLOEXEC)
         guard null >= 0 else { throw MCPWorkerLaunchError.descriptors }
         defer { Darwin.close(null) }
+        let spawning = ProcessInfo.processInfo.systemUptime
+        var spawned = false
+        defer {
+            if !spawned { XCTFail(String(format: "The spawn failed after %.3f s, %.3f s after the launch began", ProcessInfo.processInfo.systemUptime - spawning, spawning - launchedAt)) }
+        }
         let child = try MCPWorkerSpawn.child(executable: binary,
             arguments: ["-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text('executed')", marker.path],
             environment: [MCPWorkerContext.directKey: "2", MCPWorkerContext.imageKey: "fixture"],
             descriptors: [0: null, 1: outputWrite.value, 2: outputWrite.value, 3: metadataRead.value,
                           4: leaseRead.value, 5: statusWrite.value], argument0: "/usr/bin/python3", blockTermination: true)
+        spawned = true
         metadataRead.close(); leaseRead.close(); outputWrite.close(); statusWrite.close()
         return Harness(child: child, metadata: metadataWrite, lease: leaseWrite, output: outputRead, status: statusRead,
                        deadline: helperDeadline, launchedAt: launchedAt)
@@ -200,7 +206,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         let roomBy = ProcessInfo.processInfo.systemUptime + Self.startupBudget
         while poll(&writable, 1, 10) == 0 || writable.revents & Int16(POLLOUT) == 0 {
             guard writable.revents & Int16(POLLERR | POLLHUP) == 0 else { return XCTFail("The helper closed its metadata pipe before the environment (\(fixture.trace))") }
-            guard ProcessInfo.processInfo.systemUptime < roomBy else { return XCTFail("The metadata pipe had no room again within \(Self.startupBudget) s (\(fixture.trace))") }
+            guard ProcessInfo.processInfo.systemUptime < roomBy else { fixture.note("gave up on the pipe"); return XCTFail("The metadata pipe had no room again within \(Self.startupBudget) s (\(fixture.trace))") }
             writable.revents = 0
         }
         fixture.note("the pipe had room")

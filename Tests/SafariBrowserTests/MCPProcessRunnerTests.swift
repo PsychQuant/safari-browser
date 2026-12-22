@@ -4,6 +4,8 @@ import Darwin
 @testable import SafariBrowser
 
 /// How long a run may take whose time is not what its test checks (#442). A passing run does not wait for it.
+/// A fixture's worker outlives the longest timeout (60 s, twice this) by its own sleep, and each test that
+/// waits next to a run cancels it when it ends early, so no worker is left to run until its timeout.
 let mcpStartupBudget: TimeInterval = 30
 
 /// For a test whose subject is the timeout: the worker has to have started by then, and on a busy machine an
@@ -21,6 +23,17 @@ func runUntilStarted<Value>(timeouts: [TimeInterval], file: StaticString = #file
         }
     }
     return (try await run(timeouts.last!).value, timeouts.last!)
+}
+
+/// Whether the process, or with a negative number the process group, is gone within 10 s. The first probe that
+/// finds nothing is the answer: the number may be given to another process after it.
+func processGoes(_ pid: pid_t) async throws -> Bool {
+    let deadline = ProcessInfo.processInfo.systemUptime + 10
+    repeat {
+        if processIsGone(pid) { return true }
+        try await Task.sleep(for: .milliseconds(5))
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    return false
 }
 
 /// Whether the process is gone. One probe answers: the result and its errno belong together.
@@ -78,6 +91,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         let started = directory.appendingPathComponent("started")
         let runner = fixture()
         let active = Task { await runner.run(arguments: ["import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(30)", started.path], input: Data(), expectedImage: "fixture") }
+        defer { active.cancel() }
         try await wait(for: started)
         XCTAssertTrue(FileManager.default.fileExists(atPath: started.path))
         let start = ProcessInfo.processInfo.systemUptime
@@ -86,7 +100,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         let result = await active.value
         XCTAssertTrue(result.cancelled)
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 10,
-                          "The worker sleeps for 30 s and the timeout is \(mcpStartupBudget) s; a shutdown waits for neither")
+                          "The worker sleeps for 30 s and the timeout is \(2 * mcpStartupBudget) s; a shutdown waits for neither")
         let later = await runner.run(arguments: ["print('unexpected')"], input: Data(), expectedImage: "fixture")
         XCTAssertTrue(later.failure?.contains("not executed") == true)
         XCTAssertEqual(later.stdout, Data())
@@ -99,6 +113,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         let started = directory.appendingPathComponent("started"), release = directory.appendingPathComponent("release"), effect = directory.appendingPathComponent("effect")
         let runner = fixture()
         let active = Task { await runner.run(arguments: ["import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch();\nwhile not pathlib.Path(sys.argv[2]).exists(): time.sleep(.005)", started.path, release.path], input: Data(), expectedImage: "fixture") }
+        defer { active.cancel() }
         try await wait(for: started)
         XCTAssertTrue(FileManager.default.fileExists(atPath: started.path))
         let result = await runner.run(arguments: ["import pathlib,sys; pathlib.Path(sys.argv[1]).touch()", effect.path], input: Data(), expectedImage: "fixture")
@@ -166,7 +181,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         import os,signal,sys,time,pathlib
         def finish(sig,frame):
             pathlib.Path(sys.argv[1]).write_text('received')
-            time.sleep(.05)
+            time.sleep(.1)
             pathlib.Path(sys.argv[1]).write_text('completed')
             signal.signal(signal.SIGTERM,signal.SIG_DFL)
             os.kill(os.getpid(),signal.SIGTERM)
@@ -177,9 +192,11 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         let (result, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in
             try? FileManager.default.removeItem(at: marker)
             let result = await fixture(timeout: timeout).run(arguments: [script, marker.path], input: Data(), expectedImage: "fixture")
-            // The grace is 0.15 s, fixed in the product. A busy machine may not run the worker and its supervisor
-            // within it, so a run without a status is made again too; a product without a grace fails every one.
-            return (result, !result.stdout.isEmpty && result.exitCode != nil, result.failure)
+            // The grace is 0.15 s, fixed in the product, and a busy machine may not run the worker's handler to its
+            // end within it, so such a run is made again too; a product without a grace fails every one. A handler
+            // that did end and has no status counts: the status was lost.
+            let completed = (try? String(contentsOf: marker, encoding: .utf8)) == "completed"
+            return (result, !result.stdout.isEmpty && completed, result.failure)
         }
         XCTAssertEqual(result.stdout, Data("ready\n".utf8))
         XCTAssertTrue(result.failure?.contains("timed out") == true)
@@ -219,17 +236,24 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
-            let started = directory.appendingPathComponent("started")
-            // Both processes ignore TERM and outlast every timeout. The file with the descendant's pid appears whole.
-            let script = "import os,time,signal,sys; signal.signal(signal.SIGTERM,signal.SIG_IGN); p=os.fork();\nif p==0:\n time.sleep(120); os._exit(0)\nopen(sys.argv[1]+'.new','w').write(str(p)); os.rename(sys.argv[1]+'.new',sys.argv[1]); time.sleep(120)"
+            let started = directory.appendingPathComponent("started"), group = directory.appendingPathComponent("group")
+            // Both processes ignore TERM and outlast every timeout. Each file appears whole. The
+            // number of the group is there before the fork, so that a run given up between the two is checked too.
+            let script = "import os,time,signal,sys; signal.signal(signal.SIGTERM,signal.SIG_IGN)\ndef put(path,n):\n open(path+'.new','w').write(str(n)); os.rename(path+'.new',path)\nput(sys.argv[2],os.getpgrp()); p=os.fork()\nif p==0:\n time.sleep(120); os._exit(0)\nput(sys.argv[1],p); time.sleep(120)"
             let (result, _) = try await runUntilStarted(timeouts: cancel ? [2 * mcpStartupBudget] : [0.6, 5, mcpStartupBudget]) { timeout in
+                try? FileManager.default.removeItem(at: group)
                 let runner = fixture(timeout: timeout)
-                let task = Task { await runner.run(arguments: [script, started.path], input: Data(), expectedImage: "test") }
+                let task = Task { await runner.run(arguments: [script, started.path, group.path], input: Data(), expectedImage: "test") }
+                defer { task.cancel() }
                 if cancel {
                     try await wait(for: started)
                     task.cancel()
                 }
                 let result = await task.value
+                if let number = (try? String(contentsOf: group, encoding: .utf8)).flatMap({ pid_t($0) }) {
+                    let gone = try await processGoes(-number)
+                    XCTAssertTrue(gone, "A process of the group outlived a \(timeout) s run")
+                }
                 return (result, FileManager.default.fileExists(atPath: started.path), result.failure)
             }
             XCTAssertTrue(FileManager.default.fileExists(atPath: started.path), "Fixture must actually fork before cleanup is tested")
@@ -237,9 +261,8 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
             XCTAssertNotNil(result.failure)
             // Signal 0 only asks whether the process is there; launchd may take a moment to reap it.
             let descendant = try XCTUnwrap(pid_t(String(contentsOf: started, encoding: .utf8)))
-            let deadline = ProcessInfo.processInfo.systemUptime + 10
-            while !processIsGone(descendant), ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(for: .milliseconds(5)) }
-            XCTAssertTrue(processIsGone(descendant), "The descendant outlived the retirement of its group")
+            let gone = try await processGoes(descendant)
+            XCTAssertTrue(gone, "The descendant outlived the retirement of its group")
         }
     }
 

@@ -255,7 +255,13 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         for index in 1...repeats {
             let (run, _) = try await runUntilStarted(timeouts: [0.6, 5, mcpStartupBudget]) { timeout in
                 let run = try await runLateJoinScenario(timeout: timeout)
-                return (run, !run.result.stdout.isEmpty, run.result.failure)
+                let started = !run.result.stdout.isEmpty
+                if !started { // given up, but it must have cleaned up all the same
+                    XCTAssertNil(run.cleanup, "a \(timeout) s run that was given up")
+                    if case .reaped = run.memberCleanup {} else { XCTFail("a \(timeout) s run that was given up: \(String(describing: run.memberCleanup))") }
+                    XCTAssertEqual(run.callbackFailures, [], "a \(timeout) s run that was given up")
+                }
+                return (run, started, run.result.failure)
             }
             checkLateJoin(run, label: repeats > 1 ? "run \(index)/\(repeats): " : "")
         }
