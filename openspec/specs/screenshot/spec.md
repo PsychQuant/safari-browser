@@ -33,9 +33,11 @@ The system SHALL capture the full scrollable page content when `--full` flag is 
 ---
 ### Requirement: Screenshot command accepts full TargetOptions
 
-The `screenshot` command SHALL accept `--url <pattern>`, `--window <n>`, `--tab <n>`, and `--document <n>` targeting flags. When targeting flags are supplied, the system SHALL resolve the target to a physical window index via the native path resolver. The subsequent capture behavior depends on whether the system has Accessibility permission, per the Hidden window capture requirement below.
+The `screenshot` command SHALL accept every targeting flag of `TargetOptions`: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window` and `--window-id` (each with or without `--tab-in-window`), `--tab`, `--document`, and `--profile`. When any of them is given, `--profile` alone included, the system SHALL resolve the target to a physical window index via the native path resolver before anything is captured, and a target that is not found or is ambiguous SHALL fail the command. `--profile` alone names the profile's first window. The subsequent capture behavior depends on whether the system has Accessibility permission, per the Hidden window capture requirement below.
 
-The `screenshot` command SHALL NOT reject `--url`, `--tab`, or `--document` at validation time.
+The `screenshot` command SHALL NOT reject `--url`, `--tab`, or `--document` at validation time. A target that resolves to a tab that is not its window's current tab SHALL be refused.
+
+The steps that read or scroll the page (`--full`, `--element`) SHALL address the target of that one resolution, so `--first-match` applies to them and warns once. For a target that names a tab, each step SHALL run only while that tab is still the current tab of its window, and SHALL fail otherwise; for a target that names only a window, each step addresses the tab that is current in that window. When the listing carried no window id, the steps address the resolved position instead and that check is not made. The URL of the tab is not checked again: a tab that navigates after the resolution is captured and measured as it is by then.
 
 #### Scenario: screenshot --url resolves target window
 
@@ -51,6 +53,37 @@ The `screenshot` command SHALL NOT reject `--url`, `--tab`, or `--document` at v
 - **AND** user runs `safari-browser screenshot --document 3 /tmp/third.png`
 - **THEN** the system SHALL identify which window owns the third document
 - **AND** SHALL capture that window's content
+
+#### Scenario: Each targeting flag picks the window that is captured
+
+- **WHEN** Safari's window 1 (id 101) shows `https://w1.example/1`, its window 2 (id 102) shows `https://w2.example/1`, each has two more tabs, and both belong to the profile `個人`
+- **THEN** the window resolved for the capture is the one in the table
+
+##### Example: flags and windows
+
+| Flags | Window |
+| ----- | ------ |
+| `--url w2.example/1` | 2 |
+| `--url-exact https://w2.example/1` | 2 |
+| `--url-endswith w2.example/1` | 2 |
+| `--url-regex w2\.example/1$` | 2 |
+| `--window-id 102` | 2 |
+| `--document 4` | 2 |
+| `--profile 個人` | 1 |
+| `--profile 其他` | none: document not found |
+| `--url-exact https://w2.example/2` | none: a background tab is refused |
+| (no flag) | none: the front window is captured without resolving a target |
+
+#### Scenario: Page steps read the tab that was captured
+
+- **WHEN** a URL pattern matches several tabs and `--first-match` is given
+- **THEN** the page steps address the tab the capture was resolved to, without listing the tabs again
+
+##### Example: ambiguous URL with --first-match
+
+- **GIVEN** the pattern `w1.example` matches three tabs of window id 101, the first being its current tab
+- **WHEN** `screenshot --full --url w1.example --first-match` resolves its target and then runs a page step
+- **THEN** the step addresses tab 1 of window id 101, the tabs were listed once, and one warning was printed
 
 ---
 ### Requirement: Hidden window capture via Accessibility bounds does not raise
