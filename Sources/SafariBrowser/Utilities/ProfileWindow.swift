@@ -71,6 +71,7 @@ enum ProfileWindow {
         var candidate: Int?, seen: Set<Int> = []
         while true {
             try await sleep(0.25)
+            guard now() < deadline else { throw Failure.notSeen(profile) }
             let ids = try await SafariBridge.listAllWindows().filter { $0.profile == profile }.map(\.windowID)
             guard now() < deadline else { throw Failure.notSeen(profile) }
             let new = Set(ids.compactMap { $0 }).subtracting(before)

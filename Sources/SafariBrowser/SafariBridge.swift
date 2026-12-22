@@ -2337,10 +2337,11 @@ enum SafariBridge {
     static func doJavaScriptStatement(_ code: String, in ref: String, captureURL: Bool, visibility: Bool = false) -> String {
         let escaped = code.escapedForAppleScript
         if visibility {
-            return "set _r to do JavaScript \"\(escaped)\" in \(ref)\n    " + PageVisibilityWatch.readStatement(in: ref) + "\n    "
+            return "set _r to do JavaScript \"\(escaped)\" in \(ref)\n    "
                 + (captureURL
-                    ? captureReplyTail.replacingOccurrences(of: "return _u", with: "return \(PageVisibilityWatch.replyPrefix) & _u")
-                    : PageVisibilityWatch.returnStatement)
+                    ? PageVisibilityWatch.readStatement(in: ref) + "\n    "
+                        + captureReplyTail.replacingOccurrences(of: "return _u", with: "return \(PageVisibilityWatch.replyPrefix) & _u")
+                    : PageVisibilityWatch.returnStatement(in: ref))
         }
         guard captureURL else { return "do JavaScript \"\(escaped)\" in \(ref)" }
         return [
@@ -2850,8 +2851,7 @@ enum SafariBridge {
         return watch.take(try await run("""
             tell application "Safari"
                 set _r to \(name) of \(ref)
-                \(PageVisibilityWatch.readStatement(in: ref))
-                \(PageVisibilityWatch.returnStatement)
+                \(PageVisibilityWatch.returnStatement(in: ref))
             end tell
             """))
     }

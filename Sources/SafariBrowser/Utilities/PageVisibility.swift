@@ -65,7 +65,7 @@ final class PageVisibilityWatch: @unchecked Sendable {
     private static let mark = "SBV:"
     private static let separator: Character = "\u{1D}"
 
-    /// Puts the state of `ref` into `_v`; "" when it cannot be read. It comes after the read of the page, so nothing
+    /// Puts the state of `ref` into `_v`; "" when it cannot be read or is no text. It comes after the read of the page, so nothing
     /// is put between a check of the target and the code that relies on it. A page can replace the property, so
     /// only the two known words get into the reply: anything else could end the prefix early.
     static func readStatement(in ref: String) -> String {
@@ -75,7 +75,6 @@ final class PageVisibilityWatch: @unchecked Sendable {
                 with timeout of 2 seconds
                     set _v to do JavaScript "document.visibilityState" in \(ref)
                 end timeout
-                set _v to _v as text
                 if _v is not "visible" and _v is not "hidden" then set _v to ""
             on error
                 set _v to ""
@@ -87,16 +86,23 @@ final class PageVisibilityWatch: @unchecked Sendable {
     /// whether that happened, so that the text behind the prefix can be given back trimmed as it would have been.
     static let replyPrefix = "\" \(mark)\" & _v & (character id 29)"
 
-    /// Returns `_r` behind the prefix when it is a text. Anything else goes back as it was, without the state; a
-    /// `do JavaScript` that answered nothing leaves `_r` undefined and is an empty reply, as before.
-    static let returnStatement = """
+    /// Returns `_r`, behind the state of `ref` when it is a text. Anything else goes back as it was, and the page is not
+    /// asked (`askApart` does). A `do JavaScript` that answered nothing leaves `_r` undefined: an empty text, as before.
+    static func returnStatement(in ref: String) -> String {
+        """
         try
-                if class of _r is text then set _r to \(replyPrefix) & _r
+                set _text to class of _r is text
             on error
                 set _r to ""
+                set _text to true
             end try
+            if _text then
+                \(readStatement(in: ref))
+                set _r to \(replyPrefix) & _r
+            end if
             return _r
         """
+    }
 
     /// Takes the prefix off and keeps the state. A reply without the prefix is returned as it is.
     func take(_ reply: String) -> String {

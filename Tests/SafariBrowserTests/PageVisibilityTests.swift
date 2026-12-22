@@ -35,7 +35,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
                     if script.contains("'li'") || script.contains("\\\"li\\\"") { return "3.0" }
                     if script.contains("querySelectorAll"), script.contains(").length") { return "3.0" }
                     // `wait` asks in its own JavaScript.
-                    if script.contains("return (ok === true ? 'true' : '') + '|' + state") { return "|\(state)" }
+                    if script.contains("? 'true' : '') + '|' + ") { return "|\(state)" }
                     let reply = script.contains("set _r to text of") ? "native" : script.contains("set _r to source of") ? "<html>" : try fake.respond(script)
                     return script.contains("document.visibilityState") ? " SBV:\(state)\u{1D}\(reply)" : reply
                 }, operation: body)
@@ -164,9 +164,9 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// `get count` asks once, by itself; `get value` asks again only when its answer carried no state.
+    /// `get count` asks once, by itself; `get value` asks again only when its answer is no text, whose script did not ask.
     func testANumberIsAskedForOnceAtThePlaceThatWasRead() async throws {
-        for (command, asked) in [("count", 1), ("value li", 2), ("value p", 1)] {
+        for (command, asked) in [("count", 1), ("value li", 1), ("value p", 1)] {
             let scripts = Lines()
             _ = try await warnings(state: "", {
                 let out = FDCapture(STDOUT_FILENO); out.start()
@@ -177,7 +177,10 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
                 default: try? await GetValue.parse(target + ["p"]).run()
                 }
             }, scripts: scripts)
-            let asking = scripts.all.filter { $0.contains("document.visibilityState") }
+            // A read of a value asks behind its own answer, and only when that is a text.
+            let conditional = scripts.all.filter { $0.contains("if _text then") }
+            XCTAssertEqual(conditional.count, command == "count" ? 0 : 1, command)
+            let asking = scripts.all.filter { $0.contains("document.visibilityState") && !(command == "value li" && $0.contains("if _text then")) }
             XCTAssertEqual(asking.count, asked, command)
             XCTAssertTrue(asking.allSatisfy { $0.contains("tab 53 of") }, "\(asking)")
             if command != "value p" { XCTAssertTrue(scripts.all.last!.hasSuffix("return _v"), "nothing is looked up again") }
@@ -196,11 +199,23 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             ("window.ready", "({ visibilityState: { toString() { return 'hidden' } } })", "true|"),
             ("window.viewer.ready", "({ visibilityState: 'hidden' })", "|hidden"), ("ok + state + holds", "({ visibilityState: 'visible' })", "true|visible"),
             ("window.no", "({ visibilityState: 'hidden' })", "|hidden"),
+            // The condition comes first, also when it changes what the property answers, or the property changes it.
+            ("(document.visibilityState = 'hidden', window.ready)", "({ visibilityState: 'visible' })", "true|hidden"),
+            ("window.ready", "({ get visibilityState() { window.ready = 0; return 'visible' } })", "true|visible"),
         ] {
             let context = try XCTUnwrap(JSContext())
             context.evaluateScript("var window = { ready: 1 }, ok = 1, state = 1, holds = 1; var document = \(page)")
             XCTAssertEqual(context.evaluateScript(WaitCommand.pollScript(condition))?.toString(), answer, condition)
         }
+    }
+
+    /// The condition runs where it always ran: what it declares through `eval` is there at the next poll.
+    func testAConditionKeepsItsOwnVariablesFromPollToPoll() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("var document = { visibilityState: 'visible' }")
+        let poll = WaitCommand.pollScript("eval('var tries = (typeof tries == \"undefined\" ? 0 : tries) + 1'), tries > 1")
+        XCTAssertEqual(context.evaluateScript(poll)?.toString(), "|visible")
+        XCTAssertEqual(context.evaluateScript(poll)?.toString(), "true|visible")
     }
 
     // MARK: - the AppleScript half, run for real without Safari
@@ -218,14 +233,18 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
     func testTheStateGoesInFrontOfATextReplyAndNothingElseChanges() throws {
         let plain = SafariBridge.doJavaScriptStatement("code", in: "x", captureURL: false, visibility: true)
         let captured = "set _u to \"https://a.example/\"\n" + SafariBridge.doJavaScriptStatement("code", in: "x", captureURL: true, visibility: true)
-        for (state, seen) in [("\"hidden\"", "hidden"), ("delay 0", ""), ("item 5 of {}", ""),
+        for (state, seen) in [("\"hidden\"", "hidden"), ("delay 0", ""), ("item 5 of {}", ""), ("{\"hidden\"}", ""), ("missing value", ""),
                               ("(\"hidden\" & (character id 29) & \"forged\")", "")] { // a page can replace the property
             XCTAssertEqual(try run(plain, state: state, reply: "\"abc\""), " SBV:\(seen)\u{1D}abc")
             XCTAssertEqual(try run(captured, state: state, reply: "\"abc\""), " SBV:\(seen)\u{1D}https://a.example/\u{1D}abc")
             XCTAssertEqual(try run(captured, state: state, reply: "delay 0"), " SBV:\(seen)\u{1D}https://a.example/\u{1D}")
-            XCTAssertEqual(try run(plain, state: state, reply: "delay 0"), "", "code that does not parse")
+            XCTAssertEqual(try run(plain, state: state, reply: "delay 0"), " SBV:\(seen)\u{1D}", "code that does not parse answers nothing, and the page its state")
             XCTAssertEqual(try run(plain, state: state, reply: "3.0"), "3", "a number goes back as a number")
         }
+        // Behind a number the page is not asked at all: this would wait past the test.
+        let begun = Date()
+        XCTAssertEqual(try run(plain, state: "(do shell script \"sleep 5\")", reply: "3.0"), "3")
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 4)
     }
 
     func testEveryDispatchScriptCompiles() {
@@ -365,7 +384,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         do {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                 let pressed = log.lock.withLock { log.scripts.append(script); return log.scripts.contains { $0.contains("System Events") } }
-                if script.contains("System Events") { return menu }
+                if script.contains("System Events") { return script.contains("click item 1 of _item") ? menu : "NOT PRESSED" }
                 if script.contains("set windowCount to count of windows") {
                     let windows: [(id: Int, profile: String)] = [(101, "Work"), (102, "Home")] + (pressed ? opens : [])
                     return FakeEnumeration.sourceForm(windows.map { .titledTabs(id: $0.id, profile: $0.profile, urls: ["https://a.example/"]) })
@@ -459,6 +478,25 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
             XCTFail("too late")
         } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen("Work")) }
         XCTAssertFalse(log.opened)
+    }
+
+    /// Sleeping can take longer than asked for: when the 5 seconds have ended there is no other listing, which could
+    /// fail for a reason of its own.
+    func testNothingIsListedAfterTheFiveSeconds() async throws {
+        final class Count: @unchecked Sendable { var late = 0 }
+        let count = Count(), clock = clock
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                if script.contains("System Events") { return "PRESSED" }
+                guard script.contains("set windowCount to count of windows") else { return "" }
+                if clock.now >= 5 { count.late += 1; throw SafariBrowserError.appleScriptFailed("Safari did not answer") }
+                return FakeEnumeration.sourceForm([.titledTabs(id: 101, profile: "Work", urls: [])])
+            }) {
+                try await open()
+            }
+            XCTFail("no window")
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen("Work")) }
+        XCTAssertEqual(count.late, 0)
     }
 
     func testANewWindowWithoutAnIdLeavesTheChoiceOpen() async throws {

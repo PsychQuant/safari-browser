@@ -387,10 +387,7 @@ struct WaitCommand: AsyncParsableCommand {
         try await pollUntilDeadline(deadline, sleep: sleep, now: now) {
             let result: String
             do {
-                // #321: the page adds its visibility to the answer itself, so that asking for it takes no time from
-                // the deadline. The bridge does not ask again. The condition and the property are the page's: neither one
-                // that throws nor a state that is no known word may take the other with it. The condition is an
-                // argument, so that no name of this script stands in front of one of the page's.
+                // #321: the page adds its visibility to the answer itself; the bridge does not ask again.
                 result = try await PageVisibilityWatch.$current.withValue(nil) {
                     try await SafariBridge.doJavaScript(
                         Self.pollScript(expression),
@@ -407,11 +404,12 @@ struct WaitCommand: AsyncParsableCommand {
         }
     }
 
-    /// Answers `true|<state>` or `|<state>`; the state is `visible`, `hidden` or nothing (#321).
+    /// Answers `true|<state>` or `|<state>`; the state is `visible`, `hidden` or nothing (#321). The condition comes
+    /// first and stands at the top level: it runs as it would without the question, and no name of this script stands in
+    /// front of one of the page's. Neither a condition nor a property that throws takes the other with it.
     static func pollScript(_ expression: String) -> String {
-        "(function(holds, state){ var ok = false; try { ok = holds() } catch (e) {} return (ok === true ? 'true' : '') + '|' + state })"
-            + "(() => !!(\(expression)), "
-            + "(function(){ try { var s = document.visibilityState; return s === 'hidden' || s === 'visible' ? s : '' } catch (e) { return '' } })())"
+        let state = "(function(){ try { var s = document.visibilityState; return s === 'hidden' || s === 'visible' ? s : '' } catch (e) { return '' } })()"
+        return "try { (!!(\(expression)) ? 'true' : '') + '|' + \(state) } catch (e) { '|' + \(state) }"
     }
 }
 
