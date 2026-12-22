@@ -18,7 +18,8 @@ macOS native browser automation CLI via Safari + AppleScript.
 
 Judge the risk before you open a page. Trying it headless first to see whether the site
 refuses does not work: by then the visit is recorded against your address, account or
-institution. Go through these in order; the first "yes" decides.
+institution. Go through these in order; the first "yes" decides
+the tool, and row 3 holds whichever tool that is.
 
 | | Question | If yes |
 |---|---|---|
@@ -34,8 +35,10 @@ safari-browser needs a Mac; where it cannot run and a row asks for it, stop rath
 
 A full-page screenshot of a headless tool can miss content: `agent-browser screenshot --full` and
 Playwright CLI leave a cross-origin iframe outside the viewport blank and report success (agent-browser
-0.29.1 and 0.45.1, `@playwright/cli` 0.1.27, measured 2026-12-19, #384). Set the viewport to the height
-of the page and take an ordinary screenshot, then look at the image.
+0.29.1 and 0.45.1, `@playwright/cli` 0.1.27, measured on a local page 2026-12-19, #384; first seen on a public
+Google Sites page 2026-11-16). Make the viewport as tall as the page and take an ordinary screenshot, or use
+Chrome itself with a tall window (`--headless=new --screenshot --window-size=1100,<height>`, which showed the
+whole of that page), then look at the image.
 
 ### Use cases
 
