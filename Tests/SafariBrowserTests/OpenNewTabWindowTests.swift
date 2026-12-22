@@ -145,11 +145,29 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     private func assertOneNewTab(_ fake: Fake, in window: Int, at url: String, line: UInt = #line) {
         let scripts = newTabScripts(fake)
         XCTAssertEqual(scripts.count, 1, line: line)
+        XCTAssertEqual(tabsMade(fake), 1, line: line)
         XCTAssertTrue(scripts.allSatisfy { $0.contains("tell window id \(window)") && $0.contains(url) && !$0.contains("front window") }, "\(scripts)", line: line)
     }
 
     /// Scripts that would put another page in a tab that is open.
-    private func navigations(_ fake: Fake) -> [String] { fake.scripts.filter { $0.contains("window.location.href") } }
+    private func navigations(_ fake: Fake) -> [String] { fake.scripts.filter { $0.contains("window.location.href") || $0.contains("set URL of") } }
+
+    /// Tabs and windows that the scripts would make, counted in the text: one script can make two.
+    private func tabsMade(_ fake: Fake) -> Int {
+        fake.scripts.joined(separator: "\n").components(separatedBy: "make new ").count - 1
+    }
+
+    /// The order in which `--replace-tab` without a target works: the id, the tab, then Safari to the front (#360).
+    func testReplaceTabNavigatesBeforeSafariIsActivated() async throws {
+        let fake = Fake()
+        try await openUnderDialog(["https://n.example/", "--replace-tab"], state: .clear, on: fake)
+        let read = try XCTUnwrap(fake.scripts.firstIndex { $0.contains("set _id to id of window 1") })
+        let went = try XCTUnwrap(fake.scripts.firstIndex { $0.contains("window.location.href") })
+        XCTAssertLessThan(read, went)
+        let script = fake.scripts[went]
+        XCTAssertLessThan(try XCTUnwrap(script.range(of: "window.location.href")).lowerBound, try XCTUnwrap(script.range(of: "activate")).lowerBound, script)
+        XCTAssertFalse(fake.scripts[..<went].contains { $0.contains("activate") })
+    }
 
     // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / the page is not open
     func testAProfileAloneOpensANewTabInThatProfile() async throws {
@@ -164,7 +182,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let fake = Fake()
         try await open(["https://own.example/2", "--profile", "個人"], on: fake)
         XCTAssertEqual(navigations(fake), [])
-        XCTAssertEqual(newTabScripts(fake), [])
+        XCTAssertEqual(tabsMade(fake), 0)
         let focus = fake.scripts.filter { $0.contains("set current tab of") }
         XCTAssertEqual(focus.count, 1)
         XCTAssertTrue(focus.allSatisfy { $0.contains("set current tab of window id 101 to tab 2 of window id 101") && !$0.contains("set index") }, "\(focus)")
@@ -175,7 +193,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     func testATabInABackgroundWindowIsFocusedByItsWindowsID() async throws {
         let fake = Fake()
         try await SafariBridge.$windowSpace.withValue({ _ in nil }) { try await open(["https://work.example/2"], on: fake) }
-        XCTAssertEqual(newTabScripts(fake), [])
+        XCTAssertEqual(tabsMade(fake), 0)
         XCTAssertEqual(navigations(fake), [])
         let focus = fake.scripts.filter { $0.contains("set current tab of") }
         XCTAssertEqual(focus.count, 1)
