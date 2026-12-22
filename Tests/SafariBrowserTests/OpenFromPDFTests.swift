@@ -191,6 +191,38 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
     }
 
     /// An answer that comes more than a second after the 5 seconds says nothing about them.
+    /// A sleep can last longer than asked for: the read after it is the last one all the same, and takes the mark away.
+    func testASleepThatRunsPastTheEndIsFollowedByTheLastRead() async throws {
+        let tab = Tab("https://conf.example/p.pdf")
+        let printed = ExecSubprocessOutputTests.Output()
+        let wait = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { tab.advance(tab.clock > 4.4 ? 0.6 : $0) })
+        try await SafariBridge.$pdfReadBack.withValue(wait) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.respond($0) }) {
+                try await SafariBridge.openURL("https://conf.example/news", target: .resolvedTab(windowID: 7, tabInWindow: 2, rematch: nil, profile: nil),
+                                               warnWriter: { printed.append($0) })
+            }
+        }
+        XCTAssertTrue(printed.text.hasPrefix("Warning: after 5 s"), printed.text)
+        XCTAssertGreaterThan(tab.clock, 5)
+        XCTAssertEqual(tab.markedProperties, [])
+    }
+
+    /// A read that was being answered when the 5 seconds ended is the last one, whether it answers or fails.
+    func testAReadThatFailsAcrossTheEndIsNotMadeAgain() async throws {
+        let tab = Tab("https://conf.example/p.pdf", failing: nil, readTakes: 1.1)
+        let printed = try await open("https://conf.example/news", tab)
+        XCTAssertEqual(tab.reads, 4)
+        XCTAssertTrue(printed.contains("it gave no answer when the 5 s ended"), printed)
+    }
+
+    /// The address could not be set by JavaScript; `set URL` follows, and nothing is read back, so nothing stays marked.
+    func testANavigationThatThrowsLeavesNoMark() async throws {
+        let tab = Tab("https://conf.example/p.pdf", resolver: "Object.defineProperty(location, 'href', { get: function () { return at; }, set: function () { throw new Error('no'); } });")
+        _ = try await open("https://conf.example/news", tab)
+        XCTAssertEqual(tab.marks.count, 1)
+        XCTAssertEqual(tab.markedProperties, [])
+    }
+
     func testAnAnswerThatComesTooLateIsNotUsed() async throws {
         let printed = try await open("https://conf.example/news", Tab("https://conf.example/p.pdf", readTakes: 3))
         XCTAssertTrue(printed.hasPrefix("Note: whether the new page replaced the PDF"), printed)

@@ -1273,7 +1273,7 @@ enum SafariBridge {
             + "if (to.indexOf('#') < 0 || to.split('#')[0] !== location.href.split('#')[0]) { "
             + "var kept = false; try { window.\(mark) = 1; kept = window.\(mark) === 1; } catch (e) {} "
             + "left = (kept ? '\(leftPDFMark)' : '\(unmarkedPDFMark)') + location.href; } } } catch (e) {} "
-            + "window.location.href=url; return left; })()"
+            + "try { window.location.href=url; } catch (e) { try { delete window.\(mark); } catch (_) {} throw e; } return left; })()"
         return """
                     set _left to ""
                     try
@@ -1322,8 +1322,8 @@ enum SafariBridge {
             // take a second longer: less is too short for a busy machine. It takes the mark away: a PDF that stays
             // would gather one for each `open`.
             let left = max(0, deadline - wait.now())
-            last = left <= wait.interval
             do { try await wait.sleep(min(wait.interval, left)) } catch { return }
+            last = left <= wait.interval || wait.now() >= deadline // a sleep can last longer than asked for
             let answerBy = deadline + 1 - wait.now()
             guard answerBy > 0 else { stayed = false; break }
             do {
@@ -1339,6 +1339,7 @@ enum SafariBridge {
                 return
             } catch {
                 stayed = false
+                if wait.now() > deadline { break }
             }
         }
         let seconds = String(format: "%g", wait.budget)
