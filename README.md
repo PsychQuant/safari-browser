@@ -29,7 +29,7 @@ answer it also when row 2 already said yes.
 | 3 | More than 10 pages or files from one host? | Read the site's policy first |
 | 4 | Do you need to see it? Working on the page together with a script, or a capture for someone else or for the record | safari-browser |
 | 5 | Can you say who runs the site, and why it is low risk? | A headless tool (agent-browser, Playwright) |
-| | None of these | A headless tool in a session of its own, reading only |
+| | None of rows 1, 2, 4 and 5 | A headless tool in a session of its own, reading only |
 
 The full procedure is [OptimalBrowser/optimal-browser](https://github.com/OptimalBrowser/optimal-browser).
 safari-browser needs a Mac; where it cannot run and a row asks for it, stop rather than fall back to headless.
@@ -39,7 +39,8 @@ Playwright CLI leave a cross-origin iframe outside the viewport blank and report
 0.29.1 and 0.45.1, `@playwright/cli` 0.1.27, measured on a local page 2026-12-19, #384; first seen on a public
 Google Sites page 2026-11-16). Make the viewport as tall as the page and take an ordinary screenshot, or use
 Chrome itself with a tall window (`--headless=new --screenshot --window-size=1100,<height>`, which showed the
-whole of that page), then look at the image.
+whole of that page), then look at the image: a page that lays itself out by the height of the window can still
+be cut off.
 
 ### Use cases
 
