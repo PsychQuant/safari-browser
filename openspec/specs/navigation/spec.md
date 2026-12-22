@@ -222,9 +222,9 @@ The system SHALL close the current tab in Safari.
 ---
 ### Requirement: Navigation away from a PDF is read back
 
-When `open` navigates an existing tab with `do JavaScript` and the document it leaves reports the content type `application/pdf`, the system SHALL mark that document and read from the document in that tab, not from the tab's URL property, whether it has the mark, until it does not or 5 seconds have passed. No read SHALL begin after 5 seconds. No read SHALL be made when the new address differs from the PDF's only in its fragment, when the document left is not a PDF, or when the navigation fell back to setting the tab's URL.
+When `open` navigates an existing tab with `do JavaScript` and the document it leaves reports the content type `application/pdf`, the system SHALL mark that document with a value of this call and read from the document in that tab, not from the tab's URL property, whether it has the mark, until it does not or 5 seconds have passed. No read SHALL begin after 5 seconds; the answer of one that began before counts, up to a second later. No read SHALL be made when the new address, as the page resolves it, has a fragment and is otherwise the PDF's (another place in the same document), when the document left is not a PDF, or when the navigation fell back to setting the tab's URL.
 
-A document without the mark SHALL end the wait without output, whatever its address. When the last read still finds the mark, the system SHALL write one warning to stderr that says the tab still runs the PDF, shows the PDF's address without query or fragment, says that the new page may only be slow, and names `--new-tab`. When the last read gives no answer, the system SHALL write a note that it could not be checked, and SHALL NOT say that the PDF stayed. The reads name the tab as the navigation did; a tab closed to its left during the wait makes them look at its neighbour, which is not detected. The exit status SHALL be the same in all these cases, and nothing is navigated again.
+A document without the mark SHALL end the wait without output, whatever its address. When the last read still finds the mark, the system SHALL write one warning to stderr that says the tab still runs the PDF, shows the PDF's address without query or fragment, says that the new page may only be slow, and names `--new-tab`. When the last read gives no answer, or the PDF's document does not keep the mark, the system SHALL write a note that it could not be checked, and SHALL NOT say that the PDF stayed. The reads name the tab as the navigation did; a tab closed to its left, or a tab moved, during the wait makes them look at another tab, which is not detected. A wait that is cancelled SHALL end without an error, because the navigation is done. The exit status SHALL be the same in all these cases, and nothing is navigated again.
 
 #### Scenario: A tab that shows a PDF keeps its document
 
@@ -253,3 +253,14 @@ A document without the mark SHALL end the wait without output, whatever its addr
 - **GIVEN** a tab showing a web page, or a PDF whose new address differs only after `#`
 - **WHEN** it is navigated
 - **THEN** nothing is read back
+
+#### Scenario: A tab that shows a PDF cannot be asked
+
+- **WHEN** no read is answered before the wait ends, or the PDF's document does not keep the mark
+- **THEN** the command succeeds with one note on stderr that does not say that the PDF stayed
+
+##### Example: no answer, no mark
+
+- **GIVEN** a tab showing `https://conf.example/p.pdf`
+- **WHEN** it is navigated and every read fails, or the document already has a fixed property of the mark's name
+- **THEN** the note says that it could not be checked, and which of the two it was
