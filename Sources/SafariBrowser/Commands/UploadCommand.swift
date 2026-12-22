@@ -497,84 +497,104 @@ struct UploadCommand: AsyncParsableCommand {
         let fileName = URL(fileURLWithPath: path).lastPathComponent
         let mimeType = guessMimeType(for: fileName)
 
+        let buffer = UploadBuffer()
         // Record initial URL (strip fragment) to detect page navigation during chunking
         let initialURL = try await SafariBridge.doJavaScript(
             "window.location.href.split('#')[0]",
             target: target, firstMatch: firstMatch, warnWriter: warnWriter
         )
 
-        // #24: Transfer base64 in 200KB chunks via Array.push (NOT String +=).
-        // String += triggers V8 O(n²) string concatenation which allocated
-        // ~83 GB of transient garbage strings for a 131 MB file and crashed
-        // Safari even on 128 GB RAM. Array.push is O(1) amortized; final
-        // join is a single contiguous allocation.
-        _ = try await SafariBridge.doJavaScript("window.__sbUploadChunks = []", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-        let chunkSize = 200_000
-        var offset = base64.startIndex
-        var chunkCount = 0
-        let totalChunks = (base64.count + chunkSize - 1) / chunkSize
-        while offset < base64.endIndex {
-            let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
-            let chunk = String(base64[offset..<end])
-            _ = try await SafariBridge.doJavaScript("window.__sbUploadChunks.push('\(chunk.escapedForJS)')", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-            offset = end
-            chunkCount += 1
+        do {
+            // #24: Transfer base64 in 200KB chunks via Array.push (NOT String +=).
+            // String += triggers V8 O(n²) string concatenation which allocated
+            // ~83 GB of transient garbage strings for a 131 MB file and crashed
+            // Safari even on 128 GB RAM. Array.push is O(1) amortized; final
+            // join is a single contiguous allocation.
+            _ = try await SafariBridge.doJavaScript(buffer.start, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            let chunkSize = 200_000
+            var offset = base64.startIndex
+            var chunkCount = 0
+            let totalChunks = (base64.count + chunkSize - 1) / chunkSize
+            while offset < base64.endIndex {
+                let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
+                let chunk = String(base64[offset..<end])
+                _ = try await SafariBridge.doJavaScript(buffer.push(chunk), target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+                offset = end
+                chunkCount += 1
 
-            // Check URL every 10 chunks (strip fragment for comparison)
-            if chunkCount % 10 == 0 {
-                let currentURL = try await SafariBridge.doJavaScript(
-                    "window.location.href.split('#')[0]",
-                    target: target, firstMatch: firstMatch, warnWriter: warnWriter
-                )
-                if currentURL != initialURL {
-                    _ = try? await SafariBridge.doJavaScript("delete window.__sbUploadChunks", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-                    throw SafariBrowserError.appleScriptFailed(
-                        Self.navigatedAwayMessage(initialURL: initialURL, currentURL: currentURL)
+                // Check URL every 10 chunks (strip fragment for comparison)
+                if chunkCount % 10 == 0 {
+                    let currentURL = try await SafariBridge.doJavaScript(
+                        "window.location.href.split('#')[0]",
+                        target: target, firstMatch: firstMatch, warnWriter: warnWriter
                     )
+                    if currentURL != initialURL {
+                        throw SafariBrowserError.appleScriptFailed(
+                            Self.navigatedAwayMessage(initialURL: initialURL, currentURL: currentURL)
+                        )
+                    }
+                }
+
+                // Progress indicator for large files
+                if totalChunks > 10 && chunkCount % 10 == 0 {
+                    FileHandle.standardError.write(Data("  uploading: \(chunkCount)/\(totalChunks) chunks\n".utf8))
                 }
             }
 
-            // Progress indicator for large files
-            if totalChunks > 10 && chunkCount % 10 == 0 {
-                FileHandle.standardError.write(Data("  uploading: \(chunkCount)/\(totalChunks) chunks\n".utf8))
+            // Inject file via DataTransfer — join chunks once, then decode + wrap.
+            let jsResult = try await SafariBridge.doJavaScript("""
+                (function(){
+                    var el = \(selector.resolveRefJS);
+                    if (!el) return 'NOT_FOUND';
+                    try {
+                        var full = \(buffer.ref).chunks.join('');
+                        \(buffer.delete);
+                        if (full.length !== \(base64.utf8.count)) return 'JS_FAILED:only part of the file reached the page, nothing was put in the field';
+                        var bin = atob(full);
+                        full = null;
+                        var bytes = new Uint8Array(bin.length);
+                        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                        bin = null;
+                        var blob = new Blob([bytes], {type: '\(mimeType)'});
+                        var file = new File([blob], '\(fileName.escapedForJS)', {type: '\(mimeType)'});
+                        var dt = new DataTransfer();
+                        dt.items.add(file);
+                        el.files = dt.files;
+                        el.dispatchEvent(new Event('change', {bubbles: true}));
+                        return 'OK';
+                    } catch(e) {
+                        return 'JS_FAILED:' + e.message;
+                    }
+                })()
+                """, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+
+            if jsResult == "NOT_FOUND" {
+                throw SafariBrowserError.elementNotFound(selector)
             }
-        }
 
-        // Inject file via DataTransfer — join chunks once, then decode + wrap.
-        let jsResult = try await SafariBridge.doJavaScript("""
-            (function(){
-                var el = \(selector.resolveRefJS);
-                if (!el) return 'NOT_FOUND';
-                try {
-                    var full = window.__sbUploadChunks.join('');
-                    delete window.__sbUploadChunks;
-                    var bin = atob(full);
-                    full = null;
-                    var bytes = new Uint8Array(bin.length);
-                    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                    bin = null;
-                    var blob = new Blob([bytes], {type: '\(mimeType)'});
-                    var file = new File([blob], '\(fileName.escapedForJS)', {type: '\(mimeType)'});
-                    var dt = new DataTransfer();
-                    dt.items.add(file);
-                    el.files = dt.files;
-                    el.dispatchEvent(new Event('change', {bubbles: true}));
-                    return 'OK';
-                } catch(e) {
-                    return 'JS_FAILED:' + e.message;
-                }
-            })()
-            """, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-
-        if jsResult == "NOT_FOUND" {
-            _ = try? await SafariBridge.doJavaScript("delete window.__sbUploadChunks", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-            throw SafariBrowserError.elementNotFound(selector)
+            if jsResult != "OK" {
+                throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(jsResult)")
+            }
+        } catch {
+            // #454: a round trip that failed leaves the slot in the page. After a timeout the page is busy, and the
+            // removal would wait for the same time again; a later call reclaims the slot then.
+            if case SafariBrowserError.processTimedOut = error { throw error }
+            _ = try? await SafariBridge.doJavaScript(buffer.delete, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            throw error
         }
+    }
 
-        if jsResult != "OK" {
-            _ = try? await SafariBridge.doJavaScript("delete window.__sbUploadChunks", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-            throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(jsResult)")
+    /// Where one upload collects its chunks in the page (#454): a slot of its own, `window.__sbr_<name>`, so that
+    /// two uploads on one page do not share it. An upload that was killed leaves its slot behind; like every slot it
+    /// is removed by a later call that makes one, once it was not used for ten minutes (`ResultSlot`, #193).
+    struct UploadBuffer {
+        let ref = "window.\(ResultSlot.make().key)"
+        var start: String { "(\(ResultSlot.sweepExpression), \(ref) = { u: \(ResultSlot.stampExpression), chunks: [] }, 'OK')" }
+        /// Fails when the slot is gone (the page was replaced); the last step then reports it.
+        func push(_ chunk: String) -> String {
+            "(function(){ var s = \(ref); s.chunks.push('\(chunk.escapedForJS)'); \(ResultSlot.touchStatement) })()"
         }
+        var delete: String { "delete \(ref)" }
     }
 
     /// #227: the two URLs are shown without their queries, so a page that only changed its query

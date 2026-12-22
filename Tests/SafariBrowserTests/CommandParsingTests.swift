@@ -393,8 +393,8 @@ final class CommandParsingTests: XCTestCase {
 
         // Must use array push (O(1) amortized) for chunk accumulation.
         XCTAssertTrue(
-            src.contains("__sbUploadChunks.push"),
-            "Chunked upload must use __sbUploadChunks.push to avoid V8 string concat O(n²) — see #24"
+            src.contains("chunks.push("),
+            "Chunked upload must use Array.push to avoid V8 string concat O(n²) — see #24"
         )
 
         // Must NOT use String += pattern on window.__sbUpload.
@@ -405,8 +405,8 @@ final class CommandParsingTests: XCTestCase {
 
         // Final join must be present for the DataTransfer injection.
         XCTAssertTrue(
-            src.contains("__sbUploadChunks.join"),
-            "DataTransfer injection must call __sbUploadChunks.join to materialize the full base64 string once"
+            src.contains(".chunks.join("),
+            "DataTransfer injection must call Array.join to materialize the full base64 string once"
         )
     }
 
