@@ -446,10 +446,11 @@ safari-browser open <url> [--new-tab] [--new-window]
 safari-browser back / forward / reload / close
 ```
 
-When `open` navigates a tab that shows a PDF, it looks for up to 5 seconds whether the tab really runs another
-document, and warns on stderr if it still runs the PDF: Safari can give the tab its new address and keep the old
+When `open` navigates a tab that shows a PDF, it looks for 5 seconds (the last answer may take one more) whether the tab
+really runs another document, and warns on stderr if it still runs the PDF: Safari can give the tab its new address and keep the old
 document, and then `js` answers for the PDF. The exit status does not change; `open --new-tab` avoids the case.
-A PDF tab that runs no JavaScript at that moment is not checked.
+A PDF tab that runs no JavaScript at that moment is not checked, and neither is a jump to another place in the same
+PDF (`#page=2`).
 
 ### Element Discovery (Snapshot + @ref)
 

@@ -1317,8 +1317,9 @@ enum SafariBridge {
         let deadline = wait.now() + wait.budget
         var stayed = false
         while true {
-            let pause = deadline - wait.now()
-            guard pause > 0 else { break }
+            // The last read is made just before the end, so that a warning does not rest on an older answer.
+            let pause = deadline - wait.now() - 0.05
+            guard pause > 0.001 else { break }
             do { try await wait.sleep(min(wait.interval, pause)) } catch { return }
             let left = deadline - wait.now()
             guard left > 0 else { break }
@@ -1327,6 +1328,7 @@ enum SafariBridge {
                 let answer = try await runAppleScript(
                     "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.__sbLeftPDF === '\(mark)' ? 'old' : 'new')\" in \(docRef)",
                     timeout: max(left, 1))
+                guard wait.now() <= deadline + 1 else { stayed = false; break }
                 if answer == locationMark + "new" { return }
                 stayed = answer == locationMark + "old"
             } catch is CancellationError {

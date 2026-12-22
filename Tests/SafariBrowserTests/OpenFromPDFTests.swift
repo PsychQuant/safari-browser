@@ -82,7 +82,8 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             although Safari may already give it the new address. The new page may only be slow to answer; if it does \
             not appear, open it with `--new-tab`. Until then `js` and the other commands act on the PDF.\n
             """)
-        XCTAssertEqual(tab.reads, 19, "one every 0.25 s, none at or after 5 s")
+        XCTAssertEqual(tab.reads, 20, "one every 0.25 s, the last one just before 5 s")
+        XCTAssertEqual(tab.clock, 4.95, accuracy: 0.001)
         XCTAssertTrue(tab.sent.allSatisfy { $0.contains("tab 2 of window id 7") }, "every read is of the tab that was navigated")
     }
 
@@ -152,6 +153,12 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         let printed = try await open("https://conf.example/news", tab)
         XCTAssertTrue(printed.hasPrefix("Warning: after 5 s"), printed)
         XCTAssertEqual(tab.clock, 5.75, accuracy: 0.001, "five times a pause of 0.25 s and a read of 0.9 s")
+    }
+
+    /// An answer that comes more than a second after the 5 seconds says nothing about them.
+    func testAnAnswerThatComesTooLateIsNotUsed() async throws {
+        let printed = try await open("https://conf.example/news", Tab("https://conf.example/p.pdf", readTakes: 3))
+        XCTAssertTrue(printed.hasPrefix("Note: whether the new page replaced the PDF"), printed)
     }
 
     /// When the page cannot say whether the new address is another place in the PDF, the document is read back.
