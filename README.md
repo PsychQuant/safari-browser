@@ -18,14 +18,14 @@ macOS native browser automation CLI via Safari + AppleScript.
 
 Judge the risk before you open a page. Trying it headless first to see whether the site
 refuses does not work: by then the visit is recorded against your address, account or
-institution. Go through these in order; the first "yes" decides
-the tool, and row 3 holds whichever tool that is.
+institution. Go through these in order. The first "yes" decides the tool,
+except in row 3, which only adds a step: do it, then go on with row 4.
 
 | | Question | If yes |
 |---|---|---|
 | 1 | Could the site harm you? A link you cannot account for, a host that is not who it claims to be, a browser warning, a page that wants something installed or allowed | Not Safari, which holds your signed-in sessions. Stop and find out first |
 | 2 | Could the visit harm you? A login or personal data; journal publishers and the databases that host their articles, banks and payments, social media, for reading as well as downloading; a site known to refuse automated visits | safari-browser |
-| 3 | More than 10 pages or files from one host? | Read the site's policy first |
+| 3 | More than 10 pages or files from one host? | Read the site's policy first, then go on with row 4 to choose the tool |
 | 4 | Do you need to see it? Working on the page together with a script, or a capture for someone else or for the record | safari-browser |
 | 5 | Can you say who runs the site, and why it is low risk? | A headless tool (agent-browser, Playwright) |
 | | None of these | A headless tool in a session of its own, reading only |
