@@ -382,7 +382,7 @@ final class CommandParsingTests: XCTestCase {
     }
 
     /// #24 source-level regression guard: the JS chunking path must use
-    /// `Array.push` + `join`, NOT `String +=`. The old `+=` pattern caused
+    /// an array + `join`, NOT `String +=`. The old `+=` pattern caused
     /// V8 O(n²) string concatenation which allocated ~83 GB of transient
     /// garbage for a 131 MB file and crashed Safari even on 128 GB RAM.
     /// This test reads the source file directly so a future refactor that
@@ -391,10 +391,10 @@ final class CommandParsingTests: XCTestCase {
         let sourcePath = Self.uploadCommandSourcePath()
         let src = try String(contentsOfFile: sourcePath, encoding: .utf8)
 
-        // Must use array push (O(1) amortized) for chunk accumulation.
+        // Must use an array (O(1) amortized) for chunk accumulation.
         XCTAssertTrue(
-            src.contains("chunks.push("),
-            "Chunked upload must use Array.push to avoid V8 string concat O(n²) — see #24"
+            src.contains("s.chunks[\\(index)] = '"),
+            "Chunked upload must add each chunk to an array to avoid V8 string concat O(n²) — see #24"
         )
 
         // Must NOT use String += pattern on window.__sbUpload.

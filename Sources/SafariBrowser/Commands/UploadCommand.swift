@@ -505,10 +505,10 @@ struct UploadCommand: AsyncParsableCommand {
         )
 
         do {
-            // #24: Transfer base64 in 200KB chunks via Array.push (NOT String +=).
+            // #24: Transfer base64 in 200KB chunks into an array (NOT String +=).
             // String += triggers V8 O(n²) string concatenation which allocated
             // ~83 GB of transient garbage strings for a 131 MB file and crashed
-            // Safari even on 128 GB RAM. Array.push is O(1) amortized; final
+            // Safari even on 128 GB RAM. Adding to an array is O(1) amortized; final
             // join is a single contiguous allocation.
             _ = try await SafariBridge.doJavaScript(buffer.start, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
             let chunkSize = 200_000
@@ -518,7 +518,7 @@ struct UploadCommand: AsyncParsableCommand {
             while offset < base64.endIndex {
                 let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
                 let chunk = String(base64[offset..<end])
-                _ = try await SafariBridge.doJavaScript(buffer.push(chunk), target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+                _ = try await SafariBridge.doJavaScript(buffer.put(chunk, at: chunkCount), target: target, firstMatch: firstMatch, warnWriter: warnWriter)
                 offset = end
                 chunkCount += 1
 
@@ -544,12 +544,17 @@ struct UploadCommand: AsyncParsableCommand {
             // Inject file via DataTransfer — join chunks once, then decode + wrap.
             let jsResult = try await SafariBridge.doJavaScript("""
                 (function(){
+                    var s = \(buffer.ref);
+                    if (!s) return 'JS_FAILED:the data of this upload is no longer in the page, so nothing was put in the field: the page was reloaded or replaced, or the upload stood still for more than ten minutes';
                     var el = \(selector.resolveRefJS);
                     if (!el) return 'NOT_FOUND';
                     try {
-                        var full = \(buffer.ref).chunks.join('');
+                        // The page's own keys only: a page can have put something at an index of every array.
+                        var arrived = Object.keys(s.chunks).length;
+                        var full = s.chunks.join('');
+                        s.chunks = [];
                         \(buffer.delete);
-                        if (full.length !== \(base64.utf8.count)) return 'JS_FAILED:only part of the file reached the page, nothing was put in the field';
+                        if (arrived !== \(chunkCount) || full.length !== \(base64.utf8.count)) return 'JS_FAILED:only part of the file reached the page, nothing was put in the field';
                         var bin = atob(full);
                         full = null;
                         var bytes = new Uint8Array(bin.length);
@@ -590,9 +595,10 @@ struct UploadCommand: AsyncParsableCommand {
     struct UploadBuffer {
         let ref = "window.\(ResultSlot.make().key)"
         var start: String { "(\(ResultSlot.sweepExpression), \(ref) = { u: \(ResultSlot.stampExpression), chunks: [] }, 'OK')" }
-        /// Fails when the slot is gone (the page was replaced); the last step then reports it.
-        func push(_ chunk: String) -> String {
-            "(function(){ var s = \(ref); s.chunks.push('\(chunk.escapedForJS)'); \(ResultSlot.touchStatement) })()"
+        /// Each chunk goes to its own index, so one that is sent twice is not in the file twice and cannot stand in
+        /// for one that is missing. Fails when the slot is gone; the last step then reports it.
+        func put(_ chunk: String, at index: Int) -> String {
+            "(function(){ var s = \(ref); s.chunks[\(index)] = '\(chunk.escapedForJS)'; \(ResultSlot.touchStatement) })()"
         }
         var delete: String { "delete \(ref)" }
     }

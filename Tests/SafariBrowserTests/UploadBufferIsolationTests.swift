@@ -84,6 +84,7 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             while next < script.count { _ = page.evaluate(script[next]); next += 1 }
             XCTAssertEqual(held("#a", page), "first.txt 300000 A", "second upload from call \(start)")
             XCTAssertEqual(held("#b", page), "second.txt 300000 B", "second upload from call \(start)")
+            XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "second upload from call \(start)")
         }
     }
 
@@ -94,7 +95,7 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         do {
             try await upload("#missing", file("two.txt", "B", 300_000), page)
             XCTFail("no such field")
-        } catch {}
+        } catch SafariBrowserError.elementNotFound { }
         XCTAssertEqual(page.windowKeys().subtracting(before), [])
     }
 
@@ -114,12 +115,16 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(held("#a", page), "two.txt 300000 B")
     }
 
+    /// The script of a chunk, whatever the code around the data looks like.
+    private static func isChunk(_ script: String) -> Bool { script.utf16.count > 50_000 }
+
     /// A chunk that did not reach the page (it went to another tab, say) answers nothing. The file is then not whole.
     func testAFileThatDidNotArriveWholeIsNotPutInTheField() async throws {
         let page = makePage()
+        try await upload("#a", file("old.txt", "O", 10), page)
         var chunks = 0
         page.forced = { script in
-            guard script.contains("chunks.push(") else { return nil }
+            guard Self.isChunk(script) else { return nil }
             chunks += 1
             return chunks == 2 ? "" : nil
         }
@@ -127,7 +132,7 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             try await upload("#a", file("one.txt", "A", 300_000), page)
             XCTFail("reported success")
         } catch { XCTAssertTrue("\(error)".contains("only part of the file"), "\(error)") }
-        XCTAssertEqual(held("#a", page), "nothing")
+        XCTAssertEqual(held("#a", page), "old.txt 10 O", "the field keeps what it had")
         XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
     }
 
@@ -139,12 +144,60 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             try await DaemonRequestContext.$current.withValue(context) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                     let answer = try page.respond(script)
-                    if script.contains("chunks.push(") { throw SafariBrowserError.appleScriptFailed("lost") }
+                    if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
                     return answer
                 }) { try await command.run() }
             }
             XCTFail("reported success")
         } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
         XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+    }
+
+    /// Three chunks of the same length: the first one runs twice and the second one is lost.
+    // spectra-scenario: file-upload / A part of the file did not reach the page / The second chunk is lost and the first one runs twice
+    func testAChunkThatRunsTwiceDoesNotStandInForAMissingOne() async throws {
+        let page = makePage()
+        var chunks = 0
+        page.forced = { script in
+            guard Self.isChunk(script) else { return nil }
+            chunks += 1
+            if chunks == 1 { _ = page.evaluate(script) }
+            return chunks == 2 ? "" : nil
+        }
+        do {
+            try await upload("#a", file("one.txt", "A", 450_000), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("only part of the file"), "\(error)") }
+        XCTAssertEqual(held("#a", page), "nothing")
+    }
+
+    func testAPageThatWasReplacedIsSaidSo() async throws {
+        let page = makePage()
+        page.forced = { script in
+            guard script.contains("DataTransfer") else { return nil }
+            _ = page.evaluate("Object.keys(window).forEach(function (k) { if (k.indexOf('__sbr_') === 0) { delete window[k]; } }); __fields = {};")
+            return nil
+        }
+        do {
+            try await upload("#a", file("one.txt", "A", 300_000), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("is no longer in the page"), "\(error)") }
+    }
+
+    /// The last chunk is lost, and the page has text of the same length at that index of every array.
+    func testAnInheritedIndexDoesNotStandInForAMissingChunk() async throws {
+        let page = makePage()
+        _ = page.evaluate("Array.prototype[1] = 'Qg==';")
+        var chunks = 0
+        page.forced = { script in
+            guard script.contains("s.chunks[") else { return nil }
+            chunks += 1
+            return chunks == 2 ? "" : nil
+        }
+        do {
+            try await upload("#a", file("one.txt", "A", 150_001), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("only part of the file"), "\(error)") }
+        XCTAssertEqual(held("#a", page), "nothing")
     }
 }
