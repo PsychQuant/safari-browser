@@ -57,7 +57,7 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
     func testTheCommandWritesTheWarningBeforeTheError() async throws {
         let steps = ExecSubprocessOutputTests.Output()
         var code: Int32 = -1
-        let printed = try await Self.standardError {
+        let printed = try await Self.captured(STDERR_FILENO) {
             code = await Self.command(["js", "1+1", "--window-id", "71", "--tab-in-window", "2"], steps: steps) { source in
                 guard source.contains("do JavaScript"), Self.namesTab2(source) else { throw SafariBrowserError.appleScriptFailed("another script") }
                 steps.append("script;")
@@ -83,14 +83,18 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
     func testTheTextCommandOnATabWithoutTextSucceedsWithAHint() async throws {
         let steps = ExecSubprocessOutputTests.Output()
         var code: Int32 = -1
-        let printed = try await Self.standardError {
-            code = await Self.command(["get", "text", "--window-id", "71", "--tab-in-window", "2"], steps: steps) { source in
-                guard Self.namesTab2(source) else { throw SafariBrowserError.appleScriptFailed("another tab") }
-                guard source.contains("do JavaScript") else { steps.append(source.contains("get text of") ? "text;" : source); return "" }
-                return source.contains("s.len") ? "0" : ""
+        var printed = ""
+        let result = try await Self.captured(STDOUT_FILENO) {
+            printed = try await Self.captured(STDERR_FILENO) {
+                code = await Self.command(["get", "text", "--window-id", "71", "--tab-in-window", "2"], steps: steps) { source in
+                    guard Self.namesTab2(source) else { throw SafariBrowserError.appleScriptFailed("another tab") }
+                    guard source.contains("do JavaScript") else { steps.append(source.contains("get text of") ? "text;" : source); return "" }
+                    return source.contains("s.len") ? "0" : ""
+                }
             }
         }
         XCTAssertEqual(code, 0)
+        XCTAssertEqual(result, "\n", "the empty text, as a line")
         XCTAssertTrue(steps.text.contains("text;"), steps.text)
         XCTAssertEqual(printed, """
             Warning: the resolved target was in the background when checked. A pending dialog \
@@ -157,10 +161,12 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
     func testVisibleDialogAppearingAfterTimeoutTakesPrecedence() async {
         let sequence = ProbeSequence()
         let observations = ExecSubprocessOutputTests.Output()
-        let context = DaemonRequestContext(probe: { _ in sequence.next() }, environment: [:])
+        let steps = ExecSubprocessOutputTests.Output()
+        let context = DaemonRequestContext(probe: { _ in steps.append("dialog;"); return sequence.next() }, environment: [:])
         do {
             _ = try await DaemonRequestContext.$current.withValue(context) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in
+                    steps.append("script;")
                     throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30)
                 }) {
                     try await BackgroundTabDiagnostics.$query.withValue({ source in
@@ -171,6 +177,7 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
             XCTFail("Expected visible-dialog error")
         } catch SafariBrowserError.javaScriptDialogBlocking { }
         catch { XCTFail("Unexpected error: \(error)") }
+        XCTAssertEqual(steps.text, "dialog;script;dialog;", "the second look is after the script ran out of time")
         XCTAssertTrue(observations.text.isEmpty)
         XCTAssertTrue(context.diagnostics.joined().contains("visible"))
         XCTAssertFalse(context.diagnostics.joined().contains("background"))
@@ -205,7 +212,8 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
             source == SafariBridge.tabAnchorScript(windowID: 71) ? "71\u{1d}3" : try answer(source)
         }) {
             await BackgroundTabDiagnostics.$query.withValue({ source in
-                guard source == BackgroundTabDiagnostics.script(for: .init(windowID: 71, tabIndex: 2, matcher: nil)) else { return "" }
+                // Written out here: the product's own script would agree with itself about a wrong window.
+                guard source.contains("tell window id 71\n"), source.contains("URL of tab 2\n") else { return "" }
                 steps.append("tab;")
                 return "1\u{1d}3\u{1d}https://fixture/"
             }) {
@@ -215,22 +223,25 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// What `body` writes to the standard error of the process.
-    private static func standardError(_ body: () async -> Void) async throws -> String {
+    /// What `body` writes to `stream` (standard output or error) of the process. Tests of one process run one after
+    /// the other, so nothing else writes there.
+    private static func captured(_ stream: Int32, _ body: () async throws -> Void) async throws -> String {
         func checked(_ result: Int32) throws -> Int32 {
             if result < 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
             return result
         }
-        var path = Array((NSTemporaryDirectory() + "stderr-XXXXXX").utf8CString)
+        var path = Array((NSTemporaryDirectory() + "captured-XXXXXX").utf8CString)
         let fd = try checked(mkstemp(&path))
         defer { close(fd); unlink(path) }
-        let saved = try checked(dup(STDERR_FILENO))
+        let saved = try checked(dup(stream))
         defer { close(saved) }
         fflush(nil)
-        _ = try checked(dup2(fd, STDERR_FILENO))
-        await body()
+        _ = try checked(dup2(fd, stream))
+        let outcome: Result<Void, any Error>
+        do { outcome = .success(try await body()) } catch { outcome = .failure(error) }
         fflush(nil)
-        _ = try checked(dup2(saved, STDERR_FILENO))
+        _ = try checked(dup2(saved, stream))
+        try outcome.get()
         lseek(fd, 0, SEEK_SET)
         return String(decoding: try FileHandle(fileDescriptor: fd).readToEnd() ?? Data(), as: UTF8.self)
     }
