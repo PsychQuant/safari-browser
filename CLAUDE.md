@@ -539,7 +539,7 @@ used to read the target tab's URL when a tab flag is given).
 - **腳本從不 `git tag`、`git push`、呼叫 `gh`。** 發出 release 是維護者親手的事，腳本只印指令。
   守住這條的是 `release-test.sh` 的 git shim 與「**每一次**執行都檢查 log」的結尾斷言，不是某一組斷言。
   shim 是 **allowlist**：只放行腳本實際用到的唯讀 subcommand（`rev-parse`、`status`、`ls-files`、`describe`、
-  只做列表的 `tag`、`remote get-url`，以及目的地在 `.build/release-checkout/` 底下的 `clone`），其他一律拒絕並記錄；它不認得的帶值選項（如 `--config-env`）會讓值被
+  只做列表的 `tag`、`remote get-url`，以及目的地是 `.build/release-checkout/src` 的 `clone` 與在那份 clone 裡的 `checkout --detach`），其他一律拒絕並記錄；它不認得的帶值選項（如 `--config-env`）會讓值被
   當成 subcommand，同樣被拒（往安全的方向失敗）。腳本要多用一個 git subcommand，先確認它唯讀，再加進
   allowlist。它防的是回歸、不是沙箱：絕對路徑的 git 或 alias 繞得過。改腳本時不要為了「方便」加進去。
   **腳本跑完不等於 release 已發出**：它印出的指令才會發出，所以不要把「`scripts/release.sh` 成功」當成

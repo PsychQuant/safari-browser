@@ -170,6 +170,7 @@ case "$ERR" in *"original is kept at"*) ok "restore failure names the kept backu
 [ "$(ls "$R/tmp" | wc -l | tr -d ' ')" = "1" ] && ok "the backup survives a failed restore" || fail "the backup survives a failed restore"
 
 # spectra-scenario: build-and-install / Two builds at once in one tree take turns
+# (started through the wrapper; case 17 checks that `make build` goes through it)
 # 13. two runs at once in one tree (#281): the second waits until the first has put the
 # placeholder back. Without that, the second described the tree while the first one's stamp
 # was in it (so `-dirty`), backed that stamp up as the original and "restored" it at the end.
@@ -181,7 +182,7 @@ N=0; while [ $N -lt 100 ] && [ ! -f "$M/a-started" ]; do sleep 0.05; N=$((N + 1)
 PID_B=$!
 sleep 1
 [ ! -f "$M/b-saw" ] && ok "a second run in the same tree waits for the first" || fail "a second run in the same tree waits for the first" "$(cat "$M/b-saw")"
-case "$(cat "$M/b-stderr")" in *"waiting for"*) ok "the waiting run says what it waits for" ;; *) fail "the waiting run says what it waits for" "$(cat "$M/b-stderr")" ;; esac
+case "$(cat "$M/b-stderr")" in *"waiting for"*"$PID_A"*) ok "the waiting run says what it waits for" ;; *) fail "the waiting run says what it waits for" "$(cat "$M/b-stderr")" ;; esac
 touch "$M/a-go"
 wait "$PID_A"; CODE_A=$?
 N=0; while [ $N -lt 100 ] && kill -0 "$PID_B" 2>/dev/null; do sleep 0.05; N=$((N + 1)); done

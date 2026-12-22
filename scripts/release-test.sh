@@ -144,7 +144,10 @@ case "$sub" in
   clone)
     # the copy a release is built in (#309), and only there: it reads this repository
     for last; do :; done
-    case "$last" in .build/release-checkout/*) ;; *) refuse "clone $*" ;; esac ;;
+    [ "$last" = .build/release-checkout/src ] || refuse "clone $*" ;;
+  checkout)
+    # ... and putting that copy, never the live checkout, on the commit
+    case " ${ORIG[*]} " in *" -C .build/release-checkout/src checkout --quiet --detach "*) ;; *) refuse "checkout $*" ;; esac ;;
   *) refuse "${sub:-<none>} $*" ;;
 esac
 exec "$REAL_GIT" "${ORIG[@]}"
@@ -205,8 +208,9 @@ echo "build-dir $(pwd -P)" >> "$FAKE_LOG"
 LIVE="$(dirname "$FAKE_LOG")/repo"
 mkdir -p "$FAKE_BIN_PATH"; ls -A > "$FAKE_BIN_PATH/build-files"
 [ -n "${FAKE_BUILD_HOOK:-}" ] && { LIVE="$LIVE" GIT="$REAL_GIT" /bin/bash -c "$FAKE_BUILD_HOOK" || { echo "hook failed" >> "$FAKE_LOG"; exit 1; }; }
+echo "swift-exec ${SWIFT_EXEC:-none}" >> "$FAKE_LOG"
 cp other.txt "$FAKE_BIN_PATH/built-other"; cp Package.resolved "$FAKE_BIN_PATH/built-resolved" 2>/dev/null
-prev=""; for a in "$@"; do [ "$prev" = --config-path ] && { ls -A "$a" > "$FAKE_BIN_PATH/config-dir"; }; prev="$a"; done
+prev=""; for a in "$@"; do [ "$prev" = --config-path ] && { ls -A "$a" > "$FAKE_BIN_PATH/config-dir.tmp" && /bin/mv "$FAKE_BIN_PATH/config-dir.tmp" "$FAKE_BIN_PATH/config-dir"; }; prev="$a"; done
 if [ -n "${FAKE_EXPECT_OUT:-}" ]; then
   if [ -d "$LIVE/$FAKE_EXPECT_OUT" ]; then echo "out-reserved" >> "$FAKE_LOG"; else echo "out-not-reserved" >> "$FAKE_LOG"; fi
 fi
@@ -237,6 +241,7 @@ EOF
   cat > "$1/codesign" <<'EOF'
 #!/bin/bash
 echo "codesign $*" >> "$FAKE_LOG"
+fake_cdhash() { printf '%s' "${FAKE_CODE:-$1}$2" | /usr/bin/shasum | cut -c1-40; }
 bad() { echo "fake codesign: $*" >&2; exit 1; }
 for last; do :; done
 case "$1" in
@@ -272,7 +277,7 @@ case "$1" in
     done
     grep -q '^# SIGNED$' "$last" 2>/dev/null || bad "$last: code object is not signed at all"
     echo "Executable=$last" >&2
-    [ "$ent" = 1 ] || { echo "CDHash=${FAKE_CDHASH:-aaaa}$arch" >&2; exit 0; }
+    [ "$ent" = 1 ] || { echo "CDHash=${FAKE_CDHASH:-$(fake_cdhash aaaa "$arch")}" >&2; exit "${FAKE_CDHASH_RC:-0}"; }
     [ -n "$arch" ] || bad "display without --architecture (only the host's slice would be read)"
     [ -n "${FAKE_NO_ENTITLEMENTS:-}" ] && exit 0
     [ "$xml" = 1 ] || { printf '\372\336\161\161 not a property list'; exit 0; }
@@ -331,6 +336,7 @@ case "$2" in
     echo "zip-ok" >> "$FAKE_LOG"
     { [ "$wait" = 1 ] && [ -n "$profile" ]; } || { echo "Error: --wait and --keychain-profile are required here" >&2; exit 1; }
     [ -n "${FAKE_NOTARY_EMPTY:-}" ] && exit 0
+    [ -n "${FAKE_NOTARY_HOOK:-}" ] && LIVE="$(dirname "$FAKE_LOG")/repo" GIT="$REAL_GIT" /bin/bash -c "$FAKE_NOTARY_HOOK"
     if [ "$json" = 1 ]; then
       printf '{"id":"11111111-2222-3333-4444-555555555555","message":"Processing complete","status":"%s"}\n' "${FAKE_NOTARY_STATUS:-Accepted}"
     else
@@ -366,18 +372,20 @@ EOF
   cat > "$1/shasum" <<'EOF'
 #!/bin/bash
 echo "shasum $*" >> "$FAKE_LOG"
+# The knobs are about the checksum of the signed binary, not about the hash of Package.resolved.
+INPUT="$(mktemp "${TMPDIR:-/tmp}/fake-shasum.XXXXXX")"; trap 'rm -f "$INPUT"' EXIT; cat > "$INPUT"
+if ! grep -q '^# SIGNED$' "$INPUT"; then /usr/bin/shasum "$@" < "$INPUT"; exit; fi
 [ -n "${FAKE_SHASUM_FAIL:-}" ] && { echo "fake shasum: read error" >&2; exit 1; }
 [ -n "${FAKE_SHASUM_GARBAGE:-}" ] && { echo "not-a-hash  -"; exit 0; }
-if [ -n "${FAKE_SHASUM_LATE_FAIL:-}" ]; then /usr/bin/shasum "$@"; exit 1; fi
+if [ -n "${FAKE_SHASUM_LATE_FAIL:-}" ]; then /usr/bin/shasum "$@" < "$INPUT"; exit 1; fi
 # make the staging directory read-only after the hash is computed, so only the write of
 # the .sha256 file fails (release.sh runs from the repo root with DIST_DIR=dist here)
 if [ -n "${FAKE_SHASUM_LOCK_STAGE:-}" ]; then
-  /usr/bin/shasum "$@" || exit 1
-  # not at the hash of Package.resolved, which is taken before the marker is written
-  for d in dist/.staging.*; do [ -f "$d/DRYRUN-NOT-NOTARIZED" ] && chmod 555 "$d"; done
+  /usr/bin/shasum "$@" < "$INPUT" || exit 1
+  for d in dist/.staging.*; do [ -d "$d" ] && chmod 555 "$d"; done
   exit 0
 fi
-exec /usr/bin/shasum "$@"
+/usr/bin/shasum "$@" < "$INPUT"
 EOF
 
   # mv: the final move into the reserved output directory. FAKE_MV_SIGNAL sends TERM to
@@ -1088,7 +1096,7 @@ no_artifacts "$C" && ok "20 no artifacts were left" || fail "20 no artifacts wer
 # script exits after its foreground child, with 131, and leaves nothing behind.
 C="$(new_case sigquit)"
 RUN_ASYNC=1 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_SLEEP=2
-for _ in $(seq 1 100); do grep -q '^swift build' "$C/calls.log" 2>/dev/null && break; sleep 0.1; done
+for _ in $(seq 1 600); do grep -q '^swift build' "$C/calls.log" 2>/dev/null && break; sleep 0.1; done
 kill -QUIT "$ASYNC_PID" 2>/dev/null
 wait "$ASYNC_PID"; QRC=$?
 assert_eq "20b the script exits 131 on SIGQUIT" "131" "$QRC"
@@ -1272,11 +1280,6 @@ assert_refused "28i an Info.plist without CFBundleIdentifier is refused" "$RC"
 assert_has "28i the refusal names CFBundleIdentifier" "CFBundleIdentifier" "$C/stderr"
 nothing_built "28i" "$C"
 
-# --- every run, not just the one that happens to notarize -------------------------
-
-assert_eq "18 across all $CASES_RUN runs: no git write (push, tag creation, ...) and no gh call" "" "$FORBIDDEN_HITS"
-assert_eq "no run left anything in its private TMPDIR (zip directory, backups)" "" "$LEAKED"
-
 # --- wiring in the repository itself ---------------------------------------------
 
 # MAKEFLAGS / MFLAGS / MAKELEVEL go too: run from `make test-all NOTARIZE=1`, the outer
@@ -1355,6 +1358,26 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
 assert_refused "29b a tag replaced by a branch is refused" "$RC"
 assert_has "29b the refusal names the tag (branch)" "v1.2.3 no longer points at" "$C/stderr"
 
+# ... while a branch of that name on ANOTHER commit does not stop a release of the tag
+# spectra-scenario: build-and-install / A branch carries the name of the tag / a branch elsewhere
+C="$(new_case branch-of-the-name)"
+( cd "$C/repo" && "$REAL_GIT" checkout -q --detach && echo b > other.txt && "$REAL_GIT" commit -qam other && "$REAL_GIT" branch v1.2.3 \
+  && "$REAL_GIT" checkout -q --detach refs/tags/v1.2.3 ) 2>/dev/null
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='[ "$(cat other.txt)" = a ]'
+assert_ok "29b a branch of the tag's name on another commit does not matter" "$RC"
+
+# ... and the output names cannot collide, nor lie in the folder that is deleted
+for NAME in PROVENANCE package.resolved; do
+  C="$(new_case "name-$NAME")"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" BINARY_NAME="$NAME"
+  assert_refused "29b BINARY_NAME=$NAME is refused" "$RC"
+  assert_has "29b the refusal of $NAME says why" "another file of the output" "$C/stderr"
+done
+C="$(new_case dist-in-checkout)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.build/release-checkout/dist
+assert_refused "29b a DIST_DIR inside the release checkout is refused" "$RC"
+assert_has "29b the refusal names DIST_DIR" "DIST_DIR is inside" "$C/stderr"
+
 # 29c. something writes into the isolated checkout itself
 C="$(new_case touched-copy)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='echo changed > other.txt'
@@ -1375,6 +1398,52 @@ for F in 'Package@swift-6.4.swift' .swiftpm; do
 done
 assert_eq "29d SwiftPM's shared configuration is an empty folder" "0" "$(wc -c < "$C/products/config-dir" 2>/dev/null | tr -d ' ')"
 
+# ... and a configuration folder that the tag itself tracks would redirect dependencies unseen
+C="$(new_case tracked-mirrors)"
+mkdir -p "$C/repo/.swiftpm/configuration" && echo '{}' > "$C/repo/.swiftpm/configuration/mirrors.json"
+(cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m mirrors && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "29d a tag that tracks SwiftPM configuration is refused" "$RC"
+assert_has "29d the refusal names it" ".swiftpm/configuration" "$C/stderr"
+nothing_built "29d" "$C"
+
+# 29f. the user's git configuration cannot change what is checked out: a clean/smudge pair
+# rewrites the files and git status still reports nothing
+C="$(new_case smudge)"
+echo 'other.txt filter=flip' > "$C/attributes"
+"$REAL_GIT" config -f "$C/gitconfig" core.attributesFile "$C/attributes"
+"$REAL_GIT" config -f "$C/gitconfig" filter.flip.smudge "sed s/a/z/"
+"$REAL_GIT" config -f "$C/gitconfig" filter.flip.clean "sed s/z/a/"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" GIT_CONFIG_GLOBAL="$C/gitconfig"
+assert_ok "29f a run under such a configuration succeeds" "$RC"
+assert_eq "29f the build saw the file of the tag" "a" "$(cat "$C/products/built-other" 2>/dev/null)"
+
+# 29g. the signature guard that runs is the one that was checked, and no other compiler is used
+C="$(new_case guard-replaced)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" SWIFT_EXEC=/elsewhere/swiftc \
+  FAKE_BUILD_HOOK='printf "#!/bin/sh\necho replaced-guard >> \"\$FAKE_LOG\"\n" > "$LIVE/../shims/fake-verify"'
+assert_ok "29g a guard rebuilt during the build does not matter" "$RC"
+assert_lacks "29g the replacement did not run" "replaced-guard" "$C/calls.log"
+assert_has "29g the checked one did" "verify --require-shape" "$C/calls.log"
+assert_has "29g SWIFT_EXEC does not reach the build" "swift-exec none" "$C/calls.log"
+
+# 29h. the tag is moved while Apple looks at the binary: no push commands for another commit
+C="$(new_case retag-late)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 \
+  FAKE_NOTARY_HOOK='cd "$LIVE" && "$GIT" commit -q --allow-empty -m later && "$GIT" tag -f v1.2.3 >/dev/null'
+assert_refused "29h a tag moved during notarization is refused" "$RC"
+assert_has "29h the refusal names the tag" "v1.2.3 no longer points at" "$C/stderr"
+assert_lacks "29h no push command is printed" "git push" "$C/stdout"
+
+# 29i. a cdhash that codesign did not really give is not recorded
+C="$(new_case cdhash-fails)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_CDHASH_RC=1
+assert_refused "29i a codesign that fails after printing a cdhash is refused" "$RC"
+C="$(new_case cdhash-shape)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_CDHASH=nothex
+assert_refused "29i a cdhash that is not one is refused" "$RC"
+assert_has "29i the refusal says which" "cdhash of the arm64 slice" "$C/stderr"
+
 # 29e. the isolated checkout is a fixed place, so two runs cannot share it and an old one is not reused
 C="$(new_case occupied-checkout)"
 mkdir -p "$C/repo/.build/release-checkout/src"; echo stale > "$C/repo/.build/release-checkout/src/x"; : > "$C/foreign-checkout"
@@ -1394,13 +1463,14 @@ grep '^swift build' "$C/calls.log" | grep -v -- --show-bin-path | grep -q -- --f
 assert_eq "30 it was built with the checkout's pins" "$(cat "$C/repo/Package.resolved")" "$(cat "$C/products/built-resolved" 2>/dev/null)"
 D="$C/repo/dist/v1.2.3-DRYRUN"
 assert_eq "30 the pins are in the output" "$(cat "$C/repo/Package.resolved")" "$(cat "$D/Package.resolved" 2>/dev/null)"
+cdhash_of() { printf '%s' "$1$2" | /usr/bin/shasum | cut -c1-40; }
 assert_eq "30 PROVENANCE" "tag: v1.2.3
 commit: $("$REAL_GIT" -C "$C/repo" rev-parse HEAD)
 swift: Apple Swift version 9.9 Target: arm64-apple-macosx
 macos-sdk: 27.0
 package-resolved-sha256: $(/usr/bin/shasum -a 256 < "$C/repo/Package.resolved" | awk '{print $1}')
-cdhash-arm64: aaaaarm64
-cdhash-x86_64: aaaax86_64
+cdhash-arm64: $(cdhash_of aaaa arm64)
+cdhash-x86_64: $(cdhash_of aaaa x86_64)
 sha256: $(cat "$D/safari-browser.sha256" 2>/dev/null)" "$(cat "$D/PROVENANCE" 2>/dev/null)"
 
 # 30b. no pins: the build would take whatever is newest today
@@ -1436,13 +1506,13 @@ assert_has "32b the difference is reported" "differs from the rehearsal" "$C/std
 assert_has "32b with what changed" "Apple Swift version 10.0" "$C/stderr"
 C="$(new_case rehearsed-other-code)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
-run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 FAKE_CDHASH=bbbb
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 FAKE_CODE=bbbb
 assert_ok "32b other code from the same inputs is a warning too" "$RC"
-assert_has "32b and shows the cdhash" "cdhash-arm64: bbbbarm64" "$C/stderr"
+assert_has "32b and shows the cdhash" "cdhash-arm64: $(cdhash_of bbbb arm64)" "$C/stderr"
 C="$(new_case unrehearsed)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
 assert_ok "32c no rehearsal is not an error" "$RC"
-assert_has "32c and is said" "no rehearsal of v1.2.3" "$C/stdout"
+assert_has "32c and is said" "no record of a rehearsal of v1.2.3" "$C/stdout"
 
 # 33. a guard binary older than the policy it is built from (the script run without make)
 C="$(new_case stale-guard)"
@@ -1493,6 +1563,11 @@ assert_eq "24 no document overclaims what an offline rehearsal or the download c
 HITS="$(cd "$REPO_ROOT" && grep -nE '&& spctl' README.md docs/release.md 2>/dev/null | head -3)"
 assert_eq "24 the documented download check does not rely on spctl" "" "$HITS"
 
+# --- every run, not just the one that happens to notarize -------------------------
+
+assert_eq "18 across all $CASES_RUN runs: no git write (push, tag creation, ...) and no gh call" "" "$FORBIDDEN_HITS"
+assert_eq "no run left anything in its private TMPDIR (zip directory, backups)" "" "$LEAKED"
+
 # 25. the git shim itself: an allowlist, so a writing subcommand cannot hide behind an
 # option it does not know (round-2 review: `--config-env k=V push` used to get through)
 # Run inside a throwaway repository: if the shim ever let one of these through, real git
@@ -1513,6 +1588,8 @@ shim_refuses "clean" clean -fdx
 shim_refuses "tag creation" tag v9.9.9
 shim_refuses "tag deletion" tag -d v9.9.9
 shim_refuses "remote add" remote add x y
+shim_refuses "a clone out of the release checkout" clone . .build/release-checkout/../../elsewhere
+shim_refuses "a checkout in the live repository" checkout --quiet --detach HEAD
 shim_refuses "a clone anywhere but the release checkout" clone . elsewhere
 (cd "$SHIMREPO" && FAKE_LOG=/dev/null REAL_GIT="$REAL_GIT" "$SHIMDIR/git" tag --points-at HEAD --list 'v[0-9]*' >/dev/null 2>&1) \
   && ok "25 the git shim lets the script's own tag listing through" || fail "25 the git shim lets the script's own tag listing through"

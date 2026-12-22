@@ -107,6 +107,9 @@ GIT_VARIABLES="$(git rev-parse --local-env-vars)" || die "git rev-parse --local-
 # shellcheck disable=SC2086
 unset $GIT_VARIABLES
 
+# The commit of this run, read before anything that takes time.
+COMMIT="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || COMMIT=""
+
 STAGE=""
 ZIPDIR=""
 WORK=""          # set only once THIS run created the folder of the isolated checkout
@@ -142,6 +145,10 @@ for KNOB in BINARY_NAME DIST_DIR ENTITLEMENTS VERIFY_BIN NOTARY_PROFILE; do
 done
 case "$BINARY_NAME" in
   */*|.|..) die "BINARY_NAME must be a plain file name, without '/' (got '$BINARY_NAME')." ;;
+esac
+# the other files of the output directory (macOS file names ignore case)
+case "$(printf '%s' "$BINARY_NAME" | tr 'A-Z' 'a-z')" in
+  provenance|package.resolved|notarization.json|dryrun-not-notarized) die "BINARY_NAME must not be the name of another file of the output (got '$BINARY_NAME')." ;;
 esac
 case "$VERIFY_BIN" in
   */*) ;;
@@ -217,8 +224,7 @@ FLAGGED="$(printf '%s\n' "$FLAGGED" | grep -v -e '^$' -e '^H ')"
 $(printf '%s\n' "$FLAGGED" | head -5)
 (git update-index --no-skip-worktree / --no-assume-unchanged <path> to clear the flag)"
 
-# The commit first, and the tag from it: a tag that moves from here on is found by check_tag.
-COMMIT="$(git rev-parse 'HEAD^{commit}')" || die "could not resolve HEAD to a commit"
+[ -n "$COMMIT" ] || die "could not resolve HEAD to a commit"
 TAGS="$(git tag --points-at "$COMMIT" --list 'v[0-9]*')" || die "git tag failed"
 TAG_COUNT="$(printf '%s\n' "$TAGS" | grep -c .)"
 [ "$TAG_COUNT" -ge 1 ] || die "HEAD is not on a release tag (v[0-9]*). Tag the commit first, then build."
@@ -269,8 +275,22 @@ else
   OUT="$DIST_DIR/$TAG-DRYRUN"
 fi
 
+mkdir -p .build || die "cannot create .build"
+# A signal between the mkdir and the assignment would leave a folder that cleanup does not
+# know of, and that stops the next run; it is held back for these few lines.
+PENDING=""
+trap 'PENDING=130' INT; trap 'PENDING=131' QUIT; trap 'PENDING=143' TERM; trap 'PENDING=129' HUP
+mkdir .build/release-checkout 2>/dev/null && WORK=".build/release-checkout"
+trap 'exit 130' INT; trap 'exit 131' QUIT; trap 'exit 143' TERM; trap 'exit 129' HUP
+[ -z "$PENDING" ] || exit "$PENDING"
+[ -n "$WORK" ] \
+  || die ".build/release-checkout already exists (or cannot be created): another release is being built here, or one was killed. Delete it if no release is running."
+
 [ ! -L "$DIST_DIR" ] || die "$DIST_DIR is a symlink; the result would be written outside the repository."
 mkdir -p "$DIST_DIR" || die "cannot create $DIST_DIR"
+case "$(cd "$DIST_DIR" && pwd -P)/" in
+  "$(cd "$WORK" && pwd -P)"/*) die "DIST_DIR is inside $WORK, which is deleted at the end of the run." ;;
+esac
 # Reserve the output name now. mkdir is atomic, so a second run of the same tag is refused
 # here, and the final move cannot land inside a directory that appeared during the build.
 mkdir "$OUT" 2>/dev/null || die "$OUT already exists (or cannot be created); remove it deliberately if you mean to rebuild."
@@ -280,24 +300,24 @@ SHIPPED="$STAGE/$BINARY_NAME"
 
 # --- build ------------------------------------------------------------------------
 
-mkdir -p .build || die "cannot create .build"
-mkdir .build/release-checkout 2>/dev/null \
-  || die ".build/release-checkout already exists (or cannot be created): another release is being built here, or one was killed. Delete it if no release is running."
-WORK=".build/release-checkout"
 SRC="$WORK/src"
+# From here on git reads no configuration or attributes of the user or the system: a
+# smudge/clean pair there changes files on checkout, and git status still reports nothing.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
 echo "→ copying $TAG into $SRC"
 # No hooks, neither of the user's template directory nor of core.hooksPath: one could add files.
-git -c core.hooksPath=/dev/null clone --quiet --template= --no-recurse-submodules --single-branch --branch "$TAG" -- "$TOP" "$SRC" 2>"$WORK/clone.log" \
+# Checked out by commit: --branch would prefer a branch of the tag's name.
+{ git -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null clone --quiet --template= --no-recurse-submodules --no-checkout -- "$TOP" "$SRC" \
+  && git -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null -c advice.detachedHead=false -C "$SRC" checkout --quiet --detach "$COMMIT"; } 2>"$WORK/clone.log" \
   || die "could not make a copy of $TAG: $(cat "$WORK/clone.log")"
 # What else the run takes from the live checkout is taken now, once: it may change meanwhile.
 cp Package.resolved "$WORK/Package.resolved" && cp "$WORK/Package.resolved" "$SRC/Package.resolved" \
-  && cp "$ENTITLEMENTS" "$WORK/Entitlements.plist" && mkdir "$WORK/swiftpm-config" || die "could not prepare $SRC"
+  && cp "$ENTITLEMENTS" "$WORK/Entitlements.plist" && cp "$VERIFY_BIN" "$WORK/verify-install-signature" && mkdir "$WORK/swiftpm-config" || die "could not prepare $SRC"
 [ "$(entitlements_json < "$WORK/Entitlements.plist")" = "$EXPECTED_ENTITLEMENTS_JSON" ] \
   || die "$ENTITLEMENTS changed while this run was starting."
 SWIFTPM_CONFIG="$(cd "$WORK/swiftpm-config" && pwd -P)" || die "could not prepare $WORK"
 
-# Is the copy still the tag's commit, with nothing changed or added? Said before the build
-# too: `--branch` prefers a branch of the tag's name.
+# Is the copy still the tag's commit, with nothing changed or added?
 check_copy() { # when
   local head changed
   head="$(git -C "$SRC" rev-parse HEAD)" || die "could not read HEAD of $SRC"
@@ -307,10 +327,15 @@ check_copy() { # when
 $(printf '%s\n' "$changed" | head -5)"
 }
 check_copy "before the build"
+[ ! -e "$SRC/.swiftpm/configuration" ] || die "$TAG tracks .swiftpm/configuration, which can redirect a dependency to another place; a release is not built with it."
+# The identifier the signature is held to is the one of the code that is built.
+BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$SRC/$INFO_PLIST" 2>/dev/null)" && [[ "$BUNDLE_ID" =~ $BUNDLE_ID_SHAPE ]] \
+  || die "CFBundleIdentifier in $INFO_PLIST of $TAG is not a plain identifier (got '$BUNDLE_ID')."
 
 # --config-path: an empty folder, so no mirrors.json or registries.json of this user
-# redirects a dependency.
-BUILD=(env -u SWIFTPM_MIRROR_CONFIG swift build -c release --arch arm64 --arch x86_64
+# redirects a dependency. SWIFTPM_BUILD_DIR would move the products out of the copy, and
+# SWIFT_EXEC would compile with another compiler than the one PROVENANCE names.
+BUILD=(env -u SWIFTPM_MIRROR_CONFIG -u SWIFTPM_BUILD_DIR -u SWIFT_EXEC -u SWIFT_EXEC_MANIFEST swift build -c release --arch arm64 --arch x86_64
        --force-resolved-versions --config-path "$SWIFTPM_CONFIG")
 echo "→ building $TAG (Universal)"
 (cd "$SRC" && ./scripts/stamp-version.sh "$VERSION_FILE" -- "${BUILD[@]}") \
@@ -320,6 +345,7 @@ cmp -s "$WORK/Package.resolved" "$SRC/Package.resolved" || die "Package.resolved
 BIN_DIR="$(cd "$SRC" && "${BUILD[@]}" --show-bin-path)" || die "could not locate the build products"
 # where it was built, so a tool that picks the toolchain per folder picks the same one
 SWIFT_VERSION="$(cd "$SRC" && swift --version 2>/dev/null)" || die "swift --version failed"
+SDK_VERSION="$(cd "$SRC" && xcrun --sdk macosx --show-sdk-version 2>/dev/null)" || die "could not read the SDK version"
 check_tag
 [ -x "$BIN_DIR/$BINARY_NAME" ] || die "no $BINARY_NAME in $BIN_DIR"
 
@@ -346,7 +372,7 @@ codesign --force --options runtime "$TIMESTAMP_FLAG" \
 
 codesign --verify --strict --verbose=2 "$SHIPPED" \
   || die "codesign --verify rejected the signed binary"
-"$VERIFY_BIN" --require-shape "Developer ID" --require-entitlement "$ENTITLEMENT_KEY" "$SHIPPED" \
+"$WORK/verify-install-signature" --require-shape "Developer ID" --require-entitlement "$ENTITLEMENT_KEY" "$SHIPPED" \
   || die "the signed binary does not meet the install-signature contract (see above)"
 # What the signature carries, not what the file said: each slice's entitlements, exactly.
 # With --xml and `-` codesign writes the property list alone to stdout (the Executable=
@@ -375,16 +401,16 @@ REPORTED="$("$SHIPPED" --version 2>&1)" \
 
 # --- what it was built from ---------------------------------------------------------
 
-SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null)" || die "could not read the SDK version"
-RESOLVED_HASH="$(shasum -a 256 < "$SRC/Package.resolved")" || die "could not hash Package.resolved"
+RESOLVED_HASH="$(shasum -a 256 < "$WORK/Package.resolved")" || die "could not hash Package.resolved"
 PROVENANCE="tag: $TAG
 commit: $COMMIT
 swift: $(printf '%s' "$SWIFT_VERSION" | tr '\n' ' ')
 macos-sdk: $SDK_VERSION
 package-resolved-sha256: ${RESOLVED_HASH%% *}"
 for want in arm64 x86_64; do
-  CDHASH="$(codesign -d -vvv --architecture "$want" "$SHIPPED" 2>&1 | sed -n 's/^CDHash=//p')"
-  [ -n "$CDHASH" ] || die "codesign did not show the cdhash of the $want slice"
+  SHOWN="$(codesign -d -vvv --architecture "$want" "$SHIPPED" 2>&1)" || SHOWN=""
+  CDHASH="$(printf '%s\n' "$SHOWN" | sed -n 's/^CDHash=//p')"
+  [[ "$CDHASH" =~ ^[0-9a-f]{40}$ ]] || die "codesign did not show the cdhash of the $want slice"
   PROVENANCE="$PROVENANCE
 cdhash-$want: $CDHASH"
 done
@@ -394,8 +420,8 @@ done
 # compared. A difference is the maintainer's to judge: a new Xcode is one.
 if [ "$NOTARIZE" = 1 ]; then
   REHEARSED="$DIST_DIR/$TAG-DRYRUN/PROVENANCE"
-  if [ ! -f "$REHEARSED" ]; then
-    echo "→ there is no rehearsal of $TAG to compare with ($REHEARSED)"
+  if [ ! -f "$REHEARSED" ] || [ -L "$REHEARSED" ]; then
+    echo "→ there is no record of a rehearsal of $TAG to compare with ($REHEARSED is not there)"
   elif CHANGED="$(diff <(grep -v '^sha256: ' "$REHEARSED") <(printf '%s\n' "$PROVENANCE"))"; then
     echo "→ same as the rehearsal: commit, toolchain, dependencies and cdhashes"
   else
@@ -438,6 +464,7 @@ if [ "$NOTARIZE" = 1 ]; then
   # Said at once: anything that fails after this point removes the output, and the
   # submission id is then the only way back to what Apple accepted.
   echo "→ notarization accepted (submission ${SUBMISSION_ID:-<no id in the answer>})"
+  check_tag
   printf '%s\n' "$RESULT" > "$STAGE/NOTARIZATION.json" || die "could not record the notarization result"
 else
   printf 'This build was signed but never submitted for notarization. Do not upload it as a release.\n' \
@@ -451,7 +478,7 @@ HASH="${HASH_LINE%% *}"
 [[ "$HASH" =~ ^[0-9a-f]{64}$ ]] || die "shasum did not produce a SHA-256 (got '$HASH_LINE')"
 printf '%s\n' "$HASH" > "$STAGE/$BINARY_NAME.sha256" || die "could not write the checksum"
 printf '%s\nsha256: %s\n' "$PROVENANCE" "$HASH" > "$STAGE/PROVENANCE" \
-  && cp "$SRC/Package.resolved" "$STAGE/Package.resolved" || die "could not write what the binary was built from"
+  && cp "$WORK/Package.resolved" "$STAGE/Package.resolved" || die "could not write what the binary was built from"
 
 # bash runs a trap only after the foreground command returns, so a signal that arrives
 # during the move used to reach the cleanup with $OUT still marked as reserved, and the

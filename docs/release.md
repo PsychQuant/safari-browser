@@ -67,7 +67,7 @@ commit and switch branches meanwhile; the versions, the entitlements and the scr
 deleted at the end. If a run was killed, it is still there and the next one says so.
 
 Dependencies are built at the versions in this checkout's `Package.resolved`, and SwiftPM
-may not pick others; without the file the script refuses (`swift package resolve` makes
+may not pick others, and a tag that tracks a `.swiftpm/configuration` folder (mirrors, registries) is refused; without the file the script refuses (`swift package resolve` makes
 it). git ignores the file, so two checkouts can hold different versions for the same tag.
 The output says which ones went in.
 
@@ -117,7 +117,7 @@ before the real run.
 
 Before the real run submits anything it compares itself with `dist/<tag>-DRYRUN/PROVENANCE`:
 commit, toolchain, dependencies and cdhashes. A difference is printed as a warning and the
-run goes on, so read it before you publish; without a rehearsal it says there is none.
+run goes on, so read it before you publish; without the record of a rehearsal it says there is none.
 
 On success the script prints the commands below, each followed by what it must show.
 Running them is yours: the push and the release are visible to everyone and cannot be
