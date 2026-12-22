@@ -75,7 +75,7 @@ struct UploadFrame {
         try { frames = document.querySelectorAll('\(frame.escapedForJS)'); } catch (e) { return 'BAD_FRAME'; }
         if (frames.length === 0) return 'NO_FRAME';
         if (frames.length > 1) return 'FRAMES:' + frames.length;
-        if (!/^I?FRAME$/i.test(frames[0].tagName)) return 'NOT_FRAME:' + frames[0].tagName;
+        if (!/^I?FRAME$/i.test(frames[0].tagName) || !('contentDocument' in frames[0])) return 'NOT_FRAME:' + frames[0].tagName;
         try { d = frames[0].contentDocument; w = frames[0].contentWindow; } catch (e) {}
         if (!d) return 'NOT_READABLE';
         try { els = d.querySelectorAll('\(selector.escapedForJS)'); } catch (e) { return 'BAD_FIELD'; }
@@ -91,8 +91,9 @@ struct UploadFrame {
         "(function(){ \(find) \(ResultSlot.sweepExpression); \(ref) = { u: \(ResultSlot.stampExpression), el: el, d: d, parts: [] }; return 'OK'; })()"
     }
 
-    func chunkScript(_ chunk: String) -> String {
-        "(function(){ var s = \(ref); if (!s || !s.parts) return 'GONE'; s.parts.push('\(chunk.escapedForJS)'); \(ResultSlot.touchStatement) return 'OK'; })()"
+    /// `index` is the number of chunks before this one, so that one that is lost or arrives twice is noticed.
+    func chunkScript(_ chunk: String, index: Int) -> String {
+        "(function(){ var s = \(ref); if (!s || !s.parts) return 'GONE'; if (s.parts.length !== \(index)) return 'INCOMPLETE'; s.parts.push('\(chunk.escapedForJS)'); \(ResultSlot.touchStatement) return 'OK'; })()"
     }
 
     var removeScript: String { "delete \(ref)" }
@@ -105,10 +106,10 @@ struct UploadFrame {
         (function(){
             var s = \(ref);
             if (!s || !s.parts) return 'GONE';
+            delete \(ref);
             \(find)
             if (el !== s.el || d !== s.d) return 'CHANGED';
             var full = s.parts.join('');
-            delete \(ref);
             if (full.length !== \(length)) return 'INCOMPLETE';
             try {
                 var bin = atob(full);
@@ -120,10 +121,12 @@ struct UploadFrame {
                 var file = new w.File([blob], '\(fileName.escapedForJS)', {type: '\(mimeType)'});
                 var dt = new w.DataTransfer();
                 dt.items.add(file);
+                // Both before the first is sent: its handler can change the frame's own constructors.
+                var input = new w.Event('input', {bubbles: true}), change = new w.Event('change', {bubbles: true});
                 el.files = dt.files;
                 if (!el.files || el.files.length !== 1 || el.files[0] !== dt.files[0]) return 'NOT_TAKEN';
-                el.dispatchEvent(new w.Event('input', {bubbles: true}));
-                el.dispatchEvent(new w.Event('change', {bubbles: true}));
+                el.dispatchEvent(input);
+                el.dispatchEvent(change);
                 return 'OK';
             } catch (e) {
                 return 'JS_FAILED:' + e.message;
@@ -136,17 +139,26 @@ struct UploadFrame {
     func upload(_ base64: String, chunkSize: Int = 200_000, evaluate: (String) async throws -> String) async throws {
         do {
             try check(try await evaluate(prepareScript))
-            var offset = base64.startIndex
+            var offset = base64.startIndex, index = 0
             while offset < base64.endIndex {
                 let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
-                try check(try await evaluate(chunkScript(String(base64[offset..<end]))))
+                try check(try await evaluate(chunkScript(String(base64[offset..<end]), index: index)))
                 offset = end
+                index += 1
             }
             try check(try await evaluate(giveScript(length: base64.utf8.count)))
         } catch {
             _ = try? await evaluate(removeScript)
             throw error
         }
+    }
+
+    /// Text of a page or a file name for a line of output: control characters and line ends are written as `\u{…}`.
+    static func oneLine(_ text: String) -> String {
+        text.unicodeScalars.map { scalar in
+            [.control, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
+                ? "\\u{\(String(scalar.value, radix: 16))}" : String(scalar)
+        }.joined()
     }
 
     /// Turns a script's answer into the error it names; `OK` is no error.
@@ -168,7 +180,7 @@ struct UploadFrame {
         case "CHANGED": throw UploadFrameFailure.fieldReplaced(selector, frame: frame)
         case "GONE": throw UploadFrameFailure.pageReplaced
         case "INCOMPLETE": throw UploadFrameFailure.incomplete
-        default: throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(answer)")
+        default: throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(Self.oneLine(answer))")
         }
     }
 }

@@ -41,7 +41,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
           return out;
         }
         var document = {
-          querySelectorAll: find({ 'iframe.picker': [frame], 'iframe': [frame, foreign], '#gone': [], '#foreign': [foreign], '#refusing': [refusing], 'div': [{ tagName: 'DIV' }] }),
+          querySelectorAll: find({ 'iframe.picker': [frame], 'iframe': [frame, foreign], '#gone': [], '#foreign': [foreign], '#refusing': [refusing], 'div': [{ tagName: 'DIV' }], '#svg': [{ tagName: 'iframe' }] }),
           querySelector: function(s) { return s === '#top' ? topField : null; }
         };
         var topField = field('file');
@@ -80,6 +80,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             ("#gone", UploadFrameFailure.frameNotFound("#gone")),
             ("iframe", .severalFrames("iframe", 2)),
             ("div", .notAFrame("div", "DIV")),
+            ("#svg", .notAFrame("#svg", "iframe")),
             ("#foreign", .frameNotReadable("#foreign")),
             ("#refusing", .frameNotReadable("#refusing")),
             ("[", .badSelector("[")),
@@ -88,7 +89,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             do {
                 try await upload("input[type=file]", frame: frame, page: page)
                 XCTFail("\(frame) was used")
-            } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)") }
+            } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)"); UploadFrameTests.assertSaysWhatIsWrong(error) }
             XCTAssertFalse(page.sent.contains { $0.contains(".parts.push(") }, "nothing of the file goes to the page for \(frame)")
             XCTAssertEqual(page.evaluate("log.length"), "0")
         }
@@ -106,7 +107,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             do {
                 try await upload(selector, frame: "iframe.picker", page: page)
                 XCTFail("\(selector) was used")
-            } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)") }
+            } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)"); UploadFrameTests.assertSaysWhatIsWrong(error) }
             XCTAssertFalse(page.sent.contains { $0.contains(".parts.push(") })
         }
     }
@@ -139,7 +140,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             do {
                 try await upload("input[type=file]", frame: "iframe.picker", page: page)
                 XCTFail("\(change)")
-            } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)") }
+            } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)"); UploadFrameTests.assertSaysWhatIsWrong(error) }
             XCTAssertEqual(page.evaluate("log.length"), "0")
             XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
         }
@@ -163,21 +164,37 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.evaluate("log.join(' ')"), "input:frame/b/6/t/b change:frame/b/6/t/b input:frame/a/9/t/a change:frame/a/9/t/a")
     }
 
-    /// What the person reads, as the scenarios of the spec say it.
-    func testTheMessagesSayWhatIsWrong() {
-        for (failure, words) in [
-            (UploadFrameFailure.frameNotFound("#gone"), ["#gone", "No frame"]),
-            (.severalFrames("iframe", 2), ["2", "iframe"]),
-            (.notAFrame("div", "DIV"), ["div", "not a frame"]),
-            (.frameNotReadable("#foreign"), ["#foreign", "another origin", "by hand"]),
-            (.fieldNotFound(".none", frame: "f"), [".none", "in the frame f"]),
-            (.severalFields(".two", 2, frame: "f"), [".two", "2"]),
-            (.notAFileField(".text", frame: "f"), [".text", "file"]),
-            (.fieldReplaced("#a", frame: "f"), ["#a", "replaced"]),
-            (.pageReplaced, ["page was replaced"]),
-        ] {
-            for word in words { XCTAssertTrue(failure.localizedDescription.localizedCaseInsensitiveContains(word), "\(word): \(failure.localizedDescription)") }
+    /// The words of the spec's scenarios in what the person reads.
+    static func assertSaysWhatIsWrong(_ error: Error, line: UInt = #line) {
+        let words: [String]
+        switch error as? UploadFrameFailure {
+        case .badSelector(let s): words = ["Not a valid CSS selector", s]
+        case .frameNotFound(let f): words = ["No frame matches", f]
+        case .severalFrames(let f, let n): words = [f, "matches \(n) elements"]
+        case .notAFrame(let f, _): words = [f, "not a frame"]
+        case .frameNotReadable(let f): words = [f, "another origin", "by hand"]
+        case .fieldNotFound(let s, let f): words = ["No element matches", s, f]
+        case .severalFields(let s, let n, let f): words = [s, f, "matches \(n) elements"]
+        case .notAFileField(let s, let f): words = [s, f, "not a file field"]
+        case .fileNotTaken(let s, let f): words = [s, f, "did not take the file"]
+        case .fieldReplaced(let s, let f): words = [s, f, "was replaced"]
+        case .pageReplaced: words = ["The page was replaced"]
+        case .incomplete: words = ["did not reach the page whole"]
+        case nil: words = ["(another error)"]
         }
+        for word in words { XCTAssertTrue(error.localizedDescription.contains(word), "\(word): \(error.localizedDescription)", line: line) }
+    }
+
+    func testWhatIsPrintedStaysOneLineAndKeepsNamesApart() {
+        XCTAssertEqual(UploadFrame.oneLine("a\nb\u{1B}[31m\u{2028}報告 é.pdf"), "a\\u{a}b\\u{1b}[31m\\u{2028}報告 é.pdf")
+    }
+
+    /// A handler of `input` may take the frame's constructors away; `change` still follows.
+    func testAHandlerOfTheFirstEventCannotStopTheSecond() async throws {
+        let page = page()
+        _ = page.evaluate("var win = frame.contentWindow, d = fields['input[type=file]'][0].dispatchEvent; fields['input[type=file]'][0].dispatchEvent = function(e) { win.Event = undefined; return d.call(this, e); }")
+        try await upload("input[type=file]", frame: "iframe.picker", page: page)
+        XCTAssertEqual(page.evaluate("log.length"), "2")
     }
 
     func testChunksThatDoNotAllArriveAndAFailingCallLeaveNothingBehind() async throws {
@@ -252,11 +269,15 @@ final class UploadFrameWebKitTests: XCTestCase, @unchecked Sendable {
                           "starts WebKit processes; run with `make test-upload-frame-webkit`")
     }
 
+    /// Every chunk differs, and the sum depends on where a byte is.
+    private static let bytes = Data((0..<450_000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 / 257) })
+    private static let sum = bytes.enumerated().reduce(0) { ($0 + Int($1.element) * ($1.offset % 8191 + 1)) % 1_000_003 }
+
     private static let inner = """
         <input id=one type=file><input class=two type=file><input class=two type=file><p id=out></p>\
         <script>one.oninput=function(){out.textContent+='input ';};one.onchange=function(){var f=one.files[0];\
         out.textContent+='change '+(f instanceof File)+' '+f.name+' '+f.size+' '+f.type;f.arrayBuffer().then(function(b){\
-        out.textContent+=' '+new Uint8Array(b).reduce(function(a,x){return a+x;},0)+' '+one.files.length;});one.value='';};</script>
+        out.textContent+=' '+new Uint8Array(b).reduce(function(a,x,i){return (a+x*(i%8191+1))%1000003;},0)+' '+one.files.length;});one.value='';};</script>
         """
 
     private func load() async throws -> TabPDFWebKitTests.Tab {
@@ -267,13 +288,13 @@ final class UploadFrameWebKitTests: XCTestCase, @unchecked Sendable {
         for _ in 0..<600 where tab.evaluate("String(document.readyState==='complete'&&!!document.getElementById('same').contentDocument.getElementById('out'))") != "true" {
             try await Task.sleep(for: .milliseconds(50))
         }
-        tab.page.forced = { tab.evaluate($0) }
+        tab.page.forced = { [weak tab] in tab?.evaluate($0) }
         return tab
     }
 
     private func upload(_ selector: String, frame: String, tab: TabPDFWebKitTests.Tab) async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString) 報告.pdf")
-        try Data(repeating: 1, count: 450_000).write(to: file)
+        try Self.bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let command = try UploadCommand.parse(["--js", selector, file.path, "--frame", frame])
         try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.page.respond($0) }) { try await command.run() }
@@ -281,6 +302,7 @@ final class UploadFrameWebKitTests: XCTestCase, @unchecked Sendable {
 
     func testAFieldInASameOriginFrameGetsTheWholeFileAsAFileOfThatFrame() async throws {
         let tab = try await load()
+        addTeardownBlock { await tab.close() }
         try await upload("#one", frame: "#same", tab: tab)
         var out = ""
         for _ in 0..<200 {
@@ -289,21 +311,20 @@ final class UploadFrameWebKitTests: XCTestCase, @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertTrue(out.hasPrefix("input change true "), out)
-        XCTAssertTrue(out.hasSuffix(" 報告.pdf 450000 application/pdf 450000 0"), out)
-        await tab.close()
+        XCTAssertTrue(out.hasSuffix(" 報告.pdf 450000 application/pdf \(Self.sum) 0"), out)
     }
 
     func testAFrameOfAnotherOriginAndTwoFieldsAreRefused() async throws {
         let tab = try await load()
+        addTeardownBlock { await tab.close() }
         for (selector, frame, expected) in [("#one", "#other", UploadFrameFailure.frameNotReadable("#other")),
                                             (".two", "#same", .severalFields(".two", 2, frame: "#same")),
                                             ("#one", "iframe", .severalFrames("iframe", 2)), ("#one", "a[", .badSelector("a["))] {
             do {
                 try await upload(selector, frame: frame, tab: tab)
                 XCTFail("\(frame) \(selector) was used")
-            } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)") }
+            } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)"); UploadFrameTests.assertSaysWhatIsWrong(error) }
         }
         XCTAssertEqual(tab.evaluate("document.getElementById('same').contentDocument.getElementById('out').textContent"), "")
-        await tab.close()
     }
 }

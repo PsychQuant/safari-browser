@@ -192,6 +192,12 @@ struct UploadCommand: AsyncParsableCommand {
         }
         if size > UploadCommand.jsHardCapBytes {
             let sizeMB = Double(size) / 1_048_576
+            if frame != nil {
+                throw ValidationError("""
+                    --js mode is capped at 10 MB (file is \(String(format: "%.1f", sizeMB)) MB). \
+                    --native cannot reach a field inside a frame, so choose this file by hand in the page.
+                    """)
+            }
             throw ValidationError("""
                 --js mode is capped at 10 MB (file is \(String(format: "%.1f", sizeMB)) MB).
                 Reason: --js uses JavaScript DataTransfer + base64 chunking which is fundamentally \
@@ -523,8 +529,7 @@ struct UploadCommand: AsyncParsableCommand {
                 try await SafariBridge.doJavaScript($0, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
             }
             (warnWriter ?? TargetOptions.stderrWarnWriter)(
-                "Gave \(fileName) (\(fileData.count) bytes) to \(selector) in the frame \(frame). "
-                    .components(separatedBy: .newlines).joined(separator: " ")
+                UploadFrame.oneLine("Gave \(fileName) (\(fileData.count) bytes) to \(selector) in the frame \(frame). ")
                     + "Look at the page to see what it did with the file.\n")
             return
         }
