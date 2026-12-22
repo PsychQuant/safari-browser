@@ -40,7 +40,7 @@ The system SHALL provide a Makefile with a `build` target that runs `swift build
 
 #### Scenario: Two builds at once in one tree take turns
 
-- **GIVEN** a stamping run (`make build`, or `make release-signed` through `scripts/release.sh`) in progress in a working tree
+- **GIVEN** a stamping run (`make build`) in progress in a working tree
 - **WHEN** a second stamping run starts in the same tree
 - **THEN** the second run waits, saying which process it waits for, until the first has put the placeholder back, through the lock directory `.build/stamp-version.lock` (#281)
 - **AND** the second run stamps the version of the tree without the first run's stamp, so not `-dirty` because of it
@@ -225,3 +225,56 @@ code:
   - Sources/SafariBrowser/Commands/ClickCommand.swift
   - Sources/SafariBrowser/Commands/SnapshotCommand.swift
 -->
+
+---
+### Requirement: A release is built from its tag alone
+
+`scripts/release.sh` SHALL compile the release in a fresh clone of the release tag at `.build/release-checkout/src` and SHALL NOT compile in the checkout it is run from. It SHALL refuse to start when that folder already exists, and SHALL delete the folder it made when it ends, except when it is killed by a signal no trap sees. What it takes from the checkout (`Package.resolved`, the entitlements) it SHALL take before the build. After the build and before anything is signed it SHALL refuse when the tag no longer names the commit `HEAD` was at when the run started, when the clone is at another commit, or when `git status` in the clone reports a change; it SHALL look at the tag again before it submits to Apple.
+
+Dependencies SHALL be built at the versions of the `Package.resolved` of the checkout, with SwiftPM forbidden to resolve others and with an empty SwiftPM configuration folder. Without that file the script SHALL refuse before the build. The file is not tracked, so the tag alone does not determine the versions.
+
+The output directory SHALL hold that `Package.resolved` and a file `PROVENANCE` with the lines `tag`, `commit`, `swift`, `macos-sdk`, `package-resolved-sha256`, `cdhash-arm64`, `cdhash-x86_64` and `sha256`. When `NOTARIZE=1` and a rehearsal of the same tag is there, the script SHALL compare the two before it submits, `sha256` left out, and print a warning with the differing lines when they differ; a difference SHALL NOT stop the run.
+
+#### Scenario: The live checkout changes while the release is built
+
+- **WHEN** another session commits, switches the branch and edits a tracked file in the checkout during the build
+- **THEN** the run succeeds, the compiled files are those of the tag, and `PROVENANCE` names the tag's commit
+
+##### Example: a commit during the build
+
+- **GIVEN** tag `v1.2.3` on a commit where `other.txt` holds `a`
+- **WHEN** `other.txt` is changed and committed in the checkout while the build runs
+- **THEN** the build saw `other.txt` with `a`, and `.build/release-checkout` is gone afterwards
+
+#### Scenario: The tag moves while the release is built
+
+- **WHEN** the release tag is moved to another commit during the build
+- **THEN** the script fails, nothing is signed, and the output directory is not left behind
+
+##### Example: a moved tag
+
+- **GIVEN** a release build of tag `v1.2.3`
+- **WHEN** `git tag -f v1.2.3` moves the tag to a new commit during the build
+- **THEN** the message says that `v1.2.3 no longer points at` the commit that was built
+
+#### Scenario: No dependency versions to build with
+
+- **WHEN** the checkout has no `Package.resolved`
+- **THEN** the script fails before the build and names `swift package resolve`
+
+##### Example: a missing file
+
+- **GIVEN** a clean checkout on its release tag, without `Package.resolved`
+- **WHEN** `scripts/release.sh` runs
+- **THEN** it exits non-zero and `swift build` was not called
+
+#### Scenario: The release differs from its rehearsal
+
+- **WHEN** a release is built with another toolchain than the rehearsal of the same tag
+- **THEN** a warning shows the lines that differ, and the run goes on
+
+##### Example: another Swift version
+
+- **GIVEN** a rehearsal made with Swift 9.9
+- **WHEN** the same tag is built with `NOTARIZE=1` and Swift 10.0
+- **THEN** standard error holds `differs from the rehearsal` and the new version, and the exit code is 0
