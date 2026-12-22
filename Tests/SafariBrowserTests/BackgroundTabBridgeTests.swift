@@ -17,7 +17,6 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(SafariBridge.backgroundDiagnosticTarget(for: .documentIndex(2), resolved: legacy))
     }
 
-    // spectra-scenario: background-tab-diagnostics / Background timeout / a script on tab 2 of 3
     func testTimeoutAddsBackgroundHintAndPreservesOriginalError() async {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         let observations = ExecSubprocessOutputTests.Output(), printed = ExecSubprocessOutputTests.Output()
@@ -49,6 +48,41 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
             """)
         XCTAssertEqual(context.diagnostics, [], "the writer given is the only place the warning goes")
         XCTAssertTrue(observations.text.contains("window id 71"))
+    }
+
+    // spectra-scenario: background-tab-diagnostics / Background timeout / a script on tab 2 of 3
+    /// The whole command, with the process's own standard error: the warning, then the error with its hint.
+    func testTheCommandWritesTheWarningBeforeTheError() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stderr-\(UUID().uuidString)")
+        let fd = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(fd); try? FileManager.default.removeItem(at: url) }
+        fflush(nil)
+        let saved = dup(STDERR_FILENO)
+        defer { close(saved) }
+        dup2(fd, STDERR_FILENO)
+        let code = await DaemonRequestContext.$appleScriptRunner.withValue({ source in
+            // The command reads the window's id and its number of tabs first, then runs the script.
+            if !source.contains("do JavaScript") { return "71\u{1d}3" }
+            throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30)
+        }) {
+            await BackgroundTabDiagnostics.$query.withValue({ _ in "1\u{1d}3\u{1d}https://fixture/" }) {
+                await CLIExecution.execute(arguments: ["js", "1+1", "--window-id", "71", "--tab-in-window", "2"], mode: .persistent,
+                                           environment: [BlockingDialogGate.optOutVariable: "1"])
+            }
+        }
+        fflush(nil)
+        dup2(saved, STDERR_FILENO)
+        XCTAssertEqual(code, 1)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), """
+            Warning: the command ran out of time, and its target was a background tab when checked. Safari may \
+            have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
+            observation does not prove any of them. Before the Console.app hint below, recheck the target, \
+            run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. Try the \
+            command again only if it is safe to repeat: it may have taken effect.
+            Error: Process timed out after 30 seconds: fixture
+            Hint: if this recurs, check Console.app for System Events or Apple Event dispatcher issues.\n
+            """)
     }
 
     // spectra-scenario: background-tab-diagnostics / Empty background text / get text reads nothing
