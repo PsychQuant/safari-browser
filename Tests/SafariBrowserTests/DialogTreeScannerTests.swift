@@ -308,6 +308,32 @@ final class DialogTreeScannerTests: XCTestCase {
         XCTAssertEqual(scan(p).scanResult, .none)
     }
 
+    /// Whether the window itself calls itself a dialog makes no difference to its toolbar; a sheet below it is found.
+    func testTheToolbarOfAWindowThatReportsNoDialogIsNotOneEither() {
+        var p = browserWindow()
+        p.nodes[1]!.subrole = nil
+        p.nodes[2]!.subrole = "AXDialog"
+        XCTAssertEqual(scan(p).scanResult, .none)
+        p.nodes[2]!.children = [3, 7]
+        p.nodes[7] = Node(role: "AXSheet", children: [9])
+        p.nodes[9] = Node(role: "AXButton", title: "Cancel")
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["Cancel"])))
+    }
+
+    /// A child that two windows list is asked once in a scan: the second window is judged by the same answer.
+    func testAChildOfTwoWindowsIsReadOnce() {
+        var p = browserWindow()
+        p.roots = [1, 8]
+        p.nodes[1]!.children = [5, 2]
+        p.nodes[2] = Node(role: "AXToolbar", title: "OK")
+        p.nodes[8] = Node(role: "AXWindow", subrole: "AXDialog", children: [2], id: 99)
+        p.firstRoleOf = (2, "AXButton")
+        let result = scan(p)
+        XCTAssertEqual(p.reads.next(), 2, "read once")
+        XCTAssertEqual(result.candidates.map(\.element), [8], "a button does not make it a browser window")
+        XCTAssertEqual(result.scanResult, .inspectionIncomplete)
+    }
+
     /// The tab bar is told by its subrole, which could be another one, or readable, the second time.
     func testTheSubroleOfAChildIsReadOnce() {
         var p = browserWindow()

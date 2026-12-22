@@ -57,6 +57,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             if windows.count > limit { snapshot.isComplete = false }
             var identifiers = Set<Int>()
             var visited = Set<P.Node>()
+            let reads = ReadOnce(provider)
             for window in windows.prefix(limit) {
                 do {
                     let id = try provider.windowID(window, timeout: remaining(deadline))
@@ -66,7 +67,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     }
                     snapshot.observedWindowIDs.insert(id)
                     inspectWindow(
-                        window, id: id, provider: provider, deadline: deadline,
+                        window, id: id, reads: reads, deadline: deadline,
                         snapshot: &snapshot, visited: &visited)
                 } catch { snapshot.isComplete = false }
             }
@@ -113,13 +114,11 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     }
 
     private func inspectWindow(
-        _ window: P.Node, id: Int, provider: P, deadline: DispatchTime,
+        _ window: P.Node, id: Int, reads: ReadOnce<P>, deadline: DispatchTime,
         snapshot: inout DialogTreeSnapshot<P.Node>, visited: inout Set<P.Node>
     ) {
         var pending: [(P.Node, Int)] = [(window, 0)]
         var inspected = 0
-        var browser = false
-        let reads = ReadOnce(provider)
         while !pending.isEmpty && inspected < max(0, maxNodes) {
             let (node, depth) = pending.removeLast()
             inspected += 1
@@ -138,11 +137,10 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 var dialog = isDialog(role: role, subrole: subrole)
                 if dialog, depth == 0 {
                     let window = isBrowserWindow(node, reads: reads, deadline: deadline)
-                    browser = window.browser
                     dialog = !window.browser
                     if !window.complete { snapshot.isComplete = false }
-                } else if browser, depth == 1, DialogCandidate.isChromeRole(role) {
-                    dialog = false // a toolbar of a browser window, whatever subrole it has
+                } else if depth == 1, DialogCandidate.isChromeRole(role) {
+                    dialog = false // the toolbar of a window, whatever subrole either of them has
                 }
                 if dialog {
                     let detail = details(node, isWindow: depth == 0, id: id, reads: reads, deadline: deadline, visited: &visited)
