@@ -41,7 +41,7 @@ struct OpenCommand: AsyncParsableCommand {
         // --window-id, --profile. Every flag that names a tab is rejected (#352:
         // the URL flags other than --url used to be ignored, not rejected).
         if newTab {
-            if target.url != nil || target.urlExact != nil || target.urlEndswith != nil || target.urlRegex != nil
+            if target.hasURLFlag
                 || target.tab != nil || target.document != nil || target.tabInWindow != nil {
                 throw ValidationError(
                     "--new-tab only supports --window, --window-id, and --profile for targeting; --url, --url-exact, --url-endswith, --url-regex, --tab, --document, and --tab-in-window are not allowed."

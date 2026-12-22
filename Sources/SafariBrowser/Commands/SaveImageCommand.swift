@@ -60,7 +60,11 @@ struct SaveImageCommand: AsyncParsableCommand {
             selector: element,
             target: docTarget,
             track: trackEnum,
-            elementIndex: elementIndex
+            elementIndex: elementIndex,
+            // #233: a tab that navigated away is looked up again with the flag. Not when the download
+            // runs in the page too: both must happen in one tab.
+            firstMatch: target.firstMatch && !withCookies,
+            warnWriter: TargetOptions.stderrWarnWriter
         )
 
         // Dispatch based on resource kind

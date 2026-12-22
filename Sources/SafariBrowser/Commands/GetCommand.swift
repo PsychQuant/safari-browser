@@ -78,7 +78,7 @@ struct GetText: AsyncParsableCommand {
         if let selector {
             let result = try await SafariBridge.doJavaScript(
                 "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; return el.textContent; })()",
-                target: documentTarget
+                target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
             )
             if result == "\0NOT_FOUND" {
                 throw SafariBrowserError.elementNotFound(selector)
@@ -87,7 +87,7 @@ struct GetText: AsyncParsableCommand {
             if result.isEmpty {
                 let lenStr = try await SafariBridge.doJavaScript(
                     "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.textContent.length) : '0'; })()",
-                    target: documentTarget
+                    target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
                 )
                 let len = Int(lenStr.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
                 if len > 0 {
@@ -95,7 +95,7 @@ struct GetText: AsyncParsableCommand {
                     // effect); the chunked read parks the text in a slot of its own (#190).
                     print(try await SafariBridge.doJavaScriptLarge(
                         "(function(){ var el = \(selector.resolveRefJS); return el ? el.textContent : ''; })()",
-                        target: documentTarget))
+                        target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter))
                 }
                 // else genuinely empty — print nothing
             } else {
@@ -103,10 +103,10 @@ struct GetText: AsyncParsableCommand {
             }
         } else {
             // Try native property first
-            let nativeResult = try await SafariBridge.getCurrentText(target: documentTarget)
+            let nativeResult = try await SafariBridge.getCurrentText(target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
             if nativeResult.isEmpty {
                 // Fallback to JS + chunked read for large pages
-                let jsResult = try await SafariBridge.doJavaScriptLarge("document.body.innerText", target: documentTarget)
+                let jsResult = try await SafariBridge.doJavaScriptLarge("document.body.innerText", target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
                 print(jsResult)
             } else {
                 print(nativeResult)
@@ -147,7 +147,7 @@ struct GetHTML: AsyncParsableCommand {
         let documentTarget = try await target.resolveFirstMatchOnce()
         let result = try await SafariBridge.doJavaScript(
             "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; return el.innerHTML; })()",
-            target: documentTarget
+            target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
         )
         if result == "\0NOT_FOUND" {
             throw SafariBrowserError.elementNotFound(selector)
@@ -156,13 +156,13 @@ struct GetHTML: AsyncParsableCommand {
             // May be truncated — check length and use chunked read
             let lenStr = try await SafariBridge.doJavaScript(
                 "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.innerHTML.length) : '0'; })()",
-                target: documentTarget
+                target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
             )
             let len = Int(lenStr.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
             if len > 0 {
                 print(try await SafariBridge.doJavaScriptLarge(
                     "(function(){ var el = \(selector.resolveRefJS); return el ? el.innerHTML : ''; })()",
-                    target: documentTarget))
+                    target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter))
                 return
             }
         }

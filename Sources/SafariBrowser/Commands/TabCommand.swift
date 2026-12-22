@@ -33,7 +33,7 @@ struct TabSwitchCommand: AsyncParsableCommand {
         // `tab` names a window (#352: every flag that names a tab is rejected;
         // the URL flags other than --url and --tab-in-window used to be ignored).
         let t = documentTarget
-        if t.url != nil || t.urlExact != nil || t.urlEndswith != nil || t.urlRegex != nil
+        if t.hasURLFlag
             || t.tab != nil || t.document != nil || t.tabInWindow != nil {
             throw ValidationError(
                 "`tab` only supports --window, --window-id, and --profile for targeting; --url, --url-exact, --url-endswith, --url-regex, --tab, --document, and --tab-in-window are not allowed."

@@ -1658,7 +1658,9 @@ enum SafariBridge {
         selector: String,
         target: TargetDocument = .frontWindow,
         track: ResourceTrack = .currentSrc,
-        elementIndex: Int? = nil
+        elementIndex: Int? = nil,
+        firstMatch: Bool = false,
+        warnWriter: ((String) -> Void)? = nil
     ) async throws -> ElementResource {
         // JSON-encode selector to survive injection — same pattern as #30
         guard let data = try? JSONSerialization.data(withJSONObject: [selector]),
@@ -1746,7 +1748,7 @@ enum SafariBridge {
         // SVG (megabyte-plus) the bridge may truncate — if that ever
         // happens, we can switch that specific code path to
         // doJavaScriptLarge. Keep the simple path until it breaks.
-        let jsonString = try await doJavaScript(js, target: target)
+        let jsonString = try await doJavaScript(js, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
         return try parseElementResourceResponse(jsonString, selector: selector)
     }
 
@@ -2156,6 +2158,24 @@ enum SafariBridge {
         profile: String? = nil,
         captureURL: Bool = false
     ) async throws -> String {
+        try await withTabRetry(target: initialTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { target, script in
+            // #126: a dialog freezes this tab's JavaScript. Refuse now, by name,
+            // instead of letting osascript find out after its 30 s timeout (#108).
+            // On the retry the re-resolve consulted the gate again; a spent JS
+            // allowance may leave it unprobed.
+            try BlockingDialogGate.shared.throwIfBlocked(script.key)
+            return try await dispatchJS(code, docRef: script.reference, target: target, dialogKey: script.key, diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, captureURL: captureURL, profile: profile)
+        }
+    }
+
+    /// Resolve `initialTarget`, run `attempt` on it, and run it once more when the tab turned out
+    /// not to be the one that was resolved (#79; shared with `getCurrentText` since #233).
+    /// `attempt` must check the tab's URL itself (`urlGuardClause`, or `checkRegexTarget`).
+    private static func withTabRetry<T>(
+        target initialTarget: TargetDocument, firstMatch: Bool,
+        warnWriter: ((String) -> Void)?, profile: String?,
+        _ attempt: (TargetDocument, ResolvedScriptTarget) async throws -> T
+    ) async throws -> T {
         // #79 normalization (verify finding): a raw `.urlMatch` /
         // `.documentIndex` arriving here would get an identity-anchored
         // REF string but keep its original case value — bypassing the
@@ -2177,11 +2197,8 @@ enum SafariBridge {
             warnWriter: warnWriter,
             profile: profile
         )
-        // #126: a dialog freezes this tab's JavaScript. Refuse now, by name,
-        // instead of letting osascript find out after its 30 s timeout (#108).
-        try BlockingDialogGate.shared.throwIfBlocked(scriptTarget.key)
         do {
-            return try await dispatchJS(code, docRef: scriptTarget.reference, target: target, dialogKey: scriptTarget.key, diagnosticTarget: scriptTarget.diagnosticTarget, warnWriter: warnWriter, captureURL: captureURL, profile: profile)
+            return try await attempt(target, scriptTarget)
         } catch let error as SafariBrowserError {
             // #79 bounded retry: the identity-anchored ref dangled
             // (window closed / tab moved / guard tripped). Re-resolve the
@@ -2193,11 +2210,15 @@ enum SafariBridge {
             guard case .resolvedTab(let originalWindowID, _, .some(let matcher), let carriedProfile) = target,
                   isTargetDangleError(error) else { throw error }
             let resolved: ResolvedWindowTarget
+            var retryWarnings: [String] = []
             do {
                 resolved = try await resolveNativeTarget(
                     from: .urlMatch(matcher),
                     firstMatch: firstMatch,
-                    warnWriter: nil,  // warning already fired on first resolve
+                    // #233: with `--first-match` and several tabs still matching, the retry may
+                    // pick another tab than the first warning named. It is named again below,
+                    // once the tab is known to be read.
+                    warnWriter: { retryWarnings.append($0) },
                     profile: carriedProfile ?? profile
                 )
             } catch let resolveError as SafariBrowserError {
@@ -2223,12 +2244,10 @@ enum SafariBridge {
                 throw SafariBrowserError.targetTabChanged(
                     expected: matcher.description, actualURL: nil)
             }
+            if let warnWriter { retryWarnings.forEach(warnWriter) }
             let retry = try await resolveScriptTarget(retryTarget)
-            // #126: the re-resolve consulted the gate. Refuse if it has fresh
-            // evidence of a dialog; a spent JS allowance may leave it unprobed.
-            try BlockingDialogGate.shared.throwIfBlocked(retry.key)
             do {
-                return try await dispatchJS(code, docRef: retry.reference, target: retryTarget, dialogKey: retry.key, diagnosticTarget: retry.diagnosticTarget, warnWriter: warnWriter, captureURL: captureURL, profile: profile)
+                return try await attempt(retryTarget, retry)
             } catch let retryError as SafariBrowserError where isTargetDangleError(retryError) {
                 throw SafariBrowserError.targetTabChanged(
                     expected: matcher.description,
@@ -2250,25 +2269,32 @@ enum SafariBridge {
         diagnosticTarget: BackgroundTabDiagnosticTarget?, warnWriter: ((String) -> Void)?,
         captureURL: Bool = false, profile: String? = nil
     ) async throws -> String {
-        // Regex matcher: Swift-side pre-check. The gap between check and
-        // dispatch is far narrower than resolve-to-execute was, and a miss
-        // still lands on the dangle/retry path via the thrown sentinel.
-        if case .resolvedTab(_, _, .some(let matcher), _) = target, urlGuardClause(for: matcher) == nil {
-            let currentURL = try await runTargetedAppleScript("""
-                tell application "Safari"
-                    return URL of \(docRef)
-                end tell
-                """, target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
-                profile: profile)
-            guard matcher.matches(currentURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                throw SafariBrowserError.appleScriptFailed(
-                    "SB_TARGET_CHANGED: URL of target tab no longer matches \(matcher.description)")
-            }
-        }
+        try await checkRegexTarget(target, docRef: docRef, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget,
+                                   warnWriter: warnWriter, profile: profile)
         return try await runTargetedAppleScript(
             jsDispatchScript(code, docRef: docRef, target: target, captureURL: captureURL),
             target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
             profile: profile)
+    }
+
+    /// Regex matcher: Swift-side pre-check, a round trip of its own. The gap between check and
+    /// dispatch is far narrower than resolve-to-execute was, and a miss still lands on the
+    /// dangle/retry path via the thrown sentinel. Nothing for any other target.
+    private static func checkRegexTarget(
+        _ target: TargetDocument, docRef: String, dialogKey: BlockingDialogGate.WindowKey,
+        diagnosticTarget: BackgroundTabDiagnosticTarget?, warnWriter: ((String) -> Void)?, profile: String?
+    ) async throws {
+        guard case .resolvedTab(_, _, .some(let matcher), _) = target, urlGuardClause(for: matcher) == nil else { return }
+        let currentURL = try await runTargetedAppleScript("""
+            tell application "Safari"
+                return URL of \(docRef)
+            end tell
+            """, target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
+            profile: profile)
+        guard matcher.matches(currentURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw SafariBrowserError.appleScriptFailed(
+                "SB_TARGET_CHANGED: URL of target tab no longer matches \(matcher.description)")
+        }
     }
 
     /// The AppleScript for one JS dispatch (pure, so the four shapes can be pinned and compiled
@@ -2609,6 +2635,26 @@ enum SafariBridge {
             """, target: target, profile: profile)
     }
 
+    /// The AppleScript that reads a tab's text (pure). A tab resolved from a URL pattern is checked
+    /// in the same script, as `jsDispatchScript` does (#233): `text of` reads whatever page the tab
+    /// shows by then. The check and the read are two Apple events, not one atomic step.
+    static func textReadScript(docRef: String, target: TargetDocument) -> String {
+        if case .resolvedTab(_, _, .some(let matcher), _) = target, let guardClause = urlGuardClause(for: matcher) {
+            return """
+            tell application "Safari"
+                set _t to \(docRef)
+                \(guardClause)
+                get text of _t
+            end tell
+            """
+        }
+        return """
+        tell application "Safari"
+            get text of \(docRef)
+        end tell
+        """
+    }
+
     /// Read the plain-text content of the target document. Document-scoped for modal bypass (#21).
     static func getCurrentText(
         target: TargetDocument = .frontWindow,
@@ -2616,18 +2662,16 @@ enum SafariBridge {
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
     ) async throws -> String {
-        let scriptTarget = try await resolveScriptTarget(
-            target,
-            firstMatch: firstMatch,
-            warnWriter: warnWriter,
-            profile: profile
-        )
-        let text = try await runTargetedAppleScript("""
-            tell application "Safari"
-                get text of \(scriptTarget.reference)
-            end tell
-            """, target: target, dialogKey: scriptTarget.key, diagnosticTarget: scriptTarget.diagnosticTarget, warnWriter: warnWriter,
-            profile: profile)
+        let (text, scriptTarget) = try await withTabRetry(
+            target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
+        ) { target, script in
+            try await checkRegexTarget(target, docRef: script.reference, dialogKey: script.key,
+                                       diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)
+            let text = try await runTargetedAppleScript(
+                textReadScript(docRef: script.reference, target: target), target: target, dialogKey: script.key,
+                diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)
+            return (text, script)
+        }
         // #89: this is the worst of the dialog symptoms — an empty string with
         // exit 0. A script reading it concludes "the page has no content",
         // which is the opposite of the truth: the page is fine and a dialog is

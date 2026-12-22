@@ -16,7 +16,7 @@ struct TabsCommand: AsyncParsableCommand {
         // `tabs` lists tabs of a window — document-level targeting doesn't
         // make sense, so reject everything except --window / --window-id (and
         // the no-flag default, which means front window).
-        if target.url != nil || target.urlExact != nil || target.urlEndswith != nil || target.urlRegex != nil
+        if target.hasURLFlag
             || target.tab != nil || target.document != nil || target.tabInWindow != nil {
             throw ValidationError(
                 "`tabs` only supports --window or --window-id for targeting; --url, --url-exact, --url-endswith, --url-regex, --tab, --document, and --tab-in-window are not allowed."
