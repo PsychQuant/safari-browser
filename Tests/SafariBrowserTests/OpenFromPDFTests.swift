@@ -15,16 +15,19 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             case throwsWhenSet = "Object.defineProperty(window, '__sbLeftPDF', {set: function () { throw new Error('no'); }});"
         }
         private var document: JSContext
-        private let follows: Follows, failing: Int?
+        private let follows: Follows, failing: Int?, readTakes: TimeInterval
         private(set) var sent: [String] = []
         private(set) var clock: TimeInterval = 0
         private(set) var reads = 0
         /// The address the page was sent to; nothing replaces the document before there is one.
         private(set) var went: String?
 
-        init(_ url: String, type: String = "application/pdf", _ follows: Follows = .never, failing: Int? = 0, mark: Mark = .kept) {
+        init(_ url: String, type: String = "application/pdf", _ follows: Follows = .never, failing: Int? = 0, mark: Mark = .kept,
+             readTakes: TimeInterval = 0, brokenURL: Bool = false) {
             document = Self.document(url, type: type)
             document.evaluateScript(mark.rawValue)
+            if brokenURL { document.evaluateScript("URL = function () { throw new TypeError('no'); };") }
+            self.readTakes = readTakes
             self.follows = follows; self.failing = failing
         }
 
@@ -50,6 +53,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
                 return answer
             }
             reads += 1
+            clock += readTakes
             if failing.map({ reads <= $0 }) ?? true { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
             if case .after(let n, let url) = follows, reads > n, went != nil { document = Self.document(url.absoluteString, type: "text/html") }
             return document.evaluateScript(js)!.toString()
@@ -131,13 +135,31 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
     /// The navigation is done when the wait begins: ending it early is not an error of the command.
     func testACancelledWaitDoesNotFailTheCommand() async throws {
         let tab = Tab("https://conf.example/p.pdf")
-        let wait = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { _ in throw CancellationError() })
+        let sleeps = ExecSubprocessOutputTests.Output()
+        let wait = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { sleeps.append("\($0)"); throw CancellationError() })
         try await SafariBridge.$pdfReadBack.withValue(wait) {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.respond($0) }) {
                 try await SafariBridge.openURL("https://conf.example/news", target: .windowID(7, tabInWindow: 2), warnWriter: { XCTFail($0) })
             }
         }
         XCTAssertEqual(tab.reads, 0)
+        XCTAssertEqual(sleeps.text, "0.25", "the wait had begun")
+    }
+
+    /// A last read that ends after the 5 seconds is not followed by another pause.
+    func testNothingIsWaitedForAfterTheEnd() async throws {
+        let tab = Tab("https://conf.example/p.pdf", readTakes: 0.9)
+        let printed = try await open("https://conf.example/news", tab)
+        XCTAssertTrue(printed.hasPrefix("Warning: after 5 s"), printed)
+        XCTAssertEqual(tab.clock, 5.75, accuracy: 0.001, "five times a pause of 0.25 s and a read of 0.9 s")
+    }
+
+    /// When the page cannot say whether the new address is another place in the PDF, the document is read back.
+    func testAnAddressThatThePageCannotResolveIsReadBack() async throws {
+        let tab = Tab("https://conf.example/p.pdf", brokenURL: true)
+        let printed = try await open("https://conf.example/p.pdf#page=2", tab)
+        XCTAssertTrue(printed.hasPrefix("Warning: after 5 s"), printed)
+        XCTAssertEqual(tab.went, "https://conf.example/p.pdf#page=2")
     }
 
     /// `do JavaScript` that answers nothing leaves its variable undefined; `delay 0` does the same without Safari.

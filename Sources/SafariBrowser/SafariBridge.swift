@@ -1269,7 +1269,7 @@ enum SafariBridge {
     /// (`about:blank`, no open tab). A `do JavaScript` that answers nothing leaves its variable undefined.
     static func navigationScript(url: String, docRef: String, mark: String) -> String {
         let js = "(function(){ var left = '', url = \(url.jsStringLiteral); try { if (document.contentType === 'application/pdf') { "
-            + "var to = new URL(url, location.href).href; "
+            + "var to = ''; try { to = new URL(url, location.href).href; } catch (e) {} "
             + "if (to.indexOf('#') < 0 || to.split('#')[0] !== location.href.split('#')[0]) { "
             + "var kept = false; try { window.__sbLeftPDF = '\(mark)'; kept = window.__sbLeftPDF === '\(mark)'; } catch (e) {} "
             + "left = (kept ? '\(leftPDFMark)' : '\(unmarkedPDFMark)') + location.href; } } } catch (e) {} "
@@ -1317,7 +1317,9 @@ enum SafariBridge {
         let deadline = wait.now() + wait.budget
         var stayed = false
         while true {
-            do { try await wait.sleep(wait.interval) } catch { return }
+            let pause = deadline - wait.now()
+            guard pause > 0 else { break }
+            do { try await wait.sleep(min(wait.interval, pause)) } catch { return }
             let left = deadline - wait.now()
             guard left > 0 else { break }
             do {
