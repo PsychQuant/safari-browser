@@ -8,13 +8,17 @@ TBD - created by archiving change 'phase1-core-cli'. Update Purpose after archiv
 
 ### Requirement: Open URL in current tab
 
-The system SHALL open a given URL in Safari. The default behavior SHALL be focus-existing: if any Safari tab's URL exactly matches the requested URL, the command SHALL reveal that existing tab using the spatial interaction gradient defined in the `non-interference` spec (layer 1 no-op / layer 2 tab-switch / layer 3 window raise / layer 4 cross-Space new-tab). Otherwise, the command SHALL open the URL in a new tab within the front window of the current Space.
+The system SHALL open a given URL in Safari. The default behavior SHALL be focus-existing: if any Safari tab's URL exactly matches the requested URL, the command SHALL reveal that existing tab using the spatial interaction gradient defined in the `non-interference` spec (layer 1 no-op / layer 2 tab-switch / layer 3 window raise / layer 4 cross-Space new-tab). Otherwise, the command SHALL open the URL in a new tab within the front window of the current Space. With `--profile` and no targeting flag, only that profile's windows SHALL be searched, and the new tab SHALL be opened in that profile's front window: the flag names whose windows, not which tab (#360).
 
-When the caller supplies `--replace-tab`, the command SHALL instead navigate the front window's current tab to the requested URL via `do JavaScript "window.location.href=..."`, ignoring any matching existing tab. When the caller supplies any of the targeting flags (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window`, `--window-id`, `--tab`, `--document`, `--tab-in-window`) or `--profile`, the command SHALL navigate the resolved target tab via `do JavaScript "window.location.href=..."` regardless of focus-existing considerations; the targeting flags explicitly select which tab to modify.
+When the caller supplies `--replace-tab`, the command SHALL instead navigate the current tab of the front window (with `--profile`, of that profile's front window) to the requested URL via `do JavaScript "window.location.href=..."`, ignoring any matching existing tab. When the caller supplies any of the targeting flags (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window`, `--window-id`, `--tab`, `--document`, `--tab-in-window`), with or without `--profile`, the command SHALL navigate the resolved target tab via `do JavaScript "window.location.href=..."` regardless of focus-existing considerations; the targeting flags explicitly select which tab to modify.
 
 When no Safari window exists, the system SHALL create a new document with no target flag, with `--replace-tab`, and with `--window <n>`. With any other target flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window-id`, `--tab`, `--document`, `--window <n> --tab-in-window <m>`) or `--profile`, the command SHALL fail with a document-not-found error and no window SHALL be created. A target named by `--window-id`, resolved to a window id through `--profile`, or `--window <n>` (with or without `--tab-in-window <m>`) resolved to its window id at command start, SHALL be read before navigating, and Safari SHALL be activated only after navigating. `--window <n>` resolves to an id only when window `n` exists when the command starts (see document-targeting, "Window number resolved to its id at command start"); when no Safari window exists then, it keeps its position and the system SHALL create a new document as above. A window that existed at command start and closed before the navigation SHALL make the command fail with a document-not-found error, and no window SHALL be created.
 
 When `--url <substring>` is used with `open` and more than one tab matches, the command SHALL fail-closed with `ambiguousWindowMatch` unless `--first-match` is supplied (per the unified fail-closed policy in `document-targeting`).
+
+A navigation of a tab SHALL NOT be made while its window is known to have a dialog (`blocking-dialog-probe`, "Native command warnings").
+
+When the matching tab is in another macOS Space, the new tab is opened in the current Space's front window; with `--profile` it is opened in that profile's front window, wherever that is, because a window of another profile would be the wrong identity. A tab in a background window SHALL be made the current one of the window it was found in, by that window's id.
 
 This requirement supersedes the earlier default of "navigate the front window's current tab" when no targeting flag was supplied; that behavior is now opt-in via `--replace-tab`.
 
@@ -104,6 +108,29 @@ This requirement supersedes the earlier default of "navigate the front window's 
 - **AND** the window that was window 2 at command start closes before the navigation
 - **THEN** the command fails with a document-not-found error naming window 2 and its window id
 - **AND** no tab of the window now in position 2 is navigated and no window is created
+
+#### Scenario: Open URL with only a profile keeps the profile's current tab
+
+- **WHEN** user runs `safari-browser open <url> --profile P` with no other targeting flag and without `--replace-tab`
+- **THEN** no tab is navigated; the page is focused in P when it is open there, and opened in a new tab of P otherwise
+
+##### Example: the page is not open
+
+- **GIVEN** window 101 of the profile `個人` and window 202 of the profile `Work`, neither with a tab at `https://n.example/`
+- **WHEN** user runs `safari-browser open https://n.example/ --profile Work`
+- **THEN** a new tab at `https://n.example/` is made in window 202, and no tab is navigated
+
+##### Example: the page is open there
+
+- **GIVEN** the second tab of window 101, of the profile `個人`, shows `https://own.example/2`
+- **WHEN** user runs `safari-browser open https://own.example/2 --profile 個人`
+- **THEN** that tab becomes the current one, and no tab is made or navigated
+
+##### Example: another profile has the page
+
+- **GIVEN** `https://own.example/2` is open only in the profile `個人`
+- **WHEN** user runs `safari-browser open https://own.example/2 --profile Work`
+- **THEN** a new tab is made in window 202, and window 101 is left alone
 
 ---
 ### Requirement: Open URL in new tab
