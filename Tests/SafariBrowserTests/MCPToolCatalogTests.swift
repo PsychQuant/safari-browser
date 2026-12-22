@@ -10,8 +10,13 @@ final class MCPToolCatalogTests: XCTestCase {
 
     func testCurrentCatalogCoversEveryPublicLeafAndExpandedOptions() throws {
         let catalog = try current()
-        XCTAssertEqual(catalog.tools.count, 80)
-        XCTAssertEqual(catalog.tools.map(\.name), catalog.tools.map(\.name).sorted())
+        // A new command is added to the list on purpose (#306); Tests/mcp-stdio.py reads the same file.
+        let list = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Fixtures/mcp-tool-names.txt")
+        let expected = try String(contentsOf: list, encoding: .utf8).split(separator: "\n").map(String.init)
+        let names = catalog.tools.map(\.name)
+        XCTAssertEqual(Set(names).subtracting(expected).sorted(), [], "tools missing from Tests/Fixtures/mcp-tool-names.txt")
+        XCTAssertEqual(Set(expected).subtracting(names).sorted(), [], "listed tools that no longer exist")
+        XCTAssertEqual(names, expected, "both lists are sorted and have no duplicates")
         XCTAssertTrue(catalog.tools.contains { $0.name == "safari.daemon.start" })
         XCTAssertTrue(catalog.tools.contains { $0.name == "safari.setup" })
         XCTAssertTrue(catalog.tools.contains { $0.name == "safari.help" })
