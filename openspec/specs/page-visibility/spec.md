@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-321-page-visibility'. Update Purpose after archive.
+Say when Safari does not draw a page, because its tab is in the background, its window is covered or the display sleeps, so that an old or empty read is not taken for the page; and open a window in a named profile.
 
 ## Requirements
 
