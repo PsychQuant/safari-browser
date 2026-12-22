@@ -232,6 +232,9 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
 
     // MARK: - upload --js
 
+    /// The step that makes the upload's own buffer in the page (`UploadBuffer.start`); its name differs each time.
+    private static func startsAnUpload(_ script: String) -> Bool { script.contains("chunks: [] }, 'OK')") }
+
     /// The target is a raw URL pattern here, looked up again for each step, so the miss is the listing's own.
     // spectra-scenario: document-targeting / A tab that navigates during upload --js / the tab leaves the pattern
     func testAnUploadWhoseTabNavigatesFails() async throws {
@@ -244,10 +247,9 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             try await DaemonRequestContext.$current.withValue(context) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                     let reply = try fake.respond(script)
-                    if script.contains("__sbUploadChunks = []") {
-                        prepared.run { fake.navigate(window: 1, tab: 2, to: "https://elsewhere.example/") }
-                    }
-                    return reply
+                    guard Self.startsAnUpload(script) else { return reply }
+                    prepared.run { fake.navigate(window: 1, tab: 2, to: "https://elsewhere.example/") }
+                    return "OK"
                 }) { try await UploadCommand.parse(["input", path, "--js", "--url", "w1.example/2"]).run() }
             }
             XCTFail("the upload must fail")
@@ -255,32 +257,36 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         } catch { XCTFail("expected documentNotFound, got \(error)") }
         prepared.run { XCTFail("the page side of the transfer was never prepared, so the tab never navigated") }
         let listings = fake.scripts.lastIndex { $0.contains("set windowCount to count of windows") }
-        let preparedAt = fake.scripts.firstIndex { $0.contains("__sbUploadChunks = []") }
+        let preparedAt = fake.scripts.firstIndex(where: Self.startsAnUpload)
         XCTAssertGreaterThan(try XCTUnwrap(listings), try XCTUnwrap(preparedAt), "the miss is a lookup made after the preparation")
         XCTAssertFalse(fake.scripts.contains { $0.contains("DataTransfer") }, "nothing is put into the file input")
     }
 
     /// With other tabs matching, a later step may be made in one of them. That tab never got the transfer's
-    /// page state, so the last step fails there, as `undefined.join` does on a real page.
+    /// page state, so the last step fails there, as it does on a real page.
     func testAnUploadNeverSucceedsInATabThatDidNotReceiveTheFile() async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("up-\(UUID().uuidString).txt").path
         try Data(repeating: 0x41, count: 1000).write(to: URL(fileURLWithPath: path))
         defer { try? FileManager.default.removeItem(atPath: path) }
-        let fake = FakeSafari()
+        let fake = FakeSafari(), prepared = Once()
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         do {
             try await DaemonRequestContext.$current.withValue(context) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                     let reply = try fake.respond(script)
-                    if script.contains("__sbUploadChunks = []") { fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }
-                    if script.contains("DataTransfer") { return script.contains("tab 1 of") ? "OK" : "JS_FAILED:undefined is not an object" }
+                    if Self.startsAnUpload(script) {
+                        prepared.run { fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }
+                        return "OK"
+                    }
+                    if script.contains("DataTransfer") { return script.contains("tab 1 of") ? "OK" : "JS_FAILED:not in this tab" }
                     return reply
                 }) { try await UploadCommand.parse(["input", path, "--js", "--url", "w1.example", "--first-match"]).run() }
             }
             XCTFail("the upload must fail")
         } catch SafariBrowserError.appleScriptFailed(let message) {
-            XCTAssertTrue(message.contains("JS file injection failed"), message)
+            XCTAssertEqual(message, "JS file injection failed: JS_FAILED:not in this tab", "the last step was asked of another tab")
         }
+        prepared.run { XCTFail("the upload never started, so the tab never navigated") }
     }
 
     /// The warning of the second lookup names a tab only when that tab is read.
