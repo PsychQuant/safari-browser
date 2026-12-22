@@ -158,16 +158,21 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         try await open(["https://own.example/2", "--profile", "個人"], on: fake)
         XCTAssertEqual(navigations(fake), [])
         XCTAssertEqual(newTabScripts(fake), [])
-        XCTAssertTrue(fake.scripts.contains(SafariBridge.focusTabScript(window: 1, windowID: 101, tab: 2, raise: false)), "\(fake.scripts)")
+        let focus = fake.scripts.filter { $0.contains("set current tab of") }
+        XCTAssertEqual(focus.count, 1)
+        XCTAssertTrue(focus.allSatisfy { $0.contains("set current tab of window id 101 to tab 2 of window id 101") && !$0.contains("set index") }, "\(focus)")
     }
 
     // spectra-scenario: human-emulation / Open URL that is already open
     /// The window is behind another one: raising it must not make the tab switch land in the other window.
     func testATabInABackgroundWindowIsFocusedByItsWindowsID() async throws {
         let fake = Fake()
-        try await open(["https://work.example/2", "--profile", "Work"], on: fake)
+        try await open(["https://work.example/2"], on: fake)
         XCTAssertEqual(newTabScripts(fake), [])
-        XCTAssertTrue(fake.scripts.contains(SafariBridge.focusTabScript(window: 2, windowID: 202, tab: 2, raise: true)), "\(fake.scripts)")
+        XCTAssertEqual(navigations(fake), [])
+        let focus = fake.scripts.filter { $0.contains("set current tab of") }
+        XCTAssertEqual(focus.count, 1)
+        XCTAssertTrue(focus.allSatisfy { $0.contains("set current tab of window id 202 to tab 2 of window id 202") && $0.contains("set index of window id 202 to 1") }, "\(focus)")
         for id in [202, nil] {
             let script = SafariBridge.focusTabScript(window: 2, windowID: id, tab: 2, raise: true)
             let tab = try XCTUnwrap(script.range(of: "set current tab")), raise = try XCTUnwrap(script.range(of: "set index"))
@@ -183,6 +188,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         try await open(["https://own.example/2", "--profile", "Work"], on: fake)
         XCTAssertEqual(navigations(fake), [])
         XCTAssertEqual(newTabScripts(fake), [SafariBridge.openURLInNewTabScript("https://own.example/2", window: .id(202))])
+        XCTAssertFalse(fake.scripts.contains { $0.contains("set current tab of") || $0.contains("set index") }, "window 101 is left alone")
     }
 
     func testReplaceTabOrATabFlagStillNavigatesInTheProfile() async throws {
@@ -196,10 +202,10 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
 
     // MARK: #360 — a page under a dialog is not navigated away
 
-    /// `state` is that of `window`; every other window is free of dialogs.
-    private func openUnderDialog(_ args: [String], state: BlockingDialogState, window: BlockingDialogGate.WindowKey = .id(202), on fake: Fake) async throws {
+    /// `state` is that of `window`, `others` that of every other window.
+    private func openUnderDialog(_ args: [String], state: BlockingDialogState, window: BlockingDialogGate.WindowKey = .id(202), others: BlockingDialogState = .clear, on fake: Fake) async throws {
         let command = try OpenCommand.parse(args)
-        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { $0 == window ? state : .clear }, environment: [:])) {
+        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { $0 == window ? state : others }, environment: [:])) {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                 let reply = try fake.respond(script)
                 return script.contains("set _id to id of window 1") ? "101\u{1D}1" : reply // window 101 is in front
@@ -217,7 +223,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
                 XCTFail("\(args): the dialog would be gone")
             } catch let error as NavigationUnderDialog {
                 let text = error.localizedDescription
-                XCTAssertTrue(text.contains("Nothing was navigated") && text.contains("--new-tab") && text.contains("report.pdf"), text)
+                XCTAssertTrue(text.contains("Nothing was navigated") && text.contains("--new-tab") && text.contains("Save as") && text.contains("report.pdf"), text)
             }
             XCTAssertFalse(fake.scripts.contains { $0.contains("https://n.example/") }, "\(args)")
         }
@@ -225,9 +231,11 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
 
     // spectra-scenario: blocking-dialog-probe / open does not navigate a page under a dialog / nothing known, or a new tab
     func testAnUnknownStateAndANewTabGoOn() async throws {
-        let fake = Fake()
-        try await openUnderDialog(["https://n.example/", "--window-id", "202"], state: .unprobed, on: fake)
+        let dialog = BlockingDialogState.present(.init(message: "x", buttons: []))
+        let fake = Fake() // window 202 is not known; window 101 has a dialog
+        try await openUnderDialog(["https://n.example/", "--window-id", "202"], state: .unprobed, others: dialog, on: fake)
         XCTAssertEqual(navigations(fake).count, 1)
+        XCTAssertTrue(navigations(fake).allSatisfy { $0.contains("window id 202") }, "\(navigations(fake))")
         let front = Fake() // looked at and navigated by the same id, whichever window is raised in between
         try await openUnderDialog(["https://n.example/", "--replace-tab"], state: .present(.init(message: "x", buttons: [])), on: front)
         XCTAssertTrue(navigations(front).count == 1 && navigations(front)[0].contains("document of window id 101"), "\(navigations(front))")
@@ -237,6 +245,6 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let other = Fake()
         try await openUnderDialog(["https://n.example/", "--new-tab", "--window-id", "202"],
                                   state: .present(.init(message: "x", buttons: [])), on: other)
-        XCTAssertEqual(newTabScripts(other).count, 1)
+        XCTAssertEqual(newTabScripts(other), [SafariBridge.openURLInNewTabScript("https://n.example/", window: .id(202, activate: false))])
     }
 }
