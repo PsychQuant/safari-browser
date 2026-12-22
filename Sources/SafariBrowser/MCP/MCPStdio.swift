@@ -83,6 +83,10 @@ final class MCPStdioWriter: @unchecked Sendable {
         admission = StdioAdmission(maximumCount: 64, maximumBytes: 2 * (maximumFrameBytes + 1))
     }
 
+    /// The bytes of the writes that were admitted and have not ended, for the tests: a write that is admitted and
+    /// one that has not started yet cannot be told apart from outside.
+    var reservedBytes: Int { admission.reservedBytes }
+
     /// Adds LF and returns only after all bytes have entered the output stream.
     /// Cancellation closes the writer: an interrupted partial frame cannot be retried
     /// or followed by another message without corrupting the protocol stream.
@@ -140,6 +144,8 @@ private final class StdioAdmission: @unchecked Sendable {
             bytes -= amount
         }
     }
+
+    var reservedBytes: Int { lock.withLock { bytes } }
 }
 
 private func duplicateNonblocking(_ original: Int32, forWriting: Bool, limit: Int) throws -> Int32 {
