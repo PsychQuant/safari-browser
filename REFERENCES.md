@@ -6,7 +6,7 @@ Local copies of external projects kept for grep-ability, offline access, and pin
 
 | Path | Source | Why bundled |
 |---|---|---|
-| `agent-browser/` | [browser-use/agent-browser](https://github.com/browser-use/agent-browser) | Sibling project in the AI-browser-automation space; detailed comparison at `/Users/che/Developer/agent-browser` where both coexist. Bundled for local diff of CLI primitives vs safari-browser's snapshot/ref-based surface. |
+| `agent-browser/` | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) | Sibling project in the AI-browser-automation space; detailed comparison at `/Users/che/Developer/agent-browser` where both coexist. Bundled for local diff of CLI primitives vs safari-browser's snapshot/ref-based surface. |
 | `mas/` | [mas-cli/mas](https://github.com/mas-cli/mas) | Swift CLI reference (ArgumentParser + binary distribution patterns) consulted during initial safari-browser CLI scaffolding. |
 
 ## Intentional omissions
