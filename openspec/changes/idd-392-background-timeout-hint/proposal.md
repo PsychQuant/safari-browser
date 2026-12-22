@@ -4,7 +4,7 @@ A script that times out on a background tab ended with a hint about Console.app 
 
 ## What Changes
 
-- After a timeout, the background-tab warning says that the tab is in the background, that the command did not finish, what may be the reason, and what to do.
+- After a timeout, the background-tab warning says that the target was in the background when checked, that the command ran out of time, what may be the reason, and what to do.
 - The warning after an empty `get text` and the timeout error stay as they are.
 
 ## Capabilities

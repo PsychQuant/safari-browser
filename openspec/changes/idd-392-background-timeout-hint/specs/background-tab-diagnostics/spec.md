@@ -3,14 +3,14 @@
 ### Requirement: Background target hint after failure
 After a typed process timeout or an empty get-text result on a fixed tab target, the system SHALL retain the existing visible-dialog check and MAY emit a background-target hint only after a fresh bounded query confirms the resolved target is not its window's current tab. The hint SHALL NOT assert that a pending dialog exists. The original timeout error and the successful-empty-text behavior SHALL remain unchanged when no visible blocking dialog is confirmed.
 
-After a timeout the hint SHALL also say that the command did not finish in time on a background tab, that Safari may have suspended the tab or be slow to run its scripts, that the target can be focused and the command tried again, and that the Console.app hint of the error is unlikely to apply. It SHALL NOT assert which reason applies. After an empty get-text result it SHALL NOT speak of a timeout.
+After a timeout the hint SHALL also say that the command ran out of time and that its target was a background tab when checked, that Safari may have suspended the tab or be slow to run its scripts, and what to try before the Console.app hint of the error: focusing the target, and the command again if it is safe to repeat, since it may have taken effect. It SHALL NOT assert which reason applies. After an empty get-text result it SHALL NOT speak of a timeout.
 
 #### Scenario: Background timeout
 - **WHEN** window ID 71 tab 2 times out, no visible dialog is confirmed, and a fresh query reports current tab 1 of 3 with a matching target URL
-- **THEN** stderr says that the target is a background tab and that the command did not finish, and advises rechecking the target, focusing with the same target flags, trying again and inspecting dialog list; the original timeout is still returned
+- **THEN** stderr says that the command ran out of time and that its target was a background tab when checked, and advises rechecking the target, focusing with the same target flags, trying again if that is safe, and inspecting dialog list; the original timeout is still returned
 
 ##### Example: a script on tab 2 of 3
-- **GIVEN** a script on tab 2 of window id 71 that times out after 30 seconds, while tab 1 is the current tab
+- **GIVEN** a script on tab 2 of window id 71 that times out after 30 seconds, while tab 1 is the current tab, and a dialog check that finds none
 - **WHEN** the command fails
 - **THEN** one warning line is written, and the error reads `Process timed out after 30 seconds: …` followed by its Console.app hint, as before
 
@@ -25,4 +25,4 @@ After a timeout the hint SHALL also say that the command did not finish in time 
 ##### Example: get text reads nothing
 - **GIVEN** `get text` on tab 2 of window id 71 returning an empty string, while tab 1 is the current tab
 - **WHEN** the command ends
-- **THEN** the result is the empty string, and the one warning line does not say that anything did not finish
+- **THEN** the result is the empty string, and the one warning line does not say that anything ran out of time
