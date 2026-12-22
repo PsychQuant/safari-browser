@@ -18,14 +18,14 @@ When `--url <substring>` is used with `open` and more than one tab matches, the 
 
 A navigation of a tab SHALL NOT be made while its window is known to have a dialog (`blocking-dialog-probe`, "Native command warnings").
 
-When the matching tab is in another macOS Space, the new tab is opened in the current Space's front window; with `--profile` it is opened in that profile's front window, wherever that is, because a window of another profile would be the wrong identity. A tab in a background window SHALL be made the current one of the window it was found in, by that window's id, and only then SHALL the window be raised: raising renumbers the windows, and a tab that has gone by then leaves the windows as they were. When the listing gave no id for the window, its position in the listing is used.
+When the matching tab is in another macOS Space, the new tab is opened in the current Space's front window; with `--profile` it is opened in that profile's front window, wherever that is, because a window of another profile would be the wrong identity. A tab in a background window SHALL be made the current one of the window it was found in, by that window's id, and only then SHALL the window be raised: raising renumbers the windows, and a switch that fails leaves the windows as they were, with no warning that one was raised. The tab is named by its position in that window: when it closed after the listing and another took its position, that one is focused. When the listing gave no id for the window, its position in the listing is used.
 
 This requirement supersedes the earlier default of "navigate the front window's current tab" when no targeting flag was supplied; that behavior is now opt-in via `--replace-tab`.
 
 #### Scenario: Open URL that is already open focuses existing tab
 
 - **WHEN** Safari has a tab at `https://web.plaud.ai/` in window 2 (background window) and user runs `safari-browser open https://web.plaud.ai/`
-- **THEN** the system SHALL apply the spatial gradient: same-Space cross-window → raise window 2, switch to the matching tab, emit stderr warning
+- **THEN** the system SHALL apply the spatial gradient: same-Space cross-window → switch window 2 to the matching tab, raise window 2, emit stderr warning
 - **AND** SHALL NOT navigate the current tab of window 1 or create a duplicate tab
 
 #### Scenario: Open URL that is not open creates new tab
