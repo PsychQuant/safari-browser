@@ -1,6 +1,7 @@
 #!/bin/bash
 # Tests of strict-build.sh on a small package, with the real compiler (#438).
 set -u
+unset CDPATH
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="$(mktemp -d "${TMPDIR:-/tmp}/strict-build-test.XXXXXX")" || exit 2
 trap 'rm -rf "$DIR"' EXIT
@@ -31,6 +32,40 @@ check "and the one of the tests, which the strict build never reached" grep -q "
 check "with their number" grep -q "2 warning(s)" "$DIR/log"
 run
 check "a second run lists them again" grep -q "2 warning(s)" "$DIR/log"
+
+package '' 'let inTests = 1'
+run
+check "a warning only in the tests fails" [ "$RC" = 1 ]
+check "and is listed" grep -q "1 warning(s)" "$DIR/log"
+
+# the library warns and the tests do not compile: the second build fails too
+package 'let inLibrary = 1' 'let broken: Int = "x"'
+run
+check "a warning next to code that does not compile fails" [ "$RC" = 1 ]
+check "the warning is listed" grep -q "Lib.swift:2:5: warning:.*inLibrary" "$DIR/log"
+check "and so is the error that only the second build reached" grep -q "T.swift:5:.*error:" "$DIR/log"
+check "with the toolchain" grep -qi "swift version" "$DIR/log"
+
+# the strict build cannot run, and the code has a warning
+package 'let inLibrary = 1' ''
+rm -rf "$DIR/.build/strict"; : > "$DIR/.build/strict"
+run
+check "a strict build that cannot run fails" [ "$RC" = 1 ]
+check "with the reason it could not" grep -q "error:.*strict" "$DIR/log"
+rm -f "$DIR/.build/strict"
+
+# a warning that belongs to no line of code comes from the package manager
+package '' ''
+printf 'x\n' > "$DIR/Sources/Lib/stray.txt"
+run
+check "a file the package does not handle is a warning too" [ "$RC" = 1 ]
+check "and is listed" grep -q "^warning: .*unhandled" "$DIR/log"
+rm -f "$DIR/Sources/Lib/stray.txt"
+
+mkdir -p "$DIR/elsewhere/scripts"
+RC="$(cd "$DIR" && CDPATH="$DIR/elsewhere" bash scripts/strict-build.sh > "$DIR/log" 2>&1; echo $?)"
+check "an inherited CDPATH does not lead it elsewhere" [ "$RC" = 0 ]
+check "nothing is left of the second build" [ -z "$(ls -d "$DIR"/.build/strict-listing* 2>/dev/null)" ]
 
 package 'let broken: Int = "x"' ''
 run
