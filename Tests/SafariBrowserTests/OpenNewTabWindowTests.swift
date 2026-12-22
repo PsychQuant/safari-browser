@@ -138,4 +138,79 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
                           "\(args):\n\(fake.scripts.joined(separator: "\n---\n"))")
         }
     }
+
+    // MARK: #360 — `--profile` names whose windows, not which tab
+
+    /// Scripts that would put another page in a tab that is open.
+    private func navigations(_ fake: Fake) -> [String] { fake.scripts.filter { $0.contains("window.location.href") } }
+
+    // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / the page is not open
+    func testAProfileAloneOpensANewTabInThatProfile() async throws {
+        let fake = Fake()
+        try await open(["https://n.example/", "--profile", "Work"], on: fake)
+        XCTAssertEqual(navigations(fake), [])
+        XCTAssertEqual(newTabScripts(fake), [SafariBridge.openURLInNewTabScript("https://n.example/", window: .id(202))])
+    }
+
+    // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / the page is open there
+    func testAProfileAloneFocusesTheTabThatShowsThePage() async throws {
+        let fake = Fake()
+        try await open(["https://own.example/2", "--profile", "個人"], on: fake)
+        XCTAssertEqual(navigations(fake), [])
+        XCTAssertEqual(newTabScripts(fake), [])
+        XCTAssertTrue(fake.scripts.contains { $0.contains("set current tab") && $0.contains("tab 2") }, "\(fake.scripts)")
+    }
+
+    // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / another profile has the page
+    func testATabOfAnotherProfileIsNotFocused() async throws {
+        let fake = Fake()
+        try await open(["https://own.example/2", "--profile", "Work"], on: fake)
+        XCTAssertEqual(navigations(fake), [])
+        XCTAssertEqual(newTabScripts(fake), [SafariBridge.openURLInNewTabScript("https://own.example/2", window: .id(202))])
+    }
+
+    func testReplaceTabOrATabFlagStillNavigatesInTheProfile() async throws {
+        for args in [["--replace-tab"], ["--url", "work.example/2"], ["--window", "1"]] {
+            let fake = Fake()
+            try await open(["https://n.example/", "--profile", "Work"] + args, on: fake)
+            XCTAssertEqual(navigations(fake).count, 1, "\(args)")
+            XCTAssertTrue(navigations(fake).allSatisfy { $0.contains("window id 202") }, "\(args) \(navigations(fake))")
+        }
+    }
+
+    // MARK: #360 — a page under a dialog is not navigated away
+
+    private func openUnderDialog(_ args: [String], state: BlockingDialogState, on fake: Fake) async throws {
+        let command = try OpenCommand.parse(args)
+        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in state }, environment: [:])) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) { try await command.run() }
+        }
+    }
+
+    // spectra-scenario: blocking-dialog-probe / open does not navigate a page under a dialog / a save panel
+    func testAPageUnderADialogIsNotNavigated() async throws {
+        let dialog = BlockingDialogState.present(.init(message: "Save as\nreport.pdf", buttons: ["Cancel", "Save"]))
+        for args in [["--replace-tab"], ["--window-id", "202"], ["--url", "work.example/2"]] {
+            let fake = Fake()
+            do {
+                try await openUnderDialog(["https://n.example/"] + args, state: dialog, on: fake)
+                XCTFail("\(args): the dialog would be gone")
+            } catch let error as NavigationUnderDialog {
+                let text = error.localizedDescription
+                XCTAssertTrue(text.contains("Nothing was navigated") && text.contains("--new-tab") && text.contains("report.pdf"), text)
+            }
+            XCTAssertFalse(fake.scripts.contains { $0.contains("https://n.example/") }, "\(args)")
+        }
+    }
+
+    // spectra-scenario: blocking-dialog-probe / open does not navigate a page under a dialog / nothing known, or a new tab
+    func testAnUnknownStateAndANewTabGoOn() async throws {
+        let fake = Fake()
+        try await openUnderDialog(["https://n.example/", "--window-id", "202"], state: .unprobed, on: fake)
+        XCTAssertEqual(navigations(fake).count, 1)
+        let other = Fake()
+        try await openUnderDialog(["https://n.example/", "--new-tab", "--window-id", "202"],
+                                  state: .present(.init(message: "x", buttons: [])), on: other)
+        XCTAssertEqual(newTabScripts(other).count, 1)
+    }
 }

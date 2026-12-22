@@ -816,8 +816,10 @@ enum SafariBridge {
     /// whose URL exactly matches `url`. Returns `(windowIndex,
     /// tabInWindow, isCurrent)` or `nil`. Exact match (not substring)
     /// so `open` does not focus unrelated pages that share a prefix.
-    static func findExactMatch(url: String, in windows: [WindowInfo]) -> (window: Int, tabInWindow: Int, isCurrent: Bool)? {
-        for window in windows {
+    static func findExactMatch(
+        url: String, in windows: [WindowInfo], profile: String? = nil
+    ) -> (window: Int, tabInWindow: Int, isCurrent: Bool)? {
+        for window in windows where profile == nil || window.profile == profile {
             for tab in window.tabs where tab.url == url {
                 return (window.windowIndex, tab.tabIndex, tab.isCurrent)
             }
@@ -828,9 +830,10 @@ enum SafariBridge {
     /// Async wrapper: enumerate Safari windows and search for an exact
     /// URL match. Used by `open` default dispatch (focus-existing) to
     /// decide between revealing the existing tab and opening a new one.
-    static func findExactMatchingTab(url: String) async throws -> (window: Int, tabInWindow: Int, isCurrent: Bool)? {
+    /// With `profile` (#360) only that profile's windows are searched.
+    static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (window: Int, tabInWindow: Int, isCurrent: Bool)? {
         let windows = try await listAllWindows()
-        return findExactMatch(url: url, in: windows)
+        return findExactMatch(url: url, in: windows, profile: profile)
     }
 
     /// One of four spatial-gradient outcomes for `open` focus-existing
@@ -971,6 +974,7 @@ enum SafariBridge {
         tabInWindow: Int,
         isCurrent: Bool,
         url: String = "",
+        newTabWindow: () async throws -> NewTabWindow = { .front },
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
         let action = selectFocusAction(
@@ -991,7 +995,7 @@ enum SafariBridge {
             try await performTabSwitchIfNeeded(window: window, tab: tabInWindow)
         case .crossSpaceNewTab:
             warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in the current Space.\n")
-            try await openURLInNewTab(url, window: .front)
+            try await openURLInNewTab(url, window: newTabWindow())
         }
     }
 
@@ -1212,11 +1216,16 @@ enum SafariBridge {
         case .windowID(let id, _, _), .resolvedTab(let id, _, _, _): windowID = id
         default: break
         }
-        let docRef = try await resolveToAppleScript(
+        let resolved = try await resolveScriptTarget(
             target,
             firstMatch: firstMatch,
             warnWriter: warnWriter
         )
+        let docRef = resolved.reference
+        // #360: another page would take the dialog, and what someone was doing in it, away.
+        if case .present(let dialog) = BlockingDialogGate.shared.state(for: resolved.key) {
+            throw NavigationUnderDialog(message: dialog.message)
+        }
         // Route through runTargetedAppleScript so `--url typo open ...` also
         // gets the user-friendly documentNotFound error with available docs
         // listed, matching the read-only getter behavior.
