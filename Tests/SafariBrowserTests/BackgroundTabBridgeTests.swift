@@ -34,6 +34,7 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
             }
             XCTFail("Expected original timeout")
         } catch {
+            if case SafariBrowserError.processTimedOut("fixture", 30) = error {} else { XCTFail("Replaced error: \(error)") }
             // What the command line prints of a failure, after what the bridge wrote.
             printed.append("Error: " + ((error as? SafariBrowserError)?.errorDescription ?? "\(error)"))
         }
@@ -51,30 +52,30 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
     }
 
     // spectra-scenario: background-tab-diagnostics / Background timeout / a script on tab 2 of 3
-    /// The whole command, with the process's own standard error: the warning, then the error with its hint.
+    /// The whole command, with the process's own standard error: the warning, then the error with its hint. Tab 2
+    /// of window 71 is the only one that the stand-ins know.
     func testTheCommandWritesTheWarningBeforeTheError() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stderr-\(UUID().uuidString)")
-        let fd = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
-        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-        defer { close(fd); try? FileManager.default.removeItem(at: url) }
-        fflush(nil)
-        let saved = dup(STDERR_FILENO)
-        defer { close(saved) }
-        dup2(fd, STDERR_FILENO)
-        let code = await DaemonRequestContext.$appleScriptRunner.withValue({ source in
-            // The command reads the window's id and its number of tabs first, then runs the script.
-            if !source.contains("do JavaScript") { return "71\u{1d}3" }
-            throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30)
-        }) {
-            await BackgroundTabDiagnostics.$query.withValue({ _ in "1\u{1d}3\u{1d}https://fixture/" }) {
-                await CLIExecution.execute(arguments: ["js", "1+1", "--window-id", "71", "--tab-in-window", "2"], mode: .persistent,
-                                           environment: [BlockingDialogGate.optOutVariable: "1"])
+        let probes = ExecSubprocessOutputTests.Output()
+        var code: Int32 = -1
+        let printed = try await Self.standardError {
+            code = await DaemonRequestContext.$appleScriptRunner.withValue({ source in
+                // The command reads the window's id and its number of tabs first, then runs the script.
+                if !source.contains("do JavaScript") { return source.contains("71") ? "71\u{1d}3" : "" }
+                guard source.contains("tab 2 of window id 71") else { throw SafariBrowserError.appleScriptFailed("another tab") }
+                throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30)
+            }) {
+                await BackgroundTabDiagnostics.$query.withValue({ source in
+                    guard source.contains("window id 71"), source.contains("URL of tab 2") else { return "" }
+                    return "1\u{1d}3\u{1d}https://fixture/"
+                }) {
+                    await CLIExecution.execute(arguments: ["js", "1+1", "--window-id", "71", "--tab-in-window", "2"], mode: .persistent,
+                                               environment: [:], dialogProbe: { key in probes.append("\(key);"); return .clear })
+                }
             }
         }
-        fflush(nil)
-        dup2(saved, STDERR_FILENO)
+        XCTAssertTrue(probes.text.hasSuffix("id(71);"), "looked for a dialog in the window: \(probes.text)")
         XCTAssertEqual(code, 1)
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), """
+        XCTAssertEqual(printed, """
             Warning: the command ran out of time, and its target was a background tab when checked. Safari may \
             have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
             observation does not prove any of them. Before the Console.app hint below, recheck the target, \
@@ -176,6 +177,26 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(result, "")
         XCTAssertTrue(output.text.contains("safari-browser tab focus"))
         XCTAssertTrue(context.diagnostics.isEmpty)
+    }
+
+    /// What `body` writes to the standard error of the process.
+    private static func standardError(_ body: () async -> Void) async throws -> String {
+        func checked(_ result: Int32) throws -> Int32 {
+            if result < 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            return result
+        }
+        var path = Array((NSTemporaryDirectory() + "stderr-XXXXXX").utf8CString)
+        let fd = try checked(mkstemp(&path))
+        defer { close(fd); unlink(path) }
+        let saved = try checked(dup(STDERR_FILENO))
+        defer { close(saved) }
+        fflush(nil)
+        _ = try checked(dup2(fd, STDERR_FILENO))
+        await body()
+        fflush(nil)
+        _ = try checked(dup2(saved, STDERR_FILENO))
+        lseek(fd, 0, SEEK_SET)
+        return String(decoding: try FileHandle(fileDescriptor: fd).readToEnd() ?? Data(), as: UTF8.self)
     }
 
     private final class ProbeSequence: @unchecked Sendable {
