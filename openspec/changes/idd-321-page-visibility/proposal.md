@@ -18,10 +18,11 @@ WebKit does not draw a page whose tab is in the background, whose window is cove
 ### Modified Capabilities
 
 - `navigation`: a new window in a named profile
+- `non-interference`: what `--allow-hid` permits for it
 
 ## Impact
 
-- Affected specs: page-visibility, navigation
+- Affected specs: page-visibility, navigation, non-interference
 - Affected code:
   - New: Sources/SafariBrowser/Utilities/PageVisibility.swift, Sources/SafariBrowser/Utilities/ProfileWindow.swift, Tests/SafariBrowserTests/PageVisibilityTests.swift
   - Modified: Sources/SafariBrowser/SafariBridge.swift, Sources/SafariBrowser/Utilities/Errors.swift, Sources/SafariBrowser/Commands/OpenCommand.swift, Sources/SafariBrowser/Commands/DocumentsCommand.swift, Sources/SafariBrowser/Commands/WaitCommand.swift, Sources/SafariBrowser/Commands/GetCommand.swift, Sources/SafariBrowser/Commands/JSCommand.swift, Sources/SafariBrowser/Commands/SnapshotCommand.swift, Sources/SafariBrowser/Exec/InProcessStepDispatcher.swift, README.md, CHANGELOG.md, CLAUDE.md, docs/operation-paths.md
