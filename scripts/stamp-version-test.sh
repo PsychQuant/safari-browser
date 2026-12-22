@@ -236,9 +236,11 @@ placeholder_back "$R" && ok "a leftover stamp is replaced by the placeholder" ||
 LEFT="$(ls "$TMPDIR" 2>/dev/null | grep -c '^stamp-version\.')"
 assert_eq "no case left a backup file in the suite's TMPDIR" "0" "$LEFT"
 
-# 17. wiring: the Makefile runs this suite under /bin/bash, the shell stamp-version.sh names
+# 17. wiring: `make build` goes through the wrapper, and the Makefile runs this suite under /bin/bash, the shell stamp-version.sh names
 grep -Eq '^	/bin/bash scripts/stamp-version-test.sh' "$(dirname "$SCRIPT")/../Makefile" \
   && ok "make test-stamp-version runs the suite under /bin/bash" || fail "make test-stamp-version runs the suite under /bin/bash"
+(cd "$(dirname "$SCRIPT")/.." && make -n build) 2>/dev/null | grep -Eq '^scripts/stamp-version.sh [^ ]+ -- swift build ' \
+  && ok "make build goes through the wrapper" || fail "make build goes through the wrapper"
 
 echo
 echo "$PASS passed, $FAIL failed"

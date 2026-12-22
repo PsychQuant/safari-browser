@@ -1438,6 +1438,21 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
 assert_refused "29d a symbolic link under Sources/ is refused" "$RC"
 assert_has "29d the refusal names the link" "Sources/SafariBrowser/Linked.swift" "$C/stderr"
 nothing_built "29d (source link)" "$C"
+for LINKED in Package@swift-6.0.swift scripts/stamp-version.sh; do
+  C="$(new_case "tracked-link-${LINKED##*/}")"
+  (cd "$C/repo" && cp -L "$LINKED" "$C/target" 2>/dev/null || cp Package.swift "$C/target"
+   cd "$C/repo" && rm -f "$LINKED" && ln -s "$C/target" "$LINKED" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m link && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+  assert_refused "29d $LINKED as a symbolic link is refused" "$RC"
+  assert_has "29d the refusal names it ($LINKED)" "$LINKED" "$C/stderr"
+  nothing_built "29d ($LINKED)" "$C"
+done
+# the plugin folder is no part of the build, and one of its files is a link
+C="$(new_case tracked-link-elsewhere)"
+mkdir -p "$C/repo/channel" && ln -s ../Package.swift "$C/repo/channel/note"
+(cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m link && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_ok "29d a symbolic link under channel/ does not matter" "$RC"
 
 # 29j. a folder of the same name on the caller's CDPATH is not where the build runs
 C="$(new_case cdpath)"
@@ -1536,6 +1551,7 @@ nothing_built "30 (hash)" "$C"
 C="$(new_case pins-replaced)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='echo other > ../Package.resolved && cp ../Package.resolved Package.resolved'
 assert_refused "30 pins that were replaced in both copies are refused" "$RC"
+assert_lacks "30 before anything is signed" "codesign --force" "$C/calls.log"
 no_artifacts "$C" && ok "30 no artifacts were left" || fail "30 no artifacts were left"
 
 # 30b. no pins: the build would take whatever is newest today
@@ -1585,6 +1601,12 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
 assert_ok "32c a rehearsal folder that is a link is no error" "$RC"
 assert_has "32c and is not taken for a rehearsal" "no record of a rehearsal of v1.2.3" "$C/stdout"
 assert_lacks "32c what it leads to is not shown" "SECRET" "$C/stderr"
+C="$(new_case rehearsal-unreadable)"
+mkdir -p "$C/repo/dist/v1.2.3-DRYRUN" && echo x > "$C/repo/dist/v1.2.3-DRYRUN/PROVENANCE" && (umask 777; cp /dev/null "$C/unreadable") && mv -f "$C/unreadable" "$C/repo/dist/v1.2.3-DRYRUN/PROVENANCE"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+assert_ok "32c a record that cannot be read is no error" "$RC"
+assert_has "32c it says that there is nothing to compare with" "no record of a rehearsal of v1.2.3" "$C/stdout"
+assert_lacks "32c and claims no difference" "differs from the rehearsal" "$C/stderr"
 
 # 32d. the repository is named as git push resolves it, with the user's own configuration
 C="$(new_case instead-of)"

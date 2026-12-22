@@ -337,7 +337,8 @@ $(printf '%s\n' "$changed" | head -5)"
 }
 check_copy "before the build"
 [ ! -e "$SRC/.swiftpm/configuration" ] && [ ! -L "$SRC/.swiftpm/configuration" ] || die "$TAG tracks .swiftpm/configuration, which can redirect a dependency to another place; a release is not built with it."
-LINKS="$(git -C "$SRC" ls-files -s -- Sources Package.swift)" || die "git ls-files failed in $SRC"
+# Sources, manifests, build scripts: a link anywhere may be one of them. channel/ is no part of the build.
+LINKS="$(git -C "$SRC" ls-files -s -- . ':(exclude)channel')" || die "git ls-files failed in $SRC"
 LINKS="$(printf '%s\n' "$LINKS" | grep '^120000 ')"
 [ -z "$LINKS" ] || die "$TAG tracks symbolic links that the build would follow, to a file that may not be the tag's:
 $LINKS"
@@ -355,7 +356,9 @@ echo "→ building $TAG (Universal)"
 (cd "$SRC" && ./scripts/stamp-version.sh "$VERSION_FILE" -- "${BUILD[@]}") \
   || die "build failed"
 check_copy "during the build"
-cmp -s "$WORK/Package.resolved" "$SRC/Package.resolved" || die "Package.resolved changed during the build."
+for PINS in "$WORK/Package.resolved" "$SRC/Package.resolved"; do
+  [ "$(sha256_of "$PINS")" = "$RESOLVED_HASH" ] || die "Package.resolved changed during the build ($PINS)."
+done
 BIN_DIR="$(cd "$SRC" && "${BUILD[@]}" --show-bin-path)" || die "could not locate the build products"
 # where it was built, so a tool that picks the toolchain per folder picks the same one
 SWIFT_VERSION="$(cd "$SRC" && swift --version 2>/dev/null)" || die "swift --version failed"
@@ -433,8 +436,8 @@ done
 # compared. A difference is the maintainer's to judge: a new Xcode is one.
 if [ "$NOTARIZE" = 1 ]; then
   REHEARSED="$DIST_DIR/$TAG-DRYRUN/PROVENANCE"
-  if [ ! -f "$REHEARSED" ] || [ -L "$REHEARSED" ] || [ -L "$DIST_DIR/$TAG-DRYRUN" ]; then
-    echo "→ there is no record of a rehearsal of $TAG to compare with ($REHEARSED is not there)"
+  if [ ! -f "$REHEARSED" ] || [ ! -r "$REHEARSED" ] || [ -L "$REHEARSED" ] || [ -L "$DIST_DIR/$TAG-DRYRUN" ]; then
+    echo "→ there is no record of a rehearsal of $TAG to compare with ($REHEARSED is not there, or no file that can be read)"
   elif CHANGED="$(diff <(grep -v '^sha256: ' "$REHEARSED") <(printf '%s\n' "$PROVENANCE"))"; then
     echo "→ same as the rehearsal: commit, toolchain, dependencies and cdhashes"
   else
