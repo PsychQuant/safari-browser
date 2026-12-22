@@ -8,7 +8,7 @@
 # whole output is printed first. Which of them explains the failure is left to the reader. The builds have folders of their own: the flag
 # is part of every compile command, so sharing .build would rebuild everything each time the
 # two alternate.
-set -u
+set -u -o pipefail
 set +e # a caller can hand down errexit in SHELLOPTS, and a failed build is what this script reports
 unset CDPATH
 command -v perl > /dev/null || { echo "strict-build: needs perl to read the output of swift build" >&2; exit 2; }
@@ -18,28 +18,32 @@ STRICT=.build/strict
 
 # swift build writes colours and hyperlinks into its output even when it is not a terminal.
 plain() { perl -pe 's/\e\[[0-9;]*m//g; s/\e\]8;;.*?(\e\\|\a)//g'; }
-# What stands after the place in the code, or first in a line without one, says what a line is, so an
-# error or a note that speaks of a "warning: " is none. The indented lines after a warning belong to it
-# (SwiftPM names files there), except those that quote the source, which begin with a line number and a
-# bar. The same warning is listed once.
+# What stands first in a line, or after what it begins with, says what the line is: a place in the code, or
+# names ("/x/Package.swift: LibTests-product: ld: "). So an error or a note that speaks of a "warning: " is
+# none. The indented lines after a warning belong to it (SwiftPM names files there), except those that quote
+# the source, which begin with a line number and a bar. The same warning is listed once.
 warnings() {
   perl -ne 'sub out { print $w if $w ne "" && !$seen{$w}++; $w = "" }
+    next if /^\s*$/;
     if (/^\s/) { $w .= $_ if $w ne "" && !/^\s*\d*\s*\|/; next }
-    out(); $w = $_ if /^(?:.*?:\d+(?::\d+)?: |(?!warning:|error:|note:)[^\s:]+: )?(warning|error): / && $1 eq "warning";
+    out(); $w = $_ if /^(?:(?!(?:warning|error|note): )(?:.*?:\d+(?::\d+)?: |(?:(?!(?:warning|error|note): )(?:\/[^:]*|[^\s:]+): )+))?(warning|error): / && $1 eq "warning";
     END { out() }'
 }
+
+unread() { echo "strict-build: the output of swift build could not be read (perl failed)" >&2; exit 2; }
 
 echo "→ swift build --build-tests -Xswiftc -warnings-as-errors"
 OUTPUT="$(swift build --build-tests --scratch-path "$STRICT" -Xswiftc -warnings-as-errors 2>&1)"
 STATUS=$?
-OUTPUT="$(printf '%s\n' "$OUTPUT" | plain)"
+OUTPUT="$(printf '%s\n' "$OUTPUT" | plain)" || unread
 if [ "$STATUS" = 0 ]; then
   # A warning of the package manager itself is not the compiler's to turn into an error, and whether it
   # fails the build is up to the toolchain.
-  WARNINGS="$(printf '%s\n' "$OUTPUT" | warnings)"
+  WARNINGS="$(printf '%s\n' "$OUTPUT" | warnings)" || unread
   [ -n "$WARNINGS" ] || { echo "strict-build: no warnings"; exit 0; }
   printf '%s\n' "$WARNINGS" >&2
-  echo "strict-build: the build passed with these warnings" >&2
+  echo "strict-build: the build passed with these warnings, with $(swift --version 2>/dev/null | head -1)" >&2
+  rm -rf "$STRICT" # a build that finds everything done does not say its warnings again, and would pass
   exit 1
 fi
 
@@ -51,8 +55,8 @@ LISTING="$(mktemp -d .build/strict-listing.XXXXXX)" || exit 1
 trap 'rm -rf "$LISTING"' EXIT
 LISTED="$(swift build --build-tests --scratch-path "$LISTING" 2>&1)"
 LISTED_STATUS=$?
-LISTED="$(printf '%s\n' "$LISTED" | plain)"
-WARNINGS="$(printf '%s\n' "$LISTED" | warnings)"
+LISTED="$(printf '%s\n' "$LISTED" | plain)" || unread
+WARNINGS="$(printf '%s\n' "$LISTED" | warnings)" || unread
 if [ "$LISTED_STATUS" != 0 ]; then
   printf '%s\n' "$LISTED" >&2
   echo "strict-build: that was the second build, which failed too; its warnings are:" >&2

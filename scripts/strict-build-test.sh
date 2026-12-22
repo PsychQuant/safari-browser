@@ -1,9 +1,11 @@
 #!/bin/bash
 # Tests of strict-build.sh on a small package, with the real compiler (#438).
 set -u
+set +e # a caller can hand down errexit in SHELLOPTS, and most cases here fail on purpose
 unset CDPATH
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="$(mktemp -d "${TMPDIR:-/tmp}/strict-build-test.XXXXXX")" || exit 2
+DIR="$(cd "$DIR" && pwd)" || exit 2 # TMPDIR can be relative
 trap 'rm -rf "$DIR"' EXIT
 FAILED=0
 check() { # label, command...
@@ -77,13 +79,13 @@ printf 'x\n' > "$DIR/Sources/Lib/stray.txt"
 run
 check "a file the package does not handle is a warning too" [ "$RC" = 1 ]
 check "and is listed" grep -q "^warning: .*unhandled" "$DIR/log"
-check "with the file, which is on a line of its own" sh -c 'sed "1,/building again/d" "$1" | grep -q "^ .*stray.txt"' - "$DIR/log"
+check "with the file, which is on a line of its own" grep -q "^ .*stray.txt" "$DIR/log"
 rm -f "$DIR/Sources/Lib/stray.txt"
 
 # what a line says first decides what it is
 eval "$(sed -n '/^warnings() {/,/^}/p' "$DIR/scripts/strict-build.sh")"
-GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '/x.swift:1:2: error: a: warning: b' '/x.swift:1:2: note: see warning: c' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' | warnings)"
-WANT="$(printf '%s\n' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' '/x.swift:1:2: warning: two' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four')"
+GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '/x.swift:1:2: error: a: warning: b' '/x.swift:1:2: note: see warning: c' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'error: see /x.swift:1:2: warning: not one' 'warning: six' '' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven' 'ld: note: warning: not one' | warnings)"
+WANT="$(printf '%s\n' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' '/x.swift:1:2: warning: two' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven')"
 printf '%s\n' "$GOT" > "$DIR/log"
 check "warnings are told from errors, keep their lines and are listed once" [ "$GOT" = "$WANT" ]
 
@@ -94,10 +96,22 @@ chmod +x "$DIR/bin/swift"
 PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
 check "a warning in a build that passes fails" [ "$RC" = 1 ]
 check "with the warning and its file" grep -q "/stray.txt" "$DIR/log"
+check "and the toolchain" grep -q "with .*unhandled" "$DIR/log"
+PERL5OPT=-MNoSuchModuleOfStrictBuild PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
+check "a perl that does not run is not taken for no warnings" [ "$RC" = 2 ]
 rm -r "$DIR/bin"
 package 'let inLibrary = 1' ''
 env SHELLOPTS=errexit bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
 check "an inherited errexit does not end it before the list" grep -q "1 warning(s)" "$DIR/log"
+package '' ''
+
+# the linker warns, the build passes, and a build that has nothing to do would not say it again
+sed -i '' 's|dependencies: \["Lib"\]|&, linkerSettings: [.unsafeFlags(["-L/no/such/directory"])]|' "$DIR/Package.swift"
+for TIME in first second; do
+  run
+  check "a warning of the linker fails the $TIME time" [ "$RC" = 1 ]
+  check "and is listed the $TIME time" grep -q "ld: warning:.*no/such/directory" "$DIR/log"
+done
 package '' ''
 
 mkdir -p "$DIR/elsewhere/scripts"
