@@ -59,14 +59,13 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
         var code: Int32 = -1
         let printed = try await Self.captured(STDERR_FILENO) {
             code = await Self.command(["js", "1+1", "--window-id", "71", "--tab-in-window", "2"], steps: steps) { source in
-                guard source.contains("do JavaScript"), Self.namesTab2(source) else { throw SafariBrowserError.appleScriptFailed("another script") }
-                steps.append("script;")
+                steps.append(Self.operation(source) + ";")
                 throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30)
             }
         }
         // `js` looks for a dialog once for the whole command (#226), so not again after the timeout;
         // `testVisibleDialogAppearingAfterTimeoutTakesPrecedence` has the commands that do.
-        XCTAssertEqual(steps.text, "dialog id(71);script;tab;", "one look for a dialog, one script, one look at the tab")
+        XCTAssertEqual(steps.text, "dialog id(71);do JavaScript in tab 2 of window id 71;tab;", "one look for a dialog, one script, one look at the tab")
         XCTAssertEqual(code, 1)
         XCTAssertEqual(printed, """
             Warning: the command ran out of time, and its target was a background tab when checked. Safari may \
@@ -87,15 +86,15 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
         let result = try await Self.captured(STDOUT_FILENO) {
             printed = try await Self.captured(STDERR_FILENO) {
                 code = await Self.command(["get", "text", "--window-id", "71", "--tab-in-window", "2"], steps: steps) { source in
-                    guard Self.namesTab2(source) else { throw SafariBrowserError.appleScriptFailed("another tab") }
-                    guard source.contains("do JavaScript") else { steps.append(source.contains("get text of") ? "text;" : source); return "" }
+                    steps.append(Self.operation(source) + ";")
                     return source.contains("s.len") ? "0" : ""
                 }
             }
         }
         XCTAssertEqual(code, 0)
         XCTAssertEqual(result, "\n", "the empty text, as a line")
-        XCTAssertTrue(steps.text.contains("text;"), steps.text)
+        XCTAssertEqual(steps.text, "dialog id(71);get text of tab 2 of window id 71;dialog id(71);tab;"
+            + String(repeating: "do JavaScript in tab 2 of window id 71;", count: 3), "the read, the look at the tab, then the page's own text")
         XCTAssertEqual(printed, """
             Warning: the resolved target was in the background when checked. A pending dialog \
             may be hidden; this observation does not prove that a dialog exists. Recheck the \
@@ -198,8 +197,15 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(context.diagnostics.isEmpty)
     }
 
-    private static func namesTab2(_ source: String) -> Bool {
-        source.range(of: #"tab 2 of window id 71(?![0-9])"#, options: .regularExpression) != nil
+    /// What a script does and to which object, for each JavaScript and each read of text in it: a script that names
+    /// the right tab and works on another one reads differently here. A script with neither comes back whole.
+    private static func operation(_ source: String) -> String {
+        let javaScript = #"do JavaScript "(?:[^"\\]++|\\.)*+" in "#
+        let short = source.replacingOccurrences(of: javaScript, with: "do JavaScript in ", options: .regularExpression)
+        let found = short.split(separator: "\n").compactMap { line in
+            line.range(of: #"(do JavaScript in|get text of) .*"#, options: .regularExpression).map { String(line[$0]) }
+        }
+        return found.isEmpty ? source : found.joined(separator: "+")
     }
 
     /// Runs a whole command on a made-up window 71 whose tab 1 of 3 is the current one. `answer` answers what is
