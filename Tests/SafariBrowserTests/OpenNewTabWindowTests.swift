@@ -152,10 +152,13 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let sent = fake.scripts.joined(separator: "\n").components(separatedBy: url)
         XCTAssertEqual(sent.count, 2, "the address is sent once", line: line)
         XCTAssertTrue(sent[0].hasSuffix("make new tab with properties {URL:\""), sent[0], line: line)
+        // The innermost window the tab is made in, not only one that the script names somewhere.
+        let place = sent[0].range(of: "tell ", options: .backwards).map { sent[0][$0.lowerBound...] } ?? ""
+        XCTAssertTrue(place.hasPrefix("tell window id \(window)\n"), String(place), line: line)
     }
 
     /// Scripts that would put another page in a tab that is open.
-    private func navigations(_ fake: Fake) -> [String] { fake.scripts.filter { $0.contains("window.location.href") || $0.contains("set URL of") } }
+    private func navigations(_ fake: Fake) -> [String] { fake.scripts.filter { $0.contains("window.location.href") || $0.contains("set URL") } }
 
     /// Tabs and windows that the scripts would make, counted in the text: one script can make two.
     private func tabsMade(_ fake: Fake) -> Int {
@@ -241,6 +244,17 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(navigations(fake), [])
         assertOneNewTab(fake, in: 202, at: "https://own.example/2")
         XCTAssertFalse(fake.scripts.contains { $0.contains("set current tab of") || $0.contains("set index") }, "window 101 is left alone")
+    }
+
+    /// The page is open in Work, whose window is in another Space; the window in front is another profile's.
+    func testATabInAnotherSpaceIsLeftAloneAndTheNewOneIsMadeInItsProfile() async throws {
+        try XCTSkipIf(SafariBridge.getCurrentSpace() == nil, "the current Space cannot be read here")
+        let fake = Fake()
+        try await SafariBridge.$windowSpace.withValue({ _ in .max }) {
+            try await open(["https://work.example/2", "--profile", "Work"], on: fake)
+        }
+        assertOneNewTab(fake, in: 202, at: "https://work.example/2")
+        XCTAssertFalse(fake.scripts.contains { $0.contains("set current tab of") || $0.contains("set index") }, "nothing is switched or raised")
     }
 
     func testReplaceTabOrATabFlagStillNavigatesInTheProfile() async throws {
