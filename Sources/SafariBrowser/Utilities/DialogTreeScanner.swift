@@ -63,17 +63,15 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     /// or a tab bar. A child that cannot be read leaves this open: the window then stays a candidate and the answer is
     /// incomplete, so that no dialog is missed and nothing is pressed on a guess.
     private func isBrowserWindow(
-        _ window: P.Node, provider: P, deadline: DispatchTime
+        children: [P.Node], provider: P, deadline: DispatchTime
     ) -> (browser: Bool, complete: Bool) {
-        guard let children = try? provider.children(window, timeout: remaining(deadline)) else { return (false, false) }
         var complete = true
         for child in children.prefix(max(0, maxNodes)) {
             do {
                 let role = try provider.role(child, timeout: remaining(deadline))
                 if DialogCandidate.isChromeRole(role) { return (true, true) }
-                guard DialogCandidate.needsSubroleForChrome(role) else { continue }
-                let subrole = try provider.subrole(child, timeout: remaining(deadline))
-                if DialogCandidate.isWindowChrome(role: role, subrole: subrole) { return (true, true) }
+                guard role == DialogCandidate.tabBar.role else { continue }
+                if try provider.subrole(child, timeout: remaining(deadline)) == DialogCandidate.tabBar.subrole { return (true, true) }
             } catch { complete = false }
         }
         return (false, complete && children.count <= max(0, maxNodes))
@@ -101,10 +99,12 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 if role == "AXWebArea" { continue }
                 let subrole = try provider.subrole(node, timeout: remaining(deadline))
                 var dialog = isDialog(role: role, subrole: subrole)
+                var known: [P.Node]? // the children the window was judged by are the ones that are walked
                 if dialog, depth == 0 {
-                    let window = isBrowserWindow(node, provider: provider, deadline: deadline)
-                    if window.browser { dialog = false }
-                    if !window.complete { snapshot.isComplete = false }
+                    known = try? provider.children(node, timeout: remaining(deadline))
+                    let window = known.map { isBrowserWindow(children: $0, provider: provider, deadline: deadline) }
+                    if window?.browser == true { dialog = false }
+                    if window?.complete != true { snapshot.isComplete = false }
                 }
                 if dialog {
                     let detail = details(node, id: id, provider: provider, deadline: deadline, visited: &visited)
@@ -118,7 +118,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     snapshot.isComplete = snapshot.isComplete && detail.complete
                     continue
                 }
-                let children = try provider.children(node, timeout: remaining(deadline))
+                let children = try known ?? provider.children(node, timeout: remaining(deadline))
                 if depth >= max(0, maxDepth) {
                     if !children.isEmpty { snapshot.isComplete = false }
                 } else {

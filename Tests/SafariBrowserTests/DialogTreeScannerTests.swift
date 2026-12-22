@@ -21,6 +21,8 @@ final class DialogTreeScannerTests: XCTestCase {
         var delayedOperation: String?
         var delay: TimeInterval = 0
         var minimumRoleTimeout: Float = 0
+        var failFirstRoleOf: Int?
+        let reads = CurrentWindowDialogProbeTests.Reads()
         func check(_ op: String) throws {
             if delayedOperation == op { Thread.sleep(forTimeInterval: delay) }
             if fail == op { throw DialogProbeReadError.unavailable }
@@ -37,8 +39,8 @@ final class DialogTreeScannerTests: XCTestCase {
         func role(_ node: Int, timeout: Float) throws -> String {
             guard timeout >= minimumRoleTimeout else { throw DialogProbeReadError.unavailable }
             try check("role")
-            guard let node = nodes[node] else { throw DialogProbeReadError.unavailable }
-            return node.role
+            if failFirstRoleOf == node, reads.next() == 1 { throw DialogProbeReadError.unavailable }
+            return nodes[node]!.role
         }
         func subrole(_ node: Int, timeout: Float) throws -> String? {
             try check("subrole")
@@ -219,6 +221,8 @@ final class DialogTreeScannerTests: XCTestCase {
         var tabBarOnly = browserWindow()
         tabBarOnly.nodes[1]!.children = [5]
         XCTAssertEqual(scan(tabBarOnly).scanResult, .none)
+        tabBarOnly.nodes[1]!.children = [6] // a tab button alone does not make a browser window
+        XCTAssertEqual(scan(tabBarOnly).candidates.count, 1)
     }
 
     // spectra-scenario: global-dialog-inspection / A web page window that reports a dialog subrole / with a sheet
@@ -233,10 +237,16 @@ final class DialogTreeScannerTests: XCTestCase {
 
     /// Whether it is a browser window is not known: it stays a candidate, and nothing may be pressed on it.
     func testAWindowWhoseChildrenCannotBeReadStaysAnIncompleteCandidate() {
-        var p = browserWindow()
-        p.nodes[1]!.children = [99] // no such node: its role cannot be read
+        var p = Provider(nodes: [
+            1: Node(role: "AXWindow", subrole: "AXDialog", children: [2], id: 42),
+            2: Node(role: "AXButton", title: "OK"),
+        ])
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["OK"])))
+        p.failFirstRoleOf = 2 // read later, with the details, but not when the window was judged
         let result = scan(p)
         XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.candidates.map(\.element), [1])
+        XCTAssertEqual(result.candidates.first?.dialog.buttons, ["OK"])
         XCTAssertEqual(result.scanResult, .inspectionIncomplete)
     }
 

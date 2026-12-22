@@ -5,7 +5,7 @@ import Foundation
 /// list`, `dismiss`, `is dialog` and the dialog state in `documents` / `tabs`)
 /// keeps its own copy of the dialog test and walks the whole window, chrome
 /// included. A window root with a dialog subrole is a dialog there only when it
-/// is not a browser window, which it tells by this chrome list (#333).
+/// is not a browser window: one with a toolbar or a tab bar directly under it (#333).
 enum DialogCandidate {
     /// A native dialog or sheet, matched by role or subrole — the same test the
     /// scanner makes. The probe applies it only below its target window and
@@ -35,10 +35,12 @@ enum DialogCandidate {
         isChromeRole(role) || chromeBySubrole.contains { $0.role == role && $0.subrole == subrole }
     }
 
+    static let tabBar = (role: "AXOpaqueProviderGroup", subrole: "AXOpaqueProviderList")
+
     /// The tab bar and a tab: chrome only with exactly this subrole. One list,
     /// read by both `isWindowChrome` and `needsSubroleForChrome`.
     private static let chromeBySubrole: [(role: String, subrole: String)] = [
-        ("AXOpaqueProviderGroup", "AXOpaqueProviderList"),
+        tabBar,
         ("AXRadioButton", "AXTabButton"),
     ]
 
