@@ -147,6 +147,11 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(scripts.count, 1, line: line)
         XCTAssertEqual(tabsMade(fake), 1, line: line)
         XCTAssertTrue(scripts.allSatisfy { $0.contains("tell window id \(window)") && $0.contains(url) && !$0.contains("front window") }, "\(scripts)", line: line)
+        // The address goes to the tab that is made, and no page that was open gets it.
+        XCTAssertEqual(navigations(fake), [], line: line)
+        let sent = fake.scripts.joined(separator: "\n").components(separatedBy: url)
+        XCTAssertEqual(sent.count, 2, "the address is sent once", line: line)
+        XCTAssertTrue(sent[0].hasSuffix("make new tab with properties {URL:\""), sent[0], line: line)
     }
 
     /// Scripts that would put another page in a tab that is open.
@@ -210,15 +215,22 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     /// The tab was closed and nothing took its place: the window is not raised, and nothing says that it was.
     func testATabThatIsGoneRaisesNothing() async throws {
         final class Box: @unchecked Sendable { var text = "" }
-        let said = Box()
+        let said = Box(), sent = Box()
         do {
-            try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in throw SafariBrowserError.appleScriptFailed("Can’t get tab 2. (-1719)") }) {
+            // Only a switch to the tab fails: a window raised by a script of its own would go through.
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                sent.text += script + "\n"
+                if script.contains("tab 2 of") { throw SafariBrowserError.appleScriptFailed("Can’t get tab 2. (-1719)") }
+                return ""
+            }) {
                 try await SafariBridge.$windowSpace.withValue({ _ in nil }) {
                     try await SafariBridge.focusExistingTab(window: 2, windowID: 202, tabInWindow: 2, isCurrent: false, warnWriter: { said.text += $0 })
                 }
             }
             XCTFail("the switch failed")
         } catch {}
+        let tab = try XCTUnwrap(sent.text.range(of: "tab 2 of")), raise = sent.text.range(of: "set index")
+        XCTAssertTrue(raise.map { tab.lowerBound < $0.lowerBound } ?? true, sent.text)
         XCTAssertEqual(said.text, "")
     }
 

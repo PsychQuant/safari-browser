@@ -961,11 +961,12 @@ enum SafariBridge {
     /// gradient (Layers 1–4). Calls `selectFocusAction` to decide,
     /// then executes the chosen action:
     /// - `.noop`: return immediately.
-    /// - `.sameWindowTabSwitch`: `performTabSwitchIfNeeded`.
-    /// - `.sameSpaceRaise`: activate target window, then tab-switch;
-    ///   emits a stderr warning via `warnWriter`.
-    /// - `.crossSpaceNewTab`: open a new tab in the caller's current
-    ///   Space front window; emits a stderr note.
+    /// - `.sameWindowTabSwitch`: switch to the tab, by the window's id when there is one.
+    /// - `.sameSpaceRaise`: switch to the tab, then raise its window (raising
+    ///   renumbers the windows); emits a stderr warning via `warnWriter`.
+    /// - `.crossSpaceNewTab`: open a new tab in the window `newTabWindow`
+    ///   gives: the front window, or the front one of the profile when
+    ///   `--profile` was given; emits a stderr note.
     ///
     /// The `url` parameter is used only by the `.crossSpaceNewTab`
     /// branch to open a new tab with the requested URL. For the other
