@@ -157,7 +157,8 @@ final class FakePage: @unchecked Sendable {
 
     /// The JavaScript of the statement `do JavaScript "<escaped>" in <ref>`.
     static func javaScript(in appleScript: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: #"do JavaScript "((?:[^"\\]|\\.)*)" in "#),
+        // Possessive: with backtracking the match gives up on a string of 200 KB, an upload's chunk (#396).
+        guard let regex = try? NSRegularExpression(pattern: #"do JavaScript "((?:[^"\\]++|\\.)*+)" in "#),
               let match = regex.firstMatch(in: appleScript, range: NSRange(appleScript.startIndex..., in: appleScript)),
               let range = Range(match.range(at: 1), in: appleScript) else { return nil }
         var out = ""

@@ -22,6 +22,12 @@ struct UploadCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Allow keyboard/mouse simulation (kept for backward compatibility)")
     var allowHid = false
 
+    @Option(name: .long, help: """
+        CSS selector of a frame in the page; the file input is then looked up inside that frame. Needs --js. \
+        The frame must be of the page's own origin, and both selectors must match exactly one element.
+        """)
+    var frame: String?
+
     @Option(
         name: .long,
         help: """
@@ -162,6 +168,14 @@ struct UploadCommand: AsyncParsableCommand {
         // no-AX-perm case; see checkJsSizeCapIfNeeded().
         if js {
             try checkJsSizeCap()
+        }
+        // #396: the native path clicks a field of the page itself, and a ref names an element of the page itself.
+        if let frame {
+            guard js, !native, !allowHid else { throw ValidationError("--frame works only with --js, and not with --native or --allow-hid") }
+            guard !selector.isRef, !frame.isRef else { throw ValidationError("--frame takes CSS selectors; an @eN ref names an element of the page itself") }
+            guard !frame.allSatisfy(\.isWhitespace), !selector.allSatisfy(\.isWhitespace) else {
+                throw ValidationError("--frame and the file input need a CSS selector that is not empty")
+            }
         }
     }
 
@@ -497,6 +511,14 @@ struct UploadCommand: AsyncParsableCommand {
         let fileName = URL(fileURLWithPath: path).lastPathComponent
         let mimeType = guessMimeType(for: fileName)
 
+        // #396: a frame or a field that cannot be used is named before the file is sent.
+        if let frame {
+            try UploadFrame.check(
+                try await SafariBridge.doJavaScript(UploadFrame.checkScript(selector: selector, frame: frame),
+                                                    target: target, firstMatch: firstMatch, warnWriter: warnWriter),
+                selector: selector, frame: frame)
+        }
+
         // Record initial URL (strip fragment) to detect page navigation during chunking
         let initialURL = try await SafariBridge.doJavaScript(
             "window.location.href.split('#')[0]",
@@ -538,6 +560,17 @@ struct UploadCommand: AsyncParsableCommand {
             if totalChunks > 10 && chunkCount % 10 == 0 {
                 FileHandle.standardError.write(Data("  uploading: \(chunkCount)/\(totalChunks) chunks\n".utf8))
             }
+        }
+
+        // #396: looked up again, because the page may have changed since the check.
+        if let frame {
+            let answer = try await SafariBridge.doJavaScript(
+                UploadFrame.injectionScript(selector: selector, frame: frame, fileName: fileName, mimeType: mimeType),
+                target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            if answer != "OK" {
+                _ = try? await SafariBridge.doJavaScript("delete window.__sbUploadChunks", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            }
+            return try UploadFrame.check(answer, selector: selector, frame: frame)
         }
 
         // Inject file via DataTransfer — join chunks once, then decode + wrap.

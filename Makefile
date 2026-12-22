@@ -15,7 +15,7 @@ export SAFARI_BROWSER_BIN
         verify-developer-id verify-install-signature \
         test test-unit test-smoke test-all test-install-signature \
         test-install-signature-strict \
-        test-e2e test-e2e-profile test-tab-focus test-daemon-parity test-dialog test-exec-script test-mark-tab test-save-pdf test-save-pdf-webkit test-csp test-target-identity test-reference-edges
+        test-e2e test-e2e-profile test-tab-focus test-daemon-parity test-dialog test-exec-script test-mark-tab test-save-pdf test-save-pdf-webkit test-upload-frame-webkit test-csp test-target-identity test-reference-edges
 
 # The release build is wrapped so the binary learns its own version (#278).
 # scripts/stamp-version.sh writes `git describe` into the tracked placeholder
@@ -348,6 +348,10 @@ test-save-pdf-webkit:
 	sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "$(HOME)/Library/Containers/com.apple.Safari"))' \
 		xcrun xctest -XCTest SafariBrowserTests.SavePDFCommandTests/testTheOutputLineHasNoQuery .build/debug/SafariBrowserTests.xctest 2>&1 \
 		| grep 'Executed 1 test, with 0 failures'
+
+# #396: upload --js --frame on a real WebKit (an off-screen WKWebView), with no Safari and no server.
+test-upload-frame-webkit:
+	UPLOAD_WEBKIT=1 swift test --filter UploadFrameWebKitTests
 
 # #76: js on strict-CSP pages (eval-free wrappers) + interaction commands.
 test-csp: build-debug

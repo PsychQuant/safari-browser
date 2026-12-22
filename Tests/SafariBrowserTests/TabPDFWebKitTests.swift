@@ -138,6 +138,13 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
             webView.load(URLRequest(url: URL(string: url)!))
         }
 
+        /// A page given as text (#396).
+        @MainActor func load(html: String) {
+            let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+            view = webView
+            webView.loadHTMLString(html, baseURL: URL(string: "https://page.example/"))
+        }
+
         /// The same view goes to another address, keeping its data store and service worker.
         @MainActor func navigate(_ url: String) {
             view?.load(URLRequest(url: URL(string: url)!))
