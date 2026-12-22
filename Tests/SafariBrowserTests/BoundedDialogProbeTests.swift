@@ -271,6 +271,7 @@ final class BoundedDialogProbeTests: XCTestCase {
     /// entry probe is a browser window; a JavaScript dialog is never the window
     /// itself, and reading the whole window would collect the address field's
     /// controls — the shape #328 reported.
+    // spectra-scenario: blocking-dialog-probe / Target window reporting a dialog subrole
     func testTargetWindowReportingADialogSubroleIsNotItselfADialog() {
         for subrole in ["AXDialog", "AXSystemDialog"] {
             let nodes: [Int: Node] = [
