@@ -508,6 +508,10 @@ struct UploadCommand: AsyncParsableCommand {
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
         let fileData = try Data(contentsOf: URL(fileURLWithPath: path))
+        // The file may have grown since its size was checked.
+        guard fileData.count <= UploadCommand.jsHardCapBytes else {
+            throw ValidationError("The file grew past the 10 MB limit of --js after it was checked. Nothing was sent to the page.")
+        }
         let base64 = fileData.base64EncodedString()
         let fileName = URL(fileURLWithPath: path).lastPathComponent
         let mimeType = guessMimeType(for: fileName)
@@ -519,7 +523,9 @@ struct UploadCommand: AsyncParsableCommand {
                 try await SafariBridge.doJavaScript($0, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
             }
             (warnWriter ?? TargetOptions.stderrWarnWriter)(
-                "Gave \(fileName) (\(fileData.count) bytes) to \(selector) in the frame \(frame). Look at the page to see what it did with the file.\n")
+                "Gave \(fileName) (\(fileData.count) bytes) to \(selector) in the frame \(frame). "
+                    .components(separatedBy: .newlines).joined(separator: " ")
+                    + "Look at the page to see what it did with the file.\n")
             return
         }
 

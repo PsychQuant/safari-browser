@@ -127,6 +127,8 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
     func testAPageOrAFieldThatIsReplacedWhileTheFileIsSentGetsNothing() async throws {
         for (change, expected) in [
             ("fields['input[type=file]'] = [field('file')]", UploadFrameFailure.fieldReplaced("input[type=file]", frame: "iframe.picker")),
+            ("fields['input[type=file]'][0].moved = 1; frame.contentDocument = Object.assign({}, frame.contentDocument)",
+             .fieldReplaced("input[type=file]", frame: "iframe.picker")),
             ("reload", .pageReplaced),
         ] {
             let page = page()
@@ -159,6 +161,23 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             return try await evaluate(script)
         }
         XCTAssertEqual(page.evaluate("log.join(' ')"), "input:frame/b/6/t/b change:frame/b/6/t/b input:frame/a/9/t/a change:frame/a/9/t/a")
+    }
+
+    /// What the person reads, as the scenarios of the spec say it.
+    func testTheMessagesSayWhatIsWrong() {
+        for (failure, words) in [
+            (UploadFrameFailure.frameNotFound("#gone"), ["#gone", "No frame"]),
+            (.severalFrames("iframe", 2), ["2", "iframe"]),
+            (.notAFrame("div", "DIV"), ["div", "not a frame"]),
+            (.frameNotReadable("#foreign"), ["#foreign", "another origin", "by hand"]),
+            (.fieldNotFound(".none", frame: "f"), [".none", "in the frame f"]),
+            (.severalFields(".two", 2, frame: "f"), [".two", "2"]),
+            (.notAFileField(".text", frame: "f"), [".text", "file"]),
+            (.fieldReplaced("#a", frame: "f"), ["#a", "replaced"]),
+            (.pageReplaced, ["page was replaced"]),
+        ] {
+            for word in words { XCTAssertTrue(failure.localizedDescription.localizedCaseInsensitiveContains(word), "\(word): \(failure.localizedDescription)") }
+        }
     }
 
     func testChunksThatDoNotAllArriveAndAFailingCallLeaveNothingBehind() async throws {

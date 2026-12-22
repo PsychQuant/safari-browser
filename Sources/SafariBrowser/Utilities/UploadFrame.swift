@@ -86,9 +86,9 @@ struct UploadFrame {
         """
     }
 
-    /// Before the file is sent: names what cannot be used, or makes the slot, which remembers the field.
+    /// Before the file is sent: names what cannot be used, or makes the slot, which remembers the field and its document (a node can be moved to another document).
     var prepareScript: String {
-        "(function(){ \(find) \(ResultSlot.sweepExpression); \(ref) = { u: \(ResultSlot.stampExpression), el: el, parts: [] }; return 'OK'; })()"
+        "(function(){ \(find) \(ResultSlot.sweepExpression); \(ref) = { u: \(ResultSlot.stampExpression), el: el, d: d, parts: [] }; return 'OK'; })()"
     }
 
     func chunkScript(_ chunk: String) -> String {
@@ -106,7 +106,7 @@ struct UploadFrame {
             var s = \(ref);
             if (!s || !s.parts) return 'GONE';
             \(find)
-            if (el !== s.el) return 'CHANGED';
+            if (el !== s.el || d !== s.d) return 'CHANGED';
             var full = s.parts.join('');
             delete \(ref);
             if (full.length !== \(length)) return 'INCOMPLETE';
