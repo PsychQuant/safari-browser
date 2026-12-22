@@ -55,25 +55,18 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
     /// The whole command, with the process's own standard error: the warning, then the error with its hint. Tab 2
     /// of window 71 is the only one that the stand-ins know.
     func testTheCommandWritesTheWarningBeforeTheError() async throws {
-        let probes = ExecSubprocessOutputTests.Output()
+        let steps = ExecSubprocessOutputTests.Output()
         var code: Int32 = -1
         let printed = try await Self.standardError {
-            code = await DaemonRequestContext.$appleScriptRunner.withValue({ source in
-                // The command reads the window's id and its number of tabs first, then runs the script.
-                if !source.contains("do JavaScript") { return source.contains("71") ? "71\u{1d}3" : "" }
-                guard source.contains("tab 2 of window id 71") else { throw SafariBrowserError.appleScriptFailed("another tab") }
+            code = await Self.command(["js", "1+1", "--window-id", "71", "--tab-in-window", "2"], steps: steps) { source in
+                guard source.contains("do JavaScript"), Self.namesTab2(source) else { throw SafariBrowserError.appleScriptFailed("another script") }
+                steps.append("script;")
                 throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30)
-            }) {
-                await BackgroundTabDiagnostics.$query.withValue({ source in
-                    guard source.contains("window id 71"), source.contains("URL of tab 2") else { return "" }
-                    return "1\u{1d}3\u{1d}https://fixture/"
-                }) {
-                    await CLIExecution.execute(arguments: ["js", "1+1", "--window-id", "71", "--tab-in-window", "2"], mode: .persistent,
-                                               environment: [:], dialogProbe: { key in probes.append("\(key);"); return .clear })
-                }
             }
         }
-        XCTAssertTrue(probes.text.hasSuffix("id(71);"), "looked for a dialog in the window: \(probes.text)")
+        // `js` looks for a dialog once for the whole command (#226), so not again after the timeout;
+        // `testVisibleDialogAppearingAfterTimeoutTakesPrecedence` has the commands that do.
+        XCTAssertEqual(steps.text, "dialog id(71);script;tab;", "one look for a dialog, one script, one look at the tab")
         XCTAssertEqual(code, 1)
         XCTAssertEqual(printed, """
             Warning: the command ran out of time, and its target was a background tab when checked. Safari may \
@@ -87,6 +80,25 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
     }
 
     // spectra-scenario: background-tab-diagnostics / Empty background text / get text reads nothing
+    func testTheTextCommandOnATabWithoutTextSucceedsWithAHint() async throws {
+        let steps = ExecSubprocessOutputTests.Output()
+        var code: Int32 = -1
+        let printed = try await Self.standardError {
+            code = await Self.command(["get", "text", "--window-id", "71", "--tab-in-window", "2"], steps: steps) { source in
+                guard Self.namesTab2(source) else { throw SafariBrowserError.appleScriptFailed("another tab") }
+                guard source.contains("do JavaScript") else { steps.append(source.contains("get text of") ? "text;" : source); return "" }
+                return source.contains("s.len") ? "0" : ""
+            }
+        }
+        XCTAssertEqual(code, 0)
+        XCTAssertTrue(steps.text.contains("text;"), steps.text)
+        XCTAssertEqual(printed, """
+            Warning: the resolved target was in the background when checked. A pending dialog \
+            may be hidden; this observation does not prove that a dialog exists. Recheck the \
+            target, run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`.\n
+            """)
+    }
+
     func testEmptyTextAddsHintButRemainsSuccessfulEmptyText() async throws {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         let result = try await DaemonRequestContext.$current.withValue(context) {
@@ -177,6 +189,30 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(result, "")
         XCTAssertTrue(output.text.contains("safari-browser tab focus"))
         XCTAssertTrue(context.diagnostics.isEmpty)
+    }
+
+    private static func namesTab2(_ source: String) -> Bool {
+        source.range(of: #"tab 2 of window id 71(?![0-9])"#, options: .regularExpression) != nil
+    }
+
+    /// Runs a whole command on a made-up window 71 whose tab 1 of 3 is the current one. `answer` answers what is
+    /// asked of the target; `steps` gets the looks for a dialog and at the tab.
+    private static func command(
+        _ arguments: [String], steps: ExecSubprocessOutputTests.Output, answer: @escaping @Sendable (String) throws -> String
+    ) async -> Int32 {
+        await DaemonRequestContext.$appleScriptRunner.withValue({ source in
+            // A command reads the window's id and its number of tabs first.
+            source == SafariBridge.tabAnchorScript(windowID: 71) ? "71\u{1d}3" : try answer(source)
+        }) {
+            await BackgroundTabDiagnostics.$query.withValue({ source in
+                guard source == BackgroundTabDiagnostics.script(for: .init(windowID: 71, tabIndex: 2, matcher: nil)) else { return "" }
+                steps.append("tab;")
+                return "1\u{1d}3\u{1d}https://fixture/"
+            }) {
+                await CLIExecution.execute(arguments: arguments, mode: .persistent, environment: [:],
+                                           dialogProbe: { steps.append("dialog \($0);"); return .clear })
+            }
+        }
     }
 
     /// What `body` writes to the standard error of the process.
