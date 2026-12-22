@@ -30,18 +30,25 @@ final class PageVisibilityWatch: @unchecked Sendable {
         try await $current.withValue(PageVisibilityWatch()) { try await body() }
     }
 
-    /// The state the page gave last; `wait` names it at its timeout.
+    /// The state the page gave last, whatever could not be read since; `wait` names it at its timeout.
     var last: PageVisibility { lock.withLock { seen ?? .unknown } }
     var asks: Bool { lock.withLock { seen == nil } }
 
     func note(_ state: PageVisibility) {
         let warns = lock.withLock {
-            seen = state
+            if state != .unknown || seen == nil { seen = state }
             guard state == .hidden, !warned else { return false }
             warned = true
             return true
         }
         if warns { Self.warn(PageVisibility.warning + "\n") }
+    }
+
+    /// A number comes back without the state (a prefix would change how it is printed), so it is asked for by itself.
+    /// The tab is looked up once more: one that took its place in between is the one that answers.
+    static func askApart(target: SafariBridge.TargetDocument, firstMatch: Bool, profile: String?) async {
+        guard let watch = current, watch.last == .unknown else { return }
+        watch.note(await SafariBridge.readVisibility(target: target, firstMatch: firstMatch, profile: profile))
     }
 
     // MARK: - the AppleScript half
@@ -111,13 +118,15 @@ extension PageVisibility {
         }
     }
 
-    /// One AppleScript for all windows, at most one second for each Apple event. A window whose current tab is another by now is
-    /// left out.
+    /// One AppleScript for all windows, at most one second for each Apple event. After 6 seconds no other window is
+    /// asked, so that the answers there are come back. A window whose current tab is another by now is left out.
     static func script(_ tabs: [(window: Int, tab: Int)]) -> String {
         """
         set _out to ""
+        set _end to (current date) + 6
         tell application "Safari"
             repeat with _p in {\(tabs.map { "{\($0.window), \($0.tab)}" }.joined(separator: ", "))}
+                if (current date) > _end then exit repeat
                 try
                     with timeout of 1 second
                         set _w to window id (item 1 of _p)
@@ -135,7 +144,7 @@ extension PageVisibility {
 
     private static func ask(_ tabs: [(window: Int, tab: Int)]) async -> [Int: PageVisibility] {
         guard !tabs.isEmpty,
-              let reply = try? await SafariBridge.runAppleScript(script(tabs), timeout: Double(min(tabs.count, 8) + 2)) else { return [:] }
+              let reply = try? await SafariBridge.runAppleScript(script(tabs), timeout: 10) else { return [:] }
         var states: [Int: PageVisibility] = [:]
         for part in reply.split(separator: ",") {
             let fields = part.split(separator: ":")

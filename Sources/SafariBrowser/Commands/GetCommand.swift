@@ -200,6 +200,10 @@ struct GetValue: AsyncParsableCommand {
             throw SafariBrowserError.elementNotFound(selector)
         }
         print(result)
+        // The value of a `<progress>` or `<li>` is a number.
+        if Double(result) != nil {
+            await PageVisibilityWatch.askApart(target: target.resolve(), firstMatch: target.firstMatch, profile: target.resolveProfile())
+        }
     }
 }
 
@@ -254,10 +258,7 @@ struct GetCount: AsyncParsableCommand {
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
         print(result)
-        // #321: the state goes in front of a text answer only, and a count is a number, printed as Safari gives it.
-        if PageVisibilityWatch.current?.last == .unknown {
-            _ = try? await SafariBridge.doJavaScript("document.visibilityState", target: target.resolve(), firstMatch: target.firstMatch, profile: target.resolveProfile())
-        }
+        await PageVisibilityWatch.askApart(target: target.resolve(), firstMatch: target.firstMatch, profile: target.resolveProfile())
     }
 }
 

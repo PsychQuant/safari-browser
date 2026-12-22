@@ -2855,6 +2855,18 @@ enum SafariBridge {
             """))
     }
 
+    /// The state alone, for a command whose answer cannot carry it (#321): at most 2 seconds for the question.
+    static func readVisibility(target: TargetDocument, firstMatch: Bool, profile: String?) async -> PageVisibility {
+        guard let ref = try? await resolveToAppleScript(target, firstMatch: firstMatch, warnWriter: nil, profile: profile),
+              let state = try? await runAppleScript("""
+                  tell application "Safari"
+                      \(PageVisibilityWatch.readStatement(in: ref))
+                  end tell
+                  return _v
+                  """, timeout: 4) else { return .unknown }
+        return PageVisibility(state: state)
+    }
+
     // MARK: - Document / Tab Management
 
     struct TabInfo: Sendable {

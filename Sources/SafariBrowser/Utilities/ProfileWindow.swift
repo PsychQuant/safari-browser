@@ -64,13 +64,14 @@ enum ProfileWindow {
         default: throw Failure.noMenu
         }
         let deadline = now() + 5
-        var candidate: Int?
+        var candidate: Int?, seen: Set<Int> = []
         while true {
             try await sleep(0.25)
             let ids = try await SafariBridge.listAllWindows().filter { $0.profile == profile }.map(\.windowID)
             guard now() < deadline else { throw Failure.notSeen(profile) }
             let new = Set(ids.compactMap { $0 }).subtracting(before)
-            guard new.count <= 1, !ids.contains(nil) else { throw Failure.several(profile) }
+            seen.formUnion(new) // two that were there one after the other are two as well
+            guard seen.count <= 1, !ids.contains(nil) else { throw Failure.several(profile) }
             // Seen twice: the user may open a window of the same profile at the same moment.
             defer { candidate = new.first }
             if let id = new.first, id == candidate {

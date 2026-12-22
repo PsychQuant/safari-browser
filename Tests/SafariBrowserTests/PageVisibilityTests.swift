@@ -1,3 +1,4 @@
+import JavaScriptCore
 import XCTest
 @testable import SafariBrowser
 
@@ -29,10 +30,12 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             try await DaemonRequestContext.$current.withValue(context) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                     scripts.add(script)
-                    // `get count`: a number, so its script gives no state; the second one is a text and does.
+                    if script.hasSuffix("return _v") { return state } // asked apart, behind a number
+                    // `get count`, and `get value` of `li`: a number, whose script gives no state.
+                    if script.contains("'li'") || script.contains("\\\"li\\\"") { return "3.0" }
                     if script.contains("querySelectorAll"), script.contains(").length") { return "3.0" }
                     // `wait` asks in its own JavaScript.
-                    if script.contains("+ '|' + document.visibilityState") { return "|\(state)" }
+                    if script.contains("+ '|' + (function(){ try { return document.visibilityState }") { return "|\(state)" }
                     let reply = script.contains("set _r to text of") ? "native" : script.contains("set _r to source of") ? "<html>" : try fake.respond(script)
                     return script.contains("document.visibilityState") ? " SBV:\(state)\u{1D}\(reply)" : reply
                 }, operation: body)
@@ -80,6 +83,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             ("get source", { try await GetSource.parse(self.target).run() }),
             ("get html", { try await GetHTML.parse(self.target + ["p"]).run() }),
             ("get value", { try await GetValue.parse(self.target + ["p"]).run() }),
+            ("get value, a number", { try await GetValue.parse(self.target + ["li"]).run() }),
             ("get attr", { try await GetAttr.parse(self.target + ["p", "id"]).run() }),
             ("get count", { try await GetCount.parse(self.target + ["p"]).run() }),
             ("get box", { try await GetBox.parse(self.target + ["p"]).run() }),
@@ -121,6 +125,32 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
                 }
             }
             XCTAssertEqual(warned.count, reason ? 1 : 0, "one warning however many polls")
+        }
+    }
+
+    func testAStateThatCannotBeReadDoesNotHideTheLastOne() async throws {
+        try await PageVisibilityWatch.$warn.withValue({ _ in }) {
+            try await PageVisibilityWatch.reading {
+                let watch = try XCTUnwrap(PageVisibilityWatch.current)
+                watch.note(.hidden); watch.note(.unknown)
+                XCTAssertEqual(watch.last, .hidden)
+                watch.note(.visible)
+                XCTAssertEqual(watch.last, .visible)
+            }
+        }
+    }
+
+    /// The JavaScript of a poll, run: a page that replaced the property keeps its condition.
+    func testAThrowingPropertyDoesNotFailTheCondition() async throws {
+        let sent = Lines()
+        _ = try? await warnings(state: "visible", { try await WaitCommand.parse(["--js", "window.ready", "--timeout", "1"] + target).run() }, scripts: sent)
+        let script = try XCTUnwrap(sent.all.first { $0.contains("window.ready") })
+        let start = try XCTUnwrap(script.range(of: "(!!(")), end = try XCTUnwrap(script.range(of: "})()"))
+        let code = String(script[start.lowerBound..<end.upperBound])
+        for (page, answer) in [("({ get visibilityState() { throw 1 } })", "true|"), ("({ visibilityState: 'hidden' })", "true|hidden")] {
+            let context = try XCTUnwrap(JSContext())
+            context.evaluateScript("var window = { ready: 1 }; var document = \(page)")
+            XCTAssertEqual(context.evaluateScript(code)?.toString(), answer, code)
         }
     }
 
@@ -182,7 +212,6 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
                                   isCurrent: current, profile: nil, windowID: id)
     }
 
-    // spectra-scenario: page-visibility / documents gives the visibility of each tab / one script for all windows
     func testDocumentsAskTheCurrentTabsInOneScript() async throws {
         let documents = [document(1, 1, current: false, id: 71), document(1, 2, current: true, id: 71), document(2, 1, current: true, id: 72),
                          document(3, 1, current: true, id: 73), document(4, 1, current: true, id: nil), document(5, 1, current: false, id: 75),
@@ -208,14 +237,18 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(NSAppleScript(source: scripts.all[0])!.compileAndReturnError(&error), "\(error ?? [:])")
     }
 
+    // spectra-scenario: page-visibility / documents gives the visibility of each tab / one script for all windows
     /// What the command prints, not what its parts return.
     func testDocumentsPrintsTheVisibilityOfEveryRow() async throws {
         var printed = ""
-        _ = try await WindowDialogObservation.$provider.withValue({ FakeClearWindows.observation(ids: Array(100...110)) }) {
+        let asked = Lines()
+        _ = try await WindowDialogObservation.$provider.withValue({ FakeClearWindows.observation(ids: [71, 72, 73]) }) {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                script.contains("do JavaScript") ? "101:hidden," : FakeEnumeration.sourceForm([
-                    .titledTabs(id: 101, profile: "Work", urls: ["https://a.example/", "https://b.example/"]),
-                    .titledTabs(id: 102, profile: "Work", urls: ["https://c.example/"]),
+                if script.contains("do JavaScript") { asked.add(script); return "71:visible,72:hidden," }
+                return FakeEnumeration.sourceForm([
+                    .titledTabs(id: 71, profile: "Work", urls: ["https://a.example/", "https://b.example/"], currentTab: 2),
+                    .titledTabs(id: 72, profile: "Work", urls: ["https://c.example/"]),
+                    .titledTabs(id: 73, profile: "Work", urls: ["https://d.example/"]),
                 ])
             }) {
                 let out = FDCapture(STDOUT_FILENO), err = FDCapture(STDERR_FILENO); out.start(); err.start()
@@ -224,7 +257,8 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             }
         }
         let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(printed.utf8)) as? [[String: Any]], printed)
-        XCTAssertEqual(rows.map { $0["visibility"] as? String }, ["hidden", "hidden", "unknown"], printed)
+        XCTAssertEqual(rows.map { $0["visibility"] as? String }, ["hidden", "visible", "hidden", "unknown"], printed)
+        XCTAssertEqual(asked.all, [PageVisibility.script([(71, 2), (72, 1), (73, 1)])])
     }
 
     func testDocumentsRunsNoJavaScriptWithoutJSONAndTarget() async throws {
@@ -274,7 +308,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(error)
         let navigation = scripts.filter { $0.contains("https://b.example/") }
         XCTAssertEqual(navigation.count, 1)
-        XCTAssertTrue(navigation[0].contains("window id 300"), navigation[0])
+        XCTAssertTrue(navigation.allSatisfy { $0.contains("window id 300") }, "\(navigation)")
     }
 
     // spectra-scenario: page-visibility / The new window cannot be told / no item, no window, two windows
@@ -312,6 +346,24 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
             XCTFail("two windows")
         } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .several("Work")) }
         XCTAssertFalse(count.opened)
+    }
+
+    /// 300 is gone when 301 comes: either could be the one the command opened.
+    func testTwoWindowsOneAfterTheOtherAreNotOne() async throws {
+        final class Count: @unchecked Sendable { var listings = 0 }
+        let count = Count()
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                if script.contains("System Events") { return "PRESSED" }
+                XCTAssertFalse(script.contains("https://b.example/"))
+                guard script.contains("set windowCount to count of windows") else { return "" }
+                count.listings += 1
+                return FakeEnumeration.sourceForm(count.listings == 1 ? [] : [.titledTabs(id: count.listings == 2 ? 300 : 301, profile: "Work", urls: ["https://a.example/"])])
+            }) {
+                try await ProfileWindow.open("https://b.example/", profile: "Work", session: available, warn: { _ in }, now: { clock.now }, sleep: { clock.now += $0 })
+            }
+            XCTFail("two windows")
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .several("Work")) }
     }
 
     /// The listing itself can be slow: a window seen after 5 seconds is not taken.

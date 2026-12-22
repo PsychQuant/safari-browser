@@ -388,10 +388,11 @@ struct WaitCommand: AsyncParsableCommand {
             let result: String
             do {
                 // #321: the page adds its visibility to the answer itself, so that asking for it takes no time from
-                // the deadline. The bridge does not ask again.
+                // the deadline. The bridge does not ask again. A page can replace the property with one that throws; that
+                // must not take the condition with it.
                 result = try await PageVisibilityWatch.$current.withValue(nil) {
                     try await SafariBridge.doJavaScript(
-                        "(!!(\(expression)) ? 'true' : '') + '|' + document.visibilityState",
+                        "(!!(\(expression)) ? 'true' : '') + '|' + (function(){ try { return document.visibilityState } catch (e) { return '' } })()",
                         target: anchored, firstMatch: firstMatch, warnWriter: nil,
                         profile: target.resolveProfile())
                 }
