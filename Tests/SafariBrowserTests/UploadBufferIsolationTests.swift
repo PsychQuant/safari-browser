@@ -181,23 +181,64 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         do {
             try await upload("#a", file("one.txt", "A", 300_000), page)
             XCTFail("reported success")
-        } catch { XCTAssertTrue("\(error)".contains("is no longer in the page"), "\(error)") }
+        } catch { XCTAssertTrue("\(error)".contains("is not in the page"), "\(error)") }
     }
 
-    /// The last chunk is lost, and the page has text of the same length at that index of every array.
+    /// The middle one of three chunks is lost. The page has text of its length at that index of every array, and gave
+    /// the array of this upload another property, so neither the length nor the number of keys tells.
     func testAnInheritedIndexDoesNotStandInForAMissingChunk() async throws {
         let page = makePage()
-        _ = page.evaluate("Array.prototype[1] = 'Qg==';")
+        _ = page.evaluate("Array.prototype[1] = Array(200001).join('B');")
         var chunks = 0
         page.forced = { script in
-            guard script.contains("s.chunks[") else { return nil }
+            guard Self.isChunk(script) else { return nil }
             chunks += 1
+            if chunks == 3 { _ = page.evaluate("Object.keys(window).forEach(function (k) { if (k.indexOf('__sbr_') === 0) { window[k].chunks.more = 1; } })") }
             return chunks == 2 ? "" : nil
         }
         do {
-            try await upload("#a", file("one.txt", "A", 150_001), page)
+            try await upload("#a", file("one.txt", "A", 450_000), page)
             XCTFail("reported success")
         } catch { XCTAssertTrue("\(error)".contains("only part of the file"), "\(error)") }
         XCTAssertEqual(held("#a", page), "nothing")
+    }
+
+    /// A lost chunk is what the user has to know, also when the field is gone too.
+    func testALostChunkIsReportedBeforeAMissingField() async throws {
+        let page = makePage()
+        var chunks = 0
+        page.forced = { script in
+            guard Self.isChunk(script) else { return nil }
+            chunks += 1
+            return chunks == 1 ? "" : nil
+        }
+        do {
+            try await upload("#missing", file("one.txt", "A", 300_000), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("only part of the file"), "\(error)") }
+    }
+
+    func testAnUploadThatDidNotStartSaysSo() async throws {
+        let page = makePage()
+        page.forced = { $0.contains("chunks: []") ? "" : nil }
+        do {
+            try await upload("#a", file("one.txt", "A", 300_000), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("did not answer when the upload started"), "\(error)") }
+        XCTAssertFalse(page.javaScripts.contains(where: Self.isChunk), "nothing is sent after that")
+    }
+
+    /// A page that makes the slot permanent keeps an empty one, not the file.
+    func testASlotThatCannotBeRemovedKeepsNoData() async throws {
+        let page = makePage()
+        page.forced = { script in
+            if script.contains("DataTransfer") {
+                _ = page.evaluate("Object.keys(window).forEach(function (k) { if (k.indexOf('__sbr_') === 0) { window.__kept = k; Object.defineProperty(window, k, { configurable: false }); } })")
+            }
+            return nil
+        }
+        try await upload("#a", file("one.txt", "A", 300_000), page)
+        XCTAssertEqual(held("#a", page), "one.txt 300000 A")
+        XCTAssertEqual(page.evaluate("'' + window[window.__kept].chunks.length"), "0")
     }
 }
