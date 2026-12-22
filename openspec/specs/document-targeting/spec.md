@@ -1267,7 +1267,7 @@ When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `-
 
 When the check fails, or the tab or its window is gone, the pattern SHALL be looked up once more, within the profile the tab was resolved in, and the read SHALL be made again only in a tab of the same window. Otherwise the command SHALL fail and SHALL NOT print the other page's content.
 
-With `--first-match`, `get text`, `get html` and the element read of `save-image` SHALL apply the flag to that second lookup as well: when several tabs match by then, the first of them is taken; when it is in the same window and so is read, a second warning names it. `save-image --with-cookies` SHALL NOT apply the flag there, because its download runs in the page of the tab as well: with several other matches it fails as ambiguous.
+With `--first-match`, a command that hands the flag to those reads SHALL apply it to that second lookup as well: when several tabs match by then, the first of them is taken, and when it is in the same window the read is made there. Once that read was answered, a second warning on standard error names the tab; when the second lookup ends on a tab that changed again, the command fails and that warning SHALL NOT be printed. `get text`, `get html`, `get value` and the element read of `save-image` hand the flag on. `save-image --with-cookies` SHALL NOT: with several other matches it fails as ambiguous. A single other match in the same window is still used there, and the cookie download then looks its target up for itself, so the two steps are not guaranteed to run in one tab.
 
 #### Scenario: A resolved tab that navigates before get text reads it
 
@@ -1299,6 +1299,24 @@ With `--first-match`, `get text`, `get html` and the element read of `save-image
 | `get html "#sel"` | tab 2 |
 | `save-image out --element svg` | tab 2 |
 | `save-image out --element img --with-cookies` | no tab: ambiguous |
+
+##### Example: get value
+
+- **GIVEN** the same window, and tab 1 navigates elsewhere right after the first lookup
+- **WHEN** `get value "#f" --url w1.example --first-match` runs
+- **THEN** standard error names tab 1 and then tab 2
+
+#### Scenario: The second choice navigates away too
+
+- **WHEN** the tab the second lookup picked navigates elsewhere before it is read
+- **THEN** the command fails with the target-changed error
+- **AND** standard error holds only the first `--first-match` warning
+
+##### Example: get text and get value
+
+- **GIVEN** tabs 1, 2 and 3 of one window match `w1.example`, tab 1 navigates elsewhere after the first lookup and tab 2 after the second
+- **WHEN** `get text --url w1.example --first-match` or `get value "#f" --url w1.example --first-match` runs
+- **THEN** it fails with the target-changed error, two lookups were made, and one warning was printed
 
 #### Scenario: A tab that navigates during upload --js
 
