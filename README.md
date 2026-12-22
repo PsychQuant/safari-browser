@@ -616,7 +616,7 @@ safari-browser upload --js "input[type=file]" file.pdf --frame "iframe[src*=pick
 
 `upload` uses native file dialog by default when Accessibility permission is granted (fast, any file size). Without permission, it falls back to JS DataTransfer automatically. Use `--js` to force JS mode.
 
-`--frame <css>` (only with `--js`) looks the file input up inside a frame of the page, for a picker that keeps its field in an iframe. The frame must be of the page's own origin, and each selector must match exactly one element; anything else is an error that names what was found, before the file is sent. One level only: a frame inside a frame is not reached. The file is made by the frame's own constructors, and `input` and `change` are sent; a page that takes the file and empties the field is not a failure. Success prints nothing: look at the page to see what it did with the file. The 10 MB limit of `--js` holds.
+`--frame <css>` (only with `--js`) looks the file input up inside a frame of the page, for a picker that keeps its field in an iframe. The frame must be of the page's own origin, and each selector must match exactly one element; anything else is an error that names what was found, before the file is sent. One level only: a frame inside a frame is not reached. The file is made by the frame's own constructors, and `input` and `change` are sent; a page that takes the file and empties the field is not a failure. A line on stderr says which file was given to the field; look at the page to see what it did with it. The 10 MB limit of `--js` holds.
 
 `pdf` always requires `--allow-hid` (no JS alternative).
 

@@ -185,7 +185,8 @@ struct UploadCommand: AsyncParsableCommand {
     internal func checkJsSizeCap() throws {
         let expandedPath = resolvedPath
         // Missing file is a separate error thrown in run(); don't double-error.
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: expandedPath),
+        // The size of the file that is read, not of a symbolic link to it (#396).
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: (expandedPath as NSString).resolvingSymlinksInPath),
               let size = attrs[.size] as? Int else {
             return
         }
@@ -511,12 +512,15 @@ struct UploadCommand: AsyncParsableCommand {
         let fileName = URL(fileURLWithPath: path).lastPathComponent
         let mimeType = guessMimeType(for: fileName)
 
-        // #396: a frame or a field that cannot be used is named before the file is sent.
+        // #396: a field inside a frame has a transfer of its own, bound to the document it started in.
         if let frame {
-            try UploadFrame.check(
-                try await SafariBridge.doJavaScript(UploadFrame.checkScript(selector: selector, frame: frame),
-                                                    target: target, firstMatch: firstMatch, warnWriter: warnWriter),
-                selector: selector, frame: frame)
+            let upload = UploadFrame(selector: selector, frame: frame, fileName: fileName, mimeType: mimeType)
+            try await upload.upload(base64) {
+                try await SafariBridge.doJavaScript($0, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            }
+            (warnWriter ?? TargetOptions.stderrWarnWriter)(
+                "Gave \(fileName) (\(fileData.count) bytes) to \(selector) in the frame \(frame). Look at the page to see what it did with the file.\n")
+            return
         }
 
         // Record initial URL (strip fragment) to detect page navigation during chunking
@@ -560,17 +564,6 @@ struct UploadCommand: AsyncParsableCommand {
             if totalChunks > 10 && chunkCount % 10 == 0 {
                 FileHandle.standardError.write(Data("  uploading: \(chunkCount)/\(totalChunks) chunks\n".utf8))
             }
-        }
-
-        // #396: looked up again, because the page may have changed since the check.
-        if let frame {
-            let answer = try await SafariBridge.doJavaScript(
-                UploadFrame.injectionScript(selector: selector, frame: frame, fileName: fileName, mimeType: mimeType),
-                target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-            if answer != "OK" {
-                _ = try? await SafariBridge.doJavaScript("delete window.__sbUploadChunks", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-            }
-            return try UploadFrame.check(answer, selector: selector, frame: frame)
         }
 
         // Inject file via DataTransfer — join chunks once, then decode + wrap.

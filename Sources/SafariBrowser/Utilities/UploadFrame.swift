@@ -11,6 +11,9 @@ enum UploadFrameFailure: Error, Equatable, Sendable {
     case severalFields(String, Int, frame: String)
     case notAFileField(String, frame: String)
     case fileNotTaken(String, frame: String)
+    case fieldReplaced(String, frame: String)
+    case pageReplaced
+    case incomplete
 }
 
 extension UploadFrameFailure: LocalizedError, CustomStringConvertible {
@@ -32,7 +35,7 @@ extension UploadFrameFailure: LocalizedError, CustomStringConvertible {
         case .frameNotReadable(let frame):
             return """
                 The page may not read the content of the frame \(frame). It shows a page of another origin, or it is still loading.
-                Nothing was sent to it. If it is of another origin, use `upload --native` or choose the file by hand.
+                Nothing was sent to it. If it is of another origin, the file has to be chosen by hand.
                 """
         case .fieldNotFound(let selector, let frame):
             return "No element matches \(selector) in the frame \(frame)."
@@ -42,15 +45,31 @@ extension UploadFrameFailure: LocalizedError, CustomStringConvertible {
             return "\(selector) in the frame \(frame) is not a file field (<input type=file>)."
         case .fileNotTaken(let selector, let frame):
             return "The field \(selector) in the frame \(frame) did not take the file. The page was not told of a change."
+        case .fieldReplaced(let selector, let frame):
+            return "The field \(selector) in the frame \(frame) was replaced while the file was being sent. The new one was not given the file; run the command again."
+        case .pageReplaced:
+            return "The page was replaced while the file was being sent. No field was given the file."
+        case .incomplete:
+            return "The file did not reach the page whole. No field was given it; run the command again."
         }
     }
 }
 
-/// The page scripts of `upload --js --frame` (#396).
-enum UploadFrame {
+/// `upload --js --frame` (#396). The chunks are kept in a slot of this call (`ResultSlot`), not under the one name
+/// the upload into the page itself uses: another upload in the page cannot write into it, a page that is replaced
+/// has no slot, and one that is left behind is removed by a later call.
+struct UploadFrame {
+    let selector: String
+    let frame: String
+    let fileName: String
+    let mimeType: String
+    let slot = ResultSlot.make()
+
+    private var ref: String { "window.\(slot.key)" }
+
     /// Finds the frame and the field; every way out but the last names what is wrong. `el` is the field and `w`
     /// the frame's window. One level only, and never a guess: more than one match is an answer of its own.
-    private static func find(selector: String, frame: String) -> String {
+    private var find: String {
         """
         var frames, w, d = null, els;
         try { frames = document.querySelectorAll('\(frame.escapedForJS)'); } catch (e) { return 'BAD_FRAME'; }
@@ -67,29 +86,42 @@ enum UploadFrame {
         """
     }
 
-    /// Asked before the file is sent, so a wrong selector does not cost the transfer.
-    static func checkScript(selector: String, frame: String) -> String {
-        "(function(){ \(find(selector: selector, frame: frame)) return 'OK'; })()"
+    /// Before the file is sent: names what cannot be used, or makes the slot, which remembers the field.
+    var prepareScript: String {
+        "(function(){ \(find) \(ResultSlot.sweepExpression); \(ref) = { u: \(ResultSlot.stampExpression), el: el, parts: [] }; return 'OK'; })()"
     }
 
-    /// Joins the chunks and gives the field a file made by the frame's own constructors: a page can tell a `File`
-    /// of another window from its own. The field is read only before the events, because a page may take the file
-    /// and empty the field while it handles them.
-    static func injectionScript(selector: String, frame: String, fileName: String, mimeType: String) -> String {
+    func chunkScript(_ chunk: String) -> String {
+        "(function(){ var s = \(ref); if (!s || !s.parts) return 'GONE'; s.parts.push('\(chunk.escapedForJS)'); \(ResultSlot.touchStatement) return 'OK'; })()"
+    }
+
+    var removeScript: String { "delete \(ref)" }
+
+    /// Gives the field a file made by the frame's own constructors: a page can tell a `File` of another window from
+    /// its own. The field is read only before the events, because a page may take the file and empty the field while
+    /// it handles them.
+    func giveScript(length: Int) -> String {
         """
         (function(){
-            \(find(selector: selector, frame: frame))
+            var s = \(ref);
+            if (!s || !s.parts) return 'GONE';
+            \(find)
+            if (el !== s.el) return 'CHANGED';
+            var full = s.parts.join('');
+            delete \(ref);
+            if (full.length !== \(length)) return 'INCOMPLETE';
             try {
-                var bin = atob(window.__sbUploadChunks.join(''));
-                delete window.__sbUploadChunks;
+                var bin = atob(full);
+                full = null;
                 var bytes = new w.Uint8Array(bin.length);
                 for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
                 bin = null;
                 var blob = new w.Blob([bytes], {type: '\(mimeType)'});
+                var file = new w.File([blob], '\(fileName.escapedForJS)', {type: '\(mimeType)'});
                 var dt = new w.DataTransfer();
-                dt.items.add(new w.File([blob], '\(fileName.escapedForJS)', {type: '\(mimeType)'}));
+                dt.items.add(file);
                 el.files = dt.files;
-                if (!el.files || el.files.length !== 1) return 'NOT_TAKEN';
+                if (!el.files || el.files.length !== 1 || el.files[0] !== dt.files[0]) return 'NOT_TAKEN';
                 el.dispatchEvent(new w.Event('input', {bubbles: true}));
                 el.dispatchEvent(new w.Event('change', {bubbles: true}));
                 return 'OK';
@@ -100,8 +132,25 @@ enum UploadFrame {
         """
     }
 
+    /// The whole upload. `evaluate` runs one script in the page.
+    func upload(_ base64: String, chunkSize: Int = 200_000, evaluate: (String) async throws -> String) async throws {
+        do {
+            try check(try await evaluate(prepareScript))
+            var offset = base64.startIndex
+            while offset < base64.endIndex {
+                let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
+                try check(try await evaluate(chunkScript(String(base64[offset..<end]))))
+                offset = end
+            }
+            try check(try await evaluate(giveScript(length: base64.utf8.count)))
+        } catch {
+            _ = try? await evaluate(removeScript)
+            throw error
+        }
+    }
+
     /// Turns a script's answer into the error it names; `OK` is no error.
-    static func check(_ answer: String, selector: String, frame: String) throws {
+    private func check(_ answer: String) throws {
         let parts = answer.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         let detail = parts.count > 1 ? parts[1] : ""
         switch parts[0] {
@@ -116,6 +165,9 @@ enum UploadFrame {
         case "FIELDS": throw UploadFrameFailure.severalFields(selector, Int(detail) ?? 0, frame: frame)
         case "NOT_FILE": throw UploadFrameFailure.notAFileField(selector, frame: frame)
         case "NOT_TAKEN": throw UploadFrameFailure.fileNotTaken(selector, frame: frame)
+        case "CHANGED": throw UploadFrameFailure.fieldReplaced(selector, frame: frame)
+        case "GONE": throw UploadFrameFailure.pageReplaced
+        case "INCOMPLETE": throw UploadFrameFailure.incomplete
         default: throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(answer)")
         }
     }

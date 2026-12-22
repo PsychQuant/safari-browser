@@ -22,7 +22,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         }
         function field(type) {
           return { tagName: 'INPUT', type: type, files: [], dispatchEvent: function(e) {
-            log.push(e.type + ':' + (this.files[0] ? this.files[0].realm + '/' + this.files[0].name + '/' + this.files[0].size + '/' + this.files[0].type : 'empty'));
+            log.push(e.type + (e.bubbles ? ':' : '(does not bubble):') + (this.files[0] ? this.files[0].realm + '/' + this.files[0].name + '/' + this.files[0].size + '/' + this.files[0].type : 'empty'));
             if (e.type === 'change') this.files = [];
           } };
         }
@@ -71,7 +71,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         try await upload("input[type=file]", frame: "iframe.picker", page: page)
         XCTAssertEqual(page.evaluate("log.join(' ')"), "input:frame/a'b.pdf/5/application/pdf change:frame/a'b.pdf/5/application/pdf")
         XCTAssertEqual(page.evaluate("fields['input[type=file]'][0].files.length"), "0", "the page took the file and emptied the field")
-        XCTAssertFalse(page.has("__sbUploadChunks"))
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "the chunks are removed")
     }
 
     // spectra-scenario: file-upload / A frame that cannot be used / none, two, another origin, not a frame
@@ -89,7 +89,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
                 try await upload("input[type=file]", frame: frame, page: page)
                 XCTFail("\(frame) was used")
             } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)") }
-            XCTAssertFalse(page.sent.contains { $0.contains("__sbUploadChunks.push") }, "nothing of the file goes to the page for \(frame)")
+            XCTAssertFalse(page.sent.contains { $0.contains(".parts.push(") }, "nothing of the file goes to the page for \(frame)")
             XCTAssertEqual(page.evaluate("log.length"), "0")
         }
     }
@@ -107,25 +107,92 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
                 try await upload(selector, frame: "iframe.picker", page: page)
                 XCTFail("\(selector) was used")
             } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)") }
-            XCTAssertFalse(page.sent.contains { $0.contains("__sbUploadChunks.push") })
+            XCTAssertFalse(page.sent.contains { $0.contains(".parts.push(") })
         }
     }
 
     func testAFrameThatIsReplacedWhileTheFileIsSentIsCaughtAndTheChunksAreRemoved() async throws {
         let page = page()
         page.beforeRun = { [unowned page] script in
-            if script.contains("__sbUploadChunks.push") { _ = page.evaluate("frame.contentDocument = null") }
+            if script.contains(".parts.push(") { _ = page.evaluate("frame.contentDocument = null") }
         }
         do {
             try await upload("input[type=file]", frame: "iframe.picker", page: page)
             XCTFail("used a frame that can no longer be read")
         } catch { XCTAssertEqual(error as? UploadFrameFailure, .frameNotReadable("iframe.picker"), "\(error)") }
-        XCTAssertFalse(page.has("__sbUploadChunks"))
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "the chunks are removed")
+    }
+
+    // spectra-scenario: file-upload / The page changes while the file is sent / a new page, a new field
+    func testAPageOrAFieldThatIsReplacedWhileTheFileIsSentGetsNothing() async throws {
+        for (change, expected) in [
+            ("fields['input[type=file]'] = [field('file')]", UploadFrameFailure.fieldReplaced("input[type=file]", frame: "iframe.picker")),
+            ("reload", .pageReplaced),
+        ] {
+            let page = page()
+            page.beforeRun = { [unowned page] script in
+                guard script.contains(".parts.push(") else { return }
+                if change == "reload" { page.replaceDocument(); _ = page.evaluate(Self.page) } else { _ = page.evaluate(change) }
+            }
+            do {
+                try await upload("input[type=file]", frame: "iframe.picker", page: page)
+                XCTFail("\(change)")
+            } catch { XCTAssertEqual(error as? UploadFrameFailure, expected, "\(error)") }
+            XCTAssertEqual(page.evaluate("log.length"), "0")
+            XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+        }
+    }
+
+    /// Two uploads in one page at the same time: each field gets its own file.
+    func testAnotherUploadInThePageDoesNotMixItsChunksIn() async throws {
+        let page = page()
+        _ = page.evaluate("fields['#a'] = [field('file')]; fields['#b'] = [field('file')]")
+        let evaluate: (String) async throws -> String = { page.evaluate($0) ?? "" }
+        let first = UploadFrame(selector: "#a", frame: "iframe.picker", fileName: "a", mimeType: "t/a")
+        let second = UploadFrame(selector: "#b", frame: "iframe.picker", fileName: "b", mimeType: "t/b")
+        var started = false
+        try await first.upload(Data(repeating: 1, count: 9).base64EncodedString(), chunkSize: 4) { script in
+            if script.contains(".parts.push("), !started {
+                started = true
+                try await second.upload(Data(repeating: 2, count: 6).base64EncodedString(), chunkSize: 4, evaluate: evaluate)
+            }
+            return try await evaluate(script)
+        }
+        XCTAssertEqual(page.evaluate("log.join(' ')"), "input:frame/b/6/t/b change:frame/b/6/t/b input:frame/a/9/t/a change:frame/a/9/t/a")
+    }
+
+    func testChunksThatDoNotAllArriveAndAFailingCallLeaveNothingBehind() async throws {
+        let page = page()
+        let frame = UploadFrame(selector: "input[type=file]", frame: "iframe.picker", fileName: "a", mimeType: "t/a")
+        do {
+            try await frame.upload("AAAAAAAA", chunkSize: 4) { $0.contains("'AAAA'") && page.evaluate("window.lost") == nil ? { _ = page.evaluate("window.lost = 1"); return "OK" }() : page.evaluate($0) ?? "" }
+            XCTFail("a chunk was lost")
+        } catch { XCTAssertEqual(error as? UploadFrameFailure, .incomplete) }
+        do {
+            try await frame.upload("AAAAAAAA", chunkSize: 4) {
+                if $0.contains(".parts.push("), page.evaluate("window.\(frame.slot.key).parts.length") == "1" { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
+                return page.evaluate($0) ?? ""
+            }
+            XCTFail("the call failed")
+        } catch { XCTAssertTrue(error is SafariBrowserError) }
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+        XCTAssertEqual(page.evaluate("log.length"), "0")
+    }
+
+    func testTheSizeLimitCountsTheFileBehindASymbolicLink() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let big = folder.appendingPathComponent("big"), link = folder.appendingPathComponent("link")
+        XCTAssertTrue(FileManager.default.createFile(atPath: big.path, contents: nil))
+        try FileHandle(forWritingTo: big).truncate(atOffset: 11 * 1_048_576)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: big)
+        XCTAssertThrowsError(try UploadCommand.parse(["input", link.path, "--js", "--frame", "iframe"]))
     }
 
     func testAFieldThatDoesNotTakeTheFileIsAFailureAndNoEventIsSent() async throws {
         let page = page()
-        _ = page.evaluate("Object.defineProperty(fields['input[type=file]'][0], 'files', { get: function() { return []; }, set: function() {} })")
+        _ = page.evaluate("Object.defineProperty(fields['input[type=file]'][0], 'files', { get: function() { return ['an older file']; }, set: function() {} })")
         do {
             try await upload("input[type=file]", frame: "iframe.picker", page: page)
             XCTFail("the field did not take the file")
