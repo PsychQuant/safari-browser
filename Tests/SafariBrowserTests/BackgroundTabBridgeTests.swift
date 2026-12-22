@@ -21,6 +21,7 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
     func testTimeoutAddsBackgroundHintAndPreservesOriginalError() async {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         let observations = ExecSubprocessOutputTests.Output()
+        let fixed = SafariBridge.TargetDocument.resolvedTab(windowID: 71, tabInWindow: 2, rematch: .exact("https://fixture/"), profile: nil)
         do {
             _ = try await DaemonRequestContext.$current.withValue(context) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in

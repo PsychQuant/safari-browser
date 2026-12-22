@@ -68,14 +68,15 @@ enum BackgroundTabDiagnostics {
         guard observation == .background else { return nil }
         switch cause {
         case .timeout:
-            // #392: the timeout error that follows ends with its Console.app hint, so this line says that
-            // the hint does not fit. Which of the two reasons applies is not known.
+            // #392: the timeout error that follows ends with its Console.app hint, so this line comes with
+            // something to try before that. The tab was looked at after the timeout, and which of the
+            // reasons applies is not known; the script may have run.
             return """
-            Warning: the target is a background tab, and the command did not finish in time. Safari may \
-            have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this observation does \
-            not prove either. Recheck the target, run `safari-browser tab focus` with the same target flags and \
-            try again; if it still fails, run `safari-browser dialog list`. The Console.app hint in the error is \
-            unlikely to apply here.
+            Warning: the command ran out of time, and its target was a background tab when checked. Safari may \
+            have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
+            observation does not prove any of them. Before the Console.app hint below, recheck the target and run \
+            `safari-browser tab focus` with the same target flags, then try again if the command is safe to repeat \
+            (it may have taken effect); if it still fails, run `safari-browser dialog list`.
             """
         case .emptyText:
             return """
