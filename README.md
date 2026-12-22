@@ -16,11 +16,31 @@ macOS native browser automation CLI via Safari + AppleScript.
 
 ### When to use
 
-```
-Need login? ──── Yes → safari-browser
-              └── No → Need headless/CI? ──── Yes → Playwright / agent-browser
-                                           └── No → Either works
-```
+Judge the risk before you open a page. Trying it headless first to see whether the site
+refuses does not work: by then the visit is recorded against your address, account or
+institution. Go through these in order; the first "yes" decides the tool. Row 3 does
+not choose a tool, it adds a step, and it holds whichever tool the other rows choose:
+answer it also when row 2 already said yes.
+
+| | Question | If yes |
+|---|---|---|
+| 1 | Could the site harm you? A link you cannot account for, a host that is not who it claims to be, a browser warning, a page that wants something installed or allowed | Not Safari, which holds your signed-in sessions. Stop and find out first |
+| 2 | Could the visit harm you? A login or personal data; journal publishers and the databases that host their articles, banks and payments, social media, for reading as well as downloading; a site known to refuse automated visits | safari-browser |
+| 3 | More than 10 pages or files from one host? | Read the site's policy first |
+| 4 | Do you need to see it? Working on the page together with a script, or a capture for someone else or for the record | safari-browser |
+| 5 | Can you say who runs the site, and why it is low risk? | A headless tool (agent-browser, Playwright) |
+| | None of rows 1, 2, 4 and 5 | A headless tool in a session of its own, reading only |
+
+The full procedure is [OptimalBrowser/optimal-browser](https://github.com/OptimalBrowser/optimal-browser).
+safari-browser needs a Mac; where it cannot run and a row asks for it, stop rather than fall back to headless.
+
+A full-page screenshot of a headless tool can miss content: `agent-browser screenshot --full` and
+Playwright CLI leave a cross-origin iframe outside the viewport blank and report success (agent-browser
+0.29.1 and 0.45.1, `@playwright/cli` 0.1.27, measured on a local page 2026-12-19, #384; first seen on a public
+Google Sites page 2026-11-16). Make the viewport as tall as the page and take an ordinary screenshot, or use
+Chrome itself with a tall window (`--headless=new --screenshot --window-size=1100,<height>`, which showed the
+whole of that page), then look at the image: a page that lays itself out by the height of the window can still
+be cut off.
 
 ### Use cases
 
