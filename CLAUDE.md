@@ -539,7 +539,7 @@ used to read the target tab's URL when a tab flag is given).
 - **腳本從不 `git tag`、`git push`、呼叫 `gh`。** 發出 release 是維護者親手的事，腳本只印指令。
   守住這條的是 `release-test.sh` 的 git shim 與「**每一次**執行都檢查 log」的結尾斷言，不是某一組斷言。
   shim 是 **allowlist**：只放行腳本實際用到的唯讀 subcommand（`rev-parse`、`status`、`ls-files`、`describe`、
-  只做列表的 `tag`、`remote get-url`），其他一律拒絕並記錄；它不認得的帶值選項（如 `--config-env`）會讓值被
+  只做列表的 `tag`、`remote get-url`，以及目的地在 `.build/release-checkout/` 底下的 `clone`），其他一律拒絕並記錄；它不認得的帶值選項（如 `--config-env`）會讓值被
   當成 subcommand，同樣被拒（往安全的方向失敗）。腳本要多用一個 git subcommand，先確認它唯讀，再加進
   allowlist。它防的是回歸、不是沙箱：絕對路徑的 git 或 alias 繞得過。改腳本時不要為了「方便」加進去。
   **腳本跑完不等於 release 已發出**：它印出的指令才會發出，所以不要把「`scripts/release.sh` 成功」當成
@@ -572,7 +572,12 @@ used to read the target tab's URL when a tab flag is given).
   binary 本身是 `minos 15.0`）。
 - 印出的指令不帶行尾 `#` 註解（zsh 沒開 interactivecomments 時會當成參數）；該看到什麼另起一行寫。
   `gh` 那行的 `--repo` 從 `origin` 推出，只認 github.com 的 owner/name。
-- 已知缺口（獨立審查 #308 找到，已開 issue）：建置在活的 checkout 裡跑、不釘也不記錄依賴版本（#309）。
+- 建置在 tag 的一份獨立 clone 裡跑（`.build/release-checkout/src`，#309），不在活的 checkout：建置要幾分鐘，別的
+  session 會 commit 或切分支。**位置要固定**：binary 記著目的檔的絕對路徑，換位置 cdhash 就可能不同，而預演與正式版
+  靠 cdhash 比對（`PROVENANCE`；不同只警告，不擋）。`mkdir` 也讓兩個 release 不會同時用它；被 SIGKILL 時會留下，下一次
+  會拒絕並說明。依賴沿用這個 checkout 的 `Package.resolved`（`--force-resolved-versions`，沒有就拒絕）；這個檔不受 git
+  追蹤，所以同一個 tag 在兩個 checkout 仍可能用不同的依賴，輸出裡有它的複本。要改成追蹤，得先改 `build-and-install`
+  規格「git 忽略它」那一條。
 - 簽章用什麼是釘住的（#310）：entitlements 必須**逐字等於** `release.sh` 裡的 `EXPECTED_ENTITLEMENTS_JSON`
   （建置前比檔案、簽完比每個切片實際帶的），改 `Entitlements.plist` 要同一個 commit 改那一行；team 由
   `EXPECTED_TEAM_ID` 指定，來自環境變數或 repo 根目錄被 git 忽略的 `.env`（**team ID 不寫進 repo**），沒有就拒絕；
