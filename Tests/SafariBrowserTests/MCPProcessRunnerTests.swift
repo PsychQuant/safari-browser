@@ -4,8 +4,8 @@ import Darwin
 @testable import SafariBrowser
 
 /// How long a run may take whose time is not what its test checks (#442). A passing run does not wait for it.
-/// A fixture's worker outlives the longest timeout (60 s, twice this) by its own sleep, and each test that
-/// waits next to a run cancels it when it ends early, so no worker is left to run until its timeout.
+/// Each test that waits next to a run cancels it when it ends early; it does not wait for the worker to be gone. Should
+/// that fail too, a worker ends by itself: most sleep 120 s, one 30 s.
 let mcpStartupBudget: TimeInterval = 30
 
 /// For a test whose subject is the timeout: the worker has to have started by then, and on a busy machine an
@@ -54,34 +54,36 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
     }
 
     func testStoppedWorkerWaitsForTimeoutInsteadOfBeingMistakenForExit() async {
-        let ((result, seconds), timeout) = await runUntilStarted(timeouts: [1, 5, mcpStartupBudget]) { timeout in
+        let (result, _) = await runUntilStarted(timeouts: [1, 5, mcpStartupBudget]) { timeout in
             let started = ProcessInfo.processInfo.systemUptime
             let result = await fixture(timeout: timeout).run(
                 arguments: ["import os,signal; print('stopped-fixture',flush=True); os.kill(os.getpid(),signal.SIGSTOP)"],
                 input: Data(), expectedImage: "test")
-            return ((result, ProcessInfo.processInfo.systemUptime - started), !result.stdout.isEmpty, result.failure)
+            let seconds = ProcessInfo.processInfo.systemUptime - started
+            // Of every attempt, also one that is given up: a timeout that is reported early is the product's failure.
+            XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout, "the \(timeout) s run ended early: \(result.failure ?? "no failure")")
+            return (result, !result.stdout.isEmpty, result.failure)
         }
         XCTAssertEqual(result.stdout, Data("stopped-fixture\n".utf8))
         XCTAssertTrue(result.failure?.contains("timed out") == true)
-        XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout,
-                                    "A stopped event must not prematurely retire a live worker")
     }
 
     func testStoppedSupervisorRetainsTheLeaderUntilTimeout() async {
         // Deliberately non-cooperative helper fixture: it stops itself before
         // interpreting bootstrap input. The host owns this direct-child leader.
         let python = URL(fileURLWithPath: "/usr/bin/python3")
-        let ((result, seconds), timeout) = await runUntilStarted(timeouts: [1, 5, mcpStartupBudget]) { timeout in
+        let (result, _) = await runUntilStarted(timeouts: [1, 5, mcpStartupBudget]) { timeout in
             let runner = MCPProcessRunner(executable: python, workerPrefix: ["-c"], supervisorExecutable: python, timeout: timeout)
             let started = ProcessInfo.processInfo.systemUptime
             let result = await runner.run(arguments: ["import os,signal; print('stopped-supervisor',flush=True); os.kill(os.getpid(),signal.SIGSTOP)"],
                                           input: Data(), expectedImage: "fixture")
-            return ((result, ProcessInfo.processInfo.systemUptime - started), !result.stdout.isEmpty, result.failure)
+            let seconds = ProcessInfo.processInfo.systemUptime - started
+            // Of every attempt, also one that is given up: a timeout that is reported early is the product's failure.
+            XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout, "the \(timeout) s run ended early: \(result.failure ?? "no failure")")
+            return (result, !result.stdout.isEmpty, result.failure)
         }
         XCTAssertEqual(result.stdout, Data("stopped-supervisor\n".utf8))
         XCTAssertTrue(result.failure?.contains("timed out") == true)
-        XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout,
-                                    "A stopped group leader must remain reserved until timeout")
     }
 
     func testShutdownCancelsActiveExecutionAndRejectsLaterCalls() async throws {

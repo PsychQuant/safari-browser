@@ -6,17 +6,17 @@ import XCTest
 final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
     private var binary: URL { Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser") }
     /// #380: how long the steps that only wait for a helper to get going may take. In full runs this class
-    /// failed twice when they were 1.5 s and the helper's deadline 3 s: a prefix was not sent in time, and `kill`
-    /// returned -1, whose errno was not recorded. A helper that had ended, for instance at its deadline, fits
+    /// failed twice when they were 1.5 s and the helper's deadline 3 s: a prefix was not sent in time, and both `kill`
+    /// calls returned -1; errno was not recorded. A helper that had ended, for instance at its deadline, fits
     /// that; it was not shown. These waits are not what the tests check, and each returns as soon as
     /// its condition holds, so a wide budget does not slow a passing run. The checks that a cancellation, a
     /// cap or a lease EOF ends the helper promptly have `promptBudget` (malformed metadata has the start-up
     /// budget, because that wait includes the start-up), and each checks that the helper's own deadline is still far off, so that a helper ending at its deadline cannot pass
     /// for a prompt exit.
     fileprivate static let startupBudget: TimeInterval = 30
-    /// The helper's own deadline, written in its header before it is started. No test has more than four waits of the
-    /// start-up budget, so a step that takes its whole budget is what fails, and is named, before the deadline is
-    /// reached, as long as the launch itself takes less than a minute; `assertDeadlineAhead` tells when it did not.
+    /// The helper's own deadline, counted from before it is started. It leaves room for the four start-up waits that a
+    /// test has at most, and a minute for the launch and the rest. When even that is not enough,
+    /// `assertDeadlineAhead` fails with the time of each step.
     fileprivate static let helperDeadline: TimeInterval = 6 * startupBudget
     /// How long a helper that has to end at once may take. What it is told apart from is the deadline, at
     /// least 10 s away (`assertDeadlineAhead`), so this can allow for a busy machine: it was 0.5 s, and 1 s
@@ -70,7 +70,11 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
                 let count = data.withUnsafeBytes { Darwin.write(metadata.value, $0.baseAddress!.advanced(by: offset), min(16384, data.count - offset)) }
                 if count > 0 { offset += count }
                 else if count < 0, errno == EPIPE { return offset }
-                else if count < 0, errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK { throw MCPWorkerLaunchError.descriptors }
+                else if count < 0, errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK {
+                    let reason = errno
+                    note("write failed with errno \(reason)"); XCTFail("The write failed with errno \(reason) (\(trace))")
+                    throw MCPWorkerLaunchError.descriptors
+                }
                 else { var item = pollfd(fd: metadata.value, events: Int16(POLLOUT), revents: 0); _ = poll(&item, 1, 5) }
             }
             return offset
