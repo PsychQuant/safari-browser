@@ -1254,14 +1254,15 @@ enum SafariBridge {
     }
 
     private static let leftPDFMark = "SBPDF:"
-    private static let locationMark = "SBLOC:"
+    private static let locationMark = "SBDOC:"
 
     /// Navigates `docRef` and leaves in `_left` the address of the document it left if that was a PDF, else "".
+    /// The PDF's document is marked: another document does not have the mark, whatever its address.
     ///
     /// #9: `do JavaScript` avoids a race with the page's own redirects; `set URL` is for when it fails
     /// (`about:blank`, no open tab). A `do JavaScript` that answers nothing leaves its variable undefined.
     static func navigationScript(url: String, docRef: String) -> String {
-        let js = "(function(){ var left = ''; try { if (document.contentType === 'application/pdf') left = '\(leftPDFMark)' + location.href; } catch (e) {} "
+        let js = "(function(){ var left = ''; try { if (document.contentType === 'application/pdf') { window.__sbLeftPDF = 1; left = '\(leftPDFMark)' + location.href; } } catch (e) {} "
             + "window.location.href=\(url.jsStringLiteral); return left; })()"
         return """
                     set _left to ""
@@ -1287,8 +1288,7 @@ enum SafariBridge {
     @TaskLocal static var pdfReadBack = PDFReadBack()
 
     /// #322: a tab that showed a PDF was seen to get the new address while its document stayed the PDF, so that
-    /// everything after `open` ran on the PDF. Any other document ends the wait, whatever its address (a server may
-    /// redirect). A document that is still the PDF is only reported, not a failure: a server that takes longer than
+    /// everything after `open` ran on the PDF. A document without the mark ends the wait, whatever its address. A document that is still the PDF is only reported, not a failure: a server that takes longer than
     /// the wait looks the same.
     private static func reportPDFThatStayed(
         _ old: String, newURL: String, docRef: String, warnWriter: ((String) -> Void)?
@@ -1299,19 +1299,23 @@ enum SafariBridge {
         let wait = pdfReadBack
         let deadline = ProcessInfo.processInfo.systemUptime + wait.budget
         var stayed = false
-        repeat {
+        while true {
             try await Task.sleep(for: .seconds(wait.interval))
+            let left = deadline - ProcessInfo.processInfo.systemUptime
+            guard left > 0 else { break }
             do {
+                // The last read may take a second longer than the wait: less is too short for a busy machine.
                 let answer = try await runAppleScript(
-                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + location.href\" in \(docRef)")
-                stayed = answer.hasPrefix(locationMark)
-                if stayed, answer.dropFirst(locationMark.count) != old { return }
+                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.__sbLeftPDF ? 'old' : 'new')\" in \(docRef)",
+                    timeout: max(left, 1))
+                if answer == locationMark + "new" { return }
+                stayed = answer == locationMark + "old"
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 stayed = false
             }
-        } while ProcessInfo.processInfo.systemUptime < deadline
+        }
         let seconds = String(format: "%g", wait.budget)
         emitDiagnosticLine(stayed
             ? """

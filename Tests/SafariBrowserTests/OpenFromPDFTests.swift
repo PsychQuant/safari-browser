@@ -1,20 +1,21 @@
+import JavaScriptCore
 import XCTest
 @testable import SafariBrowser
 
 /// #322: `open` on a tab that shows a PDF looks whether the document really changed.
 final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
-    /// Answers the navigation with the document it left, then each read of `location.href` with the next answer
+    /// Answers the navigation with the document it left, then each read of the mark with the next answer
     /// (the last one repeats).
     private final class Safari: @unchecked Sendable {
         let lock = NSLock()
         var left: String, answers: [String], sent: [String] = []
         init(left: String, answers: [String] = []) { self.left = left; self.answers = answers }
-        var reads: Int { lock.withLock { sent.filter { $0.contains("SBLOC:") }.count } }
+        var reads: Int { lock.withLock { sent.filter { $0.contains("SBDOC:") }.count } }
         func respond(_ script: String) throws -> String {
             try lock.withLock {
                 sent.append(script)
                 if script.contains("window.location.href=") { return left }
-                guard script.contains("SBLOC:") else { return "" }
+                guard script.contains("SBDOC:") else { return "" }
                 let answer = answers.count > 1 ? answers.removeFirst() : answers.first ?? ""
                 if answer == "error" { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
                 return answer
@@ -35,7 +36,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
 
     // spectra-scenario: navigation / A tab that shows a PDF keeps its document / the old document answers
     func testADocumentThatDidNotChangeIsReported() async throws {
-        let safari = Safari(left: "SBPDF:https://conf.example/program.pdf?token=SECRET", answers: ["SBLOC:https://conf.example/program.pdf?token=SECRET"])
+        let safari = Safari(left: "SBPDF:https://conf.example/program.pdf?token=SECRET", answers: ["SBDOC:old"])
         let printed = try await open("https://conf.example/news", safari)
         XCTAssertEqual(printed, """
             Warning: after 0.2 s the tab still runs the PDF it showed before (https://conf.example/program.pdf?…), \
@@ -47,7 +48,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
 
     // spectra-scenario: navigation / A tab that shows a PDF goes to the page / a redirect is not a failure
     func testAnyOtherDocumentEndsTheWaitQuietly() async throws {
-        let safari = Safari(left: "SBPDF:https://conf.example/p.pdf", answers: ["SBLOC:https://conf.example/p.pdf", "error", "SBLOC:https://login.example/"])
+        let safari = Safari(left: "SBPDF:https://conf.example/p.pdf", answers: ["SBDOC:old", "error", "SBDOC:new"])
         let printed = try await open("https://conf.example/news", safari)
         XCTAssertEqual(printed, "")
         XCTAssertEqual(safari.reads, 3)
@@ -76,11 +77,30 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// Safari answers nothing for a script that does not parse, and then the variable is undefined.
-    func testTheNavigationScriptCompilesAndReturnsTextWithoutAnAnswer() throws {
+    /// The page's half, run in JavaScriptCore: only a PDF is marked, and the mark is not an address.
+    func testOnlyThePDFIsMarkedAndANewDocumentIsNot() throws {
+        let script = SafariBridge.navigationScript(url: "https://a.example/new", docRef: "x")
+        let js = try XCTUnwrap(script.components(separatedBy: "do JavaScript \"").last?.components(separatedBy: "\" in x").first)
+            .replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+        for (type, answer, mark) in [("application/pdf", "SBPDF:https://a.example/p.pdf", "1"), ("text/html", "", "undefined")] {
+            let context = try XCTUnwrap(JSContext())
+            context.evaluateScript("var window = this, location = {href: 'https://a.example/p.pdf'}, document = {contentType: '\(type)'};")
+            XCTAssertEqual(context.evaluateScript(js)?.toString(), answer)
+            XCTAssertEqual(context.evaluateScript("'' + window.__sbLeftPDF")?.toString(), mark)
+            XCTAssertEqual(context.evaluateScript("location.href")?.toString(), "https://a.example/new")
+        }
+    }
+
+    /// `do JavaScript` that answers nothing leaves its variable undefined; `delay 0` does the same without Safari.
+    func testANavigationThatAnswersNothingGivesAnEmptyText() throws {
         let script = SafariBridge.navigationScript(url: "https://a.example/\"x\\y'", docRef: "tab 2 of window id 7")
-        XCTAssertTrue(script.contains("application/pdf"))
         var error: NSDictionary?
         XCTAssertTrue(NSAppleScript(source: "tell application \"Safari\"\n\(script)\nend tell\n")!.compileAndReturnError(&error), "\(error ?? [:])")
+        let lines = script.components(separatedBy: "\n").map { line in
+            line.contains("do JavaScript") ? "set _left to delay 0" : line.contains("set URL") ? "error \"not reached\"" : line
+        }
+        let answer = NSAppleScript(source: lines.joined(separator: "\n") + "\nreturn _left\n")!.executeAndReturnError(&error)
+        XCTAssertNil(error)
+        XCTAssertEqual(answer.stringValue, "")
     }
 }
