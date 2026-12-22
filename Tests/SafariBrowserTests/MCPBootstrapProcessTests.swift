@@ -6,18 +6,17 @@ import XCTest
 final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
     private var binary: URL { Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser") }
     /// #380: how long the steps that only wait for a helper to get going may take. In full runs this class
-    /// failed twice with only one pipe buffer (65520 bytes) of a prefix sent within the old 1.5 s; `kill` then
-    /// returned -1 both times (its errno was not recorded), which fits a helper that had ended, for instance
-    /// at the old 3 s header deadline. These waits are not what the tests check, and each returns as soon as
+    /// failed twice when they were 1.5 s and the helper's deadline 3 s: a prefix was not sent in time, and `kill`
+    /// returned -1, whose errno was not recorded. A helper that had ended, for instance at its deadline, fits
+    /// that; it was not shown. These waits are not what the tests check, and each returns as soon as
     /// its condition holds, so a wide budget does not slow a passing run. The checks that a cancellation, a
     /// cap, a lease EOF or malformed metadata ends the helper promptly have `promptBudget`, and each checks
     /// that the helper's own deadline is still far off, so that a helper ending at its deadline cannot pass
     /// for a prompt exit.
     fileprivate static let startupBudget: TimeInterval = 30
-    /// The helper's own deadline, written in its header. It is ahead of any two waits in a row; the test
-    /// with three (`testCancellationAfterCompleteEnvironmentDoesNotStartCLI`) can reach it when all three
-    /// take their whole budget, and then fails, naming the step.
-    fileprivate static let helperDeadline: TimeInterval = 2 * startupBudget
+    /// The helper's own deadline, written in its header. No test has more than four waits, so a
+    /// step that takes its whole budget is what fails, and is named, before the deadline is reached.
+    fileprivate static let helperDeadline: TimeInterval = 5 * startupBudget
     /// How long a helper that has to end at once may take. What it is told apart from is the deadline, at
     /// least 10 s away (`assertDeadlineAhead`), so this can allow for a busy machine: it was 0.5 s, and 1 s
     /// in one test, and nobody had looked at those under load (#442).
@@ -30,17 +29,18 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         let status: MCPWorkerFD
         /// The `systemUptime` at which the helper ends itself if it has not finished.
         let deadline: TimeInterval
-        private let launchedAt = ProcessInfo.processInfo.systemUptime
-        /// When each step ended, in seconds since the helper was launched, for failure messages (#380, #442).
+        private let launchedAt: TimeInterval
+        /// When each step ended, in seconds since the launch began, for failure messages (#380, #442).
         private(set) var steps: [String] = []
         func note(_ step: String) {
             steps.append(String(format: "%@ at %.3f s", step, ProcessInfo.processInfo.systemUptime - launchedAt))
         }
         var trace: String { steps.isEmpty ? "no step ended" : steps.joined(separator: ", ") }
         init(child: MCPChildReservation, metadata: MCPWorkerFD, lease: MCPWorkerFD, output: MCPWorkerFD, status: MCPWorkerFD,
-             deadline: TimeInterval) {
+             deadline: TimeInterval, launchedAt: TimeInterval) {
             self.child = child; self.metadata = metadata; self.lease = lease; self.output = output; self.status = status
-            self.deadline = deadline
+            self.deadline = deadline; self.launchedAt = launchedAt
+            note("launched")
         }
         /// A promptness check means something only while the helper's own deadline is far off (#380).
         func assertDeadlineAhead(file: StaticString = #filePath, line: UInt = #line) {
@@ -76,6 +76,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         }
     }
     private func launch(marker: URL) throws -> Harness {
+        let launchedAt = ProcessInfo.processInfo.systemUptime
         let (metadataRead, metadataWrite) = try MCPWorkerFD.pipePair()
         let (leaseRead, leaseWrite) = try MCPWorkerFD.pipePair()
         let (outputRead, outputWrite) = try MCPWorkerFD.pipePair()
@@ -96,7 +97,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
                           4: leaseRead.value, 5: statusWrite.value], argument0: "/usr/bin/python3", blockTermination: true)
         metadataRead.close(); leaseRead.close(); outputWrite.close(); statusWrite.close()
         return Harness(child: child, metadata: metadataWrite, lease: leaseWrite, output: outputRead, status: statusRead,
-                       deadline: helperDeadline)
+                       deadline: helperDeadline, launchedAt: launchedAt)
     }
     private func directory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -255,7 +255,7 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         for index in 1...repeats {
             let (run, _) = try await runUntilStarted(timeouts: [0.6, 5, mcpStartupBudget]) { timeout in
                 let run = try await runLateJoinScenario(timeout: timeout)
-                return (run, !run.result.stdout.isEmpty)
+                return (run, !run.result.stdout.isEmpty, run.result.failure)
             }
             checkLateJoin(run, label: repeats > 1 ? "run \(index)/\(repeats): " : "")
         }
