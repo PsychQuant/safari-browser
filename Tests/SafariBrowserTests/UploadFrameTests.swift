@@ -334,9 +334,12 @@ final class UploadFrameWebKitTests: XCTestCase, @unchecked Sendable {
         let srcdoc = Self.inner.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
         // A sandboxed frame has an origin of its own, as a frame from another site does.
         await tab.load(html: "<!doctype html><iframe id=same srcdoc=\"\(srcdoc)\"></iframe><iframe id=other sandbox=allow-scripts srcdoc=\"\(srcdoc)\"></iframe>")
-        for _ in 0..<600 where tab.evaluate("String(document.readyState==='complete'&&!!document.getElementById('same').contentDocument.getElementById('out'))") != "true" {
+        let ready = "String(document.readyState==='complete'&&!!document.getElementById('same').contentDocument.getElementById('out'))"
+        for _ in 0..<600 {
+            if tab.evaluate(ready) == "true" { break }
             try await Task.sleep(for: .milliseconds(50))
         }
+        XCTAssertEqual(tab.evaluate(ready), "true", "the page and its frame did not load within 30 s")
         tab.page.forced = { [weak tab] in tab?.evaluate($0) }
         return tab
     }
