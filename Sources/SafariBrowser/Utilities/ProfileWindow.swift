@@ -17,9 +17,9 @@ enum ProfileWindow {
             case .noItem(let profile):
                 return "Safari's New Window menu has no item for the profile \"\(profile)\". `safari-browser documents --json` lists the profiles of the open windows. No window was opened."
             case .notSeen(let profile):
-                return "The menu item was pressed, but no new window of the profile \"\(profile)\" was seen within 5 seconds. A window may have opened; the page was not opened in it."
+                return "The menu item was pressed, but no new window of the profile \"\(profile)\" was seen twice in a row within 5 seconds. A window may have opened; the page was not opened in it."
             case .several(let profile):
-                return "More than one new window of the profile \"\(profile)\" appeared, so it is not known which one this command opened. The page was not opened."
+                return "More than one new window of the profile \"\(profile)\" appeared, or one whose id could not be read, so it is not known which one this command opened. The page was not opened."
             }
         }
     }
@@ -49,6 +49,7 @@ enum ProfileWindow {
     static func open(
         _ url: String, profile: String, session: GUISession = .live,
         warn: (String) -> Void = TargetOptions.stderrWarnWriter,
+        now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         sleep: (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) async throws {
         try session.requireAvailable()
@@ -62,11 +63,14 @@ enum ProfileWindow {
         case "NO_ITEM": throw Failure.noItem(profile)
         default: throw Failure.noMenu
         }
+        let deadline = now() + 5
         var candidate: Int?
-        for _ in 0..<20 {
+        while true {
             try await sleep(0.25)
-            let new = Set(try await SafariBridge.listAllWindows().filter { $0.profile == profile }.compactMap(\.windowID)).subtracting(before)
-            guard new.count <= 1 else { throw Failure.several(profile) }
+            let ids = try await SafariBridge.listAllWindows().filter { $0.profile == profile }.map(\.windowID)
+            guard now() < deadline else { throw Failure.notSeen(profile) }
+            let new = Set(ids.compactMap { $0 }).subtracting(before)
+            guard new.count <= 1, !ids.contains(nil) else { throw Failure.several(profile) }
             // Seen twice: the user may open a window of the same profile at the same moment.
             defer { candidate = new.first }
             if let id = new.first, id == candidate {
@@ -74,6 +78,5 @@ enum ProfileWindow {
                 return
             }
         }
-        throw Failure.notSeen(profile)
     }
 }

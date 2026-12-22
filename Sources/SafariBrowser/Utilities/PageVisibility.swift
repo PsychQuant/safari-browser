@@ -23,19 +23,26 @@ final class PageVisibilityWatch: @unchecked Sendable {
     @TaskLocal static var warn: @Sendable (String) -> Void = TargetOptions.stderrWarnWriter
 
     private let lock = NSLock()
-    /// `wait` asks at each poll, because it names the state at its timeout; the others ask once.
-    private let atEachRead: Bool
     private var seen: PageVisibility?
     private var warned = false
 
-    private init(atEachRead: Bool) { self.atEachRead = atEachRead }
-
-    static func reading<T>(atEachRead: Bool = false, _ body: () async throws -> T) async rethrows -> T {
-        try await $current.withValue(PageVisibilityWatch(atEachRead: atEachRead)) { try await body() }
+    static func reading<T>(_ body: () async throws -> T) async rethrows -> T {
+        try await $current.withValue(PageVisibilityWatch()) { try await body() }
     }
 
+    /// The state the page gave last; `wait` names it at its timeout.
     var last: PageVisibility { lock.withLock { seen ?? .unknown } }
-    var asks: Bool { lock.withLock { atEachRead || seen == nil } }
+    var asks: Bool { lock.withLock { seen == nil } }
+
+    func note(_ state: PageVisibility) {
+        let warns = lock.withLock {
+            seen = state
+            guard state == .hidden, !warned else { return false }
+            warned = true
+            return true
+        }
+        if warns { Self.warn(PageVisibility.warning + "\n") }
+    }
 
     // MARK: - the AppleScript half
 
@@ -43,7 +50,8 @@ final class PageVisibilityWatch: @unchecked Sendable {
     private static let separator: Character = "\u{1D}"
 
     /// Puts the state of `ref` into `_v`; "" when it cannot be read. It comes after the read of the page, so nothing
-    /// is put between a check of the target and the code that relies on it.
+    /// is put between a check of the target and the code that relies on it. A page can replace the property, so
+    /// only the two known words get into the reply: anything else could end the prefix early.
     static func readStatement(in ref: String) -> String {
         """
         set _v to ""
@@ -52,6 +60,7 @@ final class PageVisibilityWatch: @unchecked Sendable {
                     set _v to do JavaScript "document.visibilityState" in \(ref)
                 end timeout
                 set _v to _v as text
+                if _v is not "visible" and _v is not "hidden" then set _v to ""
             on error
                 set _v to ""
             end try
@@ -80,14 +89,7 @@ final class PageVisibilityWatch: @unchecked Sendable {
         guard framed.starts(with: Self.mark.unicodeScalars) else { return reply }
         let rest = framed.dropFirst(Self.mark.unicodeScalars.count)
         guard let end = rest.firstIndex(of: Self.separator.unicodeScalars.first!) else { return reply }
-        let state = PageVisibility(state: String(String.UnicodeScalarView(rest[..<end])))
-        let warns = lock.withLock {
-            seen = state
-            guard state == .hidden, !warned else { return false }
-            warned = true
-            return true
-        }
-        if warns { Self.warn(PageVisibility.warning + "\n") }
+        note(PageVisibility(state: String(String.UnicodeScalarView(rest[..<end]))))
         let text = rest[rest.index(after: end)...]
         return String(String.UnicodeScalarView(trimmed ? text.drop { CharacterSet.whitespacesAndNewlines.contains($0) } : text))
     }
@@ -103,12 +105,13 @@ extension PageVisibility {
             .compactMap { doc in doc.windowID.map { (window: $0, tab: doc.tabInWindow) } }
         let answers = await ask(asked)
         return documents.map { doc in
+            guard let id = doc.windowID else { return .unknown }
             guard doc.isCurrent else { return hasCurrent.contains(doc.window) ? .hidden : .unknown }
-            return doc.windowID.flatMap { answers[$0] } ?? .unknown
+            return answers[id] ?? .unknown
         }
     }
 
-    /// One AppleScript for all windows, at most one second for each. A window whose current tab is another by now is
+    /// One AppleScript for all windows, at most one second for each Apple event. A window whose current tab is another by now is
     /// left out.
     static func script(_ tabs: [(window: Int, tab: Int)]) -> String {
         """
@@ -116,13 +119,13 @@ extension PageVisibility {
         tell application "Safari"
             repeat with _p in {\(tabs.map { "{\($0.window), \($0.tab)}" }.joined(separator: ", "))}
                 try
-                    set _w to window id (item 1 of _p)
-                    if (index of current tab of _w) is (item 2 of _p) then
-                        with timeout of 1 second
+                    with timeout of 1 second
+                        set _w to window id (item 1 of _p)
+                        if (index of current tab of _w) is (item 2 of _p) then
                             set _v to do JavaScript "document.visibilityState" in tab (item 2 of _p) of _w
-                        end timeout
-                        set _out to _out & (item 1 of _p) & ":" & _v & ","
-                    end if
+                            if _v is "visible" or _v is "hidden" then set _out to _out & (item 1 of _p) & ":" & _v & ","
+                        end if
+                    end timeout
                 end try
             end repeat
         end tell

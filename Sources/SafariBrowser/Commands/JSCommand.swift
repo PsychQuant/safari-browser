@@ -427,7 +427,10 @@ struct JSCommand: AsyncParsableCommand {
         // result. The wrapper marks the slot before it evaluates the code, so a slot that is there and unmarked
         // means nothing ran and the other form may be tried; a slot that is gone means the page was replaced
         // (navigation, a reload of the same address) and the code may have run, so it is never run again.
-        _ = try await SafariBridge.doJavaScript(slot.presetScript, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+        // #321: this does not read the page yet; the call that runs the code asks for the visibility.
+        _ = try await PageVisibilityWatch.$current.withValue(nil) {
+            try await SafariBridge.doJavaScript(slot.presetScript, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+        }
         // Only the form that compiles here is sent when one does (`JSSyntaxHint`, as on the plain path): the form that
         // cannot parse is then never what meets a page that was replaced between two of the calls. When neither
         // compiles here, or the code is too long to check, both are tried, expression first; the slot's mark is what

@@ -243,7 +243,7 @@ struct WaitCommand: AsyncParsableCommand {
         } else if let forUrl {
             try await waitForURL(pattern: forUrl, sleep: sleep, now: now)
         } else if let js {
-            try await PageVisibilityWatch.reading(atEachRead: true) { try await waitForJS(expression: js, sleep: sleep, now: now) }
+            try await PageVisibilityWatch.reading { try await waitForJS(expression: js, sleep: sleep, now: now) }
         } else if let milliseconds {
             let duration = try Self.nanoseconds(forMilliseconds: milliseconds)
             try await sleep(duration)
@@ -387,14 +387,21 @@ struct WaitCommand: AsyncParsableCommand {
         try await pollUntilDeadline(deadline, sleep: sleep, now: now) {
             let result: String
             do {
-                result = try await SafariBridge.doJavaScript(
-                    "!!(\(expression)) ? 'true' : ''",
-                    target: anchored, firstMatch: firstMatch, warnWriter: nil,
-                    profile: target.resolveProfile())
+                // #321: the page adds its visibility to the answer itself, so that asking for it takes no time from
+                // the deadline. The bridge does not ask again.
+                result = try await PageVisibilityWatch.$current.withValue(nil) {
+                    try await SafariBridge.doJavaScript(
+                        "(!!(\(expression)) ? 'true' : '') + '|' + document.visibilityState",
+                        target: anchored, firstMatch: firstMatch, warnWriter: nil,
+                        profile: target.resolveProfile())
+                }
             } catch let error as SafariBrowserError {
                 throw JSCommand.anchoredFailure(error, original: original, anchored: anchored)
             }
-            return result.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+            let parts = result.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+            PageVisibilityWatch.current?.note(PageVisibility(state: parts.count > 1 ? parts[1] : ""))
+            return parts.first == "true"
         }
     }
 }
