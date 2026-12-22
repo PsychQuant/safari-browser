@@ -4,8 +4,8 @@ import Foundation
 /// window chrome. The global scanner (`DialogTreeScanner`, behind `dialog
 /// list`, `dismiss`, `is dialog` and the dialog state in `documents` / `tabs`)
 /// keeps its own copy of the dialog test and walks the whole window, chrome
-/// and window root included; changing that is left to #326 (maintainer's scope
-/// decision on #328, 2026-11-01).
+/// included. A window root with a dialog subrole is a dialog there only when it
+/// is not a browser window, which it tells by this chrome list (#333).
 enum DialogCandidate {
     /// A native dialog or sheet, matched by role or subrole — the same test the
     /// scanner makes. The probe applies it only below its target window and

@@ -37,7 +37,8 @@ final class DialogTreeScannerTests: XCTestCase {
         func role(_ node: Int, timeout: Float) throws -> String {
             guard timeout >= minimumRoleTimeout else { throw DialogProbeReadError.unavailable }
             try check("role")
-            return nodes[node]!.role
+            guard let node = nodes[node] else { throw DialogProbeReadError.unavailable }
+            return node.role
         }
         func subrole(_ node: Int, timeout: Float) throws -> String? {
             try check("subrole")
@@ -195,6 +196,48 @@ final class DialogTreeScannerTests: XCTestCase {
             ])
             XCTAssertEqual(scan(p).scanResult, .one(.init(message: "App modal", buttons: [])))
         }
+    }
+
+    /// #333: a web page window that reports a dialog subrole, with its toolbar and its tab bar.
+    private func browserWindow(_ subrole: String = "AXDialog", below: [Int: Node] = [:], children: [Int] = []) -> Provider {
+        Provider(nodes: [
+            1: Node(role: "AXWindow", subrole: subrole, children: children + [2, 5], id: 42),
+            2: Node(role: "AXToolbar", children: [3]),
+            3: Node(role: "AXButton", title: "Reload"),
+            5: Node(role: "AXOpaqueProviderGroup", subrole: "AXOpaqueProviderList", children: [6]),
+            6: Node(role: "AXRadioButton", subrole: "AXTabButton", title: "A page"),
+        ].merging(below) { $1 })
+    }
+
+    // spectra-scenario: global-dialog-inspection / A web page window that reports a dialog subrole / its toolbar has buttons
+    func testABrowserWindowIsNotItselfADialog() {
+        for subrole in ["AXDialog", "AXSystemDialog"] {
+            let result = scan(browserWindow(subrole))
+            XCTAssertEqual(result.scanResult, .none)
+            XCTAssertTrue(result.isComplete)
+        }
+        var tabBarOnly = browserWindow()
+        tabBarOnly.nodes[1]!.children = [5]
+        XCTAssertEqual(scan(tabBarOnly).scanResult, .none)
+    }
+
+    // spectra-scenario: global-dialog-inspection / A web page window that reports a dialog subrole / with a sheet
+    func testASheetOfSuchAWindowIsFoundAlone() {
+        let result = scan(browserWindow(below: [
+            7: Node(role: "AXSheet", children: [8, 9]),
+            8: Node(role: "AXStaticText", text: "Save as"),
+            9: Node(role: "AXButton", title: "Cancel"),
+        ], children: [7]))
+        XCTAssertEqual(result.scanResult, .one(.init(message: "Save as", buttons: ["Cancel"])))
+    }
+
+    /// Whether it is a browser window is not known: it stays a candidate, and nothing may be pressed on it.
+    func testAWindowWhoseChildrenCannotBeReadStaysAnIncompleteCandidate() {
+        var p = browserWindow()
+        p.nodes[1]!.children = [99] // no such node: its role cannot be read
+        let result = scan(p)
+        XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.scanResult, .inspectionIncomplete)
     }
 
     func testRepeatedNodesAndCyclesRemainUnknownWithoutInventingExtraCandidates() {

@@ -59,6 +59,26 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         role == "AXSheet" || role == "AXDialog" || subrole == "AXDialog" || subrole == "AXSystemDialog"
     }
 
+    /// #333: whether a window that reports a dialog subrole is a browser window: one of its own children is a toolbar
+    /// or a tab bar. A child that cannot be read leaves this open: the window then stays a candidate and the answer is
+    /// incomplete, so that no dialog is missed and nothing is pressed on a guess.
+    private func isBrowserWindow(
+        _ window: P.Node, provider: P, deadline: DispatchTime
+    ) -> (browser: Bool, complete: Bool) {
+        guard let children = try? provider.children(window, timeout: remaining(deadline)) else { return (false, false) }
+        var complete = true
+        for child in children.prefix(max(0, maxNodes)) {
+            do {
+                let role = try provider.role(child, timeout: remaining(deadline))
+                if DialogCandidate.isChromeRole(role) { return (true, true) }
+                guard DialogCandidate.needsSubroleForChrome(role) else { continue }
+                let subrole = try provider.subrole(child, timeout: remaining(deadline))
+                if DialogCandidate.isWindowChrome(role: role, subrole: subrole) { return (true, true) }
+            } catch { complete = false }
+        }
+        return (false, complete && children.count <= max(0, maxNodes))
+    }
+
     private func inspectWindow(
         _ window: P.Node, id: Int, provider: P, deadline: DispatchTime,
         snapshot: inout DialogTreeSnapshot<P.Node>, visited: inout Set<P.Node>
@@ -80,7 +100,13 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 }
                 if role == "AXWebArea" { continue }
                 let subrole = try provider.subrole(node, timeout: remaining(deadline))
-                if isDialog(role: role, subrole: subrole) {
+                var dialog = isDialog(role: role, subrole: subrole)
+                if dialog, depth == 0 {
+                    let window = isBrowserWindow(node, provider: provider, deadline: deadline)
+                    if window.browser { dialog = false }
+                    if !window.complete { snapshot.isComplete = false }
+                }
+                if dialog {
                     let detail = details(node, id: id, provider: provider, deadline: deadline, visited: &visited)
                     for candidate in [detail.candidate] + detail.nested {
                         if snapshot.candidates.contains(where: { $0.element == candidate.element }) {
