@@ -9,7 +9,7 @@ BINARY_NAME = safari-browser
 SAFARI_BROWSER_BIN ?= .build/debug/$(BINARY_NAME)
 export SAFARI_BROWSER_BIN
 
-.PHONY: test-repository-tracking test-stamp-version test-release
+.PHONY: test-repository-tracking test-stamp-version test-release test-strict-build
 .PHONY: test-data-interruption test-mutation-gate test-daemon-executor test-daemon-peer-disconnect test-dialog-harness test-install-atomic test-signature-entrypoint
 .PHONY: build build-debug install install-signed release-signed clean \
         verify-developer-id verify-install-signature \
@@ -242,6 +242,14 @@ test:
 test-repository-tracking:
 	python3 Tests/repository-tracking-test.py
 
+# Sources and the tests, compiled with warnings as errors; on failure every warning is
+# listed (#438). Its builds are in .build/strict*, so the usual .build is not rebuilt. A
+# newer toolchain can turn it red with warnings of its own: that is meant to be seen, and
+# the message names the toolchain.
+test-strict-build:
+	bash scripts/strict-build-test.sh
+	bash scripts/strict-build.sh
+
 test-unit:
 	python3 Tests/unit-runner-test.py
 	python3 scripts/run-unit-tests.py
@@ -300,7 +308,7 @@ test-mutation-gate:
 # test-install-signature-strict` refuses to pass on a partial run — that is
 # the target to use on a machine that has both identities, and the one this
 # repo's own verification uses.
-test-all: test-stamp-version test-release test-performance-trace test-repository-tracking test-unit test-smoke test-daemon-executor test-daemon-peer-disconnect test-daemon-socket-dir test-dialog-harness test-signature-entrypoint test-data-interruption test-mcp test-mcp-termination test-command-pacing test-background-dialog-harness test-current-dialog-harness
+test-all: test-stamp-version test-release test-performance-trace test-repository-tracking test-strict-build test-unit test-smoke test-daemon-executor test-daemon-peer-disconnect test-daemon-socket-dir test-dialog-harness test-signature-entrypoint test-data-interruption test-mcp test-mcp-termination test-command-pacing test-background-dialog-harness test-current-dialog-harness
 	@ALLOW_INCOMPLETE=1 $(MAKE) --no-print-directory test-install-signature
 	@echo "✓ unit + smoke + install-signature green"
 
