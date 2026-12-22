@@ -121,13 +121,17 @@ struct UploadFrame {
                 var file = new w.File([blob], '\(fileName.escapedForJS)', {type: '\(mimeType)'});
                 var dt = new w.DataTransfer();
                 dt.items.add(file);
+                if (!dt.files || dt.files.length !== 1 || dt.files[0] !== file) return 'NOT_TAKEN';
                 // Both before the first is sent: its handler can change the frame's own constructors.
                 var input = new w.Event('input', {bubbles: true}), change = new w.Event('change', {bubbles: true});
-                var send = el.dispatchEvent;
+                var send = el.dispatchEvent, first = send.bind(el, input), second = send.bind(el, change);
+                // The constructors are the page's: they can have moved the field.
+                var problem = (function(){ \(find) return el === s.el && d === s.d ? '' : 'CHANGED'; })();
+                if (problem) return problem;
                 el.files = dt.files;
                 if (!el.files || el.files.length !== 1 || el.files[0] !== file) return 'NOT_TAKEN';
-                send.call(el, input);
-                send.call(el, change);
+                first();
+                second();
                 return 'OK';
             } catch (e) {
                 return 'JS_FAILED:' + e.message;
@@ -152,6 +156,13 @@ struct UploadFrame {
             _ = try? await evaluate(removeScript)
             throw error
         }
+    }
+
+    /// What `read` gives, up to `limit` bytes: one read may give less than it was asked for, and nothing is the end.
+    static func read(upTo limit: Int, from read: (Int) throws -> Data?) rethrows -> Data {
+        var data = Data()
+        while data.count < limit, let more = try read(limit - data.count), !more.isEmpty { data.append(more) }
+        return data
     }
 
     /// Text of a page or a file name for a line of output: control characters and line ends are written as `\u{…}`.

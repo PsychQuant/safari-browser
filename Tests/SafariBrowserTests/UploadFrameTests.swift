@@ -205,12 +205,43 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             XCTFail("another file was given")
         } catch { XCTAssertEqual(error as? UploadFrameFailure, .fileNotTaken("input[type=file]", frame: "iframe.picker"), "\(error)") }
         XCTAssertEqual(page.evaluate("log.length"), "0")
+        XCTAssertEqual(page.evaluate("fields['input[type=file]'][0].files.length"), "0", "the field is as it was")
+    }
+
+    /// The constructors are the page's own code: the field may be another one after they ran.
+    func testAFieldThatAConstructorReplacesGetsNothing() async throws {
+        for change in ["fields['input[type=file]'] = [field('file')]", "frame.contentDocument = Object.assign({}, inner)"] {
+            let page = page()
+            _ = page.evaluate("var old = fields['input[type=file]'][0], P = frame.contentWindow.DataTransfer; frame.contentWindow.DataTransfer = function() { \(change); return new P(); }")
+            do {
+                try await upload("input[type=file]", frame: "iframe.picker", page: page)
+                XCTFail(change)
+            } catch { XCTAssertEqual(error as? UploadFrameFailure, .fieldReplaced("input[type=file]", frame: "iframe.picker"), "\(error)") }
+            XCTAssertEqual(page.evaluate("log.length + old.files.length"), "0")
+        }
+    }
+
+    /// Pieces that are smaller than what was asked for are put together, and nothing past the limit is asked for.
+    func testAFileThatComesInPiecesIsReadWhole() {
+        var file = Data((0..<10).map { UInt8($0) })
+        let piece: (Int) -> Data? = { asked in
+            defer { file = Data(file.dropFirst(min(asked, 3))) }
+            return file.prefix(min(asked, 3))
+        }
+        XCTAssertEqual(UploadFrame.read(upTo: 7, from: piece), Data((0..<7).map { UInt8($0) }))
+        XCTAssertEqual(UploadFrame.read(upTo: 100, from: piece), Data((7..<10).map { UInt8($0) }))
+    }
+
+    /// 5 to 10 MB is slow, and `--native` is no way out inside a frame.
+    func testTheAdviceOfABigFileFitsTheFrame() throws {
+        XCTAssertFalse(UploadCommand.slowWarning(size: 6 * 1_048_576, inFrame: true).contains("--native"))
+        XCTAssertTrue(UploadCommand.slowWarning(size: 6 * 1_048_576, inFrame: false).hasSuffix("Consider --native.\n"))
     }
 
     /// A handler of `input` may take the frame's constructors away; `change` still follows.
     func testAHandlerOfTheFirstEventCannotStopTheSecond() async throws {
         let page = page()
-        _ = page.evaluate("var win = frame.contentWindow, d = fields['input[type=file]'][0].dispatchEvent; fields['input[type=file]'][0].dispatchEvent = function(e) { win.Event = undefined; this.dispatchEvent = function() { return true; }; return d.call(this, e); }")
+        _ = page.evaluate("var win = frame.contentWindow, d = fields['input[type=file]'][0].dispatchEvent; fields['input[type=file]'][0].dispatchEvent = function(e) { win.Event = undefined; var r = d.apply(this, [e]); this.dispatchEvent = function() { return true; }; Function.prototype.call = function() { return true; }; return r; }")
         try await upload("input[type=file]", frame: "iframe.picker", page: page)
         XCTAssertEqual(page.evaluate("log.length"), "2")
     }

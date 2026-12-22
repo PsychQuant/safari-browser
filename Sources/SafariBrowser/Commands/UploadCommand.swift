@@ -214,11 +214,13 @@ struct UploadCommand: AsyncParsableCommand {
                 """)
         }
         if size > UploadCommand.jsSoftWarnBytes {
-            let sizeMB = Double(size) / 1_048_576
-            FileHandle.standardError.write(Data(
-                "⚠️  File is \(String(format: "%.1f", sizeMB)) MB — --js is slow for files >5 MB.\(frame == nil ? " Consider --native." : "")\n".utf8
-            ))
+            FileHandle.standardError.write(Data(Self.slowWarning(size: size, inFrame: frame != nil).utf8))
         }
+    }
+
+    /// `--native` cannot reach a field inside a frame, so it is no advice there (#396).
+    static func slowWarning(size: Int, inFrame: Bool) -> String {
+        "⚠️  File is \(String(format: "%.1f", Double(size) / 1_048_576)) MB — --js is slow for files >5 MB.\(inFrame ? "" : " Consider --native.")\n"
     }
 
     func run() async throws {
@@ -517,7 +519,7 @@ struct UploadCommand: AsyncParsableCommand {
         // The file may have grown since its size was checked: never more than one byte past the limit is read.
         let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
         defer { try? handle.close() }
-        let fileData = try handle.read(upToCount: UploadCommand.jsHardCapBytes + 1) ?? Data()
+        let fileData = try UploadFrame.read(upTo: UploadCommand.jsHardCapBytes + 1) { try handle.read(upToCount: $0) }
         guard fileData.count <= UploadCommand.jsHardCapBytes else {
             throw ValidationError("The file grew past the 10 MB limit of --js after it was checked. Nothing was sent to the page.")
         }
