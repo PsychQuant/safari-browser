@@ -15,7 +15,7 @@ Global dialog reads SHALL wait at most 800 ms for inspection and SHALL share one
 
 ---
 ### Requirement: Complete global scanner
-A global answer of none or one SHALL require complete window enumeration, valid unique window IDs, complete native-tree traversal and complete candidate details. Read failures, deadlines, and depth/node/window truncation SHALL remain incomplete. WebArea subtrees SHALL be excluded from native dialog discovery and details. Multiple known candidates, including nested native dialog roots, SHALL remain ambiguous without combining their controls. Native dialog subroles on a window root SHALL be recognized. Repeated nodes and cycles SHALL remain incomplete without inventing additional candidates. Unsupported or absent optional text/title attributes SHALL remain absent rather than count as failed reads; unnamed buttons SHALL be omitted from both the title and element lists. Unknown text-area editability SHALL remain incomplete.
+A global answer of none or one SHALL require complete window enumeration, valid unique window IDs, complete native-tree traversal and complete candidate details. Read failures, deadlines, and depth/node/window truncation SHALL remain incomplete. WebArea subtrees SHALL be excluded from native dialog discovery and details. Multiple known candidates, including nested native dialog roots, SHALL remain ambiguous without combining their controls. Native dialog subroles on a window root SHALL be recognized, unless the window is a browser window: one of its direct children is a toolbar (role `AXToolbar`) or a tab bar (role `AXOpaqueProviderGroup` with subrole `AXOpaqueProviderList`), and nothing else makes it one (#333). A browser window SHALL be walked like any other window, so that a sheet or a dialog inside it is found. The children it is judged by SHALL be the ones that are walked. When no direct child is found to be a toolbar or a tab bar and one of them, or the list of them, cannot be read, the window SHALL stay a candidate and the answer SHALL be incomplete. Repeated nodes and cycles SHALL remain incomplete without inventing additional candidates. Unsupported or absent optional text/title attributes SHALL remain absent rather than count as failed reads; unnamed buttons SHALL be omitted from both the title and element lists. Unknown text-area editability SHALL remain incomplete.
 
 #### Scenario: Fifteen readable windows
 - **WHEN** fifteen readable windows contain no native dialog
@@ -28,6 +28,20 @@ A global answer of none or one SHALL require complete window enumeration, valid 
 #### Scenario: A complete native dialog
 - **WHEN** one complete native dialog is present and all other windows are fully inspected
 - **THEN** dialog list returns its source heading, readable body and button titles within one second.
+
+#### Scenario: A web page window that reports a dialog subrole
+- **WHEN** a window reports subrole `AXDialog` or `AXSystemDialog` and one of its direct children is a toolbar or a tab bar
+- **THEN** the window itself is not a dialog, and what is inside it is inspected
+
+##### Example: its toolbar has buttons
+- **GIVEN** a window with subrole `AXDialog`, a toolbar with the button "Reload", a tab bar, and nothing else
+- **WHEN** the scanner runs
+- **THEN** the answer is none, and it is complete
+
+##### Example: with a sheet
+- **GIVEN** the same window with a sheet that says "Save as" and has the button "Cancel"
+- **WHEN** the scanner runs
+- **THEN** the answer is one dialog, "Save as", with the button "Cancel" only
 
 ---
 ### Requirement: Strict command integration
