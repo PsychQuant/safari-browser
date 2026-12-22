@@ -8,15 +8,23 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
     /// `failing` is the number of reads that fail before one is answered (nil: all of them).
     private final class Tab: @unchecked Sendable {
         enum Follows { case never, after(reads: Int, URL) }
+        /// What the PDF's document does with the mark.
+        enum Mark: String {
+            case kept = ""
+            case fixed = "Object.defineProperty(window, '__sbLeftPDF', {value: 0});"
+            case throwsWhenSet = "Object.defineProperty(window, '__sbLeftPDF', {set: function () { throw new Error('no'); }});"
+        }
         private var document: JSContext
         private let follows: Follows, failing: Int?
         private(set) var sent: [String] = []
         private(set) var clock: TimeInterval = 0
         private(set) var reads = 0
+        /// The address the page was sent to; nothing replaces the document before there is one.
+        private(set) var went: String?
 
-        init(_ url: String, type: String = "application/pdf", _ follows: Follows = .never, failing: Int? = 0, frozen: Bool = false) {
+        init(_ url: String, type: String = "application/pdf", _ follows: Follows = .never, failing: Int? = 0, mark: Mark = .kept) {
             document = Self.document(url, type: type)
-            if frozen { document.evaluateScript("Object.defineProperty(window, '__sbLeftPDF', {value: 0});") }
+            document.evaluateScript(mark.rawValue)
             self.follows = follows; self.failing = failing
         }
 
@@ -30,18 +38,20 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             return context
         }
 
-        var went: String? { document.evaluateScript("went")?.toString() }
-
         func advance(_ seconds: TimeInterval) { clock += seconds }
 
         func respond(_ script: String) throws -> String {
             sent.append(script)
             let js = script.components(separatedBy: "do JavaScript \"").last!.components(separatedBy: "\" in tab").first!
                 .replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
-            if script.contains("location.href=url") { return document.evaluateScript(js)!.toString() }
+            if script.contains("location.href=url") {
+                let answer = document.evaluateScript(js)!.toString()!
+                went = document.evaluateScript("went").flatMap { $0.isNull ? nil : $0.toString() }
+                return answer
+            }
             reads += 1
             if failing.map({ reads <= $0 }) ?? true { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
-            if case .after(let n, let url) = follows, reads > n { document = Self.document(url.absoluteString, type: "text/html") }
+            if case .after(let n, let url) = follows, reads > n, went != nil { document = Self.document(url.absoluteString, type: "text/html") }
             return document.evaluateScript(js)!.toString()
         }
     }
@@ -79,6 +89,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             let tab = Tab("https://conf.example/p.pdf", .after(reads: 2, URL(string: there)!), failing: 1)
             let printed = try await open("https://conf.example/news", tab)
             XCTAssertEqual(printed, "", there)
+            XCTAssertEqual(tab.went, "https://conf.example/news", "the change follows from this navigation")
             XCTAssertEqual(tab.reads, 3)
         }
     }
@@ -86,7 +97,8 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: navigation / A tab that shows a PDF cannot be asked / no answer, no mark
     func testADocumentThatCannotBeReadOrMarkedIsNotCalledOld() async throws {
         for (tab, why) in [(Tab("https://conf.example/p.pdf", failing: nil), "it did not answer within 5 s"),
-                           (Tab("https://conf.example/p.pdf", frozen: true), "the PDF could not be marked")] {
+                           (Tab("https://conf.example/p.pdf", mark: .fixed), "the PDF could not be marked"),
+                           (Tab("https://conf.example/p.pdf", mark: .throwsWhenSet), "the PDF could not be marked")] {
             let printed = try await open("https://conf.example/news", tab)
             XCTAssertEqual(tab.went, "https://conf.example/news")
             XCTAssertEqual(printed, """
