@@ -10,6 +10,10 @@ When no Safari window exists, the system SHALL create a new document with no tar
 
 When `--url <substring>` is used with `open` and more than one tab matches, the command SHALL fail-closed with `ambiguousWindowMatch` unless `--first-match` is supplied (per the unified fail-closed policy in `document-targeting`).
 
+A navigation of a tab SHALL NOT be made while its window is known to have a dialog (`blocking-dialog-probe`, "Native command warnings").
+
+When the matching tab is in another macOS Space, the new tab is opened in the current Space's front window; with `--profile` it is opened in that profile's front window, wherever that is, because a window of another profile would be the wrong identity. A tab in a background window SHALL be made the current one of the window it was found in, by that window's id.
+
 This requirement supersedes the earlier default of "navigate the front window's current tab" when no targeting flag was supplied; that behavior is now opt-in via `--replace-tab`.
 
 #### Scenario: Open URL that is already open focuses existing tab
