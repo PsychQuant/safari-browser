@@ -47,15 +47,21 @@ check "and so is the error that only the second build reached" grep -q "T.swift:
 check "the list says what it can miss" grep -q "warnings there are missing" "$DIR/log"
 check "with the toolchain" grep -qi "swift version" "$DIR/log"
 
-# an error of the second build that takes several lines and speaks of a warning
+# an error that only the second build reaches and that takes several lines
 package 'let inLibrary = 1' '}
 protocol P { func missingFunction() }
 struct S: P {}
+func rest() {'
+run
+check "the lines after an error are kept" grep -q "note:.*missingFunction" "$DIR/log"
+
+# an error that speaks of a warning
+package 'let inLibrary = 1' '}
 @available(*, unavailable, message: "warning: not one") func gone() {}
 func useGone() { gone()'
 run
-check "an error that speaks of a warning is not counted as one" grep -q "1 warning(s)" "$DIR/log"
-check "the lines after an error are kept" grep -q "note:.*missingFunction" "$DIR/log"
+check "the error is there" grep -q "error:.*warning: not one" "$DIR/log"
+check "and is not counted as a warning" grep -q "1 warning(s)" "$DIR/log"
 
 # the strict build cannot run, and the code has a warning
 package 'let inLibrary = 1' ''
