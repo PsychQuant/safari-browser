@@ -68,7 +68,9 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: file-upload / A field in a same-origin frame / a picker that empties the field
     func testTheFileIsMadeByTheFrameAndAFieldEmptiedByThePageIsNotAFailure() async throws {
         let page = page()
-        try await upload("input[type=file]", frame: "iframe.picker", page: page)
+        let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
+        do { try await upload("input[type=file]", frame: "iframe.picker", page: page) } catch { _ = err.stop(); throw error }
+        XCTAssertEqual(err.stop(), "Gave a'b.pdf (5 bytes) to input[type=file] in the frame iframe.picker. Look at the page to see what it did with the file.\n")
         XCTAssertEqual(page.evaluate("log.join(' ')"), "input:frame/a'b.pdf/5/application/pdf change:frame/a'b.pdf/5/application/pdf")
         XCTAssertEqual(page.evaluate("fields['input[type=file]'][0].files.length"), "0", "the page took the file and emptied the field")
         XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "the chunks are removed")
@@ -253,6 +255,11 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             try await frame.upload("AAAAAAAA", chunkSize: 4) { $0.contains("'AAAA'") && page.evaluate("window.lost") == nil ? { _ = page.evaluate("window.lost = 1"); return "OK" }() : page.evaluate($0) ?? "" }
             XCTFail("a chunk was lost")
         } catch { XCTAssertEqual(error as? UploadFrameFailure, .incomplete) }
+        // The last one: no later chunk has a number that would not fit.
+        do {
+            try await frame.upload("AAAABBBB", chunkSize: 4) { $0.contains("'BBBB'") ? "OK" : page.evaluate($0) ?? "" }
+            XCTFail("the last chunk was lost")
+        } catch { XCTAssertEqual(error as? UploadFrameFailure, .incomplete) }
         do {
             try await frame.upload("AAAAAAAA", chunkSize: 4) {
                 if $0.contains(".parts.push("), page.evaluate("window.\(frame.slot.key).parts.length") == "1" { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
@@ -335,11 +342,14 @@ final class UploadFrameWebKitTests: XCTestCase, @unchecked Sendable {
         // A sandboxed frame has an origin of its own, as a frame from another site does.
         await tab.load(html: "<!doctype html><iframe id=same srcdoc=\"\(srcdoc)\"></iframe><iframe id=other sandbox=allow-scripts srcdoc=\"\(srcdoc)\"></iframe>")
         let ready = "String(document.readyState==='complete'&&!!document.getElementById('same').contentDocument.getElementById('out'))"
-        for _ in 0..<600 {
-            if tab.evaluate(ready) == "true" { break }
+        struct NotLoaded: Error, CustomStringConvertible { let description = "the page and its frame did not load within 30 s" }
+        let deadline = ProcessInfo.processInfo.systemUptime + 30
+        while true {
+            let left = deadline - ProcessInfo.processInfo.systemUptime
+            guard left > 0 else { await tab.close(); throw NotLoaded() }
+            if tab.evaluate(ready, timeout: left) == "true" { break }
             try await Task.sleep(for: .milliseconds(50))
         }
-        XCTAssertEqual(tab.evaluate(ready), "true", "the page and its frame did not load within 30 s")
         tab.page.forced = { [weak tab] in tab?.evaluate($0) }
         return tab
     }
