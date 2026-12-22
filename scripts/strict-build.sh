@@ -17,8 +17,14 @@ STRICT=.build/strict
 # swift build writes colours and hyperlinks into its output even when it is not a terminal.
 plain() { perl -pe 's/\e\[[0-9;]*m//g; s/\e\]8;;.*?(\e\\|\a)//g'; }
 # One line for each: what comes first in a line says what it is, so an error that speaks of a
-# "warning: " is an error. The lines that quote the source start with a space or a bar.
-warnings() { perl -ne 'print if !/^[ |]/ && /^(?:.*?: )?(warning|error): / && $1 eq "warning"' | sort -u; }
+# "warning: " is an error. The indented lines after a warning belong to it (SwiftPM names files there),
+# except those that quote the source, which have a bar. The same warning is listed once.
+warnings() {
+  perl -ne 'sub out { print $w if $w ne "" && !$seen{$w}++; $w = "" }
+    if (/^\s/) { $w .= $_ if $w ne "" && !/\|/; next }
+    out(); $w = $_ if /^(?:.*?: )??(warning|error): / && $1 eq "warning";
+    END { out() }'
+}
 
 echo "→ swift build --build-tests -Xswiftc -warnings-as-errors"
 OUTPUT="$(swift build --build-tests --scratch-path "$STRICT" -Xswiftc -warnings-as-errors 2>&1)"
@@ -44,7 +50,7 @@ if [ "$LISTED_STATUS" != 0 ]; then
   echo "strict-build: that was the second build, which failed too; its warnings are:" >&2
 fi
 [ -z "$WARNINGS" ] || printf '%s\n' "$WARNINGS" >&2
-echo "strict-build: $(printf '%s' "$WARNINGS" | grep -c '') warning(s) in that build (exit status $LISTED_STATUS)" >&2
+echo "strict-build: $(printf '%s' "$WARNINGS" | grep -c '^[^ ]') warning(s) in that build (exit status $LISTED_STATUS)" >&2
 [ "$LISTED_STATUS" = 0 ] || echo "  It failed, and what depends on code that does not compile was not built: warnings there are missing from the list." >&2
 echo "  A newer toolchain can bring new warnings; they are fixed like any other." >&2
 exit 1

@@ -77,11 +77,20 @@ printf 'x\n' > "$DIR/Sources/Lib/stray.txt"
 run
 check "a file the package does not handle is a warning too" [ "$RC" = 1 ]
 check "and is listed" grep -q "^warning: .*unhandled" "$DIR/log"
+check "with the file, which is on a line of its own" sh -c 'sed "1,/building again/d" "$1" | grep -q "^ .*stray.txt"' - "$DIR/log"
 rm -f "$DIR/Sources/Lib/stray.txt"
+
+# what a line says first decides what it is
+eval "$(sed -n '/^warnings() {/,/^}/p' "$DIR/scripts/strict-build.sh")"
+GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '/x.swift:1:2: error: a: warning: b' | warnings)"
+WANT="$(printf '%s\n' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' '/x.swift:1:2: warning: two')"
+printf '%s\n' "$GOT" > "$DIR/log"
+check "warnings are told from errors, keep their lines and are listed once" [ "$GOT" = "$WANT" ]
 
 mkdir -p "$DIR/elsewhere/scripts"
 RC="$(cd "$DIR" && CDPATH="$DIR/elsewhere" bash scripts/strict-build.sh > "$DIR/log" 2>&1; echo $?)"
 check "an inherited CDPATH does not lead it elsewhere" [ "$RC" = 0 ]
+check "and prints no folder" sh -c '! grep -q "elsewhere\|^/" "$1"' - "$DIR/log"
 check "nothing is left of the second build" [ -z "$(ls -d "$DIR"/.build/strict-listing* 2>/dev/null)" ]
 
 package 'let broken: Int = "x"' ''
