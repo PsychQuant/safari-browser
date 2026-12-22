@@ -8,7 +8,7 @@ Say when Safari does not draw a page, because its tab is in the background, its 
 
 ### Requirement: Reading commands say that a page is hidden
 
-`js`, `snapshot`, `get text`, `get source`, `get html`, `get value`, `get attr`, `get count`, `get box` and `wait --js` SHALL ask the page for `document.visibilityState` in the same AppleScript as their first read, right after it and without a process of its own. When the state is `hidden` they SHALL print one warning on stderr for the command, naming the three causes: the tab is not the current one, the window is covered completely, or the display sleeps. Their stdout and exit status SHALL NOT change. A state that is not `hidden`, or cannot be read, SHALL NOT be reported. The question SHALL NOT take longer than 2 seconds. A step that `exec` runs inside the daemon does not warn.
+`js`, `snapshot`, `get text`, `get source`, `get html`, `get value`, `get attr`, `get count`, `get box` and `wait --js` SHALL ask the page for `document.visibilityState` in the same AppleScript as their first read, right after it and without a process of its own. When the state is `hidden` they SHALL print one warning on stderr for the command, naming the three causes: the tab is not the current one, the window is covered completely, or the display sleeps. Their stdout and exit status SHALL NOT change. A state that is not `hidden`, or cannot be read, SHALL NOT be reported. The question SHALL NOT take longer than 2 seconds. Only the words `visible` and `hidden` count as a state: a page can replace the property. Two commands ask in their own way: `wait --js` in the JavaScript of the poll itself, so that asking takes nothing from its deadline, and `get count`, whose answer is a number, in a second AppleScript. With `--large` or `--output`, `js` asks when it runs the code, not when it prepares the slot for the result. A step that `exec` runs inside the daemon does not warn.
 
 #### Scenario: A command reads a hidden page
 
@@ -52,7 +52,7 @@ Say when Safari does not draw a page, because its tab is in the background, its 
 ---
 ### Requirement: documents gives the visibility of each tab
 
-`documents --json` SHALL have `visibility` on every row: `visible`, `hidden` or `unknown`. A tab that is not the current one of its window is `hidden` without being asked. The current tabs SHALL be asked in one AppleScript for all windows, with at most 1 second for each and at most 10 seconds in all; a window that is not known to be free of a dialog SHALL NOT be asked. A tab that did not answer, that is no longer the current one, or whose window has no id is `unknown`. The text listing SHALL ask only when a targeting flag or `--profile` is given, and then append `[hidden]` or `[visibility unknown]` to the rows of those states. Without any of these it SHALL run no JavaScript.
+`documents --json` SHALL have `visibility` on every row: `visible`, `hidden` or `unknown`. A tab that is not the current one of its window is `hidden` without being asked, when the window has an id. The current tabs SHALL be asked in one AppleScript for all windows, with at most 1 second for each Apple event and at most 10 seconds in all; a window that is not known to be free of a dialog SHALL NOT be asked. A tab that did not answer, that is no longer the current one, or whose window has no id is `unknown`. The text listing SHALL ask only when a targeting flag or `--profile` is given, and then append `[hidden]` or `[visibility unknown]` to the rows of those states. Without any of these it SHALL run no JavaScript.
 
 #### Scenario: documents gives the visibility of each tab
 
@@ -69,7 +69,7 @@ Say when Safari does not draw a page, because its tab is in the background, its 
 ---
 ### Requirement: A new window in a profile is told by its id
 
-`open <url> --new-window --profile P --allow-hid` SHALL press File > New Window > New P Window in Safari's menu, and open the URL in the window whose id was not there before and which belongs to P, once two listings in a row show it as the only one. When the id of a window that is already open cannot be read, nothing SHALL be pressed. The labels known are the English and the Traditional Chinese ones. When the menu or its item is not found, nothing SHALL be pressed. When no new window of P is seen within 5 seconds, or more than one, the URL SHALL NOT be opened anywhere and the error SHALL say which of these it was.
+`open <url> --new-window --profile P --allow-hid` SHALL press File > New Window > New P Window in Safari's menu, and open the URL in the window whose id was not there before and which belongs to P, once two listings in a row show it as the only one. When the id of a window that is already open cannot be read, nothing SHALL be pressed. The labels known are the English and the Traditional Chinese ones. When the menu or its item is not found, nothing SHALL be pressed. When no new window of P is seen within 5 seconds, more than one, or one whose id cannot be read, the URL SHALL NOT be opened anywhere and the error SHALL say which of these it was. When the GUI session is locked or not available the command SHALL fail before it presses anything. A window of P that the user opens at that moment, while the menu opens none, cannot be told from the command's own.
 
 #### Scenario: A new window is opened in a profile
 
