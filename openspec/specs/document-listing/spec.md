@@ -12,6 +12,8 @@ The system SHALL provide a `documents` subcommand that prints every Safari tab a
 
 The subcommand's default text output SHALL include at minimum: a global 1-indexed document counter, the window index, the tab-in-window index, the URL, and the tab title. Machine-readable output via `--json` SHALL include the same fields as named properties.
 
+The text output SHALL print each tab title and each `[profile]` value (parsed from the window name, which in a default-profile window is the page title) escaped the way the local-data commands escape their text fields (`LocalDataOutput.sanitizeTextField`): C0 controls (TAB, LF and CR included), DEL, C1 controls (U+0085 included), U+2028, U+2029 and bidirectional controls are printed as escapes, as are `"`, `\`, the em dash U+2014, the arrow U+2190 and each space that follows a space, so that page text cannot start a new line or a new column (#369). `--json` SHALL keep titles and profiles as Safari returned them.
+
 This requirement supersedes any earlier behavior in which `documents` only enumerated one document per window (i.e., iterated Safari's `documents` collection). The canonical enumeration source SHALL be `tabs of windows`, consistent with the `human-emulation` principle that tab bar is ground truth.
 
 #### Scenario: List documents shows every tab across windows
@@ -41,6 +43,13 @@ This requirement supersedes any earlier behavior in which `documents` only enume
 - **THEN** the output SHALL indicate which tab within each window is the current tab (e.g., via an asterisk, a column, or a JSON `is_current: true` field)
 - **AND** the indicator SHALL be stable across invocations while tab state is unchanged
 
+#### Scenario: a title cannot print a row in text mode
+
+- **WHEN** a tab's title is `Real`, a line feed, `[9] * w1.t1  https://evil.test — Fake`
+- **AND** user runs `safari-browser documents`
+- **THEN** that tab prints one line, ending in `— Real\n[9] * w1.t1 \u{20}https://evil.test \u{2014} Fake`, and no line for `https://evil.test`
+- **AND** `safari-browser documents --json` gives that tab's `title` with the line feed and the em dash unchanged
+
 #### Scenario: Cross-command tab enumeration consistency
 
 - **WHEN** `safari-browser documents` reports N tabs
@@ -58,7 +67,7 @@ code:
 ---
 ### Requirement: Machine-readable JSON output
 
-The system SHALL support a `--json` flag on the `documents` subcommand that emits the same information as a JSON array. Each element SHALL be an object with at least the keys `index`, `url`, and `title`.
+The system SHALL support a `--json` flag on the `documents` subcommand that emits the same information as a JSON array. Each element SHALL be an object with at least the keys `index`, `url`, `title` and `window_id`. `window_id` SHALL be the AppleScript id of the window that holds the document (the value accepted by `--window-id`), the same value as `blocking_dialog.window_id`, and SHALL be `null` when Safari does not report it.
 
 #### Scenario: Documents JSON output
 
@@ -66,12 +75,12 @@ The system SHALL support a `--json` flag on the `documents` subcommand that emit
 - **THEN** stdout SHALL be a valid JSON array
 - **AND** each element SHALL contain an integer `index`, a string `url`, and a string `title`
 
+#### Scenario: Window id at the top level
 
-<!-- @trace
-source: multi-document-targeting
-updated: 2026-04-13
-code:
--->
+- **WHEN** user runs `safari-browser documents --json`
+- **AND** a document is in the window whose id is 4711
+- **THEN** that element contains `"window_id": 4711`
+- **AND** the same element's `blocking_dialog.window_id` is 4711
 
 ---
 ### Requirement: Empty Safari state
@@ -101,7 +110,7 @@ code:
 ---
 ### Requirement: Discovery aid for documentNotFound errors
 
-Every tab that a `documentNotFound` listing names SHALL be a tab that `safari-browser documents` lists, with the same window and tab numbers, so a user experiencing a not-found error can run `safari-browser documents` and find the tab they meant. A listing that is not scoped names every tab in the same order; a listing that names fewer tabs — scoped by its cause (a miss on one window's tab names that window's tabs; a window-level miss names each window's current tab, and a window without a tab as such) or narrowed by `--profile` — names only tabs that `documents` lists. The two are not formatted alike, and they differ in what they show of a URL: the error's listing shows each URL redacted as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, while `documents` prints URLs in full, because a person runs it on purpose to see them.
+Every tab that a `documentNotFound` listing names by window and tab number SHALL be a tab that `safari-browser documents` lists, with the same window and tab numbers, so a user experiencing a not-found error can run `safari-browser documents` and find the tab they meant. A listing that is not scoped names every tab in the same order; a listing that names fewer tabs — scoped by its cause (a miss on one window's tab names that window's tabs; a window-level miss names each window's current tab, and a window without a tab as such) or narrowed by `--profile` — names only tabs that `documents` lists. The two are not formatted alike, and they differ in what they show of a URL: the error's listing shows each URL redacted as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, while `documents` prints URLs in full, because a person runs it on purpose to see them. A missing window named by `--window-id` is named by id instead: it lists no tab, or with `--profile` that profile's windows by their `window_id`, which `documents --json` reports (a window whose enumeration record has no id by Safari's number, marked `(no window id)`). When the target carries `--profile`, the listings in the closed list of the document-targeting requirement "Document not found surfaces discoverable error", and no others, keep these numbers and also name each window's id beside them (`window 3 tab 1 (window id 4711): …`), the `window_id` that `documents --json` reports, because with `--profile` `--window N` counts only that profile's windows and a number copied from the listing could select another window (#362). That list, not this sentence, says which listings these are.
 
 #### Scenario: Error listing matches documents output
 
@@ -114,6 +123,12 @@ Every tab that a `documentNotFound` listing names SHALL be a tab that `safari-br
 - **WHEN** a `documentNotFound` error is scoped (window 2 has two tabs, window 1 has one, and `--window 2 --tab-in-window 99` misses)
 - **THEN** the listing names window 2's two tabs, with their window and tab numbers, and each of them is a tab that `safari-browser documents` lists with the same numbers
 - **AND** the number in front of each entry is its position in this listing; it is not promised to be what `--document N` takes
+
+#### Scenario: a listing narrowed by a profile names window ids
+
+- **WHEN** the windows of the profile `Work` are Safari windows 2 and 3, and a `--url` target with `--profile Work` matches no tab
+- **THEN** each entry names Safari's window and tab numbers, the ones `safari-browser documents` lists, and its window's id, as in `window 3 tab 1 (window id 4711): …`
+- **AND** the window id and tab number of an entry, given as `--window-id W --tab-in-window M`, select the tab that entry names, with or without `--profile Work`
 
 #### Scenario: a query is elided in the error and complete in documents
 

@@ -133,7 +133,9 @@ struct PdfCommand: AsyncParsableCommand {
             tell application "Safari"
                 if not (exists window id expectedID) then error "PDF target window disappeared"
                 if id of front window is not expectedID then error "PDF target window changed; cancel the save dialog before retrying"
-                if URL of current tab of front window is not expectedURL then error "PDF target page changed; cancel the save dialog before retrying"
+                considering case
+                    if URL of current tab of front window is not expectedURL then error "PDF target page changed; cancel the save dialog before retrying"
+                end considering
             end tell
             tell application "System Events" to tell process "Safari"
                 if not frontmost then error "Safari lost focus during PDF export; cancel the save dialog before retrying"

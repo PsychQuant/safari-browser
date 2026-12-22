@@ -20,7 +20,7 @@ enum PDFCacheFailure: Equatable, Sendable {
     /// when the cache also holds PDFs this command could not interpret (unreadable records, byte
     /// ranges, a record that disagrees with its body): "nothing matches" would then be a claim
     /// about a cache that was not fully understood.
-    case noMatch(subject: String, unreadNote: String? = nil)
+    case noMatch(subject: String, unreadNote: String? = nil, fromTab: Bool = false)
     /// A selection matched several; `candidates` are display lines, not chosen between.
     case ambiguous(subject: String, candidates: [String])
     /// `--key` named a body whose record cannot be read.
@@ -49,6 +49,8 @@ enum PDFCacheFailure: Equatable, Sendable {
                 The WebKit cache at \(t(path)) has no 'Version 17' folder (found: \(found)).
                 pdf-cache only understands that layout: the record format is private to WebKit \
                 and changes between versions, so it stops instead of guessing.
+                For a PDF a Safari tab is showing, `safari-browser save-pdf <path>` with a tab flag \
+                saves what the tab holds without reading this cache or requesting the document.
                 """
         case .recordLayoutUnsupported(let detail):
             return """
@@ -59,18 +61,21 @@ enum PDFCacheFailure: Equatable, Sendable {
         case .selectionRequired:
             return """
                 pdf-cache get needs an explicit selection. Give exactly one of:
-                  1. a tab flag: --url, --url-exact, --url-endswith, --url-regex, --window (with optional --tab-in-window), --document, or --tab
+                  1. a tab flag: --url, --url-exact, --url-endswith, --url-regex, --window or --window-id (each with optional --tab-in-window), --document, or --tab
                   2. --key <prefix>            (8 or more characters, from `safari-browser pdf-cache list`)
                   3. --source webkit-pdfs --file <name>
                 It never picks a PDF on its own, not even when only one is cached.
                 """
-        case .noMatch(let subject, let unreadNote):
+        case .noMatch(let subject, let unreadNote, let fromTab):
             let unread = unreadNote.map { "\n\(t($0))" } ?? ""
+            let tabNote = fromTab
+                ? "\nThe tab may be showing a PDF that never reached the cache (a `no-store` response): `safari-browser save-pdf <path>` with the same tab flag saves what the tab holds, without requesting the document (a tab a service worker controls, as the page's own JavaScript reports it, is refused unless --allow-service-worker is given, and with that flag its service worker may receive the read and answer it)."
+                : ""
             return """
                 No cached PDF matches \(t(subject)).\(unread)
                 Run `safari-browser pdf-cache list` to see what is cached. A tab is matched by its \
                 exact URL (fragment removed), and responses stored inside the record itself rather \
-                than in a separate body file are not covered.
+                than in a separate body file are not covered.\(tabNote)
                 """
         case .ambiguous(let subject, let candidates):
             let lines = candidates.map { "  \($0)" }.joined(separator: "\n")

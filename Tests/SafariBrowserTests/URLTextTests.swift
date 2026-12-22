@@ -350,7 +350,7 @@ final class URLTextTests: XCTestCase {
         do {
             _ = try SafariBridge.pickNativeTarget(.urlMatch(.contains("cdn")), in: windows)
             XCTFail("expected ambiguity")
-        } catch SafariBrowserError.ambiguousWindowMatch(_, let matches) {
+        } catch SafariBrowserError.ambiguousWindowMatch(_, let matches, _) {
             XCTAssertEqual(matches.map(\.tabIndex), [1, 2])
             XCTAssertEqual(matches.map(\.url), ["https://cdn.example.org/f.pdf?…", "https://cdn.example.org/f.pdf?…"])
             let text = SafariBrowserError.ambiguousWindowMatch(pattern: "cdn", matches: matches).errorDescription ?? ""
@@ -420,10 +420,10 @@ final class URLTextTests: XCTestCase {
         let reads = Reads()
         let secret = self.secret
         let runner: @Sendable (String) async throws -> String = { script in
-            guard script.contains("location.href.split") else { return "" }
+            guard script.contains("location.href.split") else { return script.contains("chunks: []") ? "OK" : "" }
             return reads.next() == 1 ? "https://app.example/a?token=A\(secret)" : "https://app.example/b?token=B\(secret)"
         }
-        var command = try UploadCommand.parse(["input", file, "--js"])
+        let command = try UploadCommand.parse(["input", file, "--js"])
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         do {
             try await DaemonRequestContext.$current.withValue(context) {
@@ -454,7 +454,9 @@ final class URLTextTests: XCTestCase {
     /// The `-1719` / `-1728` translation in `runTargetedAppleScript` is its own producer of the
     /// listing, reached only when Safari itself reports the target missing.
     func testTheTranslatedAppleScriptFailureListsTabsWithoutTheirQuery() async {
-        let record = ["1", "1", "1", "https://cdn.example.org/a.pdf?X-Signature=\(secret)", "T", "", "71"].joined(separator: "\u{1D}") + "\u{1E}"
+        let record = FakeEnumeration.sourceForm([
+            .init(id: 71, name: "", tabs: [(url: "https://cdn.example.org/a.pdf?X-Signature=\(secret)", title: "T")]),
+        ])
         // A context with a probe that answers, so the dialog gate does not scan the real Safari.
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         do {
@@ -509,8 +511,10 @@ final class URLTextTests: XCTestCase {
         XCTAssertEqual(rows.first?["url"] as? String, "https://cdn.example.org/f.pdf?X-Signature=\(secret)#frag")
     }
 
+    /// (#362 verify r2 B: a URL miss with no tab listed gets a hint without the marker advice, so the listing here
+    /// has one marked entry.)
     func testTheHintsSayThatEntriesAreShortenedAndWhereTheFullURLsAre() {
-        let hint = SafariBrowserError.targetingHint(for: "some-substring")
+        let hint = SafariBrowserError.targetingHint(for: "some-substring", listing: ["window 1 tab 1: https://a.example/p?…"])
         XCTAssertTrue(hint.contains("safari-browser documents"), hint)
         XCTAssertTrue(hint.contains("without"), hint)
         let flat = hint.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -537,10 +541,13 @@ final class URLTextTests: XCTestCase {
     }
 
     /// A listing can be scoped to one window, and `--document N` numbers the tabs as `documents`
-    /// does, so the hints do not promise that `[N]` is a document number.
+    /// does, so the hints do not promise that `[N]` is a document number. (#362 verify F5/F7: a
+    /// positional miss with an empty listing shows no `[N]` and gets the hint for a listing without
+    /// entries, so the listing here has one entry.)
     func testTheHintsDoNotPromiseThatTheListedNumberIsADocumentNumber() {
         for pattern in ["some-substring", "window 9", "document 9"] {
-            let flat = SafariBrowserError.targetingHint(for: pattern).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let hint = SafariBrowserError.targetingHint(for: pattern, listing: ["window 1 tab 1: https://a.example/"])
+            let flat = hint.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             XCTAssertFalse(flat.contains("for the [N] index"), "\(pattern): \(flat)")
             XCTAssertTrue(flat.contains("can differ from the [N] shown above"), "\(pattern): \(flat)")
         }
@@ -552,9 +559,35 @@ final class URLTextTests: XCTestCase {
         func flat(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased() }
         let ambiguous = SafariBrowserError.ambiguousWindowMatch(pattern: "cdn", matches: [(windowIndex: 3, tabIndex: 1, url: "https://a.example/")]).errorDescription ?? ""
         XCTAssertTrue(flat(ambiguous).contains("with --profile, n counts only that profile's windows"), ambiguous)
+        // #362 verify r2 F (finding 8): a listing whose numbers are Safari's own, as the test was written for; an
+        // empty listing now gets the hint for a listing without entries.
         for pattern in ["some-substring", "window 9"] {
-            let hint = SafariBrowserError.targetingHint(for: pattern)
+            let hint = SafariBrowserError.targetingHint(for: pattern, listing: ["window 1 tab 1: https://a.example/"])
             XCTAssertTrue(flat(hint).contains("with --profile, n counts only that profile's windows"), "\(pattern): \(hint)")
+        }
+    }
+
+    /// #362 verify r2 F (finding 9): every hint, for every kind of listing #362 added, keeps the promise above: a hint
+    /// that names `--document N` says it numbers the tabs differently from `[N]`, and none calls `[N]` an index.
+    func testNoHintPromisesThatTheListedNumberIsADocumentNumber() {
+        let listings: [[String]] = [
+            [], ["(no such window)"], [SafariBrowserError.enumerationFailurePrefix + ": a timeout; nothing is known about what is open)"],
+            ["window 1 tab 1: https://a.example/"],
+            ["window 1 tab 1 (window id 101): https://a.example/"],
+            ["window 1 tab 1 (no window id): https://a.example/"],
+            ["window 1 tab 1 (window id 101): https://a.example/", "window 2 tab 1 (no window id): https://b.example/"],
+            ["window id 101: https://a.example/", "window 2 (no window id): https://b.example/"],
+            ["window 1 (window id 101) [Home]: https://a.example/", "window 2 (no window id) [(no profile)]: https://b.example/"],
+        ]
+        for pattern in ["some-substring", "window 9", "document 9", "window id 9", "(profile: \"P\")"] {
+            for listing in listings {
+                let hint = SafariBrowserError.targetingHint(for: pattern, listing: listing)
+                let flat = hint.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                XCTAssertFalse(flat.contains("for the [N] index"), "\(pattern) \(listing): \(flat)")
+                if flat.contains("--document") {
+                    XCTAssertTrue(flat.contains("can differ from the [N] shown above"), "\(pattern) \(listing): \(flat)")
+                }
+            }
         }
     }
 
@@ -588,7 +621,11 @@ final class URLTextTests: XCTestCase {
 
     /// The count is the number of places that show a tab URL, so removing one is a failure too.
     func testTheNumberOfRedactionSitesIsWhatWasReviewed() throws {
-        let counts = [("SafariBridge.swift", 11), ("Commands/JSCommand.swift", 1), ("Commands/UploadCommand.swift", 2), ("Utilities/Errors.swift", 1)]
+        // 13 (#352): `checkWindowID`'s candidate listing and the `--window-id W --tab-in-window T` out-of-range
+        // listing both show tab URLs in a `documentNotFound`; both redact.
+        // 14 (#354 verify round 1): `pinnedWindowMiss` lists the tabs of a pinned window, or of the profile, after a
+        // miss; it redacts.
+        let counts = [("SafariBridge.swift", 14), ("Commands/JSCommand.swift", 1), ("Commands/UploadCommand.swift", 2), ("Utilities/Errors.swift", 1)]
         for (file, expected) in counts {
             let found = try source(file).components(separatedBy: "URLText.redactURL(").count - 1
             XCTAssertEqual(found, expected, "\(file): a redaction site was added or removed — decide it, then update this count")

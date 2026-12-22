@@ -115,6 +115,14 @@ final class MCPStdioTests: XCTestCase, @unchecked Sendable {
         await writer.close()
     }
 
+    /// The detail comes out of a 256-byte buffer `strerror_r` fills (#393): the system's words, and nothing after them.
+    func testASystemCallFailureCarriesTheSystemsWords() {
+        for code in [EPIPE, EBADF, ENOENT] {
+            XCTAssertEqual(MCPStdioError.systemCall("write", code).errorDescription,
+                           "MCP write failed (errno \(code)): \(String(cString: strerror(code))).")
+        }
+    }
+
     func testLargeWriteUsesBackpressureAndReaderReassemblesChunks() async throws {
         let pipe = try Pipe()
         let reader = try MCPStdioReader(fileDescriptor: pipe.readFD)
@@ -173,15 +181,26 @@ final class MCPStdioTests: XCTestCase, @unchecked Sendable {
         let size = 512 * 1024
         let writer = try MCPStdioWriter(fileDescriptor: pipe.writeFD, maximumFrameBytes: size)
         let payload = Data(repeating: 120, count: size)
-        let first = Task { try await writer.write(payload) }
-        let second = Task { try await writer.write(payload) }
-        try await Task.sleep(for: .milliseconds(20))
-        do { try await writer.write(Data("{}".utf8)); XCTFail("unbounded output queue") }
-        catch { XCTAssertEqual(error as? MCPStdioError, .writeQueueFull) }
-        await writer.close()
-        for writing in [first, second] {
-            do { try await writing.value; XCTFail("closed writer completed blocked frame") }
-            catch { XCTAssertEqual(error as? MCPStdioError, .closed) }
+        // A broken queue admits all three writes and nothing ends them: closing makes the test fail, not hang.
+        let limit = Task {
+            try await Task.sleep(for: .seconds(10))
+            await writer.close()
+        }
+        defer { limit.cancel() }
+        // Two full frames fit, so one of three is refused, whichever comes last. No waiting for tasks to start (#447).
+        await withTaskGroup(of: MCPStdioError?.self) { group in
+            for _ in 0..<3 {
+                group.addTask {
+                    do { try await writer.write(payload); return nil }
+                    catch { return error as? MCPStdioError }
+                }
+            }
+            let refused = await group.next()
+            XCTAssertEqual(refused, .writeQueueFull, "unbounded output queue")
+            do { try await writer.write(Data("{}".utf8)); XCTFail("a short frame entered a full queue") }
+            catch { XCTAssertEqual(error as? MCPStdioError, .writeQueueFull) }
+            await writer.close()
+            for await blocked in group { XCTAssertEqual(blocked, .closed, "closed writer completed blocked frame") }
         }
     }
 

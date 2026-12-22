@@ -25,7 +25,7 @@
 
 `pdf-cache get` SHALL act only on a selection the caller states. The selection forms are a closed list of three; no other input SHALL be treated as a selection, and none SHALL be inferred from similarity to these:
 
-1. a tab-targeting flag: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window` (with or without `--tab-in-window`), `--document`, or `--tab`;
+1. a tab-targeting flag: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window` or `--window-id` (each with or without `--tab-in-window`), `--document`, or `--tab`;
 2. `--key <prefix>`;
 3. `--source webkit-pdfs --file <name>`.
 
@@ -42,7 +42,7 @@ When no selection is given, the command SHALL fail before reading the cache and 
 - **WHEN** `safari-browser pdf-cache get out.pdf --profile Work` runs, with or without a selection
 - **THEN** the command fails with a usage error that says only the default profile's cache is read, before any read
 
-The flag is the only way the command is told about a profile. A tab chosen with `--url`, `--window`, `--tab` or `--document` can still belong to a named profile; the command does not identify the profile of the tab it resolved, so that tab's URL is looked up in the default profile's cache (#243).
+The flag is the only way the command is told about a profile. A tab chosen with `--url`, `--window`, `--window-id`, `--tab` or `--document` can still belong to a named profile; the command does not identify the profile of the tab it resolved, so that tab's URL is looked up in the default profile's cache (#243).
 
 #### Scenario: two selection forms
 
@@ -188,7 +188,7 @@ The query and fragment SHALL be located among Unicode scalars, so that a combini
 The command SHALL accept only the cache version directory `Version 17`. The failure classes below are a closed list of five; each SHALL fail with a message naming what was seen, and none SHALL be reinterpreted as a missing PDF:
 
 1. the WebKit cache folder does not exist;
-2. no `Version 17` directory exists (the message lists the `Version *` directories that do);
+2. no `Version 17` directory exists (the message lists the `Version *` directories that do, and names `save-pdf` for a PDF a tab is showing; Safari on macOS 27.3 was seen writing `Version 18`, whose record layout is not known, #375);
 3. a record selected for use does not begin with `uint32 version 17`, then the strings partition, `Resource`, and identifier, then the range (`0xFFFFFFFF` for none, otherwise a string) and a 20-byte hash whose hexadecimal form equals the record's file name (case-insensitive) where that name is exactly 40 ASCII hexadecimal characters, each string being `uint32 length`, one byte `is8Bit`, and the characters (UTF-16LE when `is8Bit` is 0), with each string at most 65536 characters and no unpaired surrogate in a 16-bit string, or it is truncated;
 4. PDF bodies exist and none of their records parse under class 3;
 5. the `Version 17` folder has no `Records` folder and is not a store WebKit has never written to (the message lists what it does hold, naming only entries whose names are plain (ASCII letters, digits, space, `.`, `_` and `-`, at most 64 characters) and counting the rest). A store that holds only an empty `Blobs` folder and `salt` has never been written to and is an empty cache, not class 5.
@@ -199,6 +199,7 @@ A record that fails class 3 while others parse SHALL be left out of `list` outpu
 
 - **WHEN** the cache folder contains `Version 18` and no `Version 17`
 - **THEN** the command fails naming `Version 18`
+- **AND** the message names `safari-browser save-pdf <path>` for a PDF a Safari tab is showing
 
 #### Scenario: drifted record layout
 
@@ -257,3 +258,13 @@ Reading the cache folder SHALL preserve the failing call's errno, for the open a
 
 - **WHEN** opening the cache folder fails with `EPERM`
 - **THEN** the command fails with the Full Disk Access guidance for the current code-signing state
+
+---
+### Requirement: pdf-cache names save-pdf when a tab has no cached copy
+
+When `pdf-cache get` with a tab flag finds no cached record, its error SHALL add a line naming `safari-browser save-pdf`. `pdf-cache` SHALL NOT call it or read the tab's bytes.
+
+#### Scenario: no cached record for the tab
+
+- **WHEN** `pdf-cache get out.pdf --url "example.org/a.pdf"` finds no matching record
+- **THEN** the error names `save-pdf`, and no JavaScript is evaluated

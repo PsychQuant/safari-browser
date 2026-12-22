@@ -37,15 +37,9 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
             lock.lock(); defer { lock.unlock() }
             sent.append(script)
             if script.contains("set windowCount to count of windows") {
-                let gs = "\u{1D}", rs = "\u{1E}"
-                var out = ""
-                for (i, window) in windows.enumerated() {
-                    for (j, url) in window.tabs.enumerated() {
-                        out += ["\(i + 1)", "\(j + 1)", j == 0 ? "1" : "0", url,
-                                "Tab \(j + 1)", "個人 — Tab 1", "\(window.id)"].joined(separator: gs) + rs
-                    }
-                }
-                return out
+                return FakeEnumeration.sourceForm(windows.map {
+                    .titledTabs(id: $0.id, profile: "個人", urls: $0.tabs)
+                })
             }
             guard let tab = Self.int(after: "tab ", in: script), let id = Self.int(after: "window id ", in: script) else {
                 return "ok"
@@ -483,7 +477,11 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
             Form(args: ["--tab", "2"], enumerations: 3, answersWithURL: true),
             Form(args: ["--window", "1"], enumerations: 0, answersWithURL: false),
             Form(args: ["--window", "1", "--tab-in-window", "2"], enumerations: 3, answersWithURL: true),
-            Form(args: ["--window", "1", "--profile", "個人"], enumerations: 3, answersWithURL: false),
+            // This fake does not answer the anchor reads, so the two `--window` rows without a profile show the
+            // positional fallback (the id could not be read); `WindowPinRound1Tests` pins what a successful pin
+            // sends. #354: `--window N` under a profile is pinned to its window id on the first step that needs it
+            // (one enumeration); later steps address that id without counting windows again.
+            Form(args: ["--window", "1", "--profile", "個人"], enumerations: 1, answersWithURL: false),
             Form(args: ["--profile", "個人"], enumerations: 3, answersWithURL: false),
             Form(args: [], enumerations: 0, answersWithURL: false),
         ]

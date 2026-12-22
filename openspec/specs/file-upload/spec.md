@@ -18,7 +18,9 @@ The native file dialog path SHALL:
 
 The `--js` flag SHALL force JS DataTransfer regardless of permission state. The `--native` and `--allow-hid` flags SHALL be kept for backward compatibility.
 
-When using the `--js` path, the system SHALL check `window.location.href` every 10 chunks (not every chunk) to detect page navigation, comparing only the portion before the `#` fragment. On navigation detection, the system SHALL clean up the chunk buffer (`window.__sbUploadChunks`) before aborting. The error SHALL show the old and new URLs redacted as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, and SHALL say so when the two look the same once redacted.
+When using the `--js` path, the system SHALL check `window.location.href` every 10 chunks (not every chunk) to detect page navigation, comparing only the portion before the `#` fragment. On navigation detection, the system SHALL try to remove the chunk buffer before aborting. The error SHALL show the old and new URLs redacted as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, and SHALL say so when the two look the same once redacted.
+
+Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, a slot as the js-execution requirement on result slots describes it, so that uploads on one page at the same time do not read, empty or remove each other's chunks. When the page does not answer that the buffer was made, the command SHALL fail before it sends a chunk. Before the file is put in the field, the system SHALL check for each chunk that it reached the page; when one is missing, the command SHALL fail with that reason, also when the field is missing, and leave the field as it was. A chunk that is sent twice SHALL NOT stand in for one that is missing. When the upload succeeds, the chunks SHALL be dropped and the buffer removed; a page that made the buffer permanent keeps an empty one. When the upload fails, the system SHALL try to remove it, except after a timeout. The attempt goes to the target of the command: when that no longer shows the page of the upload, the buffer stays there. A buffer that stays, also because the process was killed, is reclaimed as any other slot is. That reclaim also removes the buffer of an upload that stood still for more than 600000 milliseconds of page time. When the buffer is gone at the last step, the command SHALL fail, say that the data is not in the page and what may have happened, and leave the field as it was.
 
 #### Scenario: Upload with Accessibility permission
 
@@ -38,8 +40,32 @@ When using the `--js` path, the system SHALL check `window.location.href` every 
 #### Scenario: JS upload detects navigation
 
 - **WHEN** user runs `safari-browser upload --js "input" "/path"` and navigates away during chunking
-- **THEN** the system cleans up `window.__sbUploadChunks` and aborts with an error message showing the old and new URLs without their query strings (ignoring fragment differences)
+- **THEN** the system tries to remove its chunk buffer from the page and aborts with an error message showing the old and new URLs without their query strings (ignoring fragment differences)
 - **AND** when the two URLs look the same once redacted, the message says that they differ in a part that is not shown
+
+#### Scenario: Two uploads on one page at the same time
+
+- **WHEN** a second `upload --js` to another field of the page starts while the first one is still sending its chunks
+- **THEN** each field holds the file of its own upload, complete
+- **AND** neither upload leaves a buffer in the page
+
+##### Example: Two files of 300,000 bytes
+
+- **GIVEN** a page with two file fields, a file of 300,000 letters A and a file of 300,000 letters B
+- **WHEN** the scripts of the upload of B run between those of the upload of A
+- **THEN** the first field holds 300,000 letters A and the second field holds 300,000 letters B
+
+#### Scenario: A part of the file did not reach the page
+
+- **WHEN** one of the chunks of an `upload --js` does not reach the page, or the buffer is gone at the last step
+- **THEN** the command fails and says which of the two it was
+- **AND** the field keeps the file that it had
+
+##### Example: The second chunk is lost and the first one runs twice
+
+- **GIVEN** a file that is sent in three chunks, the first two of the same length
+- **WHEN** the first chunk runs twice in the page and the second one does not run
+- **THEN** the command fails with "only part of the file reached the page"
 
 ---
 ### Requirement: Upload command accepts full TargetOptions on all execution paths

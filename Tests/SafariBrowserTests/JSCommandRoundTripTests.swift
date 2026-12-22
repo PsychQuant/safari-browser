@@ -107,9 +107,15 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         /// read; later reads fail as Safari fails them (-1728).
         var closeWindow1AfterFirstWindowRead = false
         private var window1Closed = false
+        /// #366: when set, the URL tab 1 of window 1 shows in whole-window URL reads.
+        var window1Tab1URL: String?
         private var window1Tab1Closed = false
         private var windowReads = 0
-        var windowURLReads: [String] { scripts.filter { $0.contains("URL of every tab of window id ") } }
+        /// Whole-window URL reads by id. #379: the window enumeration reads the same way (`window id winID`), and is
+        /// not one of them.
+        var windowURLReads: [String] {
+            scripts.filter { $0.contains("URL of every tab of window id ") && $0 != SafariBridge.listAllWindowsScript }
+        }
         var javaScripts: [String] { scripts.filter { $0.contains("do JavaScript") } }
         /// One line per script sent, for assertion messages.
         var transcript: String {
@@ -118,20 +124,15 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 .replacingOccurrences(of: "  ", with: "").prefix(140) }.joined(separator: "\n")
         }
 
-        /// The 7-field GS/RS wire format of `listAllWindowsScript`.
+        /// What `listAllWindowsScript` returns (`FakeEnumeration`, #355).
         var enumeration: String {
-            let gs = "\u{1D}", rs = "\u{1E}"
-            var out = ""
-            for (offset, count) in tabCounts.enumerated() {
+            FakeEnumeration.sourceForm(tabCounts.enumerated().map { offset, count in
                 let w = offset + 1
-                for t in 1...count {
-                    let url = (w == 1 && t == 53 && tab53HasNavigated) ? "https://w1.example/done" : "https://w\(w).example/\(t)"
-                    var fields = ["\(w)", "\(t)", t == 1 ? "1" : "0", url, "Tab \(t)", "個人 — Tab 1"]
-                    if !legacyEnumeration { fields.append("\(idBase + w)") }
-                    out += fields.joined(separator: gs) + rs
+                let urls = (1...count).map { t in
+                    (w == 1 && t == 53 && tab53HasNavigated) ? "https://w1.example/done" : "https://w\(w).example/\(t)"
                 }
-            }
-            return out
+                return .titledTabs(id: legacyEnumeration ? nil : idBase + w, profile: "個人", urls: urls)
+            })
         }
 
         /// Current URLs of AppleScript window `w`, after any simulated change.
@@ -140,6 +141,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
             var list = (1...tabCounts[w - 1]).map { t in
                 (w == 1 && t == 53 && tab53Navigated) ? "https://w1.example/done" : "https://w\(w).example/\(t)"
             }
+            if w == 1, let window1Tab1URL, !list.isEmpty { list[0] = window1Tab1URL }
             if w == 1 && window1Tab1Closed { list.removeFirst() }
             return list
         }
@@ -150,7 +152,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 throw SafariBrowserError.appleScriptFailed(
                     "execution error: SB_TARGET_CHANGED: the anchored tab is no longer current (9001)")
             }
-            if script.contains("URL of every tab of window id "),
+            if script != SafariBridge.listAllWindowsScript, script.contains("URL of every tab of window id "),
                let id = Self.firstInt(after: "URL of every tab of window id ", in: script) {
                 let number = lock.withLock { () -> Int in urlPolls += 1; return urlPolls }
                 let delay = number <= windowURLReadDelays.count ? windowURLReadDelays[number - 1] : windowURLReadDelay
@@ -165,7 +167,8 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                     throw SafariBrowserError.appleScriptFailed(
                         "execution error: Safari got an error: Can’t get window id \(id). (-1728)")
                 }
-                let answer = urls(ofWindow: id - idBase).map { $0 + "\u{1D}" }.joined()
+                // #366: the read answers with an AppleScript list in source form.
+                let answer = "{" + urls(ofWindow: id - idBase).map(FakeEnumeration.quote).joined(separator: ", ") + "}"
                 if windowReads == 1 {
                     if navigateTab53AfterFirstURLRead { tab53Navigated = true }
                     if closeWindow1Tab1AfterFirstWindowRead { window1Tab1Closed = true }

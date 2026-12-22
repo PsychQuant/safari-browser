@@ -40,8 +40,19 @@ enum BlockingDialogWarning {
     }
 
     static func probeUnavailableLine() -> String {
-        "⚠ dialog probe unavailable (Accessibility not granted) — a blocking dialog would go unnoticed;"
-            + " grant Accessibility or run: safari-browser setup"
+        // #401: the pane is named both ways; macOS 27 no longer calls it Accessibility.
+        "⚠ dialog probe unavailable (\(SetupCommand.accessibilityPaneName) not granted) — a blocking dialog would go unnoticed;"
+            + " grant it or run: safari-browser setup"
+    }
+
+    /// #399: a call into the tab timed out and the probe could not look, because Accessibility is not
+    /// granted. A page dialog (`alert` / `confirm` / `prompt`) holds the tab exactly like this, so say
+    /// so before the timeout's own Console.app hint, which is the least likely cause here.
+    static func possibleDialogLine(windowKey: BlockingDialogGate.WindowKey) -> String {
+        "⚠ \(windowKey.humanDescription) did not answer, and the dialog probe is unavailable (Accessibility not granted):"
+            + " a page dialog (alert, confirm, prompt) may be blocking this tab; it cannot be confirmed without Accessibility."
+            + " Look at the Safari window (check other Spaces too), or grant Accessibility (run: safari-browser setup)."
+            + " If the page was just submitting a form, check whether it went through before submitting again."
     }
 
     /// Quoted dialog text, or an explicit stand-in. Saying nothing about an
@@ -139,7 +150,7 @@ final class BlockingDialogGate: @unchecked Sendable {
     @TaskLocal private static var invocationAllowance: ProbeAllowance?
 
     static func withSingleProbe<T>(_ operation: () async throws -> T) async rethrows -> T {
-        try await $invocationAllowance.withValue(ProbeAllowance(), operation: operation)
+        try await $invocationAllowance.withValue(ProbeAllowance()) { try await operation() }
     }
 
     private static let processGate = BlockingDialogGate()
@@ -176,6 +187,10 @@ final class BlockingDialogGate: @unchecked Sendable {
     private var budgetEpoch: UInt64 = 0
     private var warnedPresent = false
     private var warnedUnavailable = false
+    /// #399: some check in this gate's scope came back `accessibilityDenied`. Kept after the verdict
+    /// itself expires, because the check after a timeout comes 30 s later and may not be allowed
+    /// another probe (`withSingleProbe`).
+    private var sawAccessibilityDenied = false
 
     init(
         probe: ((WindowKey) -> BlockingDialogState)? = nil,
@@ -251,6 +266,7 @@ final class BlockingDialogGate: @unchecked Sendable {
         }
         let messages: [String] = lock.withLock {
             var lines: [String] = []
+            if result == .accessibilityDenied { sawAccessibilityDenied = true }
             switch result {
             case .present(let dialog) where !warnedPresent:
                 warnedPresent = true
@@ -274,6 +290,18 @@ final class BlockingDialogGate: @unchecked Sendable {
             stderr("dialog probe: \(key.humanDescription) \(cost) → \(result.debugName)\n")
         }
         return result
+    }
+
+    /// #399: whether a call that just timed out may be held by a dialog the probe could not see.
+    /// `after` is what the check made after the timeout returned: denied now, or no answer now
+    /// (budget, invocation limit) after a denial earlier in this gate's scope. A probe that worked
+    /// (`clear`, `present`) answers the question instead.
+    func dialogCannotBeRuledOutForLackOfAccessibility(after: BlockingDialogState) -> Bool {
+        switch after {
+        case .accessibilityDenied: return true
+        case .unprobed: return lock.withLock { sawAccessibilityDenied }
+        case .clear, .present: return false
+        }
     }
 
     /// Refuse JavaScript only on current evidence for this exact target.
@@ -303,6 +331,7 @@ final class BlockingDialogGate: @unchecked Sendable {
             budgetEpoch &+= 1
             warnedPresent = false
             warnedUnavailable = false
+            sawAccessibilityDenied = false
         }
     }
 }
@@ -313,6 +342,10 @@ private extension BlockingDialogState {
         case .unprobed: return "unprobed"
         case .accessibilityDenied: return "accessibility denied"
         case .clear: return "clear"
+        case .present(let dialog) where !dialog.path.isEmpty:
+            // #328: where the node was, so a false positive can be named.
+            return "present at " + TerminalText.escaped(
+                dialog.path.joined(separator: " > "), limit: TerminalText.dialogFieldLimit)
         case .present: return "present"
         }
     }

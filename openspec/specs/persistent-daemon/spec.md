@@ -184,11 +184,35 @@ code:
 ---
 ### Requirement: Version handshake refuses mismatched client
 
-Upon each new client connection, the daemon SHALL send a handshake message containing its build identifier (git commit hash plus semantic version) and SHALL await a matching identifier from the client. If the client's identifier does not match, the daemon SHALL close the connection and the client SHALL invoke the stateless fallback path with a `[daemon fallback: version mismatch]` stderr warning.
+Upon each new client connection, the daemon SHALL send a handshake message containing its build identifier (git commit hash plus semantic version). The client SHALL compare it with its own identifier. When they do not match, the client SHALL NOT send the request and SHALL invoke the stateless fallback path with a `[daemon fallback: remote versionMismatch: daemon <identifier>, client <identifier>]` stderr warning. The comparison happens in the client only; the daemon is not told the client's identifier. Exactly two methods are exempt, because they do not depend on the build: a client SHALL send `daemon.shutdown` and `daemon.status` whatever the identifiers, as long as the handshake decodes, so its `daemon stop` and `daemon status` reach a daemon of any build; `daemon status` SHALL then add a stderr note that names both identifiers and says what is wrong (another build, a dirty daemon, or a dirty CLI, which runs every command stateless except these two), and SHALL keep its stdout unchanged. The exemption is a closed list: a lifecycle method added to the daemon later is not exempt until it is added to the list. Clients from before #304 do not have the exemption, so they cannot stop or query a newer stamped daemon (a newer unstamped daemon announces the same identifier they do, and matches): stop it with a newer binary, or let it reach its idle timeout (a refused connection sends no request and does not reset the idle timer).
+
+The build identifier SHALL come from the build version stamped into the binary (`git describe --tags --match 'v[0-9]*' --always --dirty`, see `cli-version`), read from the right: a trailing `-dirty` SHALL set the dirty flag; then `<tag>-N-g<hash>` (hash of 4 to 64 lowercase hex digits) SHALL map to semver `<tag>` without its leading `v` and commit `<hash>`; a bare hash SHALL map to semver `0.0.0` and that hash; any other stamp is the tag itself and SHALL map to semver `<tag>` without its leading `v` and commit `<tag>` (so `v2.7.0` → `2.7.0`, `v2.7.0`; `v2.8.0-rc1` → `2.8.0-rc1`, `v2.8.0-rc1`). All of these SHALL carry vendor `git`. Only an unstamped build (`unknown`) SHALL keep the identifier `1.0.0`, `unknown`, not dirty, vendor `source`; no other stamp SHALL fall back to it. Each of `SAFARI_BROWSER_BUILD_SEMVER`, `SAFARI_BROWSER_BUILD_COMMIT`, `SAFARI_BROWSER_BUILD_DIRTY` (`1` sets the flag, `0` clears it, any other value leaves it as the stamp says) and `SAFARI_BROWSER_BUILD_VENDOR` (an unknown value means `source`) that is set to a non-empty value SHALL override its own field only. (#304: before this, nothing set the variables, every build identified as `1.0.0+unknown(source)`, and an old daemon silently served a new CLI.)
+
+Limits: all unstamped builds (a plain `swift build` such as `make build-debug`, a source tree without `.git`) share one identifier, and are not dirty unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or a stamp left behind (see below) is dirty, so the scenarios below do not detect a change between two of them. Every build from before #304, stamped or not, announces that same unstamped identifier, so it matches an unstamped build from after #304 in both directions (an old stamped daemon can serve a new `swift build` CLI with old code). Builds with the same stamp also share one identifier when they differ in what the stamp does not record: a stamp left in `BuildVersion.swift` by a stamping run killed with SIGKILL is carried by later unstamped builds until the next stamping run (`make build` and the targets built on it, `make release-signed`) puts the placeholder back first (#281), and dependency versions (`Package.resolved` is not tracked) and the toolchain are not part of it. For stamped builds, the dirty flag is that of `git describe --dirty`: it is set by any change to a tracked file anywhere in the working tree, including files that are not compiled, and it is not set by untracked source files. Identifying the running binary instead is tracked in #320.
+
+#### Scenario: Two different builds mismatch
+
+- **WHEN** a daemon stamped `v2.7.0-2-gbfc830c` receives a connection from a client stamped `v2.7.0` (or from a client of any other commit)
+- **THEN** the identifiers differ, the client sends nothing, prints `[daemon fallback: remote versionMismatch: daemon 2.7.0+bfc830c(git), client 2.7.0+v2.7.0(git)]` and runs the command stateless
+
+#### Scenario: Two prerelease builds mismatch
+
+- **WHEN** a daemon stamped `v2.8.0-rc1` receives a connection from a client stamped `v2.8.0-rc2`, or from a client stamped `v2.8.0-rc1-3-gabc1234`
+- **THEN** the identifiers differ and the client falls back to stateless
+
+#### Scenario: Lifecycle requests cross a build mismatch
+
+- **WHEN** a client that includes #304 runs `safari-browser daemon stop` or `safari-browser daemon status` against a daemon of another build
+- **THEN** the client sends `daemon.shutdown` or `daemon.status` anyway, the daemon stops or reports its status, and `daemon status` also prints a stderr note naming both identifiers
+
+#### Scenario: An older client cannot stop a newer stamped daemon
+
+- **WHEN** a client from before #304 runs `safari-browser daemon stop` against a stamped daemon that includes #304
+- **THEN** that client refuses before sending, and the daemon keeps running until a client that includes #304 stops it or its idle timeout ends it
 
 #### Scenario: Upgrading CLI while old daemon runs
 
-- **WHEN** the user upgrades the `safari-browser` binary while a daemon from the prior version is still running
+- **WHEN** the user upgrades the `safari-browser` binary, to a clean stamped build that includes #304, while a daemon from the prior version is still running
 - **THEN** the first command from the new binary gets a version mismatch, falls back to stateless, and the user can run `safari-browser daemon stop` followed by `safari-browser daemon start` to bring the daemon up to date
 
 
@@ -289,7 +313,7 @@ code:
 
 The daemon SHALL rely on filesystem permissions as its sole authentication mechanism for incoming requests. Specifically:
 
-1. The daemon SHALL NOT perform any caller-identity check, capability handshake, or secret exchange beyond the OS-enforced filesystem permissions on the socket file defined by the Socket and pid file permissions requirement.
+1. The daemon SHALL NOT perform any caller-identity check, capability handshake, or secret exchange beyond the OS-enforced filesystem permissions on the socket file defined by the Socket and pid file permissions requirement. The `capabilities` list of the requirement "Daemon announces its capabilities in the handshake" is not such a handshake: it lists daemon features, is not caller authentication and authorizes nothing (safari-browser#379).
 2. The daemon MUST NOT expose its IPC interface over TCP, UDP, WebSocket, HTTP, Unix abstract-namespace sockets, or any transport other than the filesystem-backed Unix domain socket.
 3. Any future proposal to add network-accessible transports (SSH forwarding, TLS tunnel, etc.) SHALL first require a separate authentication design approved via `/spectra-propose`; the current spec SHALL treat network exposure as out-of-scope and blocking at the implementation level.
 
@@ -388,14 +412,14 @@ code:
 ---
 ### Requirement: Version handshake treats dirty builds as always-mismatched
 
-The build identifier compared during client/daemon handshake (see Requirement: Version handshake refuses mismatched client) SHALL include a `dirty` boolean flag that is `true` when the binary was built from a git working tree with uncommitted changes and `false` otherwise. The handshake SHALL compare as **mismatched** whenever either side has `dirty=true`, even if the commit hashes are byte-identical, so developer-local rebuilds always trigger a restart rather than reusing a potentially-stale pre-compiled script cache.
+The build identifier compared during client/daemon handshake (see Requirement: Version handshake refuses mismatched client) SHALL include a `dirty` boolean flag that is `true` when the stamped build version ends in `-dirty` (that is, `git describe --dirty` saw a change to a tracked file in the working tree) and `false` otherwise, unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or `0`. The handshake SHALL compare as **mismatched** whenever either side has `dirty=true`, even if the commit hashes are byte-identical, so a stamped developer rebuild (`make build` or `make install` from a changed tree) never reuses a potentially-stale pre-compiled script cache. An unstamped `swift build` is not dirty unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or a dirty stamp was left behind (see the limits above), so this does not cover it.
 
 When a binary is built without git metadata (tarball install, Homebrew bottle, `swift build` from an untracked source tree, Nix build), the identifier SHALL include a `vendor:<vendor-id>` tag (e.g., `vendor:homebrew`, `vendor:tarball`, `vendor:unknown`). Vendor-built binaries with identical `(version, vendor, commit_or_nil)` SHALL compare as matched. Client and daemon with differing vendor tags SHALL compare as mismatched.
 
 #### Scenario: Dirty client always mismatches clean daemon
 
 - **WHEN** the daemon was built from a clean git tree at commit `abc1234` and the client was just rebuilt with uncommitted changes (same commit `abc1234`, dirty flag true)
-- **THEN** the handshake reports mismatch; the client triggers `[daemon fallback: version mismatch]`; the user can `daemon stop` + restart to pick up the rebuilt pre-compiled cache
+- **THEN** the handshake reports mismatch and the client falls back to stateless with the `remote versionMismatch` warning; `daemon stop` still stops the daemon. A daemon started by a dirty build also mismatches that same dirty build, so a dirty build runs every command stateless except `daemon stop` and `daemon status`
 
 #### Scenario: Homebrew bottle and source build mismatch
 
@@ -814,3 +838,41 @@ Creation, compilation, and execution of cached NSAppleScript instances SHALL occ
 #### Scenario: Repeated delay after arithmetic
 - **WHEN** the daemon executes return 42 and then a 0.3 second delay repeatedly
 - **THEN** each completes normally, and repeated identical sources do not increase the cache count.
+
+---
+### Requirement: Daemon announces its capabilities in the handshake
+
+The daemon SHALL list the features a client can depend on in an optional `capabilities` array of strings inside the `protocol` object of its existing v2 handshake. A daemon of this change SHALL list `"sourceForm"`: its `applescript.execute` accepts `resultForm: "sourceForm"`, and its `exec.runScript` enumerates windows as a structured list. A handshake without the field SHALL mean that the daemon announces nothing. A present field that is not an array of strings SHALL invalidate the handshake. Unknown entries SHALL be ignored. The field SHALL NOT add a handshake round trip, and the version-only legacy decoder SHALL still decode a handshake that carries it. The list announces daemon features; it is not caller authentication, it authorizes nothing, and it is not the caller-identity "capability handshake" that the requirement "IPC trust model — filesystem permissions only" rules out.
+
+#### Scenario: A current daemon announces source form
+
+- **WHEN** a daemon of this change accepts a connection
+- **THEN** its handshake's `protocol.capabilities` contains `"sourceForm"`
+- **AND** the version-only legacy decoder decodes the same version
+
+#### Scenario: An invalid capabilities field
+
+- **WHEN** the handshake carries `capabilities` as a string, a boolean, null or an array holding a number
+- **THEN** the client sends no request bytes on that connection and reports the invalid-handshake protocol error
+
+---
+### Requirement: Client requires a capability before sending a request that needs it
+
+The client SHALL check, after the version check and before writing any request byte, that the daemon announced every capability the request needs: `"sourceForm"` for an `applescript.execute` request that carries `resultForm: "sourceForm"`, and for every `exec.runScript` request. The check SHALL come before the request-size check of "Client rejects known oversize requests before transmission": against a daemon without the capability, an oversize `exec` script runs step by step instead of failing with `requestTooLarge`. Without the capability the client SHALL raise a pre-send error whose fallback line says that the running daemon predates the feature and to run `safari-browser daemon stop` and then `safari-browser daemon start` (nothing starts a daemon on its own); the router SHALL print that line and run the request on the stateless path, and `exec` SHALL run the script step by step. Each step then runs as its own command, which checks the capability again for its own requests, so an `exec` script prints one line for the withheld `exec.runScript` and one more for each step that enumerates windows, plus one when `exec --window N --profile P` resolves the window in the parent before routing (`pinWindowAtStart`). This covers every daemon from before this change that passes the version check: unstamped builds (#320), and installed releases from before #304, which announce the same unstamped identity. The client SHALL NOT rerun a request after it was sent: an empty answer from a daemon that announced the capability SHALL be returned as it is.
+
+#### Scenario: A daemon from before this change is not asked
+
+- **WHEN** daemon mode is on and the daemon's handshake has no `capabilities` field
+- **THEN** a source form request sends zero request bytes to it, and so does the `exec.runScript` request of an `exec` script
+- **AND** each withheld request prints one `[daemon fallback: …]` line naming `safari-browser daemon stop` and `safari-browser daemon start`
+- **AND** the source form request runs with `osascript -s s`, and the `exec` script runs step by step; each step is its own command, which sends its own requests and prints its own line when it enumerates windows
+
+#### Scenario: an oversize exec script and a daemon without the capability
+
+- **WHEN** the daemon announces a request-line limit smaller than an `exec` script's request but does not announce `"sourceForm"`
+- **THEN** the client raises the missing-capability error first, prints its fallback line, and runs the script step by step, instead of failing with `requestTooLarge`
+
+#### Scenario: A daemon that announced the capability answers with nothing
+
+- **WHEN** a daemon whose handshake lists `"sourceForm"` answers the enumeration with an empty output
+- **THEN** no fallback line is printed and the enumeration fails with `windowEnumerationCorrupt`

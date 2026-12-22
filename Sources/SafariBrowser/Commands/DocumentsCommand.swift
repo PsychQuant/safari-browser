@@ -31,7 +31,9 @@ struct DocumentsCommand: AsyncParsableCommand {
         // them. The note goes to stderr because stdout is a parseable tab list
         // (#46, #53) and a synthetic row would corrupt it for every existing
         // consumer.
-        let windows = try await SafariBridge.listAllWindows()
+        // #389: a tab that closes while the list is read (a download link's short-lived tab) used to fail the
+        // whole command with -1719; the list is read again instead.
+        let windows = try await SafariBridge.listAllWindowsRereadingOnChange()
         let allDocuments = SafariBridge.flattenWindowsToDocuments(windows)
         // Apply --profile filter (Issue #47) at the listing layer so
         // `documents --profile X` enumerates only the requested
@@ -112,7 +114,8 @@ struct DocumentsCommand: AsyncParsableCommand {
     /// bit-stable for scripts. Pure helper for unit testing. #46.
     static func legendLine() -> String {
         "documents: '*' marks the active tab of each window (live snapshot; "
-            + "each window has one, so multiple '*' across windows is normal — "
+            + "a window usually has one, so multiple '*' across windows is normal, "
+            + "and a window read while a tab was opening has none — "
             + "for scripting use the is_current field from --json).\n"
     }
 
@@ -150,6 +153,9 @@ struct DocumentsCommand: AsyncParsableCommand {
             [
                 "index": doc.index,
                 "window": doc.window,
+                // #352: the stable id `--window-id` takes (same value as
+                // `blocking_dialog.window_id`); null when it could not be read.
+                "window_id": doc.windowID as Any? ?? NSNull(),
                 "tab_in_window": doc.tabInWindow,
                 "is_current": doc.isCurrent,
                 "url": doc.url,
@@ -178,12 +184,17 @@ struct DocumentsCommand: AsyncParsableCommand {
         // Width is by Character count; CJK names occupy fewer display columns
         // than their count, so alignment is exact only for same-script names
         // (true display-width alignment is out of scope — see #56).
-        let profileCols = documents.map { "[\($0.profile ?? "-")]" }
+        // #369: titles and profiles are page text (a default-profile window's
+        // name is its page title), escaped like the local-data rows, which
+        // share this row's two-space columns and ` — ` separator, so a page
+        // cannot print a line or a column that reads as a real row. `--json`
+        // keeps them as Safari returned them.
+        let profileCols = documents.map { "[\($0.profile.map(LocalDataOutput.sanitizeTextField) ?? "-")]" }
         let profileColWidth = profileCols.map(\.count).max() ?? 0
         return documents.enumerated().map { index, doc in
             let marker = doc.isCurrent ? "*" : " "
             let coords = "w\(doc.window).t\(doc.tabInWindow)"
-            let body = "\(doc.url) — \(doc.title)"
+            let body = "\(doc.url) — \(LocalDataOutput.sanitizeTextField(doc.title))"
             let suffix = observation?.status(for: doc.windowID).textSuffix.map { " " + $0 } ?? ""
             if hasAnyProfile {
                 let raw = profileCols[index]
