@@ -1263,11 +1263,11 @@ A window-level target (the front window, or window N) is resolved to a window, n
 ---
 ### Requirement: A tab resolved from a URL pattern is checked again when its content is read
 
-When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its page-text read (`get text` without a selector) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected.
+When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its page-text read (`get text` without a selector) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab mark`, for one) is checked and made again in the same way, warnings included.
 
 When the check fails, or the tab or its window is gone, the pattern SHALL be looked up once more, within the profile the tab was resolved in, and the read SHALL be made again only in a tab of the same window. Otherwise the command SHALL fail and SHALL NOT print the other page's content.
 
-With `--first-match`, a command that hands the flag to those reads SHALL apply it to that second lookup as well: when several tabs match by then, the first of them is taken, and when it is in the same window the read is made there. Once that read was answered, a second warning on standard error names the tab; when the second lookup ends on a tab that changed again, the command fails and that warning SHALL NOT be printed. `get text`, `get html`, `get value` and the element read of `save-image` hand the flag on. `save-image --with-cookies` SHALL NOT: with several other matches it fails as ambiguous. A single other match in the same window is still used there, and the cookie download then looks its target up for itself, so the two steps are not guaranteed to run in one tab.
+With `--first-match`, a command that hands the flag to those reads SHALL apply it to that second lookup as well: when several tabs match by then, the first of them is taken, and when it is in the same window the read is made there. Once that read was answered and an empty text was not found to be a dialog's doing, a second warning on standard error names the tab; when the second lookup ends on a tab that changed again, the command fails and that warning SHALL NOT be printed. `get text`, `get html`, `get value` and the element read of `save-image` hand the flag on. `save-image --with-cookies` SHALL NOT: with several other matches it fails as ambiguous. A single other match in the same window is still used there, and the cookie download then looks its target up for itself, so the two steps are not guaranteed to run in one tab.
 
 #### Scenario: A resolved tab that navigates before get text reads it
 
@@ -1298,13 +1298,23 @@ With `--first-match`, a command that hands the flag to those reads SHALL apply i
 | `get text "#sel"` | tab 2 |
 | `get html "#sel"` | tab 2 |
 | `save-image out --element svg` | tab 2 |
-| `save-image out --element img --with-cookies` | no tab: ambiguous |
 
 ##### Example: get value
 
 - **GIVEN** the same window, and tab 1 navigates elsewhere right after the first lookup
 - **WHEN** `get value "#f" --url w1.example --first-match` runs
-- **THEN** standard error names tab 1 and then tab 2
+- **THEN** the value is read in tab 2, and standard error names tab 1 and then tab 2
+
+#### Scenario: The cookie download does not follow the first match
+
+- **WHEN** `save-image --with-cookies` was resolved with `--first-match`, the tab navigates elsewhere before the read, and several other tabs match
+- **THEN** the command fails as ambiguous and reads no tab
+
+##### Example: several other matches
+
+- **GIVEN** tabs 1, 2 and 3 of one window match `w1.example`, and tab 1 navigates elsewhere right after the first lookup
+- **WHEN** `save-image out --element img --with-cookies --url w1.example --first-match` runs
+- **THEN** it fails with the ambiguous-match error, and standard error names tab 1 only
 
 #### Scenario: The second choice navigates away too
 

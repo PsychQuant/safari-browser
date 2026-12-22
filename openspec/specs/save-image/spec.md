@@ -83,7 +83,7 @@ code:
 ---
 ### Requirement: URL requests include Referer and Safari User-Agent, drop Referer on cross-origin redirect
 
-When the subcommand downloads via URLSession (the default, non-`--with-cookies` path), it SHALL derive the `Referer` request header from the resolved document's URL (obtained via `document.URL` JavaScript evaluation) under the `strict-origin-when-cross-origin` policy that Safari applies by default (#336): for a same-origin resource, the document URL without its fragment; for a cross-origin resource, the document's origin only (`scheme://host[:port]/`); for an `https` document requesting a non-`https` resource, no `Referer`. The `Referer` SHALL NEVER carry the document URL's fragment, user name or password. A document URL that is not `http` or `https` SHALL produce no `Referer`. It SHALL set the `User-Agent` request header to the Safari User-Agent string (obtained once per invocation via `navigator.userAgent` JavaScript evaluation).
+When the subcommand downloads via URLSession (the default, non-`--with-cookies` path), it SHALL derive the `Referer` request header from the resolved document's URL (`document.URL`, read in the same script as the element, as the User-Agent is, so that both belong to the page the element was found in) under the `strict-origin-when-cross-origin` policy that Safari applies by default (#336): for a same-origin resource, the document URL without its fragment; for a cross-origin resource, the document's origin only (`scheme://host[:port]/`); for an `https` document requesting a non-`https` resource, no `Referer`. The `Referer` SHALL NEVER carry the document URL's fragment, user name or password. A document URL that is not `http` or `https` SHALL produce no `Referer`. It SHALL set the `User-Agent` request header to the Safari User-Agent string (obtained once per invocation via `navigator.userAgent` JavaScript evaluation).
 
 The subcommand SHALL follow HTTP redirects by default. When a redirect is cross-origin (differing scheme, host, or port), the subcommand SHALL drop the `Referer` header from the redirected request. When a redirect is same-origin, the subcommand SHALL send the same `Referer` the first request would send to that URL.
 
@@ -112,13 +112,6 @@ The subcommand SHALL follow HTTP redirects by default. When a redirect is cross-
 - **WHEN** the CDN at `https://cdn.shop.example.com/assets/hero.jpg` returns a `302` redirect to `https://third-party.example/resized/hero.jpg`
 - **THEN** the request to `third-party.example` SHALL NOT include the `Referer` header
 - **AND** SHALL still include the `User-Agent` header
-
-
-<!-- @trace
-source: save-image-subcommand
-updated: 2026-04-24
-code:
--->
 
 ---
 ### Requirement: --with-cookies uses JS fetch with 10 MB hard cap
