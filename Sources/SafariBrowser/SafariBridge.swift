@@ -1201,9 +1201,6 @@ enum SafariBridge {
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
-        // #9: Use do JavaScript for navigation to avoid race with page's own JS redirects.
-        // Fallback to set URL when do JavaScript fails (e.g., about:blank, no open tabs).
-        let jsCode = "window.location.href=\(url.jsStringLiteral)"
         // #352: a window id names a window that must exist; with no window
         // open the reference fails (a targeting miss) instead of a new window.
         // `.resolvedTab` is that id once `--profile` collapsed the target.
@@ -1220,13 +1217,8 @@ enum SafariBridge {
         // Route through runTargetedAppleScript so `--url typo open ...` also
         // gets the user-friendly documentNotFound error with available docs
         // listed, matching the read-only getter behavior.
-        let navigate = """
-                    try
-                        do JavaScript "\(jsCode.escapedForAppleScript)" in \(docRef)
-                    on error
-                        set URL of \(docRef) to "\(url.escapedForAppleScript)"
-                    end try
-            """
+        let navigate = navigationScript(url: url, docRef: docRef)
+        let answer: String
         if windowID != nil {
             // The reference is read first: `get` on a missing object raises
             // -1728 or -1719, a targeting miss, while the `set URL` fallback
@@ -1234,25 +1226,103 @@ enum SafariBridge {
             // window). Both forms of the reference have a name. `activate` last: the
             // reference names the window by id, so a raised window cannot
             // redirect it, and a miss leaves Safari where it was.
-            _ = try await runTargetedAppleScript("""
+            answer = try await runTargetedAppleScript("""
                 tell application "Safari"
                     get name of \(docRef)
                 \(navigate)
                     activate
+                    return _left
                 end tell
                 """, target: target)
-            return
+        } else {
+            answer = try await runTargetedAppleScript("""
+                tell application "Safari"
+                    activate
+                    if (count of windows) = 0 then
+                        make new document with properties {URL:"\(url.escapedForAppleScript)"}
+                        return ""
+                    else
+                \(navigate)
+                        return _left
+                    end if
+                end tell
+                """, target: target)
         }
-        _ = try await runTargetedAppleScript("""
-            tell application "Safari"
-                activate
-                if (count of windows) = 0 then
-                    make new document with properties {URL:"\(url.escapedForAppleScript)"}
-                else
-            \(navigate)
-                end if
-            end tell
-            """, target: target)
+        if answer.hasPrefix(leftPDFMark) {
+            try await reportPDFThatStayed(String(answer.dropFirst(leftPDFMark.count)), newURL: url, docRef: docRef, warnWriter: warnWriter)
+        }
+    }
+
+    private static let leftPDFMark = "SBPDF:"
+    private static let locationMark = "SBLOC:"
+
+    /// Navigates `docRef` and leaves in `_left` the address of the document it left if that was a PDF, else "".
+    ///
+    /// #9: `do JavaScript` avoids a race with the page's own redirects; `set URL` is for when it fails
+    /// (`about:blank`, no open tab). A `do JavaScript` that answers nothing leaves its variable undefined.
+    static func navigationScript(url: String, docRef: String) -> String {
+        let js = "(function(){ var left = ''; try { if (document.contentType === 'application/pdf') left = '\(leftPDFMark)' + location.href; } catch (e) {} "
+            + "window.location.href=\(url.jsStringLiteral); return left; })()"
+        return """
+                    set _left to ""
+                    try
+                        set _left to do JavaScript "\(js.escapedForAppleScript)" in \(docRef)
+                    on error
+                        set URL of \(docRef) to "\(url.escapedForAppleScript)"
+                    end try
+                    try
+                        set _left to _left as text
+                    on error
+                        set _left to ""
+                    end try
+            """
+    }
+
+    /// How long `open` waits for a tab that showed a PDF to run another document (#322).
+    struct PDFReadBack: Sendable {
+        var budget: TimeInterval = 5
+        var interval: TimeInterval = 0.25
+    }
+    /// Test seam.
+    @TaskLocal static var pdfReadBack = PDFReadBack()
+
+    /// #322: a tab that showed a PDF was seen to get the new address while its document stayed the PDF, so that
+    /// everything after `open` ran on the PDF. Any other document ends the wait, whatever its address (a server may
+    /// redirect). A document that is still the PDF is only reported, not a failure: a server that takes longer than
+    /// the wait looks the same.
+    private static func reportPDFThatStayed(
+        _ old: String, newURL: String, docRef: String, warnWriter: ((String) -> Void)?
+    ) async throws {
+        func withoutFragment(_ url: String) -> Substring { url.prefix { $0 != "#" } }
+        // The same file at another place in it: no new document is made.
+        guard withoutFragment(old) != withoutFragment(newURL) else { return }
+        let wait = pdfReadBack
+        let deadline = ProcessInfo.processInfo.systemUptime + wait.budget
+        var stayed = false
+        repeat {
+            try await Task.sleep(for: .seconds(wait.interval))
+            do {
+                let answer = try await runAppleScript(
+                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + location.href\" in \(docRef)")
+                stayed = answer.hasPrefix(locationMark)
+                if stayed, answer.dropFirst(locationMark.count) != old { return }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                stayed = false
+            }
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        let seconds = String(format: "%g", wait.budget)
+        emitDiagnosticLine(stayed
+            ? """
+            Warning: after \(seconds) s the tab still runs the PDF it showed before (\(URLText.redactURL(old))), \
+            although Safari may already give it the new address. The new page may only be slow to answer; if it does \
+            not appear, open it with `--new-tab`. Until then `js` and the other commands act on the PDF.
+            """
+            : """
+            Note: whether the new page replaced the PDF in the tab could not be checked: it did not answer within \(seconds) s. \
+            Look at `location.href` with `js` before relying on it.
+            """, warnWriter: warnWriter)
     }
 
     /// Open `url` in a new tab of the window `window` names. Only window-level

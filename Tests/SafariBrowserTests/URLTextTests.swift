@@ -625,7 +625,8 @@ final class URLTextTests: XCTestCase {
         // listing both show tab URLs in a `documentNotFound`; both redact.
         // 14 (#354 verify round 1): `pinnedWindowMiss` lists the tabs of a pinned window, or of the profile, after a
         // miss; it redacts.
-        let counts = [("SafariBridge.swift", 14), ("Commands/JSCommand.swift", 1), ("Commands/UploadCommand.swift", 2), ("Utilities/Errors.swift", 1)]
+        // 15 (#322): `open` names the PDF that a tab still runs.
+        let counts = [("SafariBridge.swift", 15), ("Commands/JSCommand.swift", 1), ("Commands/UploadCommand.swift", 2), ("Utilities/Errors.swift", 1)]
         for (file, expected) in counts {
             let found = try source(file).components(separatedBy: "URLText.redactURL(").count - 1
             XCTAssertEqual(found, expected, "\(file): a redaction site was added or removed — decide it, then update this count")
