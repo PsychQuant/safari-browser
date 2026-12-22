@@ -200,7 +200,10 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     private func openUnderDialog(_ args: [String], state: BlockingDialogState, window: BlockingDialogGate.WindowKey = .id(202), on fake: Fake) async throws {
         let command = try OpenCommand.parse(args)
         try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { $0 == window ? state : .clear }, environment: [:])) {
-            try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) { try await command.run() }
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                let reply = try fake.respond(script)
+                return script.contains("set _id to id of window 1") ? "101\u{1D}1" : reply // window 101 is in front
+            }) { try await command.run() }
         }
     }
 
@@ -225,6 +228,9 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let fake = Fake()
         try await openUnderDialog(["https://n.example/", "--window-id", "202"], state: .unprobed, on: fake)
         XCTAssertEqual(navigations(fake).count, 1)
+        let front = Fake() // looked at and navigated by the same id, whichever window is raised in between
+        try await openUnderDialog(["https://n.example/", "--replace-tab"], state: .present(.init(message: "x", buttons: [])), on: front)
+        XCTAssertTrue(navigations(front).count == 1 && navigations(front)[0].contains("document of window id 101"), "\(navigations(front))")
         let elsewhere = Fake() // the dialog is on another window
         try await openUnderDialog(["https://n.example/", "--window-id", "202"], state: .present(.init(message: "x", buttons: [])), window: .id(101), on: elsewhere)
         XCTAssertEqual(navigations(elsewhere).count, 1)

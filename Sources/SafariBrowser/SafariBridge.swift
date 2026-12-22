@@ -1208,6 +1208,12 @@ enum SafariBridge {
         // #9: Use do JavaScript for navigation to avoid race with page's own JS redirects.
         // Fallback to set URL when do JavaScript fails (e.g., about:blank, no open tabs).
         let jsCode = "window.location.href=\(url.jsStringLiteral)"
+        // #360: the front window is read once, so that the window looked at for a dialog is the one navigated.
+        // No window (or no answer) leaves the position, and with it the new document below.
+        var target = target
+        if case .frontWindow = target, let anchor = await readWindowAnchor(index: 1) {
+            target = .windowID(anchor.windowID, tabInWindow: nil)
+        }
         // #352: a window id names a window that must exist; with no window
         // open the reference fails (a targeting miss) instead of a new window.
         // `.resolvedTab` is that id once `--profile` collapsed the target.
