@@ -14,9 +14,10 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
     /// budget, because that wait includes the start-up), and each checks that the helper's own deadline is still far off, so that a helper ending at its deadline cannot pass
     /// for a prompt exit.
     fileprivate static let startupBudget: TimeInterval = 30
-    /// The helper's own deadline, written in its header. No test has more than four waits of the start-up budget, so a
-    /// step that takes its whole budget is what fails, and is named, before the deadline is reached.
-    fileprivate static let helperDeadline: TimeInterval = 5 * startupBudget
+    /// The helper's own deadline, written in its header before it is started. No test has more than four waits of the
+    /// start-up budget, so a step that takes its whole budget is what fails, and is named, before the deadline is
+    /// reached, as long as the launch itself takes less than a minute; `assertDeadlineAhead` tells when it did not.
+    fileprivate static let helperDeadline: TimeInterval = 6 * startupBudget
     /// How long a helper that has to end at once may take. What it is told apart from is the deadline, at
     /// least 10 s away (`assertDeadlineAhead`), so this can allow for a busy machine: it was 0.5 s, and 1 s
     /// in one test, and nobody had looked at those under load (#442).
@@ -77,6 +78,13 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
     }
     private func launch(marker: URL) throws -> Harness {
         let launchedAt = ProcessInfo.processInfo.systemUptime
+        var step = "preparing", since = launchedAt, done = false
+        defer {
+            if !done {
+                let now = ProcessInfo.processInfo.systemUptime
+                XCTFail(String(format: "The launch failed while %@, %.3f s into that and %.3f s after it began", step, now - since, now - launchedAt))
+            }
+        }
         let (metadataRead, metadataWrite) = try MCPWorkerFD.pipePair()
         let (leaseRead, leaseWrite) = try MCPWorkerFD.pipePair()
         let (outputRead, outputWrite) = try MCPWorkerFD.pipePair()
@@ -90,17 +98,13 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         let null = open("/dev/null", O_RDONLY | O_CLOEXEC)
         guard null >= 0 else { throw MCPWorkerLaunchError.descriptors }
         defer { Darwin.close(null) }
-        let spawning = ProcessInfo.processInfo.systemUptime
-        var spawned = false
-        defer {
-            if !spawned { XCTFail(String(format: "The spawn failed after %.3f s, %.3f s after the launch began", ProcessInfo.processInfo.systemUptime - spawning, spawning - launchedAt)) }
-        }
+        step = "spawning"; since = ProcessInfo.processInfo.systemUptime
         let child = try MCPWorkerSpawn.child(executable: binary,
             arguments: ["-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text('executed')", marker.path],
             environment: [MCPWorkerContext.directKey: "2", MCPWorkerContext.imageKey: "fixture"],
             descriptors: [0: null, 1: outputWrite.value, 2: outputWrite.value, 3: metadataRead.value,
                           4: leaseRead.value, 5: statusWrite.value], argument0: "/usr/bin/python3", blockTermination: true)
-        spawned = true
+        done = true
         metadataRead.close(); leaseRead.close(); outputWrite.close(); statusWrite.close()
         return Harness(child: child, metadata: metadataWrite, lease: leaseWrite, output: outputRead, status: statusRead,
                        deadline: helperDeadline, launchedAt: launchedAt)
@@ -205,7 +209,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         var writable = pollfd(fd: fixture.metadata.value, events: Int16(POLLOUT), revents: 0)
         let roomBy = ProcessInfo.processInfo.systemUptime + Self.startupBudget
         while poll(&writable, 1, 10) == 0 || writable.revents & Int16(POLLOUT) == 0 {
-            guard writable.revents & Int16(POLLERR | POLLHUP) == 0 else { return XCTFail("The helper closed its metadata pipe before the environment (\(fixture.trace))") }
+            guard writable.revents & Int16(POLLERR | POLLHUP) == 0 else { fixture.note("the pipe closed"); return XCTFail("The helper closed its metadata pipe before the environment (\(fixture.trace))") }
             guard ProcessInfo.processInfo.systemUptime < roomBy else { fixture.note("gave up on the pipe"); return XCTFail("The metadata pipe had no room again within \(Self.startupBudget) s (\(fixture.trace))") }
             writable.revents = 0
         }

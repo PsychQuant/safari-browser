@@ -260,6 +260,8 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
                     XCTAssertNil(run.cleanup, "a \(timeout) s run that was given up")
                     if case .reaped = run.memberCleanup {} else { XCTFail("a \(timeout) s run that was given up: \(String(describing: run.memberCleanup))") }
                     XCTAssertEqual(run.callbackFailures, [], "a \(timeout) s run that was given up")
+                    // The member ends with the runner's cleanup, not with the one this test makes afterwards.
+                    if run.phase == .joined { XCTAssertTrue(run.memberExited, "a \(timeout) s run that was given up: \(run.observationFailure ?? "the member was left")") }
                 }
                 return (run, started, run.result.failure)
             }
