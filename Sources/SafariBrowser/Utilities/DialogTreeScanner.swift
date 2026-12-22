@@ -133,14 +133,14 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     continue
                 }
                 if role == "AXWebArea" { continue }
-                let subrole = try reads.subrole(node, timeout: remaining(deadline))
-                var dialog = isDialog(role: role, subrole: subrole)
+                // The toolbar of a listed window is no dialog, whatever subrole either of them has: it is not asked.
+                let toolbar = depth == 1 && DialogCandidate.isChromeRole(role)
+                let subrole = toolbar ? nil : try reads.subrole(node, timeout: remaining(deadline))
+                var dialog = !toolbar && isDialog(role: role, subrole: subrole)
                 if dialog, depth == 0 {
                     let window = isBrowserWindow(node, reads: reads, deadline: deadline)
                     dialog = !window.browser
                     if !window.complete { snapshot.isComplete = false }
-                } else if depth == 1, DialogCandidate.isChromeRole(role) {
-                    dialog = false // the toolbar of a window, whatever subrole either of them has
                 }
                 if dialog {
                     let detail = details(node, isWindow: depth == 0, id: id, reads: reads, deadline: deadline, visited: &visited)

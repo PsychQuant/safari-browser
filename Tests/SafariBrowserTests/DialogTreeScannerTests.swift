@@ -320,6 +320,17 @@ final class DialogTreeScannerTests: XCTestCase {
         XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["Cancel"])))
     }
 
+    /// The subrole of a toolbar decides nothing, so a toolbar that does not give it is walked all the same.
+    func testASheetBelowAToolbarWhoseSubroleCannotBeReadIsFound() {
+        var p = browserWindow()
+        p.nodes[1]!.subrole = nil
+        p.firstSubroleOf = (2, nil)
+        p.nodes[2]!.children = [3, 7]
+        p.nodes[7] = Node(role: "AXSheet", children: [9])
+        p.nodes[9] = Node(role: "AXButton", title: "Cancel")
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["Cancel"])))
+    }
+
     /// A child that two windows list is asked once in a scan: the second window is judged by the same answer.
     func testAChildOfTwoWindowsIsReadOnce() {
         var p = browserWindow()
