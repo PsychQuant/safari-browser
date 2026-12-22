@@ -1217,7 +1217,7 @@ enum SafariBridge {
         // Route through runTargetedAppleScript so `--url typo open ...` also
         // gets the user-friendly documentNotFound error with available docs
         // listed, matching the read-only getter behavior.
-        let mark = UUID().uuidString
+        let mark = "__sbLeftPDF_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let navigate = navigationScript(url: url, docRef: docRef, mark: mark)
         let answer: String
         if windowID != nil {
@@ -1261,17 +1261,17 @@ enum SafariBridge {
     private static let locationMark = "SBDOC:"
 
     /// Navigates `docRef` and leaves in `_left` the address of the document it left if that was a PDF, else "".
-    /// The PDF's document is marked with `mark`, a value of this call: another document does not have it, whatever
-    /// its address. Nothing is marked when the new address is only another place in the same document. A PDF that
+    /// The PDF's document is marked with a property named `mark`, a name of this call: another document does not have
+    /// it, whatever its address, and neither another `open` nor the page has one of that name. Nothing is marked when the new address is only another place in the same document. A PDF that
     /// does not keep the mark is reported with `unmarkedPDFMark`.
     ///
     /// #9: `do JavaScript` avoids a race with the page's own redirects; `set URL` is for when it fails
     /// (`about:blank`, no open tab). A `do JavaScript` that answers nothing leaves its variable undefined.
     static func navigationScript(url: String, docRef: String, mark: String) -> String {
         let js = "(function(){ var left = '', url = \(url.jsStringLiteral); try { if (document.contentType === 'application/pdf') { "
-            + "var to = ''; try { to = new URL(url, location.href).href; } catch (e) {} "
+            + "var to = ''; try { to = '' + new URL(url, location.href).href; } catch (e) {} "
             + "if (to.indexOf('#') < 0 || to.split('#')[0] !== location.href.split('#')[0]) { "
-            + "var kept = false; try { window.__sbLeftPDF = '\(mark)'; kept = window.__sbLeftPDF === '\(mark)'; } catch (e) {} "
+            + "var kept = false; try { window.\(mark) = 1; kept = window.\(mark) === 1; } catch (e) {} "
             + "left = (kept ? '\(leftPDFMark)' : '\(unmarkedPDFMark)') + location.href; } } } catch (e) {} "
             + "window.location.href=url; return left; })()"
         return """
@@ -1316,18 +1316,20 @@ enum SafariBridge {
         let wait = pdfReadBack
         let deadline = wait.now() + wait.budget
         var stayed = false
-        while true {
-            // The last read is made just before the end, so that a warning does not rest on an older answer.
-            let pause = deadline - wait.now() - 0.05
-            guard pause > 0.001 else { break }
-            do { try await wait.sleep(min(wait.interval, pause)) } catch { return }
+        var last = false
+        while !last {
+            // The last read is made when the wait ends, so that a warning does not rest on an older answer. It may
+            // take a second longer: less is too short for a busy machine.
             let left = deadline - wait.now()
             guard left > 0 else { break }
+            last = left <= wait.interval
+            do { try await wait.sleep(min(wait.interval, left)) } catch { return }
+            let answerBy = deadline + 1 - wait.now()
+            guard answerBy > 0 else { stayed = false; break }
             do {
-                // The last read may take a second longer than the wait: less is too short for a busy machine.
                 let answer = try await runAppleScript(
-                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.__sbLeftPDF === '\(mark)' ? 'old' : 'new')\" in \(docRef)",
-                    timeout: max(left, 1))
+                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.\(mark) === 1 ? 'old' : 'new')\" in \(docRef)",
+                    timeout: answerBy)
                 guard wait.now() <= deadline + 1 else { stayed = false; break }
                 if answer == locationMark + "new" { return }
                 stayed = answer == locationMark + "old"

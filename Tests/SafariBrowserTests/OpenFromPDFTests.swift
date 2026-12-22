@@ -11,11 +11,13 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         /// What the PDF's document does with the mark.
         enum Mark: String {
             case kept = ""
-            case fixed = "Object.defineProperty(window, '__sbLeftPDF', {value: 0});"
-            case throwsWhenSet = "Object.defineProperty(window, '__sbLeftPDF', {set: function () { throw new Error('no'); }});"
+            case fixed = "Object.defineProperty(window, 'MARK', {value: 0});"
+            case throwsWhenSet = "Object.defineProperty(window, 'MARK', {set: function () { throw new Error('no'); }});"
         }
         private var document: JSContext
-        private let follows: Follows, failing: Int?, readTakes: TimeInterval
+        private let follows: Follows, failing: Int?, readTakes: TimeInterval, mark: Mark
+        /// The names of the marks, in the order of the navigations.
+        private(set) var marks: [String] = []
         private(set) var sent: [String] = []
         private(set) var clock: TimeInterval = 0
         private(set) var reads = 0
@@ -23,10 +25,10 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         private(set) var went: String?
 
         init(_ url: String, type: String = "application/pdf", _ follows: Follows = .never, failing: Int? = 0, mark: Mark = .kept,
-             readTakes: TimeInterval = 0, brokenURL: Bool = false) {
+             readTakes: TimeInterval = 0, resolver: String = "") {
             document = Self.document(url, type: type)
-            document.evaluateScript(mark.rawValue)
-            if brokenURL { document.evaluateScript("URL = function () { throw new TypeError('no'); };") }
+            document.evaluateScript(resolver)
+            self.mark = mark
             self.readTakes = readTakes
             self.follows = follows; self.failing = failing
         }
@@ -48,6 +50,10 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             let js = script.components(separatedBy: "do JavaScript \"").last!.components(separatedBy: "\" in tab").first!
                 .replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
             if script.contains("location.href=url") {
+                if let name = js.range(of: "__sbLeftPDF_[0-9A-F]{32}", options: .regularExpression) {
+                    marks.append(String(js[name]))
+                    document.evaluateScript(mark.rawValue.replacingOccurrences(of: "MARK", with: marks.last!))
+                }
                 let answer = document.evaluateScript(js)!.toString()!
                 went = document.evaluateScript("went").flatMap { $0.isNull ? nil : $0.toString() }
                 return answer
@@ -82,8 +88,8 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             although Safari may already give it the new address. The new page may only be slow to answer; if it does \
             not appear, open it with `--new-tab`. Until then `js` and the other commands act on the PDF.\n
             """)
-        XCTAssertEqual(tab.reads, 20, "one every 0.25 s, the last one just before 5 s")
-        XCTAssertEqual(tab.clock, 4.95, accuracy: 0.001)
+        XCTAssertEqual(tab.reads, 20, "one every 0.25 s, the last one when the 5 s end")
+        XCTAssertEqual(tab.clock, 5, accuracy: 0.001)
         XCTAssertTrue(tab.sent.allSatisfy { $0.contains("tab 2 of window id 7") }, "every read is of the tab that was navigated")
     }
 
@@ -163,10 +169,46 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
 
     /// When the page cannot say whether the new address is another place in the PDF, the document is read back.
     func testAnAddressThatThePageCannotResolveIsReadBack() async throws {
-        let tab = Tab("https://conf.example/p.pdf", brokenURL: true)
-        let printed = try await open("https://conf.example/p.pdf#page=2", tab)
-        XCTAssertTrue(printed.hasPrefix("Warning: after 5 s"), printed)
-        XCTAssertEqual(tab.went, "https://conf.example/p.pdf#page=2")
+        for resolver in ["URL = function () { throw new TypeError('no'); };", "URL = function () {};"] {
+            let tab = Tab("https://conf.example/p.pdf", resolver: resolver)
+            let printed = try await open("https://conf.example/p.pdf#page=2", tab)
+            XCTAssertTrue(printed.hasPrefix("Warning: after 5 s"), printed)
+            XCTAssertEqual(tab.went, "https://conf.example/p.pdf#page=2")
+        }
+    }
+
+    /// Two `open` on one PDF at the same time: each looks for its own mark, so neither takes the other's for a new page.
+    func testTheMarkOfAnotherOpenIsNotANewDocument() async throws {
+        let tab = Tab("https://conf.example/p.pdf")
+        let both = ExecSubprocessOutputTests.Output(), second = ExecSubprocessOutputTests.Output()
+        let target = SafariBridge.TargetDocument.resolvedTab(windowID: 7, tabInWindow: 2, rematch: nil, profile: nil)
+        // The second one navigates while the first one waits for its first read.
+        let inner = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { tab.advance($0) })
+        let outer = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { pause in
+            if second.text.isEmpty {
+                second.append("started ")
+                try await SafariBridge.$pdfReadBack.withValue(inner) {
+                    try await SafariBridge.openURL("https://conf.example/b", target: target, warnWriter: { both.append($0) })
+                }
+            }
+            tab.advance(pause)
+        })
+        try await SafariBridge.$pdfReadBack.withValue(outer) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.respond($0) }) {
+                try await SafariBridge.openURL("https://conf.example/a", target: target, warnWriter: { both.append($0) })
+            }
+        }
+        XCTAssertEqual(Set(tab.marks).count, 2, "\(tab.marks)")
+        XCTAssertTrue(both.text.hasPrefix("Warning: after 5 s"), both.text)
+        XCTAssertFalse(tab.sent.contains { $0.contains("window.__sbLeftPDF ") }, "no name that two calls share")
+    }
+
+    /// A page that comes up just before the 5 seconds end is not reported.
+    func testAPageThatComesUpAtTheEndIsSeen() async throws {
+        let tab = Tab("https://conf.example/p.pdf", .after(reads: 19, URL(string: "https://conf.example/news")!))
+        let printed = try await open("https://conf.example/news", tab)
+        XCTAssertEqual(printed, "")
+        XCTAssertEqual(tab.clock, 5, accuracy: 0.001)
     }
 
     /// `do JavaScript` that answers nothing leaves its variable undefined; `delay 0` does the same without Safari.
