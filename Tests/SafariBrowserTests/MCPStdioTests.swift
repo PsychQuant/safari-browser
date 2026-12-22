@@ -197,6 +197,8 @@ final class MCPStdioTests: XCTestCase, @unchecked Sendable {
             }
             let refused = await group.next()
             XCTAssertEqual(refused, .writeQueueFull, "unbounded output queue")
+            do { try await writer.write(Data("{}".utf8)); XCTFail("a short frame entered a full queue") }
+            catch { XCTAssertEqual(error as? MCPStdioError, .writeQueueFull) }
             await writer.close()
             for await blocked in group { XCTAssertEqual(blocked, .closed, "closed writer completed blocked frame") }
         }
