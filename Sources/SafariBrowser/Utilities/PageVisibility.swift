@@ -42,7 +42,8 @@ final class PageVisibilityWatch: @unchecked Sendable {
     private static let mark = "SBV:"
     private static let separator: Character = "\u{1D}"
 
-    /// Puts the state of `ref` into `_v`; "" when it cannot be read. A page held by a dialog costs 2 seconds here.
+    /// Puts the state of `ref` into `_v`; "" when it cannot be read. It comes after the read of the page, so nothing
+    /// is put between a check of the target and the code that relies on it.
     static func readStatement(in ref: String) -> String {
         """
         set _v to ""
@@ -57,8 +58,9 @@ final class PageVisibilityWatch: @unchecked Sendable {
         """
     }
 
-    /// What goes in front of a text reply.
-    static let replyPrefix = "\"\(mark)\" & _v & (character id 29)"
+    /// What goes in front of a text reply. The daemon trims whitespace from both ends of a reply: the space tells
+    /// whether that happened, so that the text behind the prefix can be given back trimmed as it would have been.
+    static let replyPrefix = "\" \(mark)\" & _v & (character id 29)"
 
     /// Returns `_r` behind the prefix when it is a text. Anything else goes back as it was, without the state; a
     /// `do JavaScript` that answered nothing leaves `_r` undefined and is an empty reply, as before.
@@ -73,8 +75,10 @@ final class PageVisibilityWatch: @unchecked Sendable {
 
     /// Takes the prefix off and keeps the state. A reply without the prefix is returned as it is.
     func take(_ reply: String) -> String {
-        guard reply.unicodeScalars.starts(with: Self.mark.unicodeScalars) else { return reply }
-        let rest = reply.unicodeScalars.dropFirst(Self.mark.unicodeScalars.count)
+        let trimmed = reply.unicodeScalars.first != " "
+        let framed = reply.unicodeScalars.dropFirst(trimmed ? 0 : 1)
+        guard framed.starts(with: Self.mark.unicodeScalars) else { return reply }
+        let rest = framed.dropFirst(Self.mark.unicodeScalars.count)
         guard let end = rest.firstIndex(of: Self.separator.unicodeScalars.first!) else { return reply }
         let state = PageVisibility(state: String(String.UnicodeScalarView(rest[..<end])))
         let warns = lock.withLock {
@@ -84,16 +88,18 @@ final class PageVisibilityWatch: @unchecked Sendable {
             return true
         }
         if warns { Self.warn(PageVisibility.warning + "\n") }
-        return String(String.UnicodeScalarView(rest[rest.index(after: end)...]))
+        let text = rest[rest.index(after: end)...]
+        return String(String.UnicodeScalarView(trimmed ? text.drop { CharacterSet.whitespacesAndNewlines.contains($0) } : text))
     }
 }
 
 extension PageVisibility {
     /// The state of each listed tab. A tab that is not the current one of its window is hidden without asking; the
-    /// current tabs are asked together, except in a window that has a dialog, where the answer would not come.
+    /// current tabs are asked together, except in a window that is not known to be free of a dialog: a page held by
+    /// one does not answer.
     static func states(of documents: [SafariBridge.DocumentInfo], observation: WindowDialogObservation) async -> [PageVisibility] {
         let hasCurrent = Set(documents.filter(\.isCurrent).map(\.window))
-        let asked = documents.filter { $0.isCurrent && observation.status(for: $0.windowID).state != .present }
+        let asked = documents.filter { $0.isCurrent && observation.status(for: $0.windowID).state == .clear }
             .compactMap { doc in doc.windowID.map { (window: $0, tab: doc.tabInWindow) } }
         let answers = await ask(asked)
         return documents.map { doc in

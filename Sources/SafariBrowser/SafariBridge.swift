@@ -2286,7 +2286,6 @@ enum SafariBridge {
     static func jsDispatchScript(
         _ code: String, docRef: String, target: TargetDocument, captureURL: Bool, visibility: Bool = false
     ) -> String {
-        func read(_ ref: String) -> String { visibility ? PageVisibilityWatch.readStatement(in: ref) : "" }
         func run(_ ref: String) -> String { doJavaScriptStatement(code, in: ref, captureURL: captureURL, visibility: visibility) }
         let body: [String]
         if case .anchoredCurrentTab(let windowID, let tab, _) = target {
@@ -2294,7 +2293,6 @@ enum SafariBridge {
             body = [
                 "set _w to window id \(windowID)",
                 urlCaptureStatement(in: ref, captureURL: captureURL),
-                read(ref),
                 "if (index of current tab of _w) is not \(tab) then error \"SB_TARGET_CHANGED: tab \(tab) is no longer the current tab of window id \(windowID)\" number 9001",
                 run(ref),
             ]
@@ -2303,14 +2301,12 @@ enum SafariBridge {
             body = [
                 "set _t to \(docRef)",
                 urlCaptureStatement(in: "_t", captureURL: captureURL),
-                read("_t"),
                 guardClause,
                 run("_t"),
             ]
         } else {
             body = [
                 urlCaptureStatement(in: docRef, captureURL: captureURL),
-                read(docRef),
                 run(docRef),
             ]
         }
@@ -2340,7 +2336,7 @@ enum SafariBridge {
     static func doJavaScriptStatement(_ code: String, in ref: String, captureURL: Bool, visibility: Bool = false) -> String {
         let escaped = code.escapedForAppleScript
         if visibility {
-            return "set _r to do JavaScript \"\(escaped)\" in \(ref)\n    "
+            return "set _r to do JavaScript \"\(escaped)\" in \(ref)\n    " + PageVisibilityWatch.readStatement(in: ref) + "\n    "
                 + (captureURL
                     ? captureReplyTail.replacingOccurrences(of: "return _u", with: "return \(PageVisibilityWatch.replyPrefix) & _u")
                     : PageVisibilityWatch.returnStatement)
@@ -2852,8 +2848,8 @@ enum SafariBridge {
         }
         return watch.take(try await run("""
             tell application "Safari"
-                \(PageVisibilityWatch.readStatement(in: ref))
                 set _r to \(name) of \(ref)
+                \(PageVisibilityWatch.readStatement(in: ref))
                 \(PageVisibilityWatch.returnStatement)
             end tell
             """))

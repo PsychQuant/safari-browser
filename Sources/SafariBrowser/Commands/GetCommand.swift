@@ -244,7 +244,9 @@ struct GetCount: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
-    func run() async throws {
+    func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
+
+    private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart()
         let result = try await SafariBridge.doJavaScript(

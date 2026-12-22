@@ -5,11 +5,13 @@ import Foundation
 /// told by its id: one that was not there before and belongs to the profile.
 enum ProfileWindow {
     enum Failure: Error, Equatable, LocalizedError, CustomStringConvertible {
-        case noMenu, noItem(String), notSeen(String), several(String)
+        case unread, noMenu, noItem(String), notSeen(String), several(String)
 
         var errorDescription: String? { description }
         var description: String {
             switch self {
+            case .unread:
+                return "The id of an open Safari window could not be read, so a new window could not be told from it. No window was opened; run it again."
             case .noMenu:
                 return "Safari's File menu has no New Window submenu that is known here. It has one only with two or more profiles, and only the English and Traditional Chinese menus are known. No window was opened."
             case .noItem(let profile):
@@ -50,18 +52,24 @@ enum ProfileWindow {
         sleep: (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) async throws {
         try session.requireAvailable()
-        let before = Set(try await SafariBridge.listAllWindows().compactMap(\.windowID))
+        let listed = try await SafariBridge.listAllWindows()
+        let before = Set(listed.compactMap(\.windowID))
+        // A window whose id could not be read now would look new later.
+        guard before.count == listed.count else { throw Failure.unread }
         warn(warning)
         switch try await SafariBridge.runAppleScript(menuScript(profile: profile), timeout: 15) {
         case "PRESSED": break
         case "NO_ITEM": throw Failure.noItem(profile)
         default: throw Failure.noMenu
         }
+        var candidate: Int?
         for _ in 0..<20 {
             try await sleep(0.25)
             let new = Set(try await SafariBridge.listAllWindows().filter { $0.profile == profile }.compactMap(\.windowID)).subtracting(before)
             guard new.count <= 1 else { throw Failure.several(profile) }
-            if let id = new.first {
+            // Seen twice: the user may open a window of the same profile at the same moment.
+            defer { candidate = new.first }
+            if let id = new.first, id == candidate {
                 try await SafariBridge.openURL(url, target: .windowID(id, tabInWindow: nil))
                 return
             }

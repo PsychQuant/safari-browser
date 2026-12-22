@@ -692,8 +692,8 @@ Safari does not draw a page whose tab is in the background, whose window is
 covered completely, or whose display sleeps: `document.visibilityState` is
 `hidden`. A site that loads its content as it draws then stops, and a read gives
 an old or empty page. `js`, `snapshot`, `wait --js` and the `get` commands that
-read the page (`text`, `source`, `html`, `value`, `attr`, `box`) say so once on
-stderr; stdout and the exit status stay as they are. When `wait --js` times out
+read the page (`text`, `source`, `html`, `value`, `attr`, `count`, `box`) say so
+once on stderr; stdout and the exit status stay as they are. When `wait --js` times out
 on a hidden page its error names that too. `documents --json` has `visibility`
 (`visible`, `hidden`, `unknown`) on every row, and with a targeting flag the text
 listing marks the rows `[hidden]`.
@@ -701,7 +701,9 @@ listing marks the rows `[hidden]`.
 For a long run on a site that needs drawing, give it a window of its own that
 stays uncovered (`open --new-window`), and keep the display awake with
 `caffeinate -u -t <seconds>`; `caffeinate -d` keeps it from going to sleep but
-does not wake it. safari-browser does neither by itself.
+does not wake it. Waking a display changes what the person at the Mac sees, so a
+script asks first; safari-browser does neither by itself. While a page is hidden,
+wait and try again rather than count its items as failed.
 
 ### Dialogs in listings
 

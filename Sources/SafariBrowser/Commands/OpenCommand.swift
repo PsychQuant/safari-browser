@@ -20,7 +20,7 @@ struct OpenCommand: AsyncParsableCommand {
         name: .long,
         help: ArgumentHelp(
             "With --new-window and --profile: open the window anyway, in whichever profile Safari picks.",
-            discussion: "Safari's new-window command has no profile selector, so `open --new-window --profile P` fails without opening anything unless this flag is given (#383). To open the page in an existing window of profile P, use `open <url> --new-tab --profile P`."
+            discussion: "Safari's new-window command has no profile selector, so `open --new-window --profile P` fails without opening anything unless this flag or --allow-hid is given (#383, #321). To open the page in an existing window of profile P, use `open <url> --new-tab --profile P`."
         )
     )
     var allowUnscopedWindow = false

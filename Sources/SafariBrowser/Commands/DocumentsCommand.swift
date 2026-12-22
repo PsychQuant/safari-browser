@@ -56,7 +56,7 @@ struct DocumentsCommand: AsyncParsableCommand {
         // stable IDs retained during enumeration, never current window order.
         let observation = WindowDialogObservation.capture()
         // #321: asked only with --json or a targeting flag, so that a plain listing runs no JavaScript.
-        let visibility = json || target.hasExplicitTarget || target.tabInWindow != nil
+        let visibility = json || target.hasExplicitTarget || target.tabInWindow != nil || target.profile != nil
             ? await PageVisibility.states(of: documents, observation: observation) : nil
         if json {
             Self.emitDialogWarning(Self.dialogWarnings(commandName: "documents",
