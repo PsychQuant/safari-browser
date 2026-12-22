@@ -420,7 +420,7 @@ final class URLTextTests: XCTestCase {
         let reads = Reads()
         let secret = self.secret
         let runner: @Sendable (String) async throws -> String = { script in
-            guard script.contains("location.href.split") else { return "" }
+            guard script.contains("location.href.split") else { return script.contains("chunks: []") ? "OK" : "" }
             return reads.next() == 1 ? "https://app.example/a?token=A\(secret)" : "https://app.example/b?token=B\(secret)"
         }
         let command = try UploadCommand.parse(["input", file, "--js"])

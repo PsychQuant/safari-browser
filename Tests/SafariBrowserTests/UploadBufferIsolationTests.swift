@@ -1,0 +1,244 @@
+import XCTest
+import Foundation
+@testable import SafariBrowser
+
+/// #454: `upload --js` against a page that really runs what it is sent (`FakePage`). The file used to be
+/// collected in one fixed page global, so a second upload on the same page emptied it or added to it.
+final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
+    private var folder: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("sb-454-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: folder) }
+
+    /// A page with file fields `#a` and `#b`. A `File` remembers its bytes as a string of one character per byte.
+    private func makePage() -> FakePage {
+        let page = FakePage()
+        _ = page.evaluate("""
+            var location = { href: 'https://w1.example/form' };
+            var __fields = { '#a': { files: [], dispatchEvent: function () {} }, '#b': { files: [], dispatchEvent: function () {} } };
+            var document = { querySelector: function (s) { return __fields[s] || null; } };
+            function atob(s) {
+                var t = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', out = [], bits = 0, n = 0;
+                for (var i = 0; i < s.length; i++) {
+                    if (s[i] === '=') { break; }
+                    bits = (bits << 6 | t.indexOf(s[i])) & 0xFFFFFF; n += 6;
+                    if (n >= 8) { n -= 8; out.push(String.fromCharCode(bits >> n & 255)); }
+                }
+                return out.join('');
+            }
+            function Blob(parts) { var b = parts[0], o = []; for (var i = 0; i < b.length; i++) { o.push(String.fromCharCode(b[i])); } this.text = o.join(''); }
+            function File(parts, name) { this.name = name; this.text = parts[0].text; }
+            function DataTransfer() { var f = this.files = []; this.items = { add: function (x) { f.push(x); } }; }
+            function Event() {}
+            """)
+        return page
+    }
+
+    private func upload(_ field: String, _ file: URL, _ page: FakePage) async throws {
+        let command = try UploadCommand.parse(["--js", field, file.path])
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        try await DaemonRequestContext.$current.withValue(context) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
+                try await command.run()
+            }
+        }
+    }
+
+    private func file(_ name: String, _ letter: Character, _ count: Int) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        try Data(String(repeating: letter, count: count).utf8).write(to: url)
+        return url
+    }
+
+    /// What the field holds: the file's name, its length and the characters it is made of.
+    private func held(_ field: String, _ page: FakePage) -> String? {
+        page.evaluate("""
+            (function () { var f = __fields['\(field)'].files[0]; if (!f) { return 'nothing'; }
+            var seen = {}; for (var i = 0; i < f.text.length; i++) { seen[f.text[i]] = 1; }
+            return f.name + ' ' + f.text.length + ' ' + Object.keys(seen).sort().join(''); })()
+            """)
+    }
+
+    // spectra-scenario: file-upload / Two uploads on one page at the same time / Two files of 300,000 bytes
+    func testAnUploadThatStartsDuringAnotherLeavesItAlone() async throws {
+        let first = try file("first.txt", "A", 300_000), second = try file("second.txt", "B", 300_000)
+        // The second upload's page side, recorded on a page of its own.
+        let recorded = makePage()
+        try await upload("#b", second, recorded)
+        let script = recorded.javaScripts
+        XCTAssertGreaterThan(script.count, 4, "the start, more than one chunk and the injection")
+
+        // Its scripts run one by one between the first upload's.
+        for start in 1...4 {
+            let page = makePage()
+            var calls = 0, next = 0
+            page.beforeRun = { _ in
+                calls += 1
+                if calls > start, next < script.count { _ = page.evaluate(script[next]); next += 1 }
+            }
+            try await upload("#a", first, page)
+            page.beforeRun = nil
+            while next < script.count { _ = page.evaluate(script[next]); next += 1 }
+            XCTAssertEqual(held("#a", page), "first.txt 300000 A", "second upload from call \(start)")
+            XCTAssertEqual(held("#b", page), "second.txt 300000 B", "second upload from call \(start)")
+            XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "second upload from call \(start)")
+        }
+    }
+
+    func testAnUploadLeavesNothingInThePage() async throws {
+        let page = makePage(), before = page.windowKeys()
+        try await upload("#a", file("one.txt", "A", 300_000), page)
+        XCTAssertEqual(page.windowKeys().subtracting(before), [])
+        do {
+            try await upload("#missing", file("two.txt", "B", 300_000), page)
+            XCTFail("no such field")
+        } catch SafariBrowserError.elementNotFound { }
+        XCTAssertEqual(page.windowKeys().subtracting(before), [])
+    }
+
+    /// An upload that was killed cannot clean up; a later one removes what it left, as with every slot (#193).
+    func testAnUploadRemovesABufferThatWasLeftBehind() async throws {
+        // The page side of an upload that stops before its last step.
+        let recorded = makePage()
+        try await upload("#a", file("one.txt", "A", 300_000), recorded)
+        let page = makePage()
+        for script in recorded.javaScripts.dropLast() { _ = page.evaluate(script) }
+        XCTAssertEqual(page.keys(withPrefix: "__sb").count, 1, "the buffer that was left")
+        try await upload("#b", file("mid.txt", "C", 300_000), page)
+        XCTAssertEqual(page.keys(withPrefix: "__sb").count, 1, "a buffer used less than ten minutes ago may belong to an upload that is still running")
+        _ = page.evaluate("(function () { var now = Date.now; Date.now = function () { return now() + 700000; }; })()")
+        try await upload("#a", file("two.txt", "B", 300_000), page)
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+        XCTAssertEqual(held("#a", page), "two.txt 300000 B")
+    }
+
+    /// The script of a chunk, whatever the code around the data looks like.
+    private static func isChunk(_ script: String) -> Bool { script.utf16.count > 50_000 }
+
+    /// A chunk that did not reach the page (it went to another tab, say) answers nothing. The file is then not whole.
+    func testAFileThatDidNotArriveWholeIsNotPutInTheField() async throws {
+        let page = makePage()
+        try await upload("#a", file("old.txt", "O", 10), page)
+        var chunks = 0
+        page.forced = { script in
+            guard Self.isChunk(script) else { return nil }
+            chunks += 1
+            return chunks == 2 ? "" : nil
+        }
+        do {
+            try await upload("#a", file("one.txt", "A", 300_000), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("only part of the file"), "\(error)") }
+        XCTAssertEqual(held("#a", page), "old.txt 10 O", "the field keeps what it had")
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+    }
+
+    func testARoundTripThatFailsLeavesNoBuffer() async throws {
+        let page = makePage(), file = try file("one.txt", "A", 300_000)
+        let command = try UploadCommand.parse(["--js", "#a", file.path])
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        do {
+            try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    let answer = try page.respond(script)
+                    if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
+                    return answer
+                }) { try await command.run() }
+            }
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+    }
+
+    /// Three chunks of the same length: the first one runs twice and the second one is lost.
+    // spectra-scenario: file-upload / A part of the file did not reach the page / The second chunk is lost and the first one runs twice
+    func testAChunkThatRunsTwiceDoesNotStandInForAMissingOne() async throws {
+        let page = makePage()
+        var chunks = 0
+        page.forced = { script in
+            guard Self.isChunk(script) else { return nil }
+            chunks += 1
+            if chunks == 1 { _ = page.evaluate(script) }
+            return chunks == 2 ? "" : nil
+        }
+        do {
+            try await upload("#a", file("one.txt", "A", 450_000), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("only part of the file"), "\(error)") }
+        XCTAssertEqual(held("#a", page), "nothing")
+    }
+
+    func testAPageThatWasReplacedIsSaidSo() async throws {
+        let page = makePage()
+        page.forced = { script in
+            guard script.contains("DataTransfer") else { return nil }
+            _ = page.evaluate("Object.keys(window).forEach(function (k) { if (k.indexOf('__sbr_') === 0) { delete window[k]; } }); __fields = {};")
+            return nil
+        }
+        do {
+            try await upload("#a", file("one.txt", "A", 300_000), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("is not in the page"), "\(error)") }
+    }
+
+    /// The middle one of three chunks is lost. The page has text of its length at that index of every array, and gave
+    /// the array of this upload another property, so neither the length nor the number of keys tells.
+    func testAnInheritedIndexDoesNotStandInForAMissingChunk() async throws {
+        let page = makePage()
+        _ = page.evaluate("Array.prototype[1] = Array(200001).join('B');")
+        var chunks = 0
+        page.forced = { script in
+            guard Self.isChunk(script) else { return nil }
+            chunks += 1
+            if chunks == 3 { _ = page.evaluate("Object.keys(window).forEach(function (k) { if (k.indexOf('__sbr_') === 0) { window[k].chunks.more = 1; } })") }
+            return chunks == 2 ? "" : nil
+        }
+        do {
+            try await upload("#a", file("one.txt", "A", 450_000), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("only part of the file"), "\(error)") }
+        XCTAssertEqual(held("#a", page), "nothing")
+    }
+
+    /// A lost chunk is what the user has to know, also when the field is gone too.
+    func testALostChunkIsReportedBeforeAMissingField() async throws {
+        let page = makePage()
+        var chunks = 0
+        page.forced = { script in
+            guard Self.isChunk(script) else { return nil }
+            chunks += 1
+            return chunks == 1 ? "" : nil
+        }
+        do {
+            try await upload("#missing", file("one.txt", "A", 300_000), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("only part of the file"), "\(error)") }
+    }
+
+    func testAnUploadThatDidNotStartSaysSo() async throws {
+        let page = makePage()
+        page.forced = { $0.contains("chunks: []") ? "" : nil }
+        do {
+            try await upload("#a", file("one.txt", "A", 300_000), page)
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("did not answer when the upload started"), "\(error)") }
+        XCTAssertFalse(page.javaScripts.contains(where: Self.isChunk), "nothing is sent after that")
+    }
+
+    /// A page that makes the slot permanent keeps an empty one, not the file.
+    func testASlotThatCannotBeRemovedKeepsNoData() async throws {
+        let page = makePage()
+        page.forced = { script in
+            if script.contains("DataTransfer") {
+                _ = page.evaluate("Object.keys(window).forEach(function (k) { if (k.indexOf('__sbr_') === 0) { window.__kept = k; Object.defineProperty(window, k, { configurable: false }); } })")
+            }
+            return nil
+        }
+        try await upload("#a", file("one.txt", "A", 300_000), page)
+        XCTAssertEqual(held("#a", page), "one.txt 300000 A")
+        XCTAssertEqual(page.evaluate("'' + window[window.__kept].chunks.length"), "0")
+    }
+}

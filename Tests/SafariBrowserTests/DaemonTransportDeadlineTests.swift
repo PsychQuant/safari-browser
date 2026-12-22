@@ -627,6 +627,8 @@ extension DaemonTransportDeadlineTests {
         // assembled from thousands of reads — the path the incremental newline
         // scan exists for. Rescanning from the start after each 8 KiB read
         // would touch ~150 GB for this line; a linear scan touches 48 MiB.
+        // Measured as CPU time of this thread, which does the scanning: elapsed
+        // time also counts the wait for the writer and for a busy machine (#444).
         let size = 48 * 1024 * 1024
         let (r, w) = pair()
         let writerDone = DispatchSemaphore(value: 0)
@@ -643,9 +645,10 @@ extension DaemonTransportDeadlineTests {
             close(w)
         }
         var reader = DaemonClient.LineReader()
-        let start = Date()
-        let line = try reader.readLine(fd: r, deadline: DaemonClient.Deadline(timeout: 30), maxBytes: 64 * 1024 * 1024)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 5, "the newline scan must stay linear in the line length")
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let line = try reader.readLine(fd: r, deadline: DaemonClient.Deadline(timeout: 120), maxBytes: 64 * 1024 * 1024)
+        let seconds = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+        XCTAssertLessThan(seconds, 5, "the newline scan must stay linear in the line length")
         XCTAssertEqual(line.count, size)
         XCTAssertEqual(line.first, 65)
         XCTAssertEqual(line.last, 67)
