@@ -46,13 +46,17 @@ enum ProfileWindow {
             """
     }
 
-    static func open(
-        _ url: String, profile: String, session: GUISession = .live,
-        warn: (String) -> Void = TargetOptions.stderrWarnWriter,
-        now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-        sleep: (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
-    ) async throws {
-        try session.requireAvailable()
+    /// Test seam: the GUI session and the clock.
+    struct Surroundings: Sendable {
+        var session = GUISession.live
+        var now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        var sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    }
+    @TaskLocal static var surroundings = Surroundings()
+
+    static func open(_ url: String, profile: String, warn: (String) -> Void = TargetOptions.stderrWarnWriter) async throws {
+        let (now, sleep) = (surroundings.now, surroundings.sleep)
+        try surroundings.session.requireAvailable()
         let listed = try await SafariBridge.listAllWindows()
         let before = Set(listed.compactMap(\.windowID))
         // A window whose id could not be read now would look new later.

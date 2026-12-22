@@ -25,6 +25,7 @@ final class PageVisibilityWatch: @unchecked Sendable {
     private let lock = NSLock()
     private var seen: PageVisibility?
     private var warned = false
+    private var framed = false, apart = false, ref: String?
 
     static func reading<T>(_ body: () async throws -> T) async rethrows -> T {
         try await $current.withValue(PageVisibilityWatch()) { try await body() }
@@ -32,7 +33,14 @@ final class PageVisibilityWatch: @unchecked Sendable {
 
     /// The state the page gave last, whatever could not be read since; `wait` names it at its timeout.
     var last: PageVisibility { lock.withLock { seen ?? .unknown } }
-    var asks: Bool { lock.withLock { seen == nil } }
+    var asks: Bool { lock.withLock { seen == nil && !apart } }
+    /// Where the page was read last, as AppleScript names it.
+    var place: String? {
+        get { lock.withLock { ref } }
+        set { lock.withLock { ref = newValue } }
+    }
+    /// The answer of this command is always a number, which cannot carry the state: it is not asked along with it.
+    func asksApartOnly() { lock.withLock { apart = true } }
 
     func note(_ state: PageVisibility) {
         let warns = lock.withLock {
@@ -44,11 +52,12 @@ final class PageVisibilityWatch: @unchecked Sendable {
         if warns { Self.warn(PageVisibility.warning + "\n") }
     }
 
-    /// A number comes back without the state (a prefix would change how it is printed), so it is asked for by itself.
-    /// The tab is looked up once more: one that took its place in between is the one that answers.
-    static func askApart(target: SafariBridge.TargetDocument, firstMatch: Bool, profile: String?) async {
-        guard let watch = current, watch.last == .unknown else { return }
-        watch.note(await SafariBridge.readVisibility(target: target, firstMatch: firstMatch, profile: profile))
+    /// A number comes back without the state (a prefix would change how it is printed), so it is asked for by itself,
+    /// at the place that was read; a tab that took that place in between is the one that answers. An answer that did
+    /// carry a state, known or not, is not asked for again.
+    static func askApart() async {
+        guard let watch = current, !watch.lock.withLock({ watch.framed }), let place = watch.place else { return }
+        watch.note(await SafariBridge.readVisibility(in: place))
     }
 
     // MARK: - the AppleScript half
@@ -96,6 +105,7 @@ final class PageVisibilityWatch: @unchecked Sendable {
         guard framed.starts(with: Self.mark.unicodeScalars) else { return reply }
         let rest = framed.dropFirst(Self.mark.unicodeScalars.count)
         guard let end = rest.firstIndex(of: Self.separator.unicodeScalars.first!) else { return reply }
+        lock.withLock { self.framed = true }
         note(PageVisibility(state: String(String.UnicodeScalarView(rest[..<end]))))
         let text = rest[rest.index(after: end)...]
         return String(String.UnicodeScalarView(trimmed ? text.drop { CharacterSet.whitespacesAndNewlines.contains($0) } : text))
@@ -118,15 +128,18 @@ extension PageVisibility {
         }
     }
 
-    /// One AppleScript for all windows, at most one second for each Apple event. After 6 seconds no other window is
-    /// asked, so that the answers there are come back. A window whose current tab is another by now is left out.
+    /// One AppleScript for all windows, at most one second for each Apple event. From 6 seconds on, or when the clock
+    /// was put back, no other window is asked, so that the answers there are come back. A window whose current tab is another by now is left out.
     static func script(_ tabs: [(window: Int, tab: Int)]) -> String {
         """
         set _out to ""
-        set _end to (current date) + 6
+        set _last to current date
+        set _end to _last + 6
         tell application "Safari"
             repeat with _p in {\(tabs.map { "{\($0.window), \($0.tab)}" }.joined(separator: ", "))}
-                if (current date) > _end then exit repeat
+                set _now to current date
+                if _now is not less than _end or _now is less than _last then exit repeat
+                set _last to _now
                 try
                     with timeout of 1 second
                         set _w to window id (item 1 of _p)

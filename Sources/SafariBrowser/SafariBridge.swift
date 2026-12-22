@@ -2266,6 +2266,7 @@ enum SafariBridge {
             }
         }
         // #321: a command that reads the page also learns whether the page is drawn.
+        PageVisibilityWatch.current?.place = docRef
         let watch = PageVisibilityWatch.current.flatMap { $0.asks ? $0 : nil }
         let reply = try await runTargetedAppleScript(
             jsDispatchScript(code, docRef: docRef, target: target, captureURL: captureURL, visibility: watch != nil),
@@ -2855,15 +2856,14 @@ enum SafariBridge {
             """))
     }
 
-    /// The state alone, for a command whose answer cannot carry it (#321): at most 2 seconds for the question.
-    static func readVisibility(target: TargetDocument, firstMatch: Bool, profile: String?) async -> PageVisibility {
-        guard let ref = try? await resolveToAppleScript(target, firstMatch: firstMatch, warnWriter: nil, profile: profile),
-              let state = try? await runAppleScript("""
+    /// The state alone, for a command whose answer cannot carry it (#321): at most 2 seconds in all.
+    static func readVisibility(in ref: String) async -> PageVisibility {
+        guard let state = try? await runAppleScript("""
                   tell application "Safari"
                       \(PageVisibilityWatch.readStatement(in: ref))
                   end tell
                   return _v
-                  """, timeout: 4) else { return .unknown }
+                  """, timeout: 2) else { return .unknown }
         return PageVisibility(state: state)
     }
 

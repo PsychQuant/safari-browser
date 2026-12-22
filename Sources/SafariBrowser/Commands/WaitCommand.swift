@@ -388,11 +388,12 @@ struct WaitCommand: AsyncParsableCommand {
             let result: String
             do {
                 // #321: the page adds its visibility to the answer itself, so that asking for it takes no time from
-                // the deadline. The bridge does not ask again. A page can replace the property with one that throws; that
-                // must not take the condition with it.
+                // the deadline. The bridge does not ask again. The condition and the property are the page's: neither one
+                // that throws nor a state that is no known word may take the other with it. The condition is an
+                // argument, so that no name of this script stands in front of one of the page's.
                 result = try await PageVisibilityWatch.$current.withValue(nil) {
                     try await SafariBridge.doJavaScript(
-                        "(!!(\(expression)) ? 'true' : '') + '|' + (function(){ try { return document.visibilityState } catch (e) { return '' } })()",
+                        Self.pollScript(expression),
                         target: anchored, firstMatch: firstMatch, warnWriter: nil,
                         profile: target.resolveProfile())
                 }
@@ -404,6 +405,13 @@ struct WaitCommand: AsyncParsableCommand {
             PageVisibilityWatch.current?.note(PageVisibility(state: parts.count > 1 ? parts[1] : ""))
             return parts.first == "true"
         }
+    }
+
+    /// Answers `true|<state>` or `|<state>`; the state is `visible`, `hidden` or nothing (#321).
+    static func pollScript(_ expression: String) -> String {
+        "(function(holds, state){ var ok = false; try { ok = holds() } catch (e) {} return (ok === true ? 'true' : '') + '|' + state })"
+            + "(() => !!(\(expression)), "
+            + "(function(){ try { var s = document.visibilityState; return s === 'hidden' || s === 'visible' ? s : '' } catch (e) { return '' } })())"
     }
 }
 

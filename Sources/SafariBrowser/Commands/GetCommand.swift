@@ -200,10 +200,8 @@ struct GetValue: AsyncParsableCommand {
             throw SafariBrowserError.elementNotFound(selector)
         }
         print(result)
-        // The value of a `<progress>` or `<li>` is a number.
-        if Double(result) != nil {
-            await PageVisibilityWatch.askApart(target: target.resolve(), firstMatch: target.firstMatch, profile: target.resolveProfile())
-        }
+        // The value of a `<progress>` or `<li>` is a number, and one of a custom element can be anything.
+        await PageVisibilityWatch.askApart()
     }
 }
 
@@ -253,12 +251,13 @@ struct GetCount: AsyncParsableCommand {
     private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart()
+        PageVisibilityWatch.current?.asksApartOnly()
         let result = try await SafariBridge.doJavaScript(
             "document.querySelectorAll('\(selector.escapedForJS)').length",
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
         print(result)
-        await PageVisibilityWatch.askApart(target: target.resolve(), firstMatch: target.firstMatch, profile: target.resolveProfile())
+        await PageVisibilityWatch.askApart()
     }
 }
 
