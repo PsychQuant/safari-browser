@@ -19,6 +19,15 @@ final class SaveImageTests: XCTestCase {
         XCTAssertEqual(result, .url("https://cdn.example.com/hero.jpg"))
     }
 
+    func testTheRequestCarriesThePageAndTheAgentThatCameWithTheElement() throws {
+        let json = #"{"kind":"url","src":"https://shop.example/a.png","page":"https://shop.example/p?q=1#x","agent":"UA/1"}"#
+        guard case .url(let src, let page) = try SafariBridge.parseElementResourceResponse(json, selector: "img") else { return XCTFail("url") }
+        let request = SaveImageCommand.downloadRequest(for: try XCTUnwrap(URL(string: src)), page: page)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Referer"), "https://shop.example/p?q=1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "UA/1")
+        XCTAssertNil(SaveImageCommand.downloadRequest(for: try XCTUnwrap(URL(string: src)), page: .init()).value(forHTTPHeaderField: "Referer"))
+    }
+
     func testParseSuccessInlineSVG() throws {
         let json = """
         {"kind":"inline_svg","data":"<svg viewBox=\\"0 0 10 10\\"><circle r=\\"5\\"/></svg>"}

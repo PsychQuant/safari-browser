@@ -1632,11 +1632,19 @@ enum SafariBridge {
     /// download based on the case.
     enum ElementResource: Equatable {
         /// URL string as resolved by the element (may be `http://`,
-        /// `https://`, `data:`, or any other scheme — caller validates).
-        case url(String)
+        /// `https://`, `data:`, or any other scheme — caller validates),
+        /// and the page it was read from.
+        case url(String, page: SourcePage = SourcePage())
         /// Inline SVG `outerHTML` serialized as a UTF-8 string. Caller
         /// writes directly to the output path; no HTTP request needed.
         case inlineSVG(String)
+    }
+
+    /// What a download says about the page an element was found in (#233): read in the same script as the
+    /// element, since a later question could reach another tab. Empty when the page did not give it.
+    struct SourcePage: Equatable, Sendable {
+        var url = ""
+        var userAgent = ""
     }
 
     /// #31: locate a DOM element by CSS selector and return either its
@@ -1738,7 +1746,7 @@ enum SafariBridge {
             src = hasDeclaredSrc ? (el.currentSrc || el.src) : '';
           }
           if (!src) return { error: 'has_no_src', tagName: tag };
-          return { kind: 'url', src: src };
+          return { kind: 'url', src: src, page: document.URL, agent: navigator.userAgent };
         })())
         """
 
@@ -1831,7 +1839,7 @@ enum SafariBridge {
                     reason: "url kind without valid src"
                 )
             }
-            return .url(src)
+            return .url(src, page: SourcePage(url: obj["page"] as? String ?? "", userAgent: obj["agent"] as? String ?? ""))
         case "inline_svg":
             guard let svgData = obj["data"] as? String else {
                 throw SafariBrowserError.elementSelectorInvalid(
@@ -2671,20 +2679,22 @@ enum SafariBridge {
             let text = try await runTargetedAppleScript(
                 textReadScript(docRef: script.reference, target: target), target: target, dialogKey: script.key,
                 diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)
+            if text.isEmpty { try refuseIfDialogHoldsText(script.key) }
             return (text, script)
         }
+        if text.isEmpty { await emitBackgroundTabHint(for: scriptTarget.diagnosticTarget, warnWriter: warnWriter) }
+        return text
+    }
+
+    private static func refuseIfDialogHoldsText(_ key: BlockingDialogGate.WindowKey) throws {
         // #89: this is the worst of the dialog symptoms — an empty string with
         // exit 0. A script reading it concludes "the page has no content",
         // which is the opposite of the truth: the page is fine and a dialog is
         // holding it. An empty page is legitimate too, so the probe only runs
         // when the result is empty, and only reclassifies when a dialog is
         // actually found.
-        if text.isEmpty {
-            BlockingDialogGate.shared.check(scriptTarget.key, forceRefresh: true)
-            try BlockingDialogGate.shared.throwIfBlocked(scriptTarget.key)
-            await emitBackgroundTabHint(for: scriptTarget.diagnosticTarget, warnWriter: warnWriter)
-        }
-        return text
+        BlockingDialogGate.shared.check(key, forceRefresh: true)
+        try BlockingDialogGate.shared.throwIfBlocked(key)
     }
 
     /// Set the target document's title via injected JavaScript
