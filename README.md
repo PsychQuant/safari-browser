@@ -18,8 +18,9 @@ macOS native browser automation CLI via Safari + AppleScript.
 
 Judge the risk before you open a page. Trying it headless first to see whether the site
 refuses does not work: by then the visit is recorded against your address, account or
-institution. Go through these in order. The first "yes" decides the tool,
-except in row 3, which only adds a step: do it, then go on with row 4.
+institution. Go through these in order; the first "yes" decides the tool. Row 3 does
+not choose a tool, it adds a step, and it holds whichever tool the other rows choose:
+answer it also when row 2 already said yes.
 
 | | Question | If yes |
 |---|---|---|
