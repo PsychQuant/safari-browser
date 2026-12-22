@@ -12,6 +12,37 @@ struct DialogTreeSnapshot<Node> {
     var isComplete = true
     var accessibilityDenied = false
 }
+/// What a scan goes by to tell nodes apart, asked once for each node: a window is judged first and walked after it, and
+/// a second answer could differ from the one it was judged by (#333). A failure is kept as well.
+private final class ReadOnce<P: DialogProbeProvider> {
+    let provider: P
+    private var roles: [P.Node: Result<String, any Error>] = [:]
+    private var subroles: [P.Node: Result<String?, any Error>] = [:]
+    private var lists: [P.Node: Result<[P.Node], any Error>] = [:]
+
+    init(_ provider: P) { self.provider = provider }
+
+    // Without time nothing was asked, so nothing is kept: `timeout` throws before the read.
+    func role(_ node: P.Node, timeout: @autoclosure () throws -> Float) throws -> String {
+        try once(node, in: &roles, timeout: timeout) { try provider.role(node, timeout: $0) }
+    }
+    func subrole(_ node: P.Node, timeout: @autoclosure () throws -> Float) throws -> String? {
+        try once(node, in: &subroles, timeout: timeout) { try provider.subrole(node, timeout: $0) }
+    }
+    func children(_ node: P.Node, timeout: @autoclosure () throws -> Float) throws -> [P.Node] {
+        try once(node, in: &lists, timeout: timeout) { try provider.children(node, timeout: $0) }
+    }
+    private func once<V>(
+        _ node: P.Node, in known: inout [P.Node: Result<V, any Error>], timeout: () throws -> Float, read: (Float) throws -> V
+    ) throws -> V {
+        if let answer = known[node] { return try answer.get() }
+        let seconds = try timeout()
+        let answer = Result { try read(seconds) }
+        known[node] = answer
+        return try answer.get()
+    }
+}
+
 struct DialogTreeScanner<P: DialogProbeProvider> {
     var maxWindows = 64
     var maxNodes = 512
@@ -59,38 +90,26 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         role == "AXSheet" || role == "AXDialog" || subrole == "AXDialog" || subrole == "AXSystemDialog"
     }
 
-    /// What `judge` read of a window that reports a dialog subrole.
-    private struct JudgedWindow {
-        var children: [P.Node] = []
-        var roles: [P.Node: String] = [:]
-        var isBrowser = false
-        var isComplete = true
-    }
-
     /// #333: whether a window that reports a dialog subrole is a browser window: one of its own children is a toolbar
     /// or a tab bar. A child that cannot be read leaves this open: the window then stays a candidate and the answer is
-    /// incomplete, so that no dialog is missed and nothing is pressed on a guess. The roles that were read are the
-    /// ones the walk goes by: they are not read twice, and a child cannot be a toolbar now and something else later.
-    private func judge(_ window: P.Node, provider: P, deadline: DispatchTime) -> JudgedWindow {
-        var judged = JudgedWindow()
-        do { judged.children = try provider.children(window, timeout: remaining(deadline)) } catch {
-            judged.isComplete = false
-            return judged
-        }
-        for child in judged.children.prefix(max(0, maxNodes)) {
-            do {
-                let role = try provider.role(child, timeout: remaining(deadline))
-                judged.roles[child] = role
-                if DialogCandidate.isChromeRole(role) { judged.isBrowser = true; return judged }
-                guard role == DialogCandidate.tabBar.role else { continue }
-                if try provider.subrole(child, timeout: remaining(deadline)) == DialogCandidate.tabBar.subrole {
-                    judged.isBrowser = true
-                    return judged
-                }
-            } catch { judged.isComplete = false }
-        }
-        if judged.children.count > max(0, maxNodes) { judged.isComplete = false }
-        return judged
+    /// incomplete, so that no dialog is missed and nothing is pressed on a guess. Half of the time that is left goes
+    /// to this at most, so that a slow child leaves time for the sheet next to it.
+    private func isBrowserWindow(_ window: P.Node, reads: ReadOnce<P>, deadline: DispatchTime) -> (browser: Bool, complete: Bool) {
+        var complete = true
+        do {
+            let half = DispatchTime.now() + Double(try remaining(deadline)) / 2
+            let children = try reads.children(window, timeout: remaining(half))
+            if children.count > max(0, maxNodes) { complete = false }
+            for child in children.prefix(max(0, maxNodes)) {
+                do {
+                    let role = try reads.role(child, timeout: remaining(half))
+                    if DialogCandidate.isChromeRole(role) { return (true, complete) }
+                    guard role == DialogCandidate.tabBar.role else { continue }
+                    if try reads.subrole(child, timeout: remaining(half)) == DialogCandidate.tabBar.subrole { return (true, complete) }
+                } catch { complete = false }
+            }
+        } catch { complete = false }
+        return (false, complete)
     }
 
     private func inspectWindow(
@@ -99,7 +118,8 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     ) {
         var pending: [(P.Node, Int)] = [(window, 0)]
         var inspected = 0
-        var judged: JudgedWindow?
+        var browser = false
+        let reads = ReadOnce(provider)
         while !pending.isEmpty && inspected < max(0, maxNodes) {
             let (node, depth) = pending.removeLast()
             inspected += 1
@@ -108,24 +128,24 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 continue
             }
             do {
-                let role = try judged?.roles[node] ?? provider.role(node, timeout: remaining(deadline))
+                let role = try reads.role(node, timeout: remaining(deadline))
                 if depth == 0 && role != "AXWindow" {
                     snapshot.isComplete = false
                     continue
                 }
                 if role == "AXWebArea" { continue }
-                let subrole = try provider.subrole(node, timeout: remaining(deadline))
+                let subrole = try reads.subrole(node, timeout: remaining(deadline))
                 var dialog = isDialog(role: role, subrole: subrole)
                 if dialog, depth == 0 {
-                    let window = judge(node, provider: provider, deadline: deadline)
-                    judged = window
-                    dialog = !window.isBrowser
-                    if !window.isComplete { snapshot.isComplete = false }
-                } else if dialog, let known = judged?.roles[node], DialogCandidate.isChromeRole(known) {
-                    dialog = false // the toolbar that made this a browser window, whatever subrole it has
+                    let window = isBrowserWindow(node, reads: reads, deadline: deadline)
+                    browser = window.browser
+                    dialog = !window.browser
+                    if !window.complete { snapshot.isComplete = false }
+                } else if browser, depth == 1, DialogCandidate.isChromeRole(role) {
+                    dialog = false // a toolbar of a browser window, whatever subrole it has
                 }
                 if dialog {
-                    let detail = details(node, judged: depth == 0 ? judged : nil, id: id, provider: provider, deadline: deadline, visited: &visited)
+                    let detail = details(node, isWindow: depth == 0, id: id, reads: reads, deadline: deadline, visited: &visited)
                     for candidate in [detail.candidate] + detail.nested {
                         if snapshot.candidates.contains(where: { $0.element == candidate.element }) {
                             snapshot.isComplete = false
@@ -136,7 +156,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     snapshot.isComplete = snapshot.isComplete && detail.complete
                     continue
                 }
-                let children = try (depth == 0 ? judged?.children : nil) ?? provider.children(node, timeout: remaining(deadline))
+                let children = try reads.children(node, timeout: remaining(deadline))
                 if depth >= max(0, maxDepth) {
                     if !children.isEmpty { snapshot.isComplete = false }
                 } else {
@@ -150,7 +170,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     }
 
     private func details(
-        _ element: P.Node, judged: JudgedWindow?, id: Int, provider: P, deadline: DispatchTime, visited: inout Set<P.Node>
+        _ element: P.Node, isWindow: Bool, id: Int, reads: ReadOnce<P>, deadline: DispatchTime, visited: inout Set<P.Node>
     ) -> (candidate: CapturedDialog<P.Node>, nested: [CapturedDialog<P.Node>], complete: Bool) {
         var pending: [(P.Node, Int)] = [(element, 0)]
         var inspected = 0
@@ -168,16 +188,17 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 complete = false
                 continue
             }
-            // A child of the window whose role could not be read when the window was judged may be its toolbar:
-            // nothing of it goes into the candidate.
-            if depth == 1, let judged, judged.roles[node] == nil {
-                complete = false
-                continue
-            }
             do {
-                let role = try judged?.roles[node] ?? provider.role(node, timeout: remaining(deadline))
+                // A child that could not be read when the window was judged fails here again (`ReadOnce`), so nothing
+                // of what may be its toolbar goes into the candidate. A toolbar can still turn up among the children
+                // beyond `maxNodes`, which were not looked at.
+                let role = try reads.role(node, timeout: remaining(deadline))
                 if role == "AXWebArea" { continue }
-                let subrole = try provider.subrole(node, timeout: remaining(deadline))
+                if isWindow, depth == 1, DialogCandidate.isChromeRole(role) {
+                    complete = false
+                    continue
+                }
+                let subrole = try reads.subrole(node, timeout: remaining(deadline))
                 // A second native dialog inside the candidate is a separate
                 // decision. Do not mix its controls into an outer sheet.
                 if depth > 0 && isDialog(role: role, subrole: subrole) {
@@ -192,17 +213,17 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     continue
                 }
                 if let message = try DialogMessageText.read(
-                    node, role: role, provider: provider, remainingTimeout: { try remaining(deadline) }),
+                    node, role: role, provider: reads.provider, remainingTimeout: { try remaining(deadline) }),
                     !message.isEmpty
                 {
                     messages.append(message)
                 }
                 if role == "AXButton",
-                    let title = try provider.buttonTitle(node, timeout: remaining(deadline)), !title.isEmpty
+                    let title = try reads.provider.buttonTitle(node, timeout: remaining(deadline)), !title.isEmpty
                 {
                     buttons.append((node, title))
                 }
-                let children = try (depth == 0 ? judged?.children : nil) ?? provider.children(node, timeout: remaining(deadline))
+                let children = try reads.children(node, timeout: remaining(deadline))
                 if depth >= max(0, maxDetailDepth) {
                     if !children.isEmpty { complete = false }
                 } else {

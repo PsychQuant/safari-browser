@@ -24,6 +24,11 @@ final class DialogTreeScannerTests: XCTestCase {
         var failFirstRoleOf: Int?
         var firstRoleOf: (node: Int, role: String)?
         var failFirstChildrenOfRoot = false
+        /// What the first read of a subrole answers, nil for a failure.
+        var firstSubroleOf: (node: Int, subrole: String?)?
+        let subroles = CurrentWindowDialogProbeTests.Reads()
+        /// A role that takes all the time it is given.
+        var slowRoleOf: Int?
         let reads = CurrentWindowDialogProbeTests.Reads()
         var firstChildrenOfRoot: [Int]?
         let listings = CurrentWindowDialogProbeTests.Reads()
@@ -43,12 +48,20 @@ final class DialogTreeScannerTests: XCTestCase {
         func role(_ node: Int, timeout: Float) throws -> String {
             guard timeout >= minimumRoleTimeout else { throw DialogProbeReadError.unavailable }
             try check("role")
+            if slowRoleOf == node {
+                Thread.sleep(forTimeInterval: TimeInterval(timeout))
+                throw DialogProbeReadError.unavailable
+            }
             if failFirstRoleOf == node, reads.next() == 1 { throw DialogProbeReadError.unavailable }
             if let first = firstRoleOf, first.node == node, reads.next() == 1 { return first.role }
             return nodes[node]!.role
         }
         func subrole(_ node: Int, timeout: Float) throws -> String? {
             try check("subrole")
+            if let first = firstSubroleOf, first.node == node, subroles.next() == 1 {
+                guard let subrole = first.subrole else { throw DialogProbeReadError.unavailable }
+                return subrole
+            }
             return nodes[node]!.subrole
         }
         func children(_ node: Int, timeout: Float) throws -> [Int] {
@@ -291,6 +304,64 @@ final class DialogTreeScannerTests: XCTestCase {
         var p = browserWindow()
         p.nodes[2]!.subrole = "AXDialog"
         XCTAssertEqual(scan(p).scanResult, .none)
+        p.nodes[1]!.children = [5, 2] // the tab bar is found first
+        XCTAssertEqual(scan(p).scanResult, .none)
+    }
+
+    /// The tab bar is told by its subrole, which could be another one, or readable, the second time.
+    func testTheSubroleOfAChildIsReadOnce() {
+        var p = browserWindow()
+        p.nodes[1]!.children = [5]
+        p.nodes[5]!.subrole = "AXDialog"
+        p.firstSubroleOf = (5, "AXOpaqueProviderList")
+        XCTAssertEqual(scan(p).scanResult, .none)
+        p = browserWindow()
+        p.nodes[1]!.children = [5]
+        p.nodes[5] = Node(role: "AXOpaqueProviderGroup", children: [3])
+        p.firstSubroleOf = (5, nil)
+        let result = scan(p)
+        XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.candidates.map(\.dialog.buttons), [[]])
+    }
+
+    func testAChildListedTwiceIsReadOnce() {
+        var p = Provider(nodes: [
+            1: Node(role: "AXWindow", subrole: "AXDialog", children: [2, 2], id: 42),
+            2: Node(role: "AXToolbar", title: "OK"),
+        ])
+        p.firstRoleOf = (2, "AXButton")
+        let result = scan(p)
+        XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.candidates.map(\.dialog.buttons), [["OK"]])
+    }
+
+    /// The sheet is found by the role read when the window was judged, and its details go by the same one.
+    func testTheDetailsOfASheetGoByTheRoleItWasFoundBy() {
+        var p = browserWindow(below: [7: Node(role: "AXWebArea", children: [9]), 9: Node(role: "AXButton", title: "Cancel")], children: [7])
+        p.firstRoleOf = (7, "AXSheet")
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["Cancel"])))
+    }
+
+    /// A child that does not answer takes half of the time at most: the sheet before it is still found.
+    func testASlowChildLeavesTimeForTheSheetNextToIt() {
+        var p = browserWindow(below: [
+            4: Node(), 7: Node(role: "AXSheet", children: [9]), 9: Node(role: "AXButton", title: "Cancel"),
+        ], children: [7, 4])
+        p.slowRoleOf = 4
+        let result = DialogTreeScanner<Provider>().scan(provider: p, deadline: .now() + 0.8)
+        XCTAssertFalse(result.isComplete)
+        XCTAssertTrue(result.candidates.contains { $0.element == 7 }, "\(result.candidates.map(\.element))")
+    }
+
+    /// The limit of the walk is not that of the details: a sheet behind it is still there, and a toolbar adds nothing.
+    func testTheChildrenBeyondTheLimitOfTheWalkAreStillLookedAt() {
+        let p = browserWindow(below: [7: Node(role: "AXSheet"), 9: Node(role: "AXButton", title: "OK")], children: [9, 7])
+        var scanner = DialogTreeScanner<Provider>()
+        scanner.maxNodes = 1
+        let result = scanner.scan(provider: p, deadline: .now() + 0.8)
+        XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.candidates.map(\.element), [1, 7])
+        XCTAssertEqual(result.candidates.first?.dialog.buttons, ["OK"])
     }
 
     /// The second read of the children would have a toolbar in it.
