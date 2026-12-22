@@ -61,12 +61,28 @@ enum BackgroundTabDiagnostics {
         }
     }
 
-    static func warning(for observation: Observation) -> String? {
+    /// What made the command look at the target again.
+    enum Cause { case timeout, emptyText }
+
+    static func warning(for observation: Observation, after cause: Cause) -> String? {
         guard observation == .background else { return nil }
-        return """
-        Warning: the resolved target was in the background when checked. A pending dialog \
-        may be hidden; this observation does not prove that a dialog exists. Recheck the \
-        target, run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`.
-        """
+        switch cause {
+        case .timeout:
+            // #392: the timeout error that follows ends with its Console.app hint, so this line says that
+            // the hint does not fit. Which of the two reasons applies is not known.
+            return """
+            Warning: the target is a background tab, and the command did not finish in time. Safari may \
+            have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this observation does \
+            not prove either. Recheck the target, run `safari-browser tab focus` with the same target flags and \
+            try again; if it still fails, run `safari-browser dialog list`. The Console.app hint in the error is \
+            unlikely to apply here.
+            """
+        case .emptyText:
+            return """
+            Warning: the resolved target was in the background when checked. A pending dialog \
+            may be hidden; this observation does not prove that a dialog exists. Recheck the \
+            target, run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`.
+            """
+        }
     }
 }

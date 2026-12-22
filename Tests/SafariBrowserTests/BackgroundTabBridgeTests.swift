@@ -17,6 +17,7 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(SafariBridge.backgroundDiagnosticTarget(for: .documentIndex(2), resolved: legacy))
     }
 
+    // spectra-scenario: background-tab-diagnostics / Background timeout / a script on tab 2 of 3
     func testTimeoutAddsBackgroundHintAndPreservesOriginalError() async {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         let observations = ExecSubprocessOutputTests.Output()
@@ -34,12 +35,16 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
             XCTFail("Expected original timeout")
         } catch SafariBrowserError.processTimedOut(let command, let seconds) {
             XCTAssertEqual(command, "fixture"); XCTAssertEqual(seconds, 30)
+            XCTAssertEqual(SafariBrowserError.processTimedOut(command: command, seconds: seconds).errorDescription, """
+                Process timed out after 30 seconds: fixture
+                Hint: if this recurs, check Console.app for System Events or Apple Event dispatcher issues.
+                """)
         } catch { XCTFail("Unexpected replacement error: \(error)") }
-        XCTAssertTrue(context.diagnostics.joined().contains("background"))
-        XCTAssertTrue(context.diagnostics.joined().contains("tab focus"))
+        XCTAssertEqual(context.diagnostics, [BackgroundTabDiagnostics.warning(for: .background, after: .timeout)! + "\n"])
         XCTAssertTrue(observations.text.contains("window id 71"))
     }
 
+    // spectra-scenario: background-tab-diagnostics / Empty background text / get text reads nothing
     func testEmptyTextAddsHintButRemainsSuccessfulEmptyText() async throws {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         let result = try await DaemonRequestContext.$current.withValue(context) {
@@ -50,7 +55,7 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
             }
         }
         XCTAssertEqual(result, "")
-        XCTAssertTrue(context.diagnostics.joined().contains("background"))
+        XCTAssertEqual(context.diagnostics, [BackgroundTabDiagnostics.warning(for: .background, after: .emptyText)! + "\n"])
     }
 
     func testSuccessfulNonemptyTextDoesNotStartBackgroundQuery() async throws {

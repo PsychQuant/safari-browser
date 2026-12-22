@@ -114,14 +114,28 @@ final class BackgroundTabDiagnosticsTests: XCTestCase {
     }
 
     func testWarningIsLimitedToConfirmedBackgroundAndExplainsUncertainty() throws {
-        XCTAssertNil(BackgroundTabDiagnostics.warning(for: .unknown))
-        XCTAssertNil(BackgroundTabDiagnostics.warning(for: .current))
-        let warning = try XCTUnwrap(BackgroundTabDiagnostics.warning(for: .background))
+        for cause in [BackgroundTabDiagnostics.Cause.timeout, .emptyText] {
+            XCTAssertNil(BackgroundTabDiagnostics.warning(for: .unknown, after: cause))
+            XCTAssertNil(BackgroundTabDiagnostics.warning(for: .current, after: cause))
+        }
+        let warning = try XCTUnwrap(BackgroundTabDiagnostics.warning(for: .background, after: .emptyText))
+        XCTAssertFalse(warning.contains("did not finish"), "Nothing timed out when the text was empty")
         for phrase in ["background", "pending dialog", "may", "hidden", "does not prove", "recheck", "tab focus", "same target flags", "dialog list"] {
             XCTAssertTrue(warning.lowercased().contains(phrase), "Missing recovery guidance: \(phrase)")
         }
         XCTAssertFalse(warning.contains("https://"))
     }
+
+    /// #392: the last thing printed is the timeout's Console.app hint, which does not fit a target that resolved.
+    func testWarningAfterATimeoutSaysTheTabIsInTheBackgroundAndMayNotHaveRunTheScript() throws {
+        let warning = try XCTUnwrap(BackgroundTabDiagnostics.warning(for: .background, after: .timeout))
+        for phrase in ["background tab", "did not finish", "may have suspended", "pending dialog", "hidden", "does not prove", "recheck",
+                       "safari-browser tab focus", "same target flags", "again", "safari-browser dialog list", "console.app"] {
+            XCTAssertTrue(warning.lowercased().contains(phrase), "Missing: \(phrase)")
+        }
+        XCTAssertFalse(warning.contains("\n"), "one diagnostic line")
+    }
+
     func testGeneratedAppleScriptCompilesWithoutRunningSafari() throws {
         let source = try XCTUnwrap(BackgroundTabDiagnostics.script(for:
             BackgroundTabDiagnosticTarget(windowID: 71, tabIndex: 2, matcher: nil)))

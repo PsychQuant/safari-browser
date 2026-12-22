@@ -642,11 +642,13 @@ A pending alert or confirm on a background tab may freeze its JavaScript while
 remaining absent from Safari’s visible dialog tree. After a process timeout or
 an empty `get text` result, fixed-tab targets get a bounded, read-only activity
 check. If the resolved tab is still in the background, stderr explains that a
-pending dialog may be hidden. This is a diagnostic possibility, not proof that
-a dialog exists; empty text keeps its original success status and timeouts keep
+pending dialog may be hidden; after a timeout it also says that Safari may have
+suspended the background tab, and that the error's Console.app hint is unlikely
+to apply. These are diagnostic possibilities, not proof; empty text keeps its original success status and timeouts keep
 their original error. Unknown/stale observations produce no background claim.
 
-Recheck the target, run `safari-browser tab focus` with the same target flags,
+Recheck the target, run `safari-browser tab focus` with the same target flags
+(after a timeout, try the command again),
 then inspect `safari-browser dialog list`. These steps are not performed
 automatically, and a timed-out action must not be replayed merely because the
 target was in the background. Normal non-empty results add no activity query.
