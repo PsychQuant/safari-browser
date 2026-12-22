@@ -941,6 +941,9 @@ enum SafariBridge {
         return detectSpace(cgWindowID: cgID)
     }
 
+    /// Test seam: the Space of the window at a position.
+    @TaskLocal static var windowSpace: @Sendable (Int) -> UInt64? = { detectWindowSpace(windowIndex: $0) }
+
     /// Makes a tab the current one of its window and, with `raise`, brings that window and Safari to the front
     /// (spatial gradient Layers 2 and 3). The window is named by its id. The tab is switched before the window is
     /// raised: raising renumbers the windows, so a position (a listing without ids) would then name another one (#360).
@@ -983,7 +986,7 @@ enum SafariBridge {
             targetIsCurrent: isCurrent,
             frontWindowIndex: 1,
             currentSpace: getCurrentSpace(),
-            targetSpace: detectWindowSpace(windowIndex: window)
+            targetSpace: windowSpace(window)
         )
         switch action {
         case .noop:
@@ -991,8 +994,8 @@ enum SafariBridge {
         case .sameWindowTabSwitch:
             try await runAppleScript(focusTabScript(window: window, windowID: windowID, tab: tabInWindow, raise: false))
         case .sameSpaceRaise:
-            warnWriter?("warning: open --focus-existing raised window \(window) to front (the matching tab lives in a background window).\n")
             try await runAppleScript(focusTabScript(window: window, windowID: windowID, tab: tabInWindow, raise: true))
+            warnWriter?("warning: open --focus-existing raised window \(window) to front (the matching tab lives in a background window).\n")
         case .crossSpaceNewTab:
             warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in \(profile == nil ? "the current Space" : "the front window of the profile").\n")
             try await openURLInNewTab(url, window: newTabWindow())

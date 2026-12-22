@@ -141,6 +141,13 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
 
     // MARK: #360 — `--profile` names whose windows, not which tab
 
+    /// The script itself, not the generator's own text.
+    private func assertOneNewTab(_ fake: Fake, in window: Int, at url: String, line: UInt = #line) {
+        let scripts = newTabScripts(fake)
+        XCTAssertEqual(scripts.count, 1, line: line)
+        XCTAssertTrue(scripts.allSatisfy { $0.contains("tell window id \(window)") && $0.contains(url) && !$0.contains("front window") }, "\(scripts)", line: line)
+    }
+
     /// Scripts that would put another page in a tab that is open.
     private func navigations(_ fake: Fake) -> [String] { fake.scripts.filter { $0.contains("window.location.href") } }
 
@@ -149,7 +156,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let fake = Fake()
         try await open(["https://n.example/", "--profile", "Work"], on: fake)
         XCTAssertEqual(navigations(fake), [])
-        XCTAssertEqual(newTabScripts(fake), [SafariBridge.openURLInNewTabScript("https://n.example/", window: .id(202))])
+        assertOneNewTab(fake, in: 202, at: "https://n.example/")
     }
 
     // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / the page is open there
@@ -167,7 +174,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     /// The window is behind another one: raising it must not make the tab switch land in the other window.
     func testATabInABackgroundWindowIsFocusedByItsWindowsID() async throws {
         let fake = Fake()
-        try await open(["https://work.example/2"], on: fake)
+        try await SafariBridge.$windowSpace.withValue({ _ in nil }) { try await open(["https://work.example/2"], on: fake) }
         XCTAssertEqual(newTabScripts(fake), [])
         XCTAssertEqual(navigations(fake), [])
         let focus = fake.scripts.filter { $0.contains("set current tab of") }
@@ -182,12 +189,27 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// The tab was closed and nothing took its place: the window is not raised, and nothing says that it was.
+    func testATabThatIsGoneRaisesNothing() async throws {
+        final class Box: @unchecked Sendable { var text = "" }
+        let said = Box()
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in throw SafariBrowserError.appleScriptFailed("Can’t get tab 2. (-1719)") }) {
+                try await SafariBridge.$windowSpace.withValue({ _ in nil }) {
+                    try await SafariBridge.focusExistingTab(window: 2, windowID: 202, tabInWindow: 2, isCurrent: false, warnWriter: { said.text += $0 })
+                }
+            }
+            XCTFail("the switch failed")
+        } catch {}
+        XCTAssertEqual(said.text, "")
+    }
+
     // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / another profile has the page
     func testATabOfAnotherProfileIsNotFocused() async throws {
         let fake = Fake()
         try await open(["https://own.example/2", "--profile", "Work"], on: fake)
         XCTAssertEqual(navigations(fake), [])
-        XCTAssertEqual(newTabScripts(fake), [SafariBridge.openURLInNewTabScript("https://own.example/2", window: .id(202))])
+        assertOneNewTab(fake, in: 202, at: "https://own.example/2")
         XCTAssertFalse(fake.scripts.contains { $0.contains("set current tab of") || $0.contains("set index") }, "window 101 is left alone")
     }
 
@@ -242,9 +264,8 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let elsewhere = Fake() // the dialog is on another window
         try await openUnderDialog(["https://n.example/", "--window-id", "202"], state: .present(.init(message: "x", buttons: [])), window: .id(101), on: elsewhere)
         XCTAssertEqual(navigations(elsewhere).count, 1)
-        let other = Fake()
-        try await openUnderDialog(["https://n.example/", "--new-tab", "--window-id", "202"],
-                                  state: .present(.init(message: "x", buttons: [])), on: other)
-        XCTAssertEqual(newTabScripts(other), [SafariBridge.openURLInNewTabScript("https://n.example/", window: .id(202, activate: false))])
+        let other = Fake() // the same two windows; a new tab in the one with the dialog
+        try await openUnderDialog(["https://n.example/", "--new-tab", "--window-id", "101"], state: .unprobed, others: dialog, on: other)
+        assertOneNewTab(other, in: 101, at: "https://n.example/")
     }
 }
