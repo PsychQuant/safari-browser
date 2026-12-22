@@ -96,11 +96,11 @@ code:
 
 Before any part of the file is sent, and again before the field is given the file, the system SHALL stop with an error of its own for each of these: a selector that is not valid CSS; no frame, or more than one element, matching `--frame`; an element that is not a frame; a frame whose document the page may not read; no element, or more than one, matching the input's selector in the frame; an element that is not `<input type=file>`. The system SHALL NOT try another way into a frame it may not read, and SHALL NOT look in other frames.
 
-The file SHALL be made with the constructors of the frame's own window, assigned to the field, and followed by an `input` and a `change` event that bubble. A field that does not hold exactly that file after the assignment SHALL be an error, and no event is sent. After the events the field SHALL NOT be read: a page can take the file and empty the field while it handles them. On success one line on stderr SHALL name the file, its size, the field and the frame, from what was known before the events.
+The file SHALL be made with the constructors of the frame's own window, assigned to the field, and followed by an `input` and a `change` event that bubble. A field that does not hold exactly that file after the assignment SHALL be an error, and no event is sent. After the events the field SHALL NOT be read: a page can take the file and empty the field while it handles them. On success one line on stderr, with control characters written out, SHALL name the file, its size, the field and the frame, from what was known before the events.
 
 The transferred chunks SHALL be kept apart for each call, so that two uploads in one page do not mix, and the command SHALL ask the page to remove them on an error; when that call fails too, they stay until a later command that keeps something in the page removes them, or the page is left. The field SHALL get the file only in the document in which the checks were made and only if it is still the same element of the same document, and only if all chunks arrived; otherwise the command SHALL fail and no event is sent. No later element of the same selector is given the file.
 
-The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit, and the warning above 5 MB, count the file that is read, also behind a symbolic link, with and without `--frame`. The operation is Non-interfering. Without `--frame`, the field lookup and the event sent SHALL stay as they are: the first matching element of the page, and `change`.
+The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit, and the warning above 5 MB, count the file behind a symbolic link, with and without `--frame`; both are checked before the file is read, and the limit once more after. Above the limit, the error with `--frame` SHALL NOT suggest `--native`, which cannot reach a field in a frame. The operation is Non-interfering. Without `--frame`, the field lookup and the event sent SHALL stay as they are: the first matching element of the page, and `change`.
 
 #### Scenario: A field in a same-origin frame
 
@@ -153,7 +153,7 @@ The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit,
 #### Scenario: The page changes while the file is sent
 
 - **WHEN** the page is replaced, or the field is, after the first check and before the field is given the file
-- **THEN** the command fails, no field is given the file, and nothing of it is left in the page
+- **THEN** the command fails, no field is given the file, and the page is asked to remove what it has of the file
 
 ##### Example: a new page, a new field
 
