@@ -89,8 +89,14 @@ class MCPStdioTests(unittest.TestCase):
             cursor = result.get('nextCursor')
             if cursor is None:
                 break
-        self.assertEqual(len(tools), 80)
-        self.assertEqual(len({t['name'] for t in tools}), 80)
+        # A new command is added to the list on purpose (#306); a failure names what differs,
+        # and the help of every tool is still checked after it.
+        self.maxDiff = None
+        names = [t['name'] for t in tools]
+        self.assertEqual(len(names), len(set(names)), 'a tool is listed twice')
+        with self.subTest('names'):
+            expected = (Path(__file__).parent / 'Fixtures/mcp-tool-names.txt').read_text().split()
+            self.assertEqual(sorted(names), expected)
         for tool in tools:
             with self.subTest(tool=tool['name']):
                 args = {'options': {'help': True}} if 'help' in tool['inputSchema']['properties']['options']['properties'] else {}
