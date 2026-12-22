@@ -30,20 +30,23 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    private func capturedStderr(_ body: () async -> Void) async throws -> String {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stderr-\(UUID().uuidString)")
+    private func captured(_ stream: Int32, _ body: () async -> Void) async throws -> String {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("captured-\(UUID().uuidString)")
         let fd = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         defer { close(fd); try? FileManager.default.removeItem(at: url) }
         fflush(nil)
-        let saved = dup(STDERR_FILENO)
+        let saved = dup(stream)
+        guard saved >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         defer { close(saved) }
-        dup2(fd, STDERR_FILENO)
+        guard dup2(fd, stream) >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         await body()
         fflush(nil)
-        dup2(saved, STDERR_FILENO)
+        guard dup2(saved, stream) >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         return try String(contentsOf: url, encoding: .utf8)
     }
+
+    private func capturedStderr(_ body: () async -> Void) async throws -> String { try await captured(STDERR_FILENO, body) }
 
     /// The reads of page content the fake was asked for (not the listing, not a lone URL read).
     private func reads(_ fake: FakeSafari) -> [String] {
@@ -58,13 +61,16 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                      ["--url-endswith", "w1.example/2"], ["--url-regex", "w1\\.example/2$"]] {
             let fake = FakeSafari()
             let command = try GetText.parse(flag)
-            do {
-                try await drive(fake, afterEnumeration: { $0.navigate(window: 1, tab: 2, to: "https://elsewhere.example/") }) {
-                    try await command.run()
-                }
-                XCTFail("\(flag): the text of another page was read:\n\(fake.scripts.joined(separator: "\n---\n"))")
-            } catch SafariBrowserError.targetTabChanged {
-            } catch { XCTFail("\(flag): expected targetTabChanged, got \(error)") }
+            let stdout = try await captured(STDOUT_FILENO) {
+                do {
+                    try await self.drive(fake, afterEnumeration: { $0.navigate(window: 1, tab: 2, to: "https://elsewhere.example/") }) {
+                        try await command.run()
+                    }
+                    XCTFail("\(flag): the text of another page was read:\n\(fake.scripts.joined(separator: "\n---\n"))")
+                } catch SafariBrowserError.targetTabChanged {
+                } catch { XCTFail("\(flag): expected targetTabChanged, got \(error)") }
+            }
+            XCTAssertEqual(stdout, "", "\(flag): nothing is printed")
         }
     }
 
@@ -96,25 +102,74 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         let save = FileManager.default.temporaryDirectory.appendingPathComponent("guard-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: save) }
         let ambiguous = ["--url", "w1.example", "--first-match"]
-        let commands: [(String, () async throws -> Void)] = [
-            ("get text", { try await GetText.parse(ambiguous).run() }),
-            ("get text SEL", { try await GetText.parse(["#sel"] + ambiguous).run() }),
-            ("get html", { try await GetHTML.parse(["#sel"] + ambiguous).run() }),
-            ("save-image", { try await SaveImageCommand.parse([save, "--element", "svg"] + ambiguous).run() }),
+        let cookies = ["/nonexistent/x", "--element", "img", "--with-cookies"]
+        let commands: [(String, Bool, () async throws -> Void)] = [
+            ("get text", true, { try await GetText.parse(ambiguous).run() }),
+            ("get text SEL", true, { try await GetText.parse(["#sel"] + ambiguous).run() }),
+            ("get html", true, { try await GetHTML.parse(["#sel"] + ambiguous).run() }),
+            ("save-image", true, { try await SaveImageCommand.parse([save, "--element", "svg"] + ambiguous).run() }),
+            ("save-image --with-cookies", false, { try await SaveImageCommand.parse(cookies + ambiguous).run() }),
         ]
-        for (label, run) in commands {
+        for (label, follows, run) in commands {
             let fake = FakeSafari()
             let stderr = try await capturedStderr {
                 // Only the first content read matters; the fake's canned answers may fail a later step.
                 do {
                     try await self.drive(fake, afterEnumeration: { $0.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }, run)
-                } catch SafariBrowserError.ambiguousWindowMatch { XCTFail("\(label): the retry dropped --first-match") } catch {}
+                    if !follows { XCTFail("\(label): must fail") }
+                } catch SafariBrowserError.ambiguousWindowMatch {
+                    if follows { XCTFail("\(label): the retry dropped --first-match") }
+                } catch { if !follows { XCTFail("\(label): \(error)") } }
             }
-            XCTAssertTrue(reads(fake).contains { $0.contains("tab 2 of window id 101") },
-                          "\(label): the retry reads the first tab that still matches:\n\(fake.scripts.joined(separator: "\n---\n"))")
-            XCTAssertTrue(stderr.contains("window 1 tab 2 (of 2 matches)"),
-                          "\(label): the second choice is named too, got:\n\(stderr)")
+            XCTAssertEqual(reads(fake).contains { $0.contains("tab 2 of window id 101") }, follows,
+                           "\(label):\n\(fake.scripts.joined(separator: "\n---\n"))")
+            // The second warning is printed once the read in tab 2 was answered.
+            let first = stderr.range(of: "window 1 tab 1 (of 3 matches)"), second = stderr.range(of: "window 1 tab 2 (of 2 matches)")
+            XCTAssertNotNil(first, "\(label): \(stderr)")
+            XCTAssertEqual(second != nil, follows, "\(label): \(stderr)")
+            if let first, let second { XCTAssertLessThan(first.lowerBound, second.lowerBound, label) }
         }
+    }
+
+    /// The tab the second lookup picked navigates as well, before it is read: the command fails, and no
+    /// warning names a tab that was not read.
+    // spectra-scenario: document-targeting / The second choice navigates away too / get text and get value
+    func testNoSecondWarningWhenTheSecondReadFails() async throws {
+        for run in [{ try await GetText.parse(["--url", "w1.example", "--first-match"]).run() },
+                    { try await GetValue.parse(["#f", "--url", "w1.example", "--first-match"]).run() }] as [@Sendable () async throws -> Void] {
+            let fake = FakeSafari()
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            let stderr = try await capturedStderr {
+                do {
+                    try await DaemonRequestContext.$current.withValue(context) {
+                        try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
+                            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                                let reply = try fake.respond(script)
+                                if script.contains("set windowCount to count of windows") {
+                                    fake.navigate(window: 1, tab: fake.enumerations, to: "https://elsewhere.example/")
+                                }
+                                return reply
+                            }) { try await run() }
+                        }
+                    }
+                    XCTFail("must fail")
+                } catch SafariBrowserError.targetTabChanged {} catch { XCTFail("\(error)") }
+            }
+            XCTAssertEqual(fake.enumerations, 2)
+            XCTAssertEqual(stderr.components(separatedBy: "--first-match resolved").count - 1, 1, stderr)
+        }
+    }
+
+    /// Every command that passes the flag to the JavaScript reads prints the second warning, not only the three above.
+    // spectra-scenario: document-targeting / The first match navigates away before the read / get value
+    func testGetValueNamesTheTabItReadOnTheRetry() async throws {
+        let fake = FakeSafari()
+        let stderr = try await capturedStderr {
+            _ = try? await self.drive(fake, afterEnumeration: { $0.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }) {
+                try await GetValue.parse(["#f", "--url", "w1.example", "--first-match"]).run()
+            }
+        }
+        XCTAssertTrue(stderr.contains("window 1 tab 2 (of 2 matches)"), stderr)
     }
 
     // MARK: - upload --js
@@ -125,19 +180,25 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("up-\(UUID().uuidString).txt").path
         try Data(repeating: 0x41, count: 1000).write(to: URL(fileURLWithPath: path))
         defer { try? FileManager.default.removeItem(atPath: path) }
-        let fake = FakeSafari()
+        let fake = FakeSafari(), prepared = Once()
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         do {
             try await DaemonRequestContext.$current.withValue(context) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                     let reply = try fake.respond(script)
-                    if script.contains("__sbUploadChunks = []") { fake.navigate(window: 1, tab: 2, to: "https://elsewhere.example/") }
+                    if script.contains("__sbUploadChunks = []") {
+                        prepared.run { fake.navigate(window: 1, tab: 2, to: "https://elsewhere.example/") }
+                    }
                     return reply
                 }) { try await UploadCommand.parse(["input", path, "--js", "--url", "w1.example/2"]).run() }
             }
             XCTFail("the upload must fail")
         } catch SafariBrowserError.documentNotFound {
         } catch { XCTFail("expected documentNotFound, got \(error)") }
+        prepared.run { XCTFail("the page side of the transfer was never prepared, so the tab never navigated") }
+        let listings = fake.scripts.lastIndex { $0.contains("set windowCount to count of windows") }
+        let preparedAt = fake.scripts.firstIndex { $0.contains("__sbUploadChunks = []") }
+        XCTAssertGreaterThan(try XCTUnwrap(listings), try XCTUnwrap(preparedAt), "the miss is a lookup made after the preparation")
         XCTAssertFalse(fake.scripts.contains { $0.contains("DataTransfer") }, "nothing is put into the file input")
     }
 
@@ -176,19 +237,6 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             } catch SafariBrowserError.targetTabChanged {} catch { XCTFail("\(error)") }
         }
         XCTAssertEqual(stderr.components(separatedBy: "--first-match resolved").count - 1, 1, stderr)
-    }
-
-    func testTheCookieDownloadDoesNotMoveToAnotherTab() async throws {
-        let fake = FakeSafari()
-        _ = try await capturedStderr {
-            do {
-                try await self.drive(fake, afterEnumeration: { $0.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }) {
-                    try await SaveImageCommand.parse(["/nonexistent/x", "--element", "img", "--with-cookies", "--url", "w1.example", "--first-match"]).run()
-                }
-                XCTFail("must fail")
-            } catch SafariBrowserError.ambiguousWindowMatch {} catch { XCTFail("\(error)") }
-        }
-        XCTAssertFalse(fake.scripts.contains { $0.contains("tab 2 of window id 101") })
     }
 
     // MARK: - screenshot

@@ -2217,7 +2217,7 @@ enum SafariBridge {
                     firstMatch: firstMatch,
                     // #233: with `--first-match` and several tabs still matching, the retry may
                     // pick another tab than the first warning named. It is named again below,
-                    // once the tab is known to be read.
+                    // once the second attempt did not end on a tab that changed again.
                     warnWriter: { retryWarnings.append($0) },
                     profile: carriedProfile ?? profile
                 )
@@ -2244,10 +2244,11 @@ enum SafariBridge {
                 throw SafariBrowserError.targetTabChanged(
                     expected: matcher.description, actualURL: nil)
             }
-            if let warnWriter { retryWarnings.forEach(warnWriter) }
             let retry = try await resolveScriptTarget(retryTarget)
             do {
-                return try await attempt(retryTarget, retry)
+                let value = try await attempt(retryTarget, retry)
+                if let warnWriter { retryWarnings.forEach(warnWriter) }
+                return value
             } catch let retryError as SafariBrowserError where isTargetDangleError(retryError) {
                 throw SafariBrowserError.targetTabChanged(
                     expected: matcher.description,
