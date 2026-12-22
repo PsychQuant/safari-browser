@@ -4,29 +4,53 @@ import XCTest
 
 /// #322: `open` on a tab that shows a PDF looks whether the document really changed.
 final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
-    /// Answers the navigation with the document it left, then each read of the mark with the next answer
-    /// (the last one repeats).
-    private final class Safari: @unchecked Sendable {
-        let lock = NSLock()
-        var left: String, answers: [String], sent: [String] = []
-        init(left: String, answers: [String] = []) { self.left = left; self.answers = answers }
-        var reads: Int { lock.withLock { sent.filter { $0.contains("SBDOC:") }.count } }
+    /// A tab whose documents run the JavaScript of `open` for real. `follows` says what becomes of the navigation;
+    /// `failing` is the number of reads that fail before one is answered (nil: all of them).
+    private final class Tab: @unchecked Sendable {
+        enum Follows { case never, after(reads: Int, URL) }
+        private var document: JSContext
+        private let follows: Follows, failing: Int?
+        private(set) var sent: [String] = []
+        private(set) var clock: TimeInterval = 0
+        private(set) var reads = 0
+
+        init(_ url: String, type: String = "application/pdf", _ follows: Follows = .never, failing: Int? = 0, frozen: Bool = false) {
+            document = Self.document(url, type: type)
+            if frozen { document.evaluateScript("Object.defineProperty(window, '__sbLeftPDF', {value: 0});") }
+            self.follows = follows; self.failing = failing
+        }
+
+        private static func document(_ url: String, type: String) -> JSContext {
+            let context = JSContext()!
+            context.evaluateScript("""
+                var window = this, document = { contentType: '\(type)' }, went = null, at = '\(url)';
+                var location = { get href() { return at; }, set href(u) { went = u; } };
+                function URL(u, base) { this.href = u.replace(/^(https:\\/\\/)([^\\/]*)/, function(m, s, h) { return s + h.toLowerCase().replace(/:443$/, ''); }); }
+                """)
+            return context
+        }
+
+        var went: String? { document.evaluateScript("went")?.toString() }
+
+        func advance(_ seconds: TimeInterval) { clock += seconds }
+
         func respond(_ script: String) throws -> String {
-            try lock.withLock {
-                sent.append(script)
-                if script.contains("window.location.href=") { return left }
-                guard script.contains("SBDOC:") else { return "" }
-                let answer = answers.count > 1 ? answers.removeFirst() : answers.first ?? ""
-                if answer == "error" { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
-                return answer
-            }
+            sent.append(script)
+            let js = script.components(separatedBy: "do JavaScript \"").last!.components(separatedBy: "\" in tab").first!
+                .replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+            if script.contains("location.href=url") { return document.evaluateScript(js)!.toString() }
+            reads += 1
+            if failing.map({ reads <= $0 }) ?? true { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
+            if case .after(let n, let url) = follows, reads > n { document = Self.document(url.absoluteString, type: "text/html") }
+            return document.evaluateScript(js)!.toString()
         }
     }
 
-    private func open(_ url: String, _ safari: Safari) async throws -> String {
+    private func open(_ url: String, _ tab: Tab) async throws -> String {
         let printed = ExecSubprocessOutputTests.Output()
-        try await SafariBridge.$pdfReadBack.withValue(.init(budget: 0.2, interval: 0.01)) {
-            try await DaemonRequestContext.$appleScriptRunner.withValue({ try safari.respond($0) }) {
+        let wait = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { tab.advance($0) })
+        try await SafariBridge.$pdfReadBack.withValue(wait) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.respond($0) }) {
                 try await SafariBridge.openURL(url, target: .resolvedTab(windowID: 7, tabInWindow: 2, rematch: nil, profile: nil),
                                                warnWriter: { printed.append($0) })
             }
@@ -36,64 +60,77 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
 
     // spectra-scenario: navigation / A tab that shows a PDF keeps its document / the old document answers
     func testADocumentThatDidNotChangeIsReported() async throws {
-        let safari = Safari(left: "SBPDF:https://conf.example/program.pdf?token=SECRET", answers: ["SBDOC:old"])
-        let printed = try await open("https://conf.example/news", safari)
+        let tab = Tab("https://conf.example/program.pdf?token=SECRET")
+        let printed = try await open("https://conf.example/news", tab)
+        XCTAssertEqual(tab.went, "https://conf.example/news")
         XCTAssertEqual(printed, """
-            Warning: after 0.2 s the tab still runs the PDF it showed before (https://conf.example/program.pdf?…), \
+            Warning: after 5 s the tab still runs the PDF it showed before (https://conf.example/program.pdf?…), \
             although Safari may already give it the new address. The new page may only be slow to answer; if it does \
             not appear, open it with `--new-tab`. Until then `js` and the other commands act on the PDF.\n
             """)
-        XCTAssertTrue(safari.sent.allSatisfy { $0.contains("tab 2 of window id 7") }, "every read is of the tab that was navigated")
+        XCTAssertEqual(tab.reads, 19, "one every 0.25 s, none at or after 5 s")
+        XCTAssertTrue(tab.sent.allSatisfy { $0.contains("tab 2 of window id 7") }, "every read is of the tab that was navigated")
     }
 
     // spectra-scenario: navigation / A tab that shows a PDF goes to the page / a redirect is not a failure
     func testAnyOtherDocumentEndsTheWaitQuietly() async throws {
-        let safari = Safari(left: "SBPDF:https://conf.example/p.pdf", answers: ["SBDOC:old", "error", "SBDOC:new"])
-        let printed = try await open("https://conf.example/news", safari)
-        XCTAssertEqual(printed, "")
-        XCTAssertEqual(safari.reads, 3)
+        // Another address than the one asked for, and the address of the PDF itself.
+        for there in ["https://login.example/", "https://conf.example/p.pdf"] {
+            let tab = Tab("https://conf.example/p.pdf", .after(reads: 2, URL(string: there)!), failing: 1)
+            let printed = try await open("https://conf.example/news", tab)
+            XCTAssertEqual(printed, "", there)
+            XCTAssertEqual(tab.reads, 3)
+        }
     }
 
-    func testADocumentThatCannotBeReadIsNotCalledOld() async throws {
-        for answer in ["", "error", "missing value"] {
-            let printed = try await open("https://conf.example/news", Safari(left: "SBPDF:https://conf.example/p.pdf", answers: [answer]))
+    // spectra-scenario: navigation / A tab that shows a PDF cannot be asked / no answer, no mark
+    func testADocumentThatCannotBeReadOrMarkedIsNotCalledOld() async throws {
+        for (tab, why) in [(Tab("https://conf.example/p.pdf", failing: nil), "it did not answer within 5 s"),
+                           (Tab("https://conf.example/p.pdf", frozen: true), "the PDF could not be marked")] {
+            let printed = try await open("https://conf.example/news", tab)
+            XCTAssertEqual(tab.went, "https://conf.example/news")
             XCTAssertEqual(printed, """
-                Note: whether the new page replaced the PDF in the tab could not be checked: it did not answer within 0.2 s. \
+                Note: whether the new page replaced the PDF in the tab could not be checked: \(why). \
                 Look at `location.href` with `js` before relying on it.\n
-                """, answer)
+                """)
         }
     }
 
     // spectra-scenario: navigation / A tab that shows a PDF goes to the page / other pages are not read back
-    func testAPageThatIsNotAPDFIsNotReadBack() async throws {
-        for (left, url) in [("", "https://conf.example/news"), ("missing value", "https://conf.example/news"),
-                            ("SBPDF:https://conf.example/p.pdf", "https://conf.example/p.pdf#page=2"),
-                            ("SBPDF:https://conf.example/p.pdf#page=1", "https://conf.example/p.pdf")] {
-            let safari = Safari(left: left)
-            let printed = try await open(url, safari)
+    func testAPageThatIsNotAPDFAndAnotherPlaceInThePDFAreNotReadBack() async throws {
+        for (tab, url) in [(Tab("https://conf.example/", type: "text/html"), "https://conf.example/news"),
+                           (Tab("https://conf.example/p.pdf"), "https://conf.example/p.pdf#page=2"),
+                           (Tab("https://conf.example/p.pdf#page=1"), "https://CONF.example:443/p.pdf#page=2")] {
+            let printed = try await open(url, tab)
             XCTAssertEqual(printed, "")
-            XCTAssertEqual(safari.reads, 0, left)
-            XCTAssertEqual(safari.sent.count, 1)
+            XCTAssertEqual(tab.went, url)
+            XCTAssertEqual(tab.sent.count, 1, url)
         }
     }
 
-    /// The page's half, run in JavaScriptCore: only a PDF is marked, and the mark is not an address.
-    func testOnlyThePDFIsMarkedAndANewDocumentIsNot() throws {
-        let script = SafariBridge.navigationScript(url: "https://a.example/new", docRef: "x")
-        let js = try XCTUnwrap(script.components(separatedBy: "do JavaScript \"").last?.components(separatedBy: "\" in x").first)
-            .replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
-        for (type, answer, mark) in [("application/pdf", "SBPDF:https://a.example/p.pdf", "1"), ("text/html", "", "undefined")] {
-            let context = try XCTUnwrap(JSContext())
-            context.evaluateScript("var window = this, location = {href: 'https://a.example/p.pdf'}, document = {contentType: '\(type)'};")
-            XCTAssertEqual(context.evaluateScript(js)?.toString(), answer)
-            XCTAssertEqual(context.evaluateScript("'' + window.__sbLeftPDF")?.toString(), mark)
-            XCTAssertEqual(context.evaluateScript("location.href")?.toString(), "https://a.example/new")
+    /// The same address without a fragment loads the file again, so a new document is expected.
+    func testTheSameAddressIsReadBack() async throws {
+        for old in ["https://conf.example/p.pdf", "https://conf.example/p.pdf#page=1"] {
+            let printed = try await open("https://conf.example/p.pdf", Tab(old))
+            XCTAssertTrue(printed.hasPrefix("Warning: after 5 s"), printed)
         }
+    }
+
+    /// The navigation is done when the wait begins: ending it early is not an error of the command.
+    func testACancelledWaitDoesNotFailTheCommand() async throws {
+        let tab = Tab("https://conf.example/p.pdf")
+        let wait = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { _ in throw CancellationError() })
+        try await SafariBridge.$pdfReadBack.withValue(wait) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.respond($0) }) {
+                try await SafariBridge.openURL("https://conf.example/news", target: .windowID(7, tabInWindow: 2), warnWriter: { XCTFail($0) })
+            }
+        }
+        XCTAssertEqual(tab.reads, 0)
     }
 
     /// `do JavaScript` that answers nothing leaves its variable undefined; `delay 0` does the same without Safari.
     func testANavigationThatAnswersNothingGivesAnEmptyText() throws {
-        let script = SafariBridge.navigationScript(url: "https://a.example/\"x\\y'", docRef: "tab 2 of window id 7")
+        let script = SafariBridge.navigationScript(url: "https://a.example/\"x\\y'", docRef: "tab 2 of window id 7", mark: "m")
         var error: NSDictionary?
         XCTAssertTrue(NSAppleScript(source: "tell application \"Safari\"\n\(script)\nend tell\n")!.compileAndReturnError(&error), "\(error ?? [:])")
         let lines = script.components(separatedBy: "\n").map { line in

@@ -1217,7 +1217,8 @@ enum SafariBridge {
         // Route through runTargetedAppleScript so `--url typo open ...` also
         // gets the user-friendly documentNotFound error with available docs
         // listed, matching the read-only getter behavior.
-        let navigate = navigationScript(url: url, docRef: docRef)
+        let mark = UUID().uuidString
+        let navigate = navigationScript(url: url, docRef: docRef, mark: mark)
         let answer: String
         if windowID != nil {
             // The reference is read first: `get` on a missing object raises
@@ -1249,21 +1250,30 @@ enum SafariBridge {
                 """, target: target)
         }
         if answer.hasPrefix(leftPDFMark) {
-            try await reportPDFThatStayed(String(answer.dropFirst(leftPDFMark.count)), newURL: url, docRef: docRef, warnWriter: warnWriter)
+            await reportPDFThatStayed(String(answer.dropFirst(leftPDFMark.count)), mark: mark, docRef: docRef, warnWriter: warnWriter)
+        } else if answer.hasPrefix(unmarkedPDFMark) {
+            emitDiagnosticLine(uncheckedPDFNote("the PDF could not be marked"), warnWriter: warnWriter)
         }
     }
 
     private static let leftPDFMark = "SBPDF:"
+    private static let unmarkedPDFMark = "SBPDF?:"
     private static let locationMark = "SBDOC:"
 
     /// Navigates `docRef` and leaves in `_left` the address of the document it left if that was a PDF, else "".
-    /// The PDF's document is marked: another document does not have the mark, whatever its address.
+    /// The PDF's document is marked with `mark`, a value of this call: another document does not have it, whatever
+    /// its address. Nothing is marked when the new address is only another place in the same document. A PDF that
+    /// does not keep the mark is reported with `unmarkedPDFMark`.
     ///
     /// #9: `do JavaScript` avoids a race with the page's own redirects; `set URL` is for when it fails
     /// (`about:blank`, no open tab). A `do JavaScript` that answers nothing leaves its variable undefined.
-    static func navigationScript(url: String, docRef: String) -> String {
-        let js = "(function(){ var left = ''; try { if (document.contentType === 'application/pdf') { window.__sbLeftPDF = 1; left = '\(leftPDFMark)' + location.href; } } catch (e) {} "
-            + "window.location.href=\(url.jsStringLiteral); return left; })()"
+    static func navigationScript(url: String, docRef: String, mark: String) -> String {
+        let js = "(function(){ var left = '', url = \(url.jsStringLiteral); try { if (document.contentType === 'application/pdf') { "
+            + "var to = new URL(url, location.href).href; "
+            + "if (to.indexOf('#') < 0 || to.split('#')[0] !== location.href.split('#')[0]) { "
+            + "window.__sbLeftPDF = '\(mark)'; "
+            + "left = (window.__sbLeftPDF === '\(mark)' ? '\(leftPDFMark)' : '\(unmarkedPDFMark)') + location.href; } } } catch (e) {} "
+            + "window.location.href=url; return left; })()"
         return """
                     set _left to ""
                     try
@@ -1283,35 +1293,42 @@ enum SafariBridge {
     struct PDFReadBack: Sendable {
         var budget: TimeInterval = 5
         var interval: TimeInterval = 0.25
+        var now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        var sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     }
     /// Test seam.
     @TaskLocal static var pdfReadBack = PDFReadBack()
 
+    private static func uncheckedPDFNote(_ why: String) -> String {
+        """
+        Note: whether the new page replaced the PDF in the tab could not be checked: \(why). \
+        Look at `location.href` with `js` before relying on it.
+        """
+    }
+
     /// #322: a tab that showed a PDF was seen to get the new address while its document stayed the PDF, so that
-    /// everything after `open` ran on the PDF. A document without the mark ends the wait, whatever its address. A document that is still the PDF is only reported, not a failure: a server that takes longer than
-    /// the wait looks the same.
+    /// everything after `open` ran on the PDF. A document without the mark ends the wait, whatever its address. A
+    /// document that is still the PDF is only reported, not a failure: a server that takes longer than the wait looks
+    /// the same. The navigation is done, so nothing here fails the command: a cancelled wait just ends.
     private static func reportPDFThatStayed(
-        _ old: String, newURL: String, docRef: String, warnWriter: ((String) -> Void)?
-    ) async throws {
-        func withoutFragment(_ url: String) -> Substring { url.prefix { $0 != "#" } }
-        // The same file at another place in it: no new document is made.
-        guard withoutFragment(old) != withoutFragment(newURL) else { return }
+        _ old: String, mark: String, docRef: String, warnWriter: ((String) -> Void)?
+    ) async {
         let wait = pdfReadBack
-        let deadline = ProcessInfo.processInfo.systemUptime + wait.budget
+        let deadline = wait.now() + wait.budget
         var stayed = false
         while true {
-            try await Task.sleep(for: .seconds(wait.interval))
-            let left = deadline - ProcessInfo.processInfo.systemUptime
+            do { try await wait.sleep(wait.interval) } catch { return }
+            let left = deadline - wait.now()
             guard left > 0 else { break }
             do {
                 // The last read may take a second longer than the wait: less is too short for a busy machine.
                 let answer = try await runAppleScript(
-                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.__sbLeftPDF ? 'old' : 'new')\" in \(docRef)",
+                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.__sbLeftPDF === '\(mark)' ? 'old' : 'new')\" in \(docRef)",
                     timeout: max(left, 1))
                 if answer == locationMark + "new" { return }
                 stayed = answer == locationMark + "old"
             } catch is CancellationError {
-                throw CancellationError()
+                return
             } catch {
                 stayed = false
             }
@@ -1323,10 +1340,7 @@ enum SafariBridge {
             although Safari may already give it the new address. The new page may only be slow to answer; if it does \
             not appear, open it with `--new-tab`. Until then `js` and the other commands act on the PDF.
             """
-            : """
-            Note: whether the new page replaced the PDF in the tab could not be checked: it did not answer within \(seconds) s. \
-            Look at `location.href` with `js` before relying on it.
-            """, warnWriter: warnWriter)
+            : uncheckedPDFNote("it did not answer within \(seconds) s"), warnWriter: warnWriter)
     }
 
     /// Open `url` in a new tab of the window `window` names. Only window-level
