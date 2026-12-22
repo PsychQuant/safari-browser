@@ -229,11 +229,13 @@ code:
 ---
 ### Requirement: A release is built from its tag alone
 
-`scripts/release.sh` SHALL compile the release in a fresh clone of the release tag at `.build/release-checkout/src` and SHALL NOT compile in the checkout it is run from. It SHALL refuse to start when that folder already exists, and SHALL delete the folder it made when it ends, except when it is killed by a signal no trap sees. What it takes from the checkout (`Package.resolved`, the entitlements) it SHALL take before the build. After the build and before anything is signed it SHALL refuse when the tag no longer names the commit `HEAD` was at when the run started, when the clone is at another commit, or when `git status` in the clone reports a change; it SHALL look at the tag again before it submits to Apple.
+`scripts/release.sh` SHALL compile the release in a fresh clone of the release tag at `.build/release-checkout/src` and SHALL NOT compile in the checkout it is run from. It SHALL act on the repository of the current directory: the variables that `git rev-parse --local-env-vars` names (`GIT_DIR`, `GIT_INDEX_FILE` and the like) SHALL be ignored when a caller sets them. It SHALL refuse to start when that folder already exists, and SHALL delete the folder it made when it ends, except when it is killed by a signal no trap sees. The commit is the one `HEAD` names when the script starts, and the clone SHALL be put on that commit, whatever branches carry the tag's name. What the script takes from the checkout (`Package.resolved`, the entitlements) it SHALL take before the build, and the `Package.resolved` it ships and hashes SHALL be that copy. After the build and before anything is signed it SHALL refuse when the tag no longer names the commit `HEAD` was at when the run started, when the clone is at another commit, or when `git status` in the clone reports a change; it SHALL look at the tag again before it submits to Apple and after Apple has answered. The clone and every later git command SHALL ignore the git configuration and attributes of the user and of the system, whose filters could change the files on checkout without `git status` reporting it.
 
-Dependencies SHALL be built at the versions of the `Package.resolved` of the checkout, with SwiftPM forbidden to resolve others and with an empty SwiftPM configuration folder. Without that file the script SHALL refuse before the build. The file is not tracked, so the tag alone does not determine the versions.
+Dependencies SHALL be built at the versions of the `Package.resolved` of the checkout, with SwiftPM forbidden to resolve others and with an empty SwiftPM configuration folder. A tag that tracks a `.swiftpm/configuration` folder SHALL be refused, because it can redirect a dependency. `SWIFT_EXEC` and `SWIFT_EXEC_MANIFEST` SHALL NOT reach the build, so the compiler is the one `PROVENANCE` names. Without that file the script SHALL refuse before the build. The file is not tracked, so the tag alone does not determine the versions.
 
-The output directory SHALL hold that `Package.resolved` and a file `PROVENANCE` with the lines `tag`, `commit`, `swift`, `macos-sdk`, `package-resolved-sha256`, `cdhash-arm64`, `cdhash-x86_64` and `sha256`. When `NOTARIZE=1` and a rehearsal of the same tag is there, the script SHALL compare the two before it submits, `sha256` left out, and print a warning with the differing lines when they differ; a difference SHALL NOT stop the run.
+The script SHALL stop before it signs when an input or a tool is not the one it checked: a signature guard older than its sources, entitlements that changed while the run started, or a `Package.resolved` that the build changed. The signature guard it runs SHALL be a copy it took before the build. A cdhash SHALL be recorded only when `codesign` succeeded and showed 40 hexadecimal digits.
+
+The output directory SHALL hold that `Package.resolved` and a file `PROVENANCE` with the lines `tag`, `commit`, `swift`, `macos-sdk`, `package-resolved-sha256`, `cdhash-arm64`, `cdhash-x86_64` and `sha256`. The Swift and SDK versions SHALL be those the tools report in the clone right after the build. The binary SHALL NOT have the name of another file of the output, and the output directory SHALL NOT lie inside the folder of the clone. When `NOTARIZE=1` and a rehearsal of the same tag is there, the script SHALL compare the two before it submits, `sha256` left out, print a warning with the differing lines when they differ, and say on standard output that they are the same when they are; when there is no `PROVENANCE` of a rehearsal, or it is a symbolic link, it SHALL say that there is no record of one. None of the three SHALL stop the run.
 
 #### Scenario: The live checkout changes while the release is built
 
@@ -278,3 +280,14 @@ The output directory SHALL hold that `Package.resolved` and a file `PROVENANCE` 
 - **GIVEN** a rehearsal made with Swift 9.9
 - **WHEN** the same tag is built with `NOTARIZE=1` and Swift 10.0
 - **THEN** standard error holds `differs from the rehearsal` and the new version, and the exit code is 0
+
+#### Scenario: A branch carries the name of the tag
+
+- **WHEN** a branch with the tag's name points at another commit
+- **THEN** the release is built from the commit of the tag
+
+##### Example: a branch elsewhere
+
+- **GIVEN** tag `v1.2.3` on a commit where `other.txt` holds `a`, and branch `v1.2.3` on a commit where it holds `b`
+- **WHEN** `scripts/release.sh` runs on the tag
+- **THEN** the build saw `other.txt` with `a`, and the exit code is 0
