@@ -173,7 +173,8 @@ struct UploadCommand: AsyncParsableCommand {
         if let frame {
             guard js, !native, !allowHid else { throw ValidationError("--frame works only with --js, and not with --native or --allow-hid") }
             guard !selector.isRef, !frame.isRef else { throw ValidationError("--frame takes CSS selectors; an @eN ref names an element of the page itself") }
-            guard !frame.allSatisfy(\.isWhitespace), !selector.allSatisfy(\.isWhitespace) else {
+            let blank = " \t\n\r\u{0C}".unicodeScalars // what CSS skips; any other character can be a name
+            guard ![frame, selector].contains(where: { $0.unicodeScalars.allSatisfy(blank.contains) }) else {
                 throw ValidationError("--frame and the file input need a CSS selector that is not empty")
             }
         }
@@ -215,7 +216,7 @@ struct UploadCommand: AsyncParsableCommand {
         if size > UploadCommand.jsSoftWarnBytes {
             let sizeMB = Double(size) / 1_048_576
             FileHandle.standardError.write(Data(
-                "⚠️  File is \(String(format: "%.1f", sizeMB)) MB — --js is slow for files >5 MB. Consider --native.\n".utf8
+                "⚠️  File is \(String(format: "%.1f", sizeMB)) MB — --js is slow for files >5 MB.\(frame == nil ? " Consider --native." : "")\n".utf8
             ))
         }
     }
@@ -513,8 +514,10 @@ struct UploadCommand: AsyncParsableCommand {
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
-        let fileData = try Data(contentsOf: URL(fileURLWithPath: path))
-        // The file may have grown since its size was checked.
+        // The file may have grown since its size was checked: never more than one byte past the limit is read.
+        let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+        defer { try? handle.close() }
+        let fileData = try handle.read(upToCount: UploadCommand.jsHardCapBytes + 1) ?? Data()
         guard fileData.count <= UploadCommand.jsHardCapBytes else {
             throw ValidationError("The file grew past the 10 MB limit of --js after it was checked. Nothing was sent to the page.")
         }

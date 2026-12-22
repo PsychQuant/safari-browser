@@ -123,10 +123,11 @@ struct UploadFrame {
                 dt.items.add(file);
                 // Both before the first is sent: its handler can change the frame's own constructors.
                 var input = new w.Event('input', {bubbles: true}), change = new w.Event('change', {bubbles: true});
+                var send = el.dispatchEvent;
                 el.files = dt.files;
-                if (!el.files || el.files.length !== 1 || el.files[0] !== dt.files[0]) return 'NOT_TAKEN';
-                el.dispatchEvent(input);
-                el.dispatchEvent(change);
+                if (!el.files || el.files.length !== 1 || el.files[0] !== file) return 'NOT_TAKEN';
+                send.call(el, input);
+                send.call(el, change);
                 return 'OK';
             } catch (e) {
                 return 'JS_FAILED:' + e.message;
@@ -164,7 +165,8 @@ struct UploadFrame {
     /// Turns a script's answer into the error it names; `OK` is no error.
     private func check(_ answer: String) throws {
         let parts = answer.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-        let detail = parts.count > 1 ? parts[1] : ""
+        let detail = Self.oneLine(parts.count > 1 ? parts[1] : "")
+        let selector = Self.oneLine(selector), frame = Self.oneLine(frame)
         switch parts[0] {
         case "OK": return
         case "BAD_FRAME": throw UploadFrameFailure.badSelector(frame)

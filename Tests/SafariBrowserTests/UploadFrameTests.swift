@@ -172,7 +172,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         case .frameNotFound(let f): words = ["No frame matches", f]
         case .severalFrames(let f, let n): words = [f, "matches \(n) elements"]
         case .notAFrame(let f, _): words = [f, "not a frame"]
-        case .frameNotReadable(let f): words = [f, "another origin", "by hand"]
+        case .frameNotReadable(let f): words = ["may not read the content of the frame \(f)", "another origin", "still loading", "by hand"]
         case .fieldNotFound(let s, let f): words = ["No element matches", s, f]
         case .severalFields(let s, let n, let f): words = [s, f, "matches \(n) elements"]
         case .notAFileField(let s, let f): words = [s, f, "not a file field"]
@@ -189,10 +189,28 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(UploadFrame.oneLine("a\nb\u{1B}[31m\u{2028}報告 é.pdf"), "a\\u{a}b\\u{1b}[31m\\u{2028}報告 é.pdf")
     }
 
+    func testAnErrorWritesControlCharactersOut() async throws {
+        do {
+            try await upload("input[type=file]", frame: "#gone\u{1B}[2J", page: page())
+            XCTFail("no such frame")
+        } catch { XCTAssertFalse(error.localizedDescription.unicodeScalars.contains("\u{1B}"), error.localizedDescription) }
+    }
+
+    /// The page's `DataTransfer` may put another file in.
+    func testAnotherFileInTheFieldIsNotTakenForThisOne() async throws {
+        let page = page()
+        _ = page.evaluate("var P = frame.contentWindow.DataTransfer; frame.contentWindow.DataTransfer = function() { var t = new P(), add = t.items.add; t.items.add = function(f) { add.call(this, Object.assign({}, f)); }; return t; }")
+        do {
+            try await upload("input[type=file]", frame: "iframe.picker", page: page)
+            XCTFail("another file was given")
+        } catch { XCTAssertEqual(error as? UploadFrameFailure, .fileNotTaken("input[type=file]", frame: "iframe.picker"), "\(error)") }
+        XCTAssertEqual(page.evaluate("log.length"), "0")
+    }
+
     /// A handler of `input` may take the frame's constructors away; `change` still follows.
     func testAHandlerOfTheFirstEventCannotStopTheSecond() async throws {
         let page = page()
-        _ = page.evaluate("var win = frame.contentWindow, d = fields['input[type=file]'][0].dispatchEvent; fields['input[type=file]'][0].dispatchEvent = function(e) { win.Event = undefined; return d.call(this, e); }")
+        _ = page.evaluate("var win = frame.contentWindow, d = fields['input[type=file]'][0].dispatchEvent; fields['input[type=file]'][0].dispatchEvent = function(e) { win.Event = undefined; this.dispatchEvent = function() { return true; }; return d.call(this, e); }")
         try await upload("input[type=file]", frame: "iframe.picker", page: page)
         XCTAssertEqual(page.evaluate("log.length"), "2")
     }
