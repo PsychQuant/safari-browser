@@ -1,0 +1,272 @@
+import XCTest
+@testable import SafariBrowser
+
+/// #321: a hidden page is not drawn; the commands that read a page say so.
+final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
+    typealias FakeSafari = JSCommandRoundTripTests.FakeSafari
+    typealias FDCapture = JSCommandRoundTripTests.FDCapture
+
+    private final class Lines: @unchecked Sendable {
+        private let lock = NSLock(); private var items: [String] = []
+        func add(_ line: String) { lock.withLock { items.append(line) } }
+        var all: [String] { lock.withLock { items } }
+    }
+
+    /// Runs `body` with a Safari that answers the state in front of every reply whose script asks for it.
+    private func warnings(state: String, _ body: () async throws -> Void, scripts: Lines = Lines(), fake: FakeSafari = FakeSafari()) async throws -> [String] {
+        let warned = Lines()
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        try await PageVisibilityWatch.$warn.withValue({ warned.add($0) }) {
+            try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    scripts.add(script)
+                    let reply = script.contains("set _r to text of") ? "native" : script.contains("set _r to source of") ? "<html>" : try fake.respond(script)
+                    return script.contains("document.visibilityState") ? "SBV:\(state)\u{1D}\(reply)" : reply
+                }, operation: body)
+            }
+        }
+        return warned.all
+    }
+
+    private let target = ["--window", "1", "--tab-in-window", "53"]
+
+    // spectra-scenario: page-visibility / A command reads a hidden page / js on a background tab
+    func testJSOnAHiddenPageWarnsOnceAndPrintsItsValue() async throws {
+        let scripts = Lines()
+        var printed = ""
+        let warned = try await warnings(state: "hidden", {
+            let out = FDCapture(STDOUT_FILENO); out.start()
+            do { try await JSCommand.parse(target + ["location.host"]).run() } catch { _ = out.stop(); throw error }
+            printed = out.stop()
+        }, scripts: scripts)
+        XCTAssertEqual(printed, "hello\n")
+        XCTAssertEqual(warned, [PageVisibility.warning + "\n"])
+        XCTAssertTrue(warned[0].hasPrefix("Warning: the page is hidden:"), warned[0])
+        XCTAssertEqual(scripts.all.count, 2, "the anchor and one script: the state costs no script of its own")
+    }
+
+    // spectra-scenario: page-visibility / A command reads a page that is not known to be hidden / visible, or no answer
+    func testAVisiblePageAndAnUnreadStateAreSilent() async throws {
+        for state in ["visible", "", "prerender"] {
+            let warned = try await warnings(state: state) {
+                let out = FDCapture(STDOUT_FILENO); out.start()
+                defer { _ = out.stop() }
+                try await JSCommand.parse(target + ["location.host"]).run()
+            }
+            XCTAssertEqual(warned, [], state)
+        }
+    }
+
+    func testEveryReadingCommandAsks() async throws {
+        let commands: [(String, () async throws -> Void)] = [
+            ("get text", { try await GetText.parse(self.target).run() }),
+            ("get source", { try await GetSource.parse(self.target).run() }),
+            ("get html", { try await GetHTML.parse(self.target + ["p"]).run() }),
+            ("get value", { try await GetValue.parse(self.target + ["p"]).run() }),
+            ("get attr", { try await GetAttr.parse(self.target + ["p", "id"]).run() }),
+            ("get box", { try await GetBox.parse(self.target + ["p"]).run() }),
+            ("snapshot", { try await SnapshotCommand.parse(self.target).run() }),
+        ]
+        for (name, run) in commands {
+            let warned = try await warnings(state: "hidden") {
+                let out = FDCapture(STDOUT_FILENO); out.start()
+                defer { _ = out.stop() }
+                try? await run() // the stand-in's answer need not be one the command can use
+            }
+            XCTAssertEqual(warned.count, 1, name)
+        }
+    }
+
+    func testCommandsThatDoNotReadThePageDoNotAsk() async throws {
+        let scripts = Lines()
+        let warned = try await warnings(state: "hidden", {
+            let out = FDCapture(STDOUT_FILENO); out.start()
+            defer { _ = out.stop() }
+            try? await ClickCommand.parse(self.target + ["p"]).run()
+            try? await GetTitle.parse(self.target).run()
+            try? await GetCount.parse(self.target + ["p"]).run()
+        }, scripts: scripts)
+        XCTAssertEqual(warned, [])
+        XCTAssertFalse(scripts.all.contains { $0.contains("visibilityState") })
+    }
+
+    // spectra-scenario: page-visibility / wait times out on a hidden page / the reason is in the error
+    func testWaitNamesTheHiddenPageAtItsTimeoutOnly() async throws {
+        for (state, reason) in [("hidden", true), ("visible", false)] {
+            let warned = try await warnings(state: state) {
+                do {
+                    try await WaitCommand.parse(["--js", "window.ready", "--timeout", "600"] + target).run()
+                    XCTFail("the condition never holds")
+                } catch let error as SafariBrowserError {
+                    let text = error.errorDescription ?? ""
+                    XCTAssertTrue(text.hasPrefix("Timeout after 600 ms"), text)
+                    XCTAssertEqual(text.contains("The page was hidden when it was last read"), reason, text)
+                }
+            }
+            XCTAssertEqual(warned.count, reason ? 1 : 0, "one warning however many polls")
+        }
+    }
+
+    // MARK: - the AppleScript half, run for real without Safari
+
+    private func run(_ script: String, state: String, reply: String) throws -> String? {
+        let source = script
+            .replacingOccurrences(of: "do JavaScript \"document.visibilityState\" in x", with: state)
+            .replacingOccurrences(of: "do JavaScript \"code\" in x", with: reply)
+        var error: NSDictionary?
+        let answer = NSAppleScript(source: source)!.executeAndReturnError(&error)
+        XCTAssertNil(error, "\(error ?? [:])\n\(source)")
+        return answer.stringValue
+    }
+
+    func testTheStateGoesInFrontOfATextReplyAndNothingElseChanges() throws {
+        let read = PageVisibilityWatch.readStatement(in: "x")
+        let plain = read + "\n" + SafariBridge.doJavaScriptStatement("code", in: "x", captureURL: false, visibility: true)
+        let captured = "set _u to \"https://a.example/\"\n" + read + "\n" + SafariBridge.doJavaScriptStatement("code", in: "x", captureURL: true, visibility: true)
+        for (state, seen) in [("\"hidden\"", "hidden"), ("delay 0", ""), ("item 5 of {}", "")] {
+            XCTAssertEqual(try run(plain, state: state, reply: "\"abc\""), "SBV:\(seen)\u{1D}abc")
+            XCTAssertEqual(try run(captured, state: state, reply: "\"abc\""), "SBV:\(seen)\u{1D}https://a.example/\u{1D}abc")
+            XCTAssertEqual(try run(captured, state: state, reply: "delay 0"), "SBV:\(seen)\u{1D}https://a.example/\u{1D}")
+            XCTAssertEqual(try run(plain, state: state, reply: "delay 0"), "", "code that does not parse")
+            XCTAssertEqual(try run(plain, state: state, reply: "3.0"), "3", "a number goes back as a number")
+        }
+    }
+
+    func testEveryDispatchScriptCompiles() {
+        let targets: [SafariBridge.TargetDocument] = [
+            .windowID(7, tabInWindow: 2), .anchoredCurrentTab(windowID: 7, tabInWindow: 2, profile: nil),
+            .resolvedTab(windowID: 7, tabInWindow: 2, rematch: .contains("a"), profile: nil),
+        ]
+        for target in targets {
+            for captureURL in [false, true] {
+                let script = SafariBridge.jsDispatchScript("x", docRef: "tab 2 of window id 7", target: target, captureURL: captureURL, visibility: true)
+                var error: NSDictionary?
+                XCTAssertTrue(NSAppleScript(source: script)!.compileAndReturnError(&error), "\(error ?? [:])\n\(script)")
+                XCTAssertTrue(script.contains("document.visibilityState"), script)
+            }
+        }
+    }
+
+    func testAReplyWithoutTheStateIsLeftAlone() async {
+        await PageVisibilityWatch.reading {
+            let watch = PageVisibilityWatch.current!
+            for reply in ["", "abc", "SBV:", "SBV:hidden", "sbv:hidden\u{1D}x"] { XCTAssertEqual(watch.take(reply), reply) }
+            XCTAssertEqual(watch.take("SBV:visible\u{1D}\u{301}x\u{1D}y"), "\u{301}x\u{1D}y")
+            XCTAssertEqual(watch.last, .visible)
+        }
+    }
+
+    // MARK: - documents
+
+    private func document(_ window: Int, _ tab: Int, current: Bool, id: Int?) -> SafariBridge.DocumentInfo {
+        SafariBridge.DocumentInfo(index: window * 10 + tab, window: window, tabInWindow: tab, title: "t", url: "https://a.example/",
+                                  isCurrent: current, profile: nil, windowID: id)
+    }
+
+    // spectra-scenario: page-visibility / documents gives the visibility of each tab / one script for all windows
+    func testDocumentsAskTheCurrentTabsInOneScript() async throws {
+        let documents = [document(1, 1, current: false, id: 71), document(1, 2, current: true, id: 71), document(2, 1, current: true, id: 72),
+                         document(3, 1, current: true, id: 73), document(4, 1, current: true, id: nil), document(5, 1, current: false, id: 75)]
+        let scripts = Lines()
+        let states = await DaemonRequestContext.$appleScriptRunner.withValue({ scripts.add($0); return "71:visible,72:hidden," }) {
+            await PageVisibility.states(of: documents, observation: .unavailable(reason: "disabled"))
+        }
+        XCTAssertEqual(states, [.hidden, .visible, .hidden, .unknown, .unknown, .unknown])
+        XCTAssertEqual(scripts.all, [PageVisibility.script([(71, 2), (72, 1), (73, 1)])])
+        XCTAssertEqual(DocumentsCommand.jsonRows(documents, observation: .unavailable(reason: "disabled"), visibility: states).compactMap { $0["visibility"] as? String },
+                       ["hidden", "visible", "hidden", "unknown", "unknown", "unknown"])
+        let text = DocumentsCommand.formatText(documents, visibility: states)
+        XCTAssertTrue(text[0].hasSuffix(" [hidden]") && text[3].hasSuffix(" [visibility unknown]"), "\(text)")
+        XCTAssertEqual(text[1], DocumentsCommand.formatText(documents)[1])
+        var error: NSDictionary?
+        XCTAssertTrue(NSAppleScript(source: scripts.all[0])!.compileAndReturnError(&error), "\(error ?? [:])")
+    }
+
+    func testDocumentsRunsNoJavaScriptWithoutJSONAndTarget() async throws {
+        for (args, asks) in [([], false), (["--json"], true), (["--url", "w1.example"], true)] as [([String], Bool)] {
+            let scripts = Lines()
+            _ = try await WindowDialogObservation.$provider.withValue({ .unavailable(reason: "disabled") }) {
+                try await warnings(state: "visible", {
+                    let out = FDCapture(STDOUT_FILENO), err = FDCapture(STDERR_FILENO); out.start(); err.start()
+                    defer { _ = err.stop(); _ = out.stop() }
+                    try await DocumentsCommand.parse(args).run()
+                }, scripts: scripts)
+            }
+            XCTAssertEqual(scripts.all.filter { $0.contains("do JavaScript") }.count, asks ? 1 : 0, "\(args)")
+        }
+    }
+}
+
+/// #321: `open --new-window --profile P --allow-hid`.
+final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
+    private let available = GUISession { [kCGSessionOnConsoleKey as String: true, kCGSessionLoginDoneKey as String: true] }
+
+    /// Opens a window of `profile` with the id 300 (and 301 for `count` 2) once the menu is pressed.
+    private func open(_ menu: String, opens: [(id: Int, profile: String)]) async -> (scripts: [String], error: Error?) {
+        final class Log: @unchecked Sendable { let lock = NSLock(); var scripts: [String] = [] }
+        let log = Log()
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                let pressed = log.lock.withLock { log.scripts.append(script); return log.scripts.contains { $0.contains("System Events") } }
+                if script.contains("System Events") { return menu }
+                if script.contains("set windowCount to count of windows") {
+                    let windows: [(id: Int, profile: String)] = [(101, "Work"), (102, "Home")] + (pressed ? opens : [])
+                    return FakeEnumeration.sourceForm(windows.map { .titledTabs(id: $0.id, profile: $0.profile, urls: ["https://a.example/"]) })
+                }
+                return ""
+            }) {
+                try await ProfileWindow.open("https://b.example/", profile: "Work", session: available, warn: { _ in }, sleep: { _ in })
+            }
+            return (log.scripts, nil)
+        } catch { return (log.scripts, error) }
+    }
+
+    // spectra-scenario: page-visibility / A new window is opened in a profile / the new window gets the page
+    func testThePageGoesToTheNewWindowOfTheProfile() async throws {
+        let (scripts, error) = await open("PRESSED", opens: [(id: 299, profile: "Home"), (id: 300, profile: "Work")])
+        XCTAssertNil(error)
+        let navigation = scripts.filter { $0.contains("https://b.example/") }
+        XCTAssertEqual(navigation.count, 1)
+        XCTAssertTrue(navigation[0].contains("window id 300"), navigation[0])
+    }
+
+    // spectra-scenario: page-visibility / The new window cannot be told / no item, no window, two windows
+    func testWhenTheWindowIsNotCertainThePageIsNotOpened() async throws {
+        let cases: [(String, [(id: Int, profile: String)], ProfileWindow.Failure)] = [
+            ("NO_MENU", [], .noMenu), ("NO_ITEM", [], .noItem("Work")), ("PRESSED", [(300, "Home")], .notSeen("Work")),
+            ("PRESSED", [(300, "Work"), (301, "Work")], .several("Work")),
+        ]
+        for (menu, opens, expected) in cases {
+            let (scripts, error) = await open(menu, opens: opens)
+            XCTAssertEqual(error as? ProfileWindow.Failure, expected)
+            XCTAssertFalse(scripts.contains { $0.contains("https://b.example/") }, "\(expected)")
+            XCTAssertEqual(scripts.filter { $0.contains("System Events") }.count, 1)
+        }
+    }
+
+    func testNothingIsPressedWithoutAGUISession() async {
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ XCTFail($0); return "" }) {
+                try await ProfileWindow.open("https://b.example/", profile: "Work", session: GUISession { ["CGSSessionScreenIsLocked": true] }, warn: { _ in })
+            }
+            XCTFail("the screen is locked")
+        } catch { XCTAssertEqual("\(error)", "\(SafariBrowserError.guiSessionLocked)") }
+    }
+
+    func testTheMenuScriptCompilesWithAnyProfileName() {
+        for profile in ["Work", "個人", "a\"b\\c"] {
+            var error: NSDictionary?
+            XCTAssertTrue(NSAppleScript(source: ProfileWindow.menuScript(profile: profile))!.compileAndReturnError(&error), "\(error ?? [:])")
+        }
+    }
+
+    func testAllowHidNeedsNewWindowAndProfileAndExcludesTheOtherOptIn() throws {
+        XCTAssertTrue(try OpenCommand.parse(["https://a.example/", "--new-window", "--profile", "Work", "--allow-hid"]).allowHid)
+        for args in [["--allow-hid"], ["--new-window", "--allow-hid"], ["--new-tab", "--profile", "Work", "--allow-hid"],
+                     ["--new-window", "--profile", "Work", "--allow-hid", "--allow-unscoped-window"]] {
+            XCTAssertThrowsError(try OpenCommand.parse(["https://a.example/"] + args), "\(args)") {
+                XCTAssertTrue(OpenCommand.message(for: $0).contains("--allow-hid"), "\($0)")
+            }
+        }
+    }
+}

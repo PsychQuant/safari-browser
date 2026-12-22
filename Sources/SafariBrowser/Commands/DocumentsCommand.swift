@@ -55,11 +55,14 @@ struct DocumentsCommand: AsyncParsableCommand {
         // One bounded observation serves the entire filtered listing. Match
         // stable IDs retained during enumeration, never current window order.
         let observation = WindowDialogObservation.capture()
+        // #321: asked only with --json or a targeting flag, so that a plain listing runs no JavaScript.
+        let visibility = json || target.hasExplicitTarget || target.tabInWindow != nil
+            ? await PageVisibility.states(of: documents, observation: observation) : nil
         if json {
             Self.emitDialogWarning(Self.dialogWarnings(commandName: "documents",
                 statuses: documents.map { observation.status(for: $0.windowID) }, includeLegend: false))
             let data = try JSONSerialization.data(
-                withJSONObject: Self.jsonRows(documents, observation: observation),
+                withJSONObject: Self.jsonRows(documents, observation: observation, visibility: visibility),
                 options: [.prettyPrinted, .sortedKeys]
             )
             print(String(data: data, encoding: .utf8) ?? "[]")
@@ -77,7 +80,7 @@ struct DocumentsCommand: AsyncParsableCommand {
             for: windows, profileFilter: profileFilter) {
             TargetOptions.stderrWarnWriter(note)
         }
-        for line in Self.formatText(documents, observation: observation) {
+        for line in Self.formatText(documents, observation: observation, visibility: visibility) {
             print(line)
         }
     }
@@ -147,9 +150,9 @@ struct DocumentsCommand: AsyncParsableCommand {
     }
 
     static func jsonRows(
-        _ documents: [SafariBridge.DocumentInfo], observation: WindowDialogObservation
+        _ documents: [SafariBridge.DocumentInfo], observation: WindowDialogObservation, visibility: [PageVisibility]? = nil
     ) -> [[String: Any]] {
-        documents.map { doc in
+        documents.enumerated().map { index, doc in
             [
                 "index": doc.index,
                 "window": doc.window,
@@ -158,6 +161,7 @@ struct DocumentsCommand: AsyncParsableCommand {
                 "window_id": doc.windowID as Any? ?? NSNull(),
                 "tab_in_window": doc.tabInWindow,
                 "is_current": doc.isCurrent,
+                "visibility": (visibility?[index] ?? .unknown).rawValue,
                 "url": doc.url,
                 "title": doc.title,
                 "profile": doc.profile as Any? ?? NSNull(),
@@ -176,7 +180,7 @@ struct DocumentsCommand: AsyncParsableCommand {
     /// column is omitted — preserving bit-exact output for users who
     /// don't have multi-profile enabled (zero break for legacy parsers).
     static func formatText(
-        _ documents: [SafariBridge.DocumentInfo], observation: WindowDialogObservation? = nil
+        _ documents: [SafariBridge.DocumentInfo], observation: WindowDialogObservation? = nil, visibility: [PageVisibility]? = nil
     ) -> [String] {
         let hasAnyProfile = documents.contains { $0.profile != nil }
         // #56: pad the [profile] column to the widest bracketed value so the
@@ -195,7 +199,8 @@ struct DocumentsCommand: AsyncParsableCommand {
             let marker = doc.isCurrent ? "*" : " "
             let coords = "w\(doc.window).t\(doc.tabInWindow)"
             let body = "\(doc.url) — \(LocalDataOutput.sanitizeTextField(doc.title))"
-            let suffix = observation?.status(for: doc.windowID).textSuffix.map { " " + $0 } ?? ""
+            let suffix = (observation?.status(for: doc.windowID).textSuffix.map { " " + $0 } ?? "")
+                + (visibility?[index] == .hidden ? " [hidden]" : visibility?[index] == .unknown ? " [visibility unknown]" : "")
             if hasAnyProfile {
                 let raw = profileCols[index]
                 let profileCol = raw + String(repeating: " ", count: max(0, profileColWidth - raw.count))

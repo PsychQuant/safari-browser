@@ -71,6 +71,7 @@ final class OpenCommandTests: XCTestCase {
             let msg = OpenCommand.message(for: error)
             XCTAssertTrue(msg.contains("--new-tab --profile \"Work\""), msg)
             XCTAssertTrue(msg.contains("--allow-unscoped-window"), msg)
+            XCTAssertTrue(msg.contains("--allow-hid"), msg)
             XCTAssertTrue(msg.contains("nothing was opened"), msg)
         }
     }

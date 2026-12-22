@@ -1,0 +1,137 @@
+import Foundation
+
+/// Whether a page is drawn (`document.visibilityState`, #321). WebKit stops drawing a page whose tab is not the
+/// current one, whose window is covered completely, or whose display sleeps; a site that loads as it draws then waits.
+enum PageVisibility: String, Sendable {
+    case visible, hidden
+    /// Not read: no answer in time, JavaScript from Apple Events not allowed, or a dialog on the window.
+    case unknown
+
+    init(state: some StringProtocol) { self = state == "visible" ? .visible : state == "hidden" ? .hidden : .unknown }
+
+    static let warning = """
+        Warning: the page is hidden: its tab is not the current one, its window is covered completely, or the display \
+        sleeps. A page that loads as it is drawn does not go on until it can be seen.
+        """
+}
+
+/// Installed by a command that reads a page; `SafariBridge` then asks for the visibility in the same AppleScript as
+/// the read, one Apple event more and no process more. The page being hidden is said once for a command, on stderr.
+final class PageVisibilityWatch: @unchecked Sendable {
+    @TaskLocal static var current: PageVisibilityWatch?
+    /// Test seam for the warning.
+    @TaskLocal static var warn: @Sendable (String) -> Void = TargetOptions.stderrWarnWriter
+
+    private let lock = NSLock()
+    /// `wait` asks at each poll, because it names the state at its timeout; the others ask once.
+    private let atEachRead: Bool
+    private var seen: PageVisibility?
+    private var warned = false
+
+    private init(atEachRead: Bool) { self.atEachRead = atEachRead }
+
+    static func reading<T>(atEachRead: Bool = false, _ body: () async throws -> T) async rethrows -> T {
+        try await $current.withValue(PageVisibilityWatch(atEachRead: atEachRead)) { try await body() }
+    }
+
+    var last: PageVisibility { lock.withLock { seen ?? .unknown } }
+    var asks: Bool { lock.withLock { atEachRead || seen == nil } }
+
+    // MARK: - the AppleScript half
+
+    private static let mark = "SBV:"
+    private static let separator: Character = "\u{1D}"
+
+    /// Puts the state of `ref` into `_v`; "" when it cannot be read. A page held by a dialog costs 2 seconds here.
+    static func readStatement(in ref: String) -> String {
+        """
+        set _v to ""
+            try
+                with timeout of 2 seconds
+                    set _v to do JavaScript "document.visibilityState" in \(ref)
+                end timeout
+                set _v to _v as text
+            on error
+                set _v to ""
+            end try
+        """
+    }
+
+    /// What goes in front of a text reply.
+    static let replyPrefix = "\"\(mark)\" & _v & (character id 29)"
+
+    /// Returns `_r` behind the prefix when it is a text. Anything else goes back as it was, without the state; a
+    /// `do JavaScript` that answered nothing leaves `_r` undefined and is an empty reply, as before.
+    static let returnStatement = """
+        try
+                if class of _r is text then set _r to \(replyPrefix) & _r
+            on error
+                set _r to ""
+            end try
+            return _r
+        """
+
+    /// Takes the prefix off and keeps the state. A reply without the prefix is returned as it is.
+    func take(_ reply: String) -> String {
+        guard reply.unicodeScalars.starts(with: Self.mark.unicodeScalars) else { return reply }
+        let rest = reply.unicodeScalars.dropFirst(Self.mark.unicodeScalars.count)
+        guard let end = rest.firstIndex(of: Self.separator.unicodeScalars.first!) else { return reply }
+        let state = PageVisibility(state: String(String.UnicodeScalarView(rest[..<end])))
+        let warns = lock.withLock {
+            seen = state
+            guard state == .hidden, !warned else { return false }
+            warned = true
+            return true
+        }
+        if warns { Self.warn(PageVisibility.warning + "\n") }
+        return String(String.UnicodeScalarView(rest[rest.index(after: end)...]))
+    }
+}
+
+extension PageVisibility {
+    /// The state of each listed tab. A tab that is not the current one of its window is hidden without asking; the
+    /// current tabs are asked together, except in a window that has a dialog, where the answer would not come.
+    static func states(of documents: [SafariBridge.DocumentInfo], observation: WindowDialogObservation) async -> [PageVisibility] {
+        let hasCurrent = Set(documents.filter(\.isCurrent).map(\.window))
+        let asked = documents.filter { $0.isCurrent && observation.status(for: $0.windowID).state != .present }
+            .compactMap { doc in doc.windowID.map { (window: $0, tab: doc.tabInWindow) } }
+        let answers = await ask(asked)
+        return documents.map { doc in
+            guard doc.isCurrent else { return hasCurrent.contains(doc.window) ? .hidden : .unknown }
+            return doc.windowID.flatMap { answers[$0] } ?? .unknown
+        }
+    }
+
+    /// One AppleScript for all windows, at most one second for each. A window whose current tab is another by now is
+    /// left out.
+    static func script(_ tabs: [(window: Int, tab: Int)]) -> String {
+        """
+        set _out to ""
+        tell application "Safari"
+            repeat with _p in {\(tabs.map { "{\($0.window), \($0.tab)}" }.joined(separator: ", "))}
+                try
+                    set _w to window id (item 1 of _p)
+                    if (index of current tab of _w) is (item 2 of _p) then
+                        with timeout of 1 second
+                            set _v to do JavaScript "document.visibilityState" in tab (item 2 of _p) of _w
+                        end timeout
+                        set _out to _out & (item 1 of _p) & ":" & _v & ","
+                    end if
+                end try
+            end repeat
+        end tell
+        return _out
+        """
+    }
+
+    private static func ask(_ tabs: [(window: Int, tab: Int)]) async -> [Int: PageVisibility] {
+        guard !tabs.isEmpty,
+              let reply = try? await SafariBridge.runAppleScript(script(tabs), timeout: Double(min(tabs.count, 8) + 2)) else { return [:] }
+        var states: [Int: PageVisibility] = [:]
+        for part in reply.split(separator: ",") {
+            let fields = part.split(separator: ":")
+            if fields.count == 2, let window = Int(fields[0]) { states[window] = PageVisibility(state: fields[1]) }
+        }
+        return states
+    }
+}

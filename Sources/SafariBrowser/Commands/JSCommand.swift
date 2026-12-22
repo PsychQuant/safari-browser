@@ -28,8 +28,8 @@ struct JSCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-        try await BlockingDialogGate.withSingleProbe {
-            try await runCommand()
+        try await PageVisibilityWatch.reading {
+            try await BlockingDialogGate.withSingleProbe { try await runCommand() }
         }
     }
 

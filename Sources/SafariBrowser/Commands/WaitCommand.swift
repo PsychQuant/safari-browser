@@ -243,7 +243,7 @@ struct WaitCommand: AsyncParsableCommand {
         } else if let forUrl {
             try await waitForURL(pattern: forUrl, sleep: sleep, now: now)
         } else if let js {
-            try await waitForJS(expression: js, sleep: sleep, now: now)
+            try await PageVisibilityWatch.reading(atEachRead: true) { try await waitForJS(expression: js, sleep: sleep, now: now) }
         } else if let milliseconds {
             let duration = try Self.nanoseconds(forMilliseconds: milliseconds)
             try await sleep(duration)
@@ -357,7 +357,8 @@ struct WaitCommand: AsyncParsableCommand {
             try await sleep(UInt64(min(0.5, remaining) * 1_000_000_000))
         }
         // The timeout as it was given (#232): an integer division here reported 200 ms as 0 seconds.
-        throw SafariBrowserError.timeout(seconds: Double(timeout) / 1000.0)
+        throw SafariBrowserError.timeout(
+            seconds: Double(timeout) / 1000.0, pageHidden: PageVisibilityWatch.current?.last == .hidden)
     }
 
     /// The target as the user named it, for a target-changed error.

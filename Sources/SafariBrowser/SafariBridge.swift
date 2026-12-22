@@ -2265,10 +2265,13 @@ enum SafariBridge {
                     "SB_TARGET_CHANGED: URL of target tab no longer matches \(matcher.description)")
             }
         }
-        return try await runTargetedAppleScript(
-            jsDispatchScript(code, docRef: docRef, target: target, captureURL: captureURL),
+        // #321: a command that reads the page also learns whether the page is drawn.
+        let watch = PageVisibilityWatch.current.flatMap { $0.asks ? $0 : nil }
+        let reply = try await runTargetedAppleScript(
+            jsDispatchScript(code, docRef: docRef, target: target, captureURL: captureURL, visibility: watch != nil),
             target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
             profile: profile)
+        return watch?.take(reply) ?? reply
     }
 
     /// The AppleScript for one JS dispatch (pure, so the four shapes can be pinned and compiled
@@ -2281,29 +2284,34 @@ enum SafariBridge {
     /// With `captureURL` (#255) the URL read comes BEFORE any guard, so the guard and the
     /// `do JavaScript` stay adjacent: whatever the guard confirmed is what the code runs in.
     static func jsDispatchScript(
-        _ code: String, docRef: String, target: TargetDocument, captureURL: Bool
+        _ code: String, docRef: String, target: TargetDocument, captureURL: Bool, visibility: Bool = false
     ) -> String {
+        func read(_ ref: String) -> String { visibility ? PageVisibilityWatch.readStatement(in: ref) : "" }
+        func run(_ ref: String) -> String { doJavaScriptStatement(code, in: ref, captureURL: captureURL, visibility: visibility) }
         let body: [String]
         if case .anchoredCurrentTab(let windowID, let tab, _) = target {
             let ref = "tab \(tab) of _w"
             body = [
                 "set _w to window id \(windowID)",
                 urlCaptureStatement(in: ref, captureURL: captureURL),
+                read(ref),
                 "if (index of current tab of _w) is not \(tab) then error \"SB_TARGET_CHANGED: tab \(tab) is no longer the current tab of window id \(windowID)\" number 9001",
-                doJavaScriptStatement(code, in: ref, captureURL: captureURL),
+                run(ref),
             ]
         } else if case .resolvedTab(_, _, .some(let matcher), _) = target,
                   let guardClause = urlGuardClause(for: matcher) {
             body = [
                 "set _t to \(docRef)",
                 urlCaptureStatement(in: "_t", captureURL: captureURL),
+                read("_t"),
                 guardClause,
-                doJavaScriptStatement(code, in: "_t", captureURL: captureURL),
+                run("_t"),
             ]
         } else {
             body = [
                 urlCaptureStatement(in: docRef, captureURL: captureURL),
-                doJavaScriptStatement(code, in: docRef, captureURL: captureURL),
+                read(docRef),
+                run(docRef),
             ]
         }
         // Empty entries (no `captureURL`) leave no blank line, so the stateless scripts stay
@@ -2328,8 +2336,15 @@ enum SafariBridge {
     /// The AppleScript statement that runs `code` in `ref`. With `captureURL` (#255) it answers
     /// `URL GS result` (`urlCaptureStatement` must already have run), so the caller learns where
     /// the tab was BEFORE the code ran without a second round trip.
-    static func doJavaScriptStatement(_ code: String, in ref: String, captureURL: Bool) -> String {
+    /// With `visibility` (#321) the state in `_v` goes in front of the reply (`PageVisibilityWatch.take`).
+    static func doJavaScriptStatement(_ code: String, in ref: String, captureURL: Bool, visibility: Bool = false) -> String {
         let escaped = code.escapedForAppleScript
+        if visibility {
+            return "set _r to do JavaScript \"\(escaped)\" in \(ref)\n    "
+                + (captureURL
+                    ? captureReplyTail.replacingOccurrences(of: "return _u", with: "return \(PageVisibilityWatch.replyPrefix) & _u")
+                    : PageVisibilityWatch.returnStatement)
+        }
         guard captureURL else { return "do JavaScript \"\(escaped)\" in \(ref)" }
         return [
             "set _r to do JavaScript \"\(escaped)\" in \(ref)",
@@ -2622,12 +2637,10 @@ enum SafariBridge {
             warnWriter: warnWriter,
             profile: profile
         )
-        let text = try await runTargetedAppleScript("""
-            tell application "Safari"
-                get text of \(scriptTarget.reference)
-            end tell
-            """, target: target, dialogKey: scriptTarget.key, diagnosticTarget: scriptTarget.diagnosticTarget, warnWriter: warnWriter,
-            profile: profile)
+        let text = try await readProperty("text", of: scriptTarget.reference) {
+            try await runTargetedAppleScript($0, target: target, dialogKey: scriptTarget.key,
+                                             diagnosticTarget: scriptTarget.diagnosticTarget, warnWriter: warnWriter, profile: profile)
+        }
         // #89: this is the worst of the dialog symptoms — an empty string with
         // exit 0. A script reading it concludes "the page has no content",
         // which is the opposite of the truth: the page is fine and a dialog is
@@ -2823,11 +2836,27 @@ enum SafariBridge {
             warnWriter: warnWriter,
             profile: profile
         )
-        return try await runTargetedAppleScript("""
+        return try await readProperty("source", of: docRef) {
+            try await runTargetedAppleScript($0, target: target, profile: profile)
+        }
+    }
+
+    /// Reads `text` or `source`; for a command that reads the page also whether it is drawn (#321).
+    private static func readProperty(_ name: String, of ref: String, run: (String) async throws -> String) async throws -> String {
+        guard let watch = PageVisibilityWatch.current, watch.asks else {
+            return try await run("""
+                tell application "Safari"
+                    get \(name) of \(ref)
+                end tell
+                """)
+        }
+        return watch.take(try await run("""
             tell application "Safari"
-                get source of \(docRef)
+                \(PageVisibilityWatch.readStatement(in: ref))
+                set _r to \(name) of \(ref)
+                \(PageVisibilityWatch.returnStatement)
             end tell
-            """, target: target, profile: profile)
+            """))
     }
 
     // MARK: - Document / Tab Management

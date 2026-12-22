@@ -686,6 +686,25 @@ that has to run JavaScript in that tab (`js`, `click`, `fill`, …) fails at onc
 with a non-zero exit instead of waiting for the 30-second osascript timeout;
 `get text` runs its AppleScript first and fails only if that came back empty.
 
+### Hidden pages
+
+Safari does not draw a page whose tab is in the background, whose window is
+covered completely, or whose display sleeps: `document.visibilityState` is
+`hidden`. A site that loads its content as it draws then stops, and a read gives
+an old or empty page. `js`, `snapshot`, `wait --js` and the `get` commands that
+read the page (`text`, `source`, `html`, `value`, `attr`, `box`) say so once on
+stderr; stdout and the exit status stay as they are. When `wait --js` times out
+on a hidden page its error names that too. `documents --json` has `visibility`
+(`visible`, `hidden`, `unknown`) on every row, and with a targeting flag the text
+listing marks the rows `[hidden]`.
+
+For a long run on a site that needs drawing, give it a window of its own that
+stays uncovered (`open --new-window`), and keep the display awake with
+`caffeinate -u -t <seconds>`; `caffeinate -d` keeps it from going to sleep but
+does not wake it. safari-browser does neither by itself.
+
+### Dialogs in listings
+
 `documents` and `tabs` annotate listing rows with a visible native-dialog
 snapshot, as described below. Exec relays diagnostics in both subprocess and
 daemon modes. A `--tab` deprecation notice or `--first-match` summary can precede the
@@ -1200,10 +1219,13 @@ continues to render in the client after its AppleScript requests.
 `tabs`, `tab <n>`, `tab new`, and `open --new-tab` only accept `--window`,
 `--window-id`, and `--profile` because they are window-level UI operations;
 `open --new-window` accepts no targeting flag, and with `--profile` it fails
-without opening anything, because Safari cannot be told which profile a new
-window opens in (#383): use `open <url> --new-tab --profile P` to open the page
-in an existing window of that profile, or add `--allow-unscoped-window` to open
-a new window in whichever profile Safari picks. Supplying a flag that names a
+without opening anything, because Safari's scripting cannot be told which profile
+a new window opens in (#383): use `open <url> --new-tab --profile P` to open the page
+in an existing window of that profile, add `--allow-unscoped-window` to open
+a new window in whichever profile Safari picks, or `--allow-hid` to open one of
+that profile through Safari's File menu (#321). The last needs Accessibility,
+brings the new window to the front, and knows the English and Traditional
+Chinese menus; it opens the page only when it can tell which window is the new one. Supplying a flag that names a
 tab (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--tab`,
 `--document`, `--tab-in-window`) is rejected with a usage error.
 

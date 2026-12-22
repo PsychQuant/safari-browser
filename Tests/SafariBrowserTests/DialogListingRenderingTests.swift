@@ -86,7 +86,7 @@ final class DialogListingRenderingTests: XCTestCase {
         XCTAssertTrue(rows[0]["window_id"] is NSNull)
         XCTAssertEqual(rows[1]["window_id"] as? Int, 99)
         XCTAssertEqual(Set(rows[1].keys), ["index", "window", "window_id", "tab_in_window", "is_current", "url", "title",
-                                           "profile", "blocking_dialog"])
+                                           "profile", "blocking_dialog", "visibility"])
         XCTAssertEqual(DocumentsCommand.formatText(documents, observation: captured),
                        DocumentsCommand.formatText(documents))
         let tabs = [SafariBridge.TabInfo(index: 1, title: "", url: "", windowID: nil)]
