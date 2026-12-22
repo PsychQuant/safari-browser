@@ -250,6 +250,7 @@ final class DialogTreeScannerTests: XCTestCase {
         XCTAssertFalse(result.isComplete)
         XCTAssertEqual(result.candidates.map(\.element), [1])
         XCTAssertEqual(result.candidates.first?.dialog.buttons, ["OK"])
+        XCTAssertEqual(result.scanResult, .inspectionIncomplete)
         var browser = browserWindow()
         browser.nodes[1]!.children = [4, 2] // 4 could not be read when the window was judged
         browser.nodes[4] = Node()
@@ -263,7 +264,6 @@ final class DialogTreeScannerTests: XCTestCase {
         p.nodes[7] = Node(role: "AXButton", title: "OK")
         p.firstChildrenOfRoot = [7]
         XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["OK"])))
-        XCTAssertEqual(result.scanResult, .inspectionIncomplete)
     }
 
     func testRepeatedNodesAndCyclesRemainUnknownWithoutInventingExtraCandidates() {
