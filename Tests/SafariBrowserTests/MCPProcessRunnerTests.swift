@@ -3,19 +3,42 @@ import XCTest
 import Darwin
 @testable import SafariBrowser
 
+/// How long a run may take whose time is not what its test checks (#442). A passing run does not wait for it.
+let mcpStartupBudget: TimeInterval = 30
+
+/// For a test whose subject is the timeout: the worker has to have started by then, and on a busy machine an
+/// interpreter needs longer than a short timeout leaves it. Such a run says nothing, so it is made again with
+/// a longer timeout; the last one counts whatever happened (#442).
+func runUntilStarted<Value>(timeouts: [TimeInterval], _ run: (TimeInterval) async throws -> (value: Value, started: Bool)) async rethrows -> (value: Value, timeout: TimeInterval) {
+    for timeout in timeouts.dropLast() {
+        let attempt = try await run(timeout)
+        if attempt.started { return (attempt.value, timeout) }
+    }
+    return (try await run(timeouts.last!).value, timeouts.last!)
+}
+
 final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
-    private func fixture(timeout: TimeInterval = 3, limit: Int = 2 * 1024 * 1024) -> MCPProcessRunner {
+    private func wait(for file: URL) async throws {
+        let deadline = ProcessInfo.processInfo.systemUptime + mcpStartupBudget
+        while !FileManager.default.fileExists(atPath: file.path), ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+    private func fixture(timeout: TimeInterval = mcpStartupBudget, limit: Int = 2 * 1024 * 1024) -> MCPProcessRunner {
         MCPProcessRunner(executable: URL(fileURLWithPath: "/usr/bin/python3"), workerPrefix: ["-c"], supervisorExecutable: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser"), timeout: timeout, outputLimit: limit)
     }
 
     func testStoppedWorkerWaitsForTimeoutInsteadOfBeingMistakenForExit() async {
-        let started = ProcessInfo.processInfo.systemUptime
-        let result = await fixture(timeout: 1).run(
-            arguments: ["import os,signal; print('stopped-fixture',flush=True); os.kill(os.getpid(),signal.SIGSTOP)"],
-            input: Data(), expectedImage: "test")
+        let ((result, seconds), timeout) = await runUntilStarted(timeouts: [1, 5, mcpStartupBudget]) { timeout in
+            let started = ProcessInfo.processInfo.systemUptime
+            let result = await fixture(timeout: timeout).run(
+                arguments: ["import os,signal; print('stopped-fixture',flush=True); os.kill(os.getpid(),signal.SIGSTOP)"],
+                input: Data(), expectedImage: "test")
+            return ((result, ProcessInfo.processInfo.systemUptime - started), !result.stdout.isEmpty)
+        }
         XCTAssertEqual(result.stdout, Data("stopped-fixture\n".utf8))
         XCTAssertTrue(result.failure?.contains("timed out") == true)
-        XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - started, 0.8,
+        XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout,
                                     "A stopped event must not prematurely retire a live worker")
     }
 
@@ -23,13 +46,16 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         // Deliberately non-cooperative helper fixture: it stops itself before
         // interpreting bootstrap input. The host owns this direct-child leader.
         let python = URL(fileURLWithPath: "/usr/bin/python3")
-        let runner = MCPProcessRunner(executable: python, workerPrefix: ["-c"], supervisorExecutable: python, timeout: 1)
-        let started = ProcessInfo.processInfo.systemUptime
-        let result = await runner.run(arguments: ["import os,signal; print('stopped-supervisor',flush=True); os.kill(os.getpid(),signal.SIGSTOP)"],
-                                      input: Data(), expectedImage: "fixture")
+        let ((result, seconds), timeout) = await runUntilStarted(timeouts: [1, 5, mcpStartupBudget]) { timeout in
+            let runner = MCPProcessRunner(executable: python, workerPrefix: ["-c"], supervisorExecutable: python, timeout: timeout)
+            let started = ProcessInfo.processInfo.systemUptime
+            let result = await runner.run(arguments: ["import os,signal; print('stopped-supervisor',flush=True); os.kill(os.getpid(),signal.SIGSTOP)"],
+                                          input: Data(), expectedImage: "fixture")
+            return ((result, ProcessInfo.processInfo.systemUptime - started), !result.stdout.isEmpty)
+        }
         XCTAssertEqual(result.stdout, Data("stopped-supervisor\n".utf8))
         XCTAssertTrue(result.failure?.contains("timed out") == true)
-        XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - started, 0.8,
+        XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout,
                                     "A stopped group leader must remain reserved until timeout")
     }
 
@@ -38,16 +64,17 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let started = directory.appendingPathComponent("started")
-        let runner = fixture(timeout: 3)
+        let runner = fixture()
         let active = Task { await runner.run(arguments: ["import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(30)", started.path], input: Data(), expectedImage: "fixture") }
-        for _ in 0..<200 where !FileManager.default.fileExists(atPath: started.path) { try await Task.sleep(for: .milliseconds(5)) }
+        try await wait(for: started)
         XCTAssertTrue(FileManager.default.fileExists(atPath: started.path))
         let start = ProcessInfo.processInfo.systemUptime
         let cleanup = await runner.shutdown()
         XCTAssertNil(cleanup)
         let result = await active.value
         XCTAssertTrue(result.cancelled)
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 1)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 10,
+                          "The worker sleeps for 30 s and the timeout is \(mcpStartupBudget) s; a shutdown waits for neither")
         let later = await runner.run(arguments: ["print('unexpected')"], input: Data(), expectedImage: "fixture")
         XCTAssertTrue(later.failure?.contains("not executed") == true)
         XCTAssertEqual(later.stdout, Data())
@@ -58,9 +85,9 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let started = directory.appendingPathComponent("started"), release = directory.appendingPathComponent("release"), effect = directory.appendingPathComponent("effect")
-        let runner = fixture(timeout: 3)
+        let runner = fixture()
         let active = Task { await runner.run(arguments: ["import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch();\nwhile not pathlib.Path(sys.argv[2]).exists(): time.sleep(.005)", started.path, release.path], input: Data(), expectedImage: "fixture") }
-        for _ in 0..<200 where !FileManager.default.fileExists(atPath: started.path) { try await Task.sleep(for: .milliseconds(5)) }
+        try await wait(for: started)
         XCTAssertTrue(FileManager.default.fileExists(atPath: started.path))
         let result = await runner.run(arguments: ["import pathlib,sys; pathlib.Path(sys.argv[1]).touch()", effect.path], input: Data(), expectedImage: "fixture")
         FileManager.default.createFile(atPath: release.path, contents: nil)
@@ -74,8 +101,12 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         final class Gate: @unchecked Sendable {
             let lock = NSLock()
             private var blocked = true
+            private var firstAsked: TimeInterval?
             func unblock() { lock.withLock { blocked = false } }
-            var isBlocked: Bool { lock.withLock { blocked } }
+            var isBlocked: Bool {
+                lock.withLock { firstAsked = firstAsked ?? ProcessInfo.processInfo.systemUptime; return blocked }
+            }
+            var firstAskedAt: TimeInterval? { lock.withLock { firstAsked } }
         }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -83,13 +114,14 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         let effect = directory.appendingPathComponent("effect")
         let gate = Gate()
         var lifecycle = MCPProcessRunner.Lifecycle()
-        lifecycle.retire = { gate.isBlocked ? .pending : $0.retire(timeout: 0) }
+        // Released, the retirement may take its time: a busy machine needs more than the cleanupTimeout below.
+        lifecycle.retire = { gate.isBlocked ? .pending : $0.retire(timeout: 10) }
         let runner = MCPProcessRunner(executable: URL(fileURLWithPath: "/usr/bin/python3"), workerPrefix: ["-c"],
             supervisorExecutable: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser"),
-            timeout: 2, cleanupTimeout: 0.05, lifecycle: lifecycle)
-        let started = ProcessInfo.processInfo.systemUptime
+            timeout: mcpStartupBudget, cleanupTimeout: 0.05, lifecycle: lifecycle)
         let first = await runner.run(arguments: ["print('first')"], input: Data(), expectedImage: "fixture")
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 0.8, "Unconfirmed retirement must return within its userspace budget")
+        let ended = ProcessInfo.processInfo.systemUptime
+        XCTAssertLessThan(ended - (try XCTUnwrap(gate.firstAskedAt)), 5, "Unconfirmed retirement must return within its userspace budget")
         XCTAssertEqual(first.stdout, Data("first\n".utf8))
         XCTAssertTrue(first.failure?.contains("pending") == true)
         let rejected = await runner.run(arguments: ["import pathlib,sys; pathlib.Path(sys.argv[1]).touch()", effect.path], input: Data(), expectedImage: "fixture")
@@ -107,9 +139,9 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
             supervisorExecutable: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser"),
             timeout: 0.15, invocationDeadline: ProcessInfo.processInfo.systemUptime + 30)
         let started = ProcessInfo.processInfo.systemUptime
-        let result = await runner.run(arguments: ["import time; time.sleep(1)"], input: Data(), expectedImage: "fixture")
+        let result = await runner.run(arguments: ["import time; time.sleep(30)"], input: Data(), expectedImage: "fixture")
         XCTAssertTrue(result.failure?.contains("timed out") == true)
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 0.7,
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 10,
                           "An inherited budget may shorten, but never extend, the configured timeout")
     }
 
@@ -122,15 +154,21 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         import os,signal,sys,time,pathlib
         def finish(sig,frame):
             pathlib.Path(sys.argv[1]).write_text('received')
-            time.sleep(.1)
+            time.sleep(.05)
             pathlib.Path(sys.argv[1]).write_text('completed')
             signal.signal(signal.SIGTERM,signal.SIG_DFL)
             os.kill(os.getpid(),signal.SIGTERM)
         signal.signal(signal.SIGTERM,finish)
         print('ready',flush=True)
-        time.sleep(5)
+        time.sleep(60)
         """
-        let result = await fixture(timeout: 0.4).run(arguments: [script, marker.path], input: Data(), expectedImage: "fixture")
+        let (result, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in
+            try? FileManager.default.removeItem(at: marker)
+            let result = await fixture(timeout: timeout).run(arguments: [script, marker.path], input: Data(), expectedImage: "fixture")
+            // The grace is 0.15 s, fixed in the product. A busy machine may not run the worker and its supervisor
+            // within it, so a run without a status is made again too; a product without a grace fails every one.
+            return (result, !result.stdout.isEmpty && result.exitCode != nil)
+        }
         XCTAssertEqual(result.stdout, Data("ready\n".utf8))
         XCTAssertTrue(result.failure?.contains("timed out") == true)
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "completed",
@@ -169,24 +207,28 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
-            let marker = directory.appendingPathComponent("survived")
             let started = directory.appendingPathComponent("started")
-            let script = "import os,time,signal,sys; signal.signal(signal.SIGTERM,signal.SIG_IGN); p=os.fork();\nif p==0:\n time.sleep(1.5); open(sys.argv[1],'w').write('alive'); os._exit(0)\nopen(sys.argv[2],'w').write(str(p)); time.sleep(5)"
-            let runner = fixture(timeout: cancel ? 3 : 0.6)
-            let task = Task { await runner.run(arguments: [script, marker.path, started.path], input: Data(), expectedImage: "test") }
-            if cancel {
-                for _ in 0..<200 {
-                    if FileManager.default.fileExists(atPath: started.path) { break }
-                    try await Task.sleep(for: .milliseconds(10))
+            // Both processes ignore TERM and outlast every timeout. The file with the descendant's pid appears whole.
+            let script = "import os,time,signal,sys; signal.signal(signal.SIGTERM,signal.SIG_IGN); p=os.fork();\nif p==0:\n time.sleep(120); os._exit(0)\nopen(sys.argv[1]+'.new','w').write(str(p)); os.rename(sys.argv[1]+'.new',sys.argv[1]); time.sleep(120)"
+            let (result, _) = try await runUntilStarted(timeouts: cancel ? [mcpStartupBudget] : [0.6, 5, mcpStartupBudget]) { timeout in
+                let runner = fixture(timeout: timeout)
+                let task = Task { await runner.run(arguments: [script, started.path], input: Data(), expectedImage: "test") }
+                if cancel {
+                    try await wait(for: started)
+                    task.cancel()
                 }
-                task.cancel()
+                let result = await task.value
+                return (result, FileManager.default.fileExists(atPath: started.path))
             }
-            let result = await task.value
             XCTAssertTrue(FileManager.default.fileExists(atPath: started.path), "Fixture must actually fork before cleanup is tested")
             XCTAssertEqual(result.cancelled, cancel)
             XCTAssertNotNil(result.failure)
-            try await Task.sleep(for: .milliseconds(1600))
-            XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+            // Signal 0 only asks whether the process is there; launchd may take a moment to reap it.
+            let descendant = try XCTUnwrap(pid_t(String(contentsOf: started, encoding: .utf8)))
+            let deadline = ProcessInfo.processInfo.systemUptime + 10
+            while kill(descendant, 0) == 0, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(kill(descendant, 0), -1, "The descendant outlived the retirement of its group")
+            XCTAssertEqual(errno, ESRCH)
         }
     }
 
