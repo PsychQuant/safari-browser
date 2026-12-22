@@ -82,10 +82,23 @@ rm -f "$DIR/Sources/Lib/stray.txt"
 
 # what a line says first decides what it is
 eval "$(sed -n '/^warnings() {/,/^}/p' "$DIR/scripts/strict-build.sh")"
-GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '/x.swift:1:2: error: a: warning: b' | warnings)"
-WANT="$(printf '%s\n' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' '/x.swift:1:2: warning: two')"
+GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '/x.swift:1:2: error: a: warning: b' '/x.swift:1:2: note: see warning: c' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' | warnings)"
+WANT="$(printf '%s\n' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' '/x.swift:1:2: warning: two' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four')"
 printf '%s\n' "$GOT" > "$DIR/log"
 check "warnings are told from errors, keep their lines and are listed once" [ "$GOT" = "$WANT" ]
+
+# a toolchain that only prints the package manager's warning, and a caller with errexit
+mkdir "$DIR/bin"
+printf '%s\n' '#!/bin/bash' 'echo "warning: found 1 file(s) which are unhandled"; echo "    /stray.txt"' > "$DIR/bin/swift"
+chmod +x "$DIR/bin/swift"
+PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
+check "a warning in a build that passes fails" [ "$RC" = 1 ]
+check "with the warning and its file" grep -q "/stray.txt" "$DIR/log"
+rm -r "$DIR/bin"
+package 'let inLibrary = 1' ''
+env SHELLOPTS=errexit bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
+check "an inherited errexit does not end it before the list" grep -q "1 warning(s)" "$DIR/log"
+package '' ''
 
 mkdir -p "$DIR/elsewhere/scripts"
 RC="$(cd "$DIR" && CDPATH="$DIR/elsewhere" bash scripts/strict-build.sh > "$DIR/log" 2>&1; echo $?)"
