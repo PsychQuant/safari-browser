@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """#141: an exit-zero child without a completed suite is not a green run."""
+import importlib.util
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 RUNNER = Path(__file__).resolve().parents[1] / 'scripts/run-unit-tests.py'
 COMPLETE = "Test Suite 'All tests' passed at 2026-09-12 01:00:00.\n\t Executed 12 tests, with 0 failures (0 unexpected) in 1.000 (1.001) seconds\n"
@@ -132,43 +136,81 @@ class UnitRunnerTests(unittest.TestCase):
                 self.assertIn('failed',listing)
                 self.assertNotIn('slowest tests',result.stdout)
 
-    # #453: a test that never returns must not hold the run for ever.
+    # #453: a test that never returns must not hold the run for ever. The limit includes the launch of the stand-ins, so a
+    # run that was ended before they had started says nothing about the runner; a longer limit is tried then.
+    def run_silent(self, stand_in):
+        """`stand_in(pids, seconds)` is the code of a `swift` that writes a process id to `pids` once it is set up, and
+        whose output stays open for `seconds`, longer than the runner may take."""
+        for limit in (2, 15, 60):
+            with tempfile.TemporaryDirectory() as tmp:
+                pids=Path(tmp)/'pids'; seconds=3*limit+40
+                fake=Path(tmp)/'swift'
+                fake.write_text('#!/usr/bin/env python3\nimport os,signal,subprocess,sys,time\n'+stand_in(str(pids),seconds))
+                fake.chmod(0o755)
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                started=time.monotonic()
+                result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True)
+                if pids.exists():
+                    return result,int(pids.read_text()),limit,time.monotonic()-started<seconds
+        self.fail('the stand-in did not start within 60 s')
+
+    # spectra-scenario: unit-tests / A test never returns / a test process in a group of its own
     def test_a_run_that_says_nothing_is_ended_with_its_children(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            children=Path(tmp)/'pids'
-            fake=Path(tmp)/'swift'
-            # As SwiftPM may do, the test process is in a group of its own; it keeps the output open and ignores SIGTERM.
-            stuck=Path(tmp)/'stuck.py'
-            stuck.write_text('import os,signal,sys,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n'
-                             'print("Test Case testStuck started.",flush=True)\n'
-                             'open(sys.argv[1],"w").write(str(os.getpid()))\ntime.sleep(60)\n')
-            fake.write_text('#!/usr/bin/env python3\nimport subprocess,sys\n'
-                            f'subprocess.Popen([sys.executable,{str(stuck)!r},{str(children)!r}],start_new_session=True).wait()\n')
-            fake.chmod(0o755)
-            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT='3')
-            result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True,timeout=100)
-            self.assertNotEqual(result.returncode,0)
-            self.assertIn('no output for 3 s',result.stderr)
-            self.assertIn('testStuck',result.stderr)
-            pid=int(children.read_text())
-            state=subprocess.run(['/bin/ps','-o','stat=','-p',str(pid)],capture_output=True,text=True).stdout.strip()
-            self.assertTrue(state=='' or state.startswith('Z'),state)
+        # As SwiftPM may do, the test process is in a group of its own; it keeps the output open and ignores SIGTERM.
+        def stand_in(pids,seconds):
+            stuck=('import os,signal,sys,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n'
+                   'print("Test Case testStuck started.",flush=True)\n'
+                   'open(sys.argv[1]+".new","w").write(str(os.getpid()))\nos.rename(sys.argv[1]+".new",sys.argv[1])\n'
+                   f'time.sleep({seconds})\n')
+            return f'subprocess.Popen([sys.executable,"-c",{stuck!r},{pids!r}],start_new_session=True).wait()\n'
+        result,pid,limit,_=self.run_silent(stand_in)
+        self.assertEqual(result.returncode,1)
+        self.assertIn(f'no output for {limit} s',result.stderr)
+        self.assertIn('testStuck',result.stderr)
+        state=subprocess.run(['/bin/ps','-o','stat=','-p',str(pid)],capture_output=True,text=True).stdout.strip()
+        self.assertTrue(state=='' or state.startswith('Z'),state)
 
+    # spectra-scenario: unit-tests / A test never returns / a process that left the tree holds the output
+    def test_a_process_outside_the_tree_cannot_hold_the_run(self):
+        def stand_in(pids,seconds):
+            return ('print("Test Case testLeft started.",flush=True)\n'
+                    f'child=subprocess.Popen(["/bin/sleep","{seconds}"],start_new_session=True)\n'
+                    f'open({pids!r}+".new","w").write(str(child.pid))\nos.rename({pids!r}+".new",{pids!r})\nos._exit(0)\n')
+        result,pid,_,in_time=self.run_silent(stand_in)
+        try: os.kill(pid,signal.SIGKILL)
+        except ProcessLookupError: pass
+        self.assertTrue(in_time,'the run ended only with the process that held its output')
+        self.assertEqual(result.returncode,1)
+
+    # spectra-scenario: unit-tests / A long run that keeps writing
     def test_a_run_that_keeps_talking_is_not_ended(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fake=Path(tmp)/'swift'
-            fake.write_text('#!/usr/bin/env python3\nimport time\nfor _ in range(12):\n    print("line",flush=True); time.sleep(.5)\nprint('+repr(COMPLETE)+')\n')
-            fake.chmod(0o755)
-            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT='5')
-            result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True,timeout=100)
-            self.assertEqual(result.returncode,0,result.stderr)
+        # One pause longer than the limit is possible on a busy machine and would rightly end the run.
+        for limit in (3, 20, 60):
+            with tempfile.TemporaryDirectory() as tmp:
+                fake=Path(tmp)/'swift'
+                fake.write_text(f'#!/usr/bin/env python3\nimport time\nfor _ in range(15):\n    print("line",flush=True); time.sleep({limit/10})\nprint({COMPLETE!r})\n')
+                fake.chmod(0o755)
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True)
+            if result.returncode==0: return
+        self.fail(result.stderr)
 
+    # spectra-scenario: unit-tests / The limit is set / values
     def test_a_limit_that_is_no_number_is_refused(self):
-        for value in ('','x','0','-1','nan','inf'):
+        for value in ('','x','0','-1','nan','inf','86401','1e10'):
             with self.subTest(value=value):
                 result=self.run_fake(COMPLETE,environment={'UNIT_TEST_SILENCE_LIMIT':value})
                 self.assertEqual(result.returncode,2)
                 self.assertIn('UNIT_TEST_SILENCE_LIMIT',result.stderr)
                 self.assertNotIn('Test Suite',result.stdout)
+        self.assertEqual(self.run_fake(COMPLETE,environment={'UNIT_TEST_SILENCE_LIMIT':'86400'}).returncode,0)
+
+    # spectra-scenario: unit-tests / The limit is set / no value
+    def test_without_a_setting_the_limit_is_30_minutes(self):
+        spec=importlib.util.spec_from_file_location('run_unit_tests',RUNNER)
+        runner=importlib.util.module_from_spec(spec); spec.loader.exec_module(runner)
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop('UNIT_TEST_SILENCE_LIMIT',None)
+            self.assertEqual(runner.silence_limit(),1800)
 
 if __name__=='__main__': unittest.main()

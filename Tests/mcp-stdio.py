@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real MCP/CLI parity without touching Safari UI or user databases. Refs #110."""
+import faulthandler
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,9 @@ WAIT = 60
 # How long what must be ended runs by itself, in milliseconds: longer than any wait here, and so is the server's own
 # time limit (300 s unless given), so that a wait that ends well shows that it was ended.
 SLOW = '240000'
+# No test may wait for ever, also not in a write or a read that has no limit of its own: after this many seconds in one
+# test the script ends with status 1 and shows where it stood.
+LONGEST_TEST = 900
 
 class Client:
     def __init__(self, *args, binary=BIN, worker_mode=WORKER_MODE, environment=None):
@@ -93,6 +97,8 @@ class Client:
 
 class MCPStdioTests(unittest.TestCase):
     def setUp(self):
+        faulthandler.dump_traceback_later(LONGEST_TEST, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
         self.client = Client()
         self.addCleanup(self.client.close)
     def test_modern_full_catalog_and_every_public_help_route(self):

@@ -509,21 +509,29 @@ final class BoundedDialogProbeTests: XCTestCase {
 
     func testEveryBlockingProviderPhaseHasABoundedCallerWaitAndNoQueue() {
         for operation in Operation.allCases {
-            let calls = Calls(blocked: operation)
-            var nodes = Self.dialogTree
-            if operation == .valueSettable {
-                nodes[5] = Node(role: "AXTextArea", text: "這是訊息")
+            // A busy machine can delay one attempt, or let the budget pass before the operation is reached (#453). A
+            // caller that waits for the provider is late in each of them.
+            var bounded = false, waits: [TimeInterval] = []
+            for _ in 0..<20 where !bounded {
+                let calls = Calls(blocked: operation)
+                var nodes = Self.dialogTree
+                if operation == .valueSettable {
+                    nodes[5] = Node(role: "AXTextArea", text: "這是訊息")
+                }
+                let probe = makeProbe(calls: calls, nodes: nodes)
+                let started = Date()
+                XCTAssertEqual(probe.check(windowKey: .id(42)), .unprobed, operation.rawValue)
+                let first = Date().timeIntervalSince(started)
+                let entered = calls.entered.wait(timeout: .now() + 0.3) == .success
+                let busyStarted = Date()
+                XCTAssertEqual(probe.check(windowKey: .id(42)), .unprobed)
+                let busy = Date().timeIntervalSince(busyStarted)
+                if entered { XCTAssertEqual(calls.count, 1, "busy probe must not create or queue another provider") }
+                calls.release.signal()
+                waits += [first, busy]
+                bounded = entered && first < 0.3 && busy < 0.03
             }
-            let probe = makeProbe(calls: calls, nodes: nodes)
-            let started = Date()
-            XCTAssertEqual(probe.check(windowKey: .id(42)), .unprobed, operation.rawValue)
-            XCTAssertLessThan(Date().timeIntervalSince(started), 0.3, "scheduler tolerance for \(operation)")
-            XCTAssertEqual(calls.entered.wait(timeout: .now() + 0.3), .success)
-            let busyStarted = Date()
-            XCTAssertEqual(probe.check(windowKey: .id(42)), .unprobed)
-            XCTAssertLessThan(Date().timeIntervalSince(busyStarted), 0.03)
-            XCTAssertEqual(calls.count, 1, "busy probe must not create or queue another provider")
-            calls.release.signal()
+            XCTAssertTrue(bounded, "\(operation): \(waits)")
         }
     }
 

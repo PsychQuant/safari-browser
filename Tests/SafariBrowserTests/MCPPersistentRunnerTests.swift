@@ -10,10 +10,10 @@ final class MCPPersistentRunnerTests: XCTestCase, @unchecked Sendable {
     private func identity() throws -> String {
         try MCPExecutableIdentity.readImage(at: binary, architecture: MCPExecutableIdentity.currentArchitecture())
     }
-    private func runner(timeout: TimeInterval = mcpStartupBudget, idle: TimeInterval = 30, limit: Int = 2 * 1024 * 1024) -> MCPPersistentRunner {
+    private func runner(timeout: TimeInterval = mcpStartupBudget, idle: TimeInterval = 30, limit: Int = 2 * 1024 * 1024, cleanup: TimeInterval = 2) -> MCPPersistentRunner {
         var environment = ProcessInfo.processInfo.environment
         environment["SAFARI_BROWSER_TRACE_TIMING"] = "1"
-        return MCPPersistentRunner(executable: binary, environment: environment, timeout: timeout, idleTimeout: idle, outputLimit: limit)
+        return MCPPersistentRunner(executable: binary, environment: environment, timeout: timeout, idleTimeout: idle, outputLimit: limit, cleanupTimeout: cleanup)
     }
     private func trace(_ result: MCPCommandResult) throws -> PerformanceTrace.Summary {
         XCTAssertNil(result.failure)
@@ -124,15 +124,16 @@ final class MCPPersistentRunnerTests: XCTestCase, @unchecked Sendable {
         let image = try identity()
         // The first call launches the worker, within the time limit that the second one has to exceed.
         let ((before, late, next), _) = await runUntilStarted(timeouts: [0.3, 1, 5, mcpStartupBudget]) { timeout in
-            let runner = runner(timeout: timeout)
+            // The longest clean-up that the runner takes: one that is not done in time fails the attempt.
+            let runner = runner(timeout: timeout, cleanup: 5)
             func call(_ milliseconds: String) async -> MCPCommandResult { await runner.run(arguments: ["wait", milliseconds], input: Data(), expectedImage: image) }
             let began = ProcessInfo.processInfo.systemUptime
             let before = await call("0")
             let launched = ProcessInfo.processInfo.systemUptime
             let late = before.failure == nil ? await call("120000") : before
             // How late it may be is measured on this machine: the first call launches a worker, which takes longer than
-            // ending one. 2 s are what the runner gives the clean-up.
-            let seconds = ProcessInfo.processInfo.systemUptime - launched, room = 2 + 1 + 20 * (launched - began)
+            // ending one.
+            let seconds = ProcessInfo.processInfo.systemUptime - launched, room = 3 + 20 * (launched - began)
             if before.failure == nil {
                 XCTAssertLessThan(seconds, timeout + room, "the time limit of \(timeout) s came late, or the machine was too slow for this test")
             }

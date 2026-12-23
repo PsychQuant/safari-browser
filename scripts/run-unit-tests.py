@@ -81,6 +81,7 @@ def report_slowest(lines, count=10):
 # #453: a test that never returns must not hold the run for ever; it cannot end itself. The limit is on silence, not
 # on the whole run, and wide: a slow build, or output that XCTest holds back, is silent for minutes.
 SILENCE_LIMIT = 1800
+LONGEST_LIMIT = 86400  # a wait far above this overflows, and the run would have no limit at all
 
 
 def silence_limit():
@@ -89,8 +90,8 @@ def silence_limit():
         seconds = float(text)
     except ValueError:
         seconds = math.nan
-    if not (math.isfinite(seconds) and seconds > 0):
-        sys.exit(refuse(f'UNIT_TEST_SILENCE_LIMIT must be a number of seconds above 0, not {text!r}.'))
+    if not 0 < seconds <= LONGEST_LIMIT:  # false for nan as well
+        sys.exit(refuse(f'UNIT_TEST_SILENCE_LIMIT must be a number of seconds above 0 and at most {LONGEST_LIMIT}, not {text!r}.'))
     return seconds
 
 
