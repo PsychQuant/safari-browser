@@ -116,16 +116,51 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             ("snapshot", { try await SnapshotCommand.parse(self.target).run() }),
         ]
         for (name, run) in commands {
-            let warned = try await warnings(state: "hidden") {
+            let scripts = Lines()
+            let warned = try await warnings(state: "hidden", {
                 let out = FDCapture(STDOUT_FILENO); out.start()
                 defer { _ = out.stop() }
                 try? await run() // the stand-in's answer need not be one the command can use
-            }
+            }, scripts: scripts)
             XCTAssertEqual(warned.count, 1, name)
+            assertAsked(scripts, tab: 53, name)
         }
     }
 
-    /// Preparing the place for a large result is no read: the question goes along with the code.
+    /// Every question goes to that tab, and there is one.
+    private func assertAsked(_ scripts: Lines, tab: Int, _ label: String, line: UInt = #line) {
+        let question = "do JavaScript \"document.visibilityState\" in "
+        let places = scripts.all.flatMap { $0.components(separatedBy: "\n") }.compactMap { $0.components(separatedBy: question).dropFirst().first }
+        XCTAssertFalse(places.isEmpty, label, line: line)
+        for place in places { XCTAssertTrue(place.hasPrefix("tab \(tab) of window"), "\(label): \(place)", line: line) }
+    }
+
+    /// The tab is followed when one to its left closes, and the question goes to where it is then.
+    func testAWaitAsksInTheTabItFollowed() async throws {
+        let fake = FakeSafari(), scripts = Lines()
+        fake.closeWindow1Tab1AfterFirstWindowRead = true
+        _ = try await warnings(state: "hidden", {
+            do {
+                try await WaitCommand.parse(["--for-url", "never", "--timeout", "1200", "--url", "w1.example/53"]).run()
+                XCTFail("it never holds")
+            } catch SafariBrowserError.timeout {}
+        }, scripts: scripts, fake: fake)
+        assertAsked(scripts, tab: 52, "wait --for-url")
+    }
+
+    func testTheDocumentsStepOfExecGivesTheVisibility() async throws {
+        let fake = FakeSafari()
+        var rows: [[String: Any]] = []
+        _ = try await warnings(state: "visible", {
+            let output = try await InProcessStepDispatcher().dispatch(cmd: "documents", args: [], sharedTargetArgs: [])
+            rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.utf8)) as? [[String: Any]])
+        }, fake: fake)
+        XCTAssertTrue(rows.contains { $0["visibility"] as? String == "hidden" }, "a background tab: \(rows.first ?? [:])")
+    }
+
+    /// Preparing the place for a large result is no read: the question goes along with the code. It is asked only when
+    /// the answer is a text, so the code that stores the result has to give one.
+    // spectra-scenario: page-visibility / A command reads a hidden page / a large result
     func testALargeResultIsAskedAboutWhereTheCodeRuns() async throws {
         let scripts = Lines(), page = FakePage()
         try await PageVisibilityWatch.$warn.withValue({ _ in }) {
@@ -145,6 +180,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(asking.isEmpty)
         XCTAssertTrue(try XCTUnwrap(asking.first).contains("'__code'"), asking[0])
         XCTAssertNotEqual(scripts.all.first, asking.first, "the place is prepared before, without the question")
+        XCTAssertEqual(page.evaluate("typeof (\(ResultSlot.make().storeScript("'x'")))"), "string")
     }
 
     func testCommandsThatDoNotReadThePageDoNotAsk() async throws {
