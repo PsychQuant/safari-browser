@@ -75,6 +75,10 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         /// #255: enumerate in the legacy 6-field shape, without the window-id column; the resolved
         /// target then stays positional even with `--profile`.
         var legacyEnumeration = false
+        /// #252: the profile of each window; every window is in 個人 when this is nil.
+        var profiles: [String]?
+        /// #252: raised by the first `wait --js` poll only.
+        var firstWaitPollError: Error?
 
         init(tabCounts: [Int] = [96, 2, 6, 1, 4], failJSContaining: String? = nil) {
             self.tabCounts = tabCounts
@@ -132,7 +136,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 let urls = (1...count).map { t in
                     (w == 1 && t == 53 && tab53HasNavigated) ? "https://w1.example/done" : "https://w\(w).example/\(t)"
                 }
-                return .titledTabs(id: legacyEnumeration ? nil : idBase + w, profile: "個人", urls: urls)
+                return .titledTabs(id: legacyEnumeration ? nil : idBase + w, profile: profiles?[offset] ?? "個人", urls: urls)
             })
         }
 
@@ -218,6 +222,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                         Thread.sleep(forTimeInterval: delay)
                         if Task.isCancelled { lock.withLock { cancelledDuringPoll = true } }
                     }
+                    if number == 1, let firstWaitPollError { throw firstWaitPollError }
                     if let waitPollError { throw waitPollError }
                     waitPollAnswer = waitConditionHoldsFromPoll.map { number >= $0 } == true ? "true" : waitJavaScriptAnswer
                 } else if javaScriptDelay > 0 {
