@@ -2166,7 +2166,22 @@ enum SafariBridge {
         profile: String? = nil,
         captureURL: Bool = false
     ) async throws -> String {
-        try await withTabRetry(target: initialTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { target, script in
+        var target = initialTarget
+        return try await doJavaScript(code, following: &target, firstMatch: firstMatch, warnWriter: warnWriter,
+                                      profile: profile, captureURL: captureURL)
+    }
+
+    /// As above for a command that reads more than once: `target` becomes the tab the code ran in, so that the next
+    /// read goes there too, and a tab that had to be looked up again is named once, not by every read (#233).
+    static func doJavaScript(
+        _ code: String,
+        following target: inout TargetDocument,
+        firstMatch: Bool = false,
+        warnWriter: ((String) -> Void)? = nil,
+        profile: String? = nil,
+        captureURL: Bool = false
+    ) async throws -> String {
+        try await withTabRetry(following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { target, script in
             // #126: a dialog freezes this tab's JavaScript. Refuse now, by name,
             // instead of letting osascript find out after its 30 s timeout (#108).
             // On the retry the re-resolve consulted the gate again; a spent JS
@@ -2179,8 +2194,9 @@ enum SafariBridge {
     /// Resolve `initialTarget`, run `attempt` on it, and run it once more when the tab turned out
     /// not to be the one that was resolved (#79; shared with `getCurrentText` since #233).
     /// `attempt` must check the tab's URL itself (`urlGuardClause`, or `checkRegexTarget`).
+    /// `followed` becomes the tab the answer came from.
     private static func withTabRetry<T>(
-        target initialTarget: TargetDocument, firstMatch: Bool,
+        following followed: inout TargetDocument, firstMatch: Bool,
         warnWriter: ((String) -> Void)?, profile: String?,
         _ attempt: (TargetDocument, ResolvedScriptTarget) async throws -> T
     ) async throws -> T {
@@ -2191,7 +2207,7 @@ enum SafariBridge {
         // `.resolvedTab`). Normalize at the boundary so the guarantee
         // cannot be skipped by any caller. Round-trip count is unchanged
         // (resolveToAppleScript would have enumerated anyway).
-        var target = initialTarget
+        var target = followed
         switch target {
         case .urlMatch, .documentIndex:
             target = try await resolveToConcreteTarget(
@@ -2206,7 +2222,9 @@ enum SafariBridge {
             profile: profile
         )
         do {
-            return try await attempt(target, scriptTarget)
+            let value = try await attempt(target, scriptTarget)
+            followed = target
+            return value
         } catch let error as SafariBrowserError {
             // #79 bounded retry: the identity-anchored ref dangled
             // (window closed / tab moved / guard tripped). Re-resolve the
@@ -2256,6 +2274,7 @@ enum SafariBridge {
             do {
                 let value = try await attempt(retryTarget, retry)
                 if let warnWriter { retryWarnings.forEach(warnWriter) }
+                followed = retryTarget
                 return value
             } catch let retryError as SafariBrowserError where isTargetDangleError(retryError) {
                 throw SafariBrowserError.targetTabChanged(
@@ -2439,9 +2458,11 @@ enum SafariBridge {
         let ownsSlot = givenSlot == nil
         do {
             // Park the result in the slot. `storeProfile` is nil when the resolution above applied the profile (#372).
-            _ = try await doJavaScript(slot.storeScript(code), target: target, firstMatch: firstMatch, profile: storeProfile)
+            // #233: every round trip goes to the tab the one before it was answered by. What is stored is in that
+            // tab, so a tab that is looked up again after the store has none of it, and the read fails.
+            _ = try await doJavaScript(slot.storeScript(code), following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: storeProfile)
 
-            let lenStr = try await doJavaScript(slot.lengthScript, target: target, firstMatch: firstMatch)
+            let lenStr = try await doJavaScript(slot.lengthScript, following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
             // #76 INVARIANT: for a caller that passed its own slot, an unset length and an empty result both come
             // back as "" and the slot is NOT removed here — JSCommand.runLargePath reads the slot's progress
             // afterward to tell "the code ran and its result is empty" from "the wrapper never started", and
@@ -2452,7 +2473,7 @@ enum SafariBridge {
                 // and this read, or the slot was reclaimed after a stall). Only this branch reads the progress, one
                 // more round trip; an empty result (length 0) does not. Only an answer of exactly `gone` is an error.
                 if ownsSlot, lenStr.trimmingCharacters(in: .whitespacesAndNewlines) == JSWrapper.lenUnsetSentinel,
-                   try await doJavaScript(slot.progressScript, target: target, firstMatch: firstMatch)
+                   try await doJavaScript(slot.progressScript, following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
                        .trimmingCharacters(in: .whitespacesAndNewlines) == "gone" {
                     throw SafariBrowserError.appleScriptFailed(
                         "\(ResultSlot.incompleteTransferPrefix): the result slot was gone when its length was read "
@@ -2462,7 +2483,7 @@ enum SafariBridge {
                 if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
                 return ""
             }
-            let result = try await readResultSlot(slot, length: totalLen, target: target, firstMatch: firstMatch)
+            let result = try await readResultSlot(slot, length: totalLen, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
             if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
             return result
         } catch {
@@ -2496,14 +2517,16 @@ enum SafariBridge {
     static func readResultSlot(
         _ slot: ResultSlot,
         length totalLen: Int,
-        target: TargetDocument,
-        firstMatch: Bool = false
+        target initialTarget: TargetDocument,
+        firstMatch: Bool = false,
+        warnWriter: ((String) -> Void)? = nil
     ) async throws -> String {
+        var target = initialTarget
         var result = ""
         var offset = 0
         while offset < totalLen {
             let raw = try await doJavaScript(
-                slot.readScript(offset: offset, total: totalLen), target: target, firstMatch: firstMatch)
+                slot.readScript(offset: offset, total: totalLen), following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
             let frame = try ResultSlot.parseFrame(raw, offset: offset, total: totalLen)
             result += frame.text
             offset = frame.end
@@ -2666,13 +2689,24 @@ enum SafariBridge {
 
     /// Read the plain-text content of the target document. Document-scoped for modal bypass (#21).
     static func getCurrentText(
-        target: TargetDocument = .frontWindow,
+        target initialTarget: TargetDocument = .frontWindow,
+        firstMatch: Bool = false,
+        warnWriter: ((String) -> Void)? = nil,
+        profile: String? = nil
+    ) async throws -> String {
+        var target = initialTarget
+        return try await getCurrentText(following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+    }
+
+    /// As above; `target` becomes the tab the text was read from (#233).
+    static func getCurrentText(
+        following target: inout TargetDocument,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
     ) async throws -> String {
         let (text, scriptTarget) = try await withTabRetry(
-            target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
+            following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
         ) { target, script in
             try await checkRegexTarget(target, docRef: script.reference, dialogKey: script.key,
                                        diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)

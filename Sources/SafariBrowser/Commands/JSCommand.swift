@@ -382,7 +382,7 @@ struct JSCommand: AsyncParsableCommand {
     /// `ResultSlotCommandTests.testLargeEmptyResultIsEmptyNotAnError`.
     private func runLargePath(
         _ jsCode: String,
-        target: SafariBridge.TargetDocument,
+        target initialTarget: SafariBridge.TargetDocument,
         firstMatch: Bool,
         warnWriter: ((String) -> Void)?,
         profile: String?
@@ -391,6 +391,15 @@ struct JSCommand: AsyncParsableCommand {
         // call's own, made here because the error and the progress are read by name before any result
         // exists. It is removed on every way out.
         let slot = ResultSlot.make()
+        // #233: everything after this goes to the tab the slot was made in, the read of the URL included: a tab
+        // that had left the pattern by now was looked up again, and its old URL is not the one to compare with.
+        var target = initialTarget
+        do {
+            _ = try await SafariBridge.doJavaScript(slot.presetScript, following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
+        } catch {
+            await SafariBridge.removeResultSlot(slot, target: target, firstMatch: firstMatch, after: error)
+            throw error
+        }
         // #82: the URL before the code ran, to tell a navigation (the slot went with the old document)
         // from a page that was replaced at the same address.
         let preNavURL = try? await SafariBridge.getCurrentURL(
@@ -427,7 +436,6 @@ struct JSCommand: AsyncParsableCommand {
         // result. The wrapper marks the slot before it evaluates the code, so a slot that is there and unmarked
         // means nothing ran and the other form may be tried; a slot that is gone means the page was replaced
         // (navigation, a reload of the same address) and the code may have run, so it is never run again.
-        _ = try await SafariBridge.doJavaScript(slot.presetScript, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
         // Only the form that compiles here is sent when one does (`JSSyntaxHint`, as on the plain path): the form that
         // cannot parse is then never what meets a page that was replaced between two of the calls. When neither
         // compiles here, or the code is too long to check, both are tried, expression first; the slot's mark is what

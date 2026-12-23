@@ -662,7 +662,9 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .accessibilityNotGranted:
             return """
-                Accessibility permission required for `screenshot --window N`.
+                Accessibility permission required for `screenshot` with a target
+                (`--window`, `--window-id`, `--url` and the other URL flags, `--tab`,
+                `--document`, `--profile`).
                 The CLI uses the AXUIElement private SPI (_AXUIElementGetWindow) to
                 map AppleScript window indices to Core Graphics window IDs without
                 raising the window — this avoids the silent wrong-window failure
@@ -672,7 +674,7 @@ enum SafariBrowserError: LocalizedError {
                   System Settings → Privacy & Security → Accessibility → enable
                   Terminal (or your shell) and re-run the command.
 
-                Without permission, `screenshot` (no --window flag) still works
+                Without permission, `screenshot` without any of these flags still works
                 — it captures the current front Safari window via the legacy CG
                 name match path. `pdf --window N` and `upload --native --window N`
                 also still work because they intentionally raise window N before

@@ -230,6 +230,127 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(try XCTUnwrap(fake.scripts.last).contains("kind: 'url'"), "the page is not asked again:\n\(fake.scripts.last ?? "")")
     }
 
+    /// The headers a server gets, from a page whose own script says which page it is.
+    func testTheCommandSendsTheRefererAndTheAgentOfThePage() async throws {
+        let server = try OneRequestServer(), page = FakePage(), fake = FakeSafari()
+        _ = page.evaluate("""
+            var document = { URL: 'http://shop.example/p?q=1#x', querySelectorAll: function() { return [{ tagName: 'IMG', src: 'http://127.0.0.1:\(server.port)/x.png', currentSrc: '', getAttribute: function(n) { return n === 'src' ? 'x.png' : null; } }]; } };
+            var navigator = { userAgent: 'Page UA/1' };
+            """)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("image-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        async let request = server.request()
+        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try $0.contains("do JavaScript") ? page.respond($0) : fake.respond($0) }) {
+                try await SaveImageCommand.parse([file, "--element", "img", "--window-id", "101"]).run()
+            }
+        }
+        let lines = await request.components(separatedBy: "\r\n")
+        XCTAssertTrue(lines.contains("Referer: http://shop.example/"), "\(lines)")
+        XCTAssertTrue(lines.contains("User-Agent: Page UA/1"), "\(lines)")
+        XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), "png")
+    }
+
+    /// Answers one request on this machine with the three bytes `png`, and keeps what was asked.
+    private final class OneRequestServer: Sendable {
+        let port: UInt16
+        private let socket: Int32
+        init() throws {
+            let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            self.socket = socket
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let bound = withUnsafeMutablePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(socket, $0, size) == 0 && listen(socket, 1) == 0 && getsockname(socket, $0, &size) == 0 }
+            }
+            guard bound else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            port = UInt16(bigEndian: address.sin_port)
+        }
+        deinit { close(socket) }
+        func request() async -> String {
+            await withCheckedContinuation { done in
+                Thread.detachNewThread { [self] in
+                    // Nobody asks: the test fails instead of waiting.
+                    var waiting = pollfd(fd: socket, events: Int16(POLLIN), revents: 0)
+                    guard poll(&waiting, 1, 30_000) > 0 else { return done.resume(returning: "") }
+                    let client = accept(socket, nil, nil)
+                    var asked = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+                    while asked.range(of: Data("\r\n\r\n".utf8)) == nil {
+                        let count = read(client, &buffer, buffer.count)
+                        guard count > 0 else { break }
+                        asked.append(contentsOf: buffer[..<count])
+                    }
+                    let answer = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 3\r\nConnection: close\r\n\r\npng"
+                    _ = answer.withCString { write(client, $0, strlen($0)) }
+                    close(client)
+                    done.resume(returning: String(decoding: asked, as: UTF8.self))
+                }
+            }
+        }
+    }
+
+    /// Tab 1 leaves the pattern before the read `leaves` accepts; tabs 2 and 3 still match. Tab 2 holds a text that
+    /// a plain read answers with nothing, as an over-long one does. What was printed, the warnings, and the scripts.
+    private func readInParts(_ run: @escaping () async throws -> Void, leaves: @escaping @Sendable (String) -> Bool) async throws -> (stdout: String, stderr: String, fake: FakeSafari) {
+        let fake = FakeSafari(), page = FakePage(), left = Once()
+        page.maxAnswerUnits = 262_144 + 200 // one chunk and what is said about it
+        page.setDocument(innerText: Self.long)
+        _ = page.evaluate("document.querySelector = function() { return { textContent: document.body.innerText, innerHTML: document.body.innerText }; }")
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        var stdout = ""
+        let stderr = try await capturedStderr {
+            do {
+                stdout = try await self.captured(STDOUT_FILENO) {
+                    do {
+                        try await DaemonRequestContext.$current.withValue(context) {
+                            try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
+                                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                                    if leaves(script) { left.run { fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") } }
+                                    let reply = try fake.respond(script)
+                                    if script.contains("get text of") { return "" }
+                                    guard script.contains("do JavaScript") else { return reply }
+                                    return try script.contains("tab 2 of window id 101") ? page.respond(script) : ""
+                                }) { try await run() }
+                            }
+                        }
+                    } catch { XCTFail("\(error)") }
+                }
+            } catch { XCTFail("\(error)") }
+        }
+        return (stdout, stderr, fake)
+    }
+    private static let long = String(repeating: "0123456789", count: 30_000)
+
+    /// The tab changes at the first read, or only when the text is read in parts: every later read goes to the tab
+    /// that answered, and it is named once.
+    // spectra-scenario: document-targeting / The first match navigates away before the read / a long text
+    func testATextReadInPartsNamesTheOtherTabOnce() async throws {
+        let target = ["--url", "w1.example", "--first-match"]
+        let any: @Sendable (String) -> Bool = { $0.contains("get text of") || $0.contains("do JavaScript") }
+        let parts: @Sendable (String) -> Bool = { $0.contains("do JavaScript") }
+        for (label, leaves, run) in [("get text", any, { try await GetText.parse(target).run() }), ("get text, later", parts, { try await GetText.parse(target).run() }),
+                                     ("get text SEL", any, { try await GetText.parse(["#big"] + target).run() }),
+                                     ("get html", any, { try await GetHTML.parse(["#big"] + target).run() }),
+                                     ("js --large", parts, { try await JSCommand.parse(["--large", "document.body.innerText"] + target).run() })]
+            as [(String, @Sendable (String) -> Bool, () async throws -> Void)] {
+            let got = try await readInParts(run, leaves: leaves)
+            XCTAssertTrue(got.stdout == Self.long + "\n", "\(label): \(got.stdout.count) characters printed")
+            XCTAssertEqual(got.stderr.components(separatedBy: "--first-match resolved").count - 1, 2, "\(label): \(got.stderr)")
+            XCTAssertNotNil(got.stderr.range(of: "window 1 tab 2 (of 2 matches)"), "\(label): \(got.stderr)")
+            XCTAssertEqual(got.fake.enumerations, 2, "\(label): looked up once more, not for every part")
+        }
+    }
+
+    /// The same fallback as a step of `exec`, whose flag used to end at the native read.
+    func testAnExecStepReadsTheLongTextOfTheOtherTab() async throws {
+        let got = try await readInParts({
+            print(try await InProcessStepDispatcher().dispatch(cmd: "get text", args: [], sharedTargetArgs: ["--url", "w1.example", "--first-match"]))
+        }, leaves: { $0.contains("do JavaScript") })
+        XCTAssertTrue(got.stdout == Self.long + "\n", "\(got.stdout.count) characters: \(got.stderr)")
+    }
+
     // MARK: - upload --js
 
     /// The step that makes the upload's own buffer in the page (`UploadBuffer.start`); its name differs each time.

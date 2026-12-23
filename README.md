@@ -1282,9 +1282,9 @@ transitively authorized by `--native` / `--allow-hid` in the
 non-interference spec.
 
 `screenshot` deliberately does **not** tab-switch — it observes without
-interfering. A `--url` that resolves to a background tab captures the
-window's currently-visible content (which may differ from the targeted
-tab). Users who need DOM-level content of a background tab should
+interfering. A target that resolves to a background tab is refused: the
+capture would show the window's current tab, another page. Users who need
+DOM-level content of a background tab should
 switch tabs first, or use document-scoped commands (`snapshot --url`,
 `get text --url`, `get source --url`) that read via JavaScript without
 touching window focus.
@@ -1296,8 +1296,8 @@ and default `screenshot` (no flag) use AX when Accessibility is
 granted — eliminating the silent wrong-window failure modes that
 bedevil bounds- and title-based matching (see #23 verify R1-R6 for
 the saga). Without Accessibility, `screenshot` (no flag) falls back
-to the legacy CG name-match resolver; `screenshot --window N` throws
-`accessibilityNotGranted` with grant instructions.
+to the legacy CG name-match resolver; `screenshot` with any targeting
+flag throws `accessibilityNotGranted` with grant instructions.
 
 When `--full` is combined with AX-resolved targeting, window bounds
 read/write also go through AX (`kAXPositionAttribute` /
