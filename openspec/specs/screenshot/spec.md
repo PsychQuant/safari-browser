@@ -87,6 +87,17 @@ The check and the step are separate Apple events, so a tab switch that lands bet
 - **WHEN** the target of `screenshot --full --url w1.example --first-match` is resolved and a script is sent to it, as the page steps do
 - **THEN** the script addresses tab 1 of window id 101, the tabs were listed once, and one warning was printed by both together
 
+#### Scenario: A listing without window ids
+
+- **WHEN** the listing of the windows carries no id for the window that a flag names
+- **THEN** the page steps address the position that was resolved
+
+##### Example: the page steps go to the captured window
+
+- **GIVEN** two windows whose ids could not be read, window 1 with `https://w1.example/1` and window 2 with `https://w2.example/1`
+- **WHEN** `screenshot --full --url w2.example/1` runs
+- **THEN** window 2 is captured, and the page steps go to window 2 by its position
+
 ---
 ### Requirement: Hidden window capture via Accessibility bounds does not raise
 
