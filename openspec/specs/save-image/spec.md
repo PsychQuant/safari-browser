@@ -113,6 +113,13 @@ The subcommand SHALL follow HTTP redirects by default. When a redirect is cross-
 - **THEN** the request to `third-party.example` SHALL NOT include the `Referer` header
 - **AND** SHALL still include the `User-Agent` header
 
+
+<!-- @trace
+source: save-image-subcommand
+updated: 2026-04-24
+code:
+-->
+
 ---
 ### Requirement: --with-cookies uses JS fetch with 10 MB hard cap
 

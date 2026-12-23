@@ -1297,7 +1297,8 @@ granted — eliminating the silent wrong-window failure modes that
 bedevil bounds- and title-based matching (see #23 verify R1-R6 for
 the saga). Without Accessibility, `screenshot` (no flag) falls back
 to the legacy CG name-match resolver; `screenshot` with any targeting
-flag throws `accessibilityNotGranted` with grant instructions.
+flag that finds its tab or window throws `accessibilityNotGranted` with grant
+instructions.
 `--element` and `--content-only` need Accessibility with and without a
 targeting flag, and the error names the flag.
 

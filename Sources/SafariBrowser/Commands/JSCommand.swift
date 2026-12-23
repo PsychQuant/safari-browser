@@ -317,8 +317,8 @@ struct JSCommand: AsyncParsableCommand {
     /// #233: what the tab showed before the code of `--large` was sent, to tell afterwards whether that tab navigated.
     ///
     /// Its result is read in several steps, so the tab can be closed or moved in between, and then another tab is in
-    /// its place. Safari has no tab id; the addresses of all tabs of the window tell the two apart, as they do for
-    /// `wait --for-url` (`WaitURLAnchor`). What they leave open is no navigation: the caller's own error stands.
+    /// its place. Safari has no tab id: only when every other tab of the window shows what it showed is the change
+    /// this tab's own. Otherwise the caller's error stands. The last tab closed and a new one opened looks the same.
     struct TabBefore {
         private enum Place { case tab(Int, window: Int, urls: [String]), positional(url: String, read: () async -> String?) }
         private let place: Place
@@ -342,9 +342,9 @@ struct JSCommand: AsyncParsableCommand {
             let before: String, after: String
             switch place {
             case .tab(let tab, let window, let urls):
-                guard let now = try? await SafariBridge.tabURLs(windowID: window), var anchor = WaitURLAnchor(following: tab, in: urls),
-                      let url = try? anchor.url(in: now) else { return nil }
-                (before, after) = (urls[tab - 1], url)
+                guard let now = try? await SafariBridge.tabURLs(windowID: window), now.count == urls.count,
+                      now.indices.allSatisfy({ $0 == tab - 1 || now[$0] == urls[$0] }) else { return nil }
+                (before, after) = (urls[tab - 1], now[tab - 1])
             case .positional(let url, let read):
                 guard let now = await read() else { return nil }
                 (before, after) = (url, now)

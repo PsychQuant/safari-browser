@@ -518,6 +518,37 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// What the addresses of a window's tabs tell about one of them, for the target of a command without a targeting
+    /// flag and for one found by `--url`.
+    // spectra-scenario: document-targeting / The tab of js --large goes away while its result is read / what the tabs show
+    func testOnlyATabWhoseNeighboursStayedIsSaidToHaveNavigated() async throws {
+        let new = "https://new.example/"
+        let cases: [(name: String, tab: Int, change: (FakeSafari) -> Void, to: String?)] = [
+            ("nothing changed", 2, { _ in }, nil),
+            ("it navigated", 2, { $0.navigate(window: 1, tab: 2, to: new) }, new),
+            ("closed", 2, { $0.close(window: 1, tab: 2) }, nil),
+            ("closed, and a new tab at the end", 2, { $0.close(window: 1, tab: 2); $0.openTab(window: 1, new) }, nil),
+            ("closed, a new tab, and the next one navigated", 2, { $0.close(window: 1, tab: 2); $0.navigate(window: 1, tab: 2, to: new); $0.openTab(window: 1, new) }, nil),
+            ("moved to the end", 2, { $0.close(window: 1, tab: 2); $0.openTab(window: 1, "https://w1.example/2") }, nil),
+            ("the window is gone", 2, { $0.closeWindow(id: 101) }, nil),
+            // Safari has no id for a tab: this one cannot be told from a navigation.
+            ("the last one closed, and a new tab in its place", 3, { $0.close(window: 1, tab: 3); $0.openTab(window: 1, new) }, new),
+        ]
+        for c in cases {
+            for target in [SafariBridge.TargetDocument.anchoredCurrentTab(windowID: 101, tabInWindow: c.tab, profile: nil),
+                           .resolvedTab(windowID: 101, tabInWindow: c.tab, rematch: nil, profile: nil)] {
+                let fake = FakeSafari()
+                let to = try await drive(fake) {
+                    let before = await JSCommand.TabBefore.read(target, firstMatch: false, profile: nil)
+                    c.change(fake)
+                    return await XCTUnwrapAsync(before)?.navigatedTo()
+                }
+                XCTAssertEqual(to, c.to, "\(c.name), \(target)")
+            }
+        }
+    }
+    private func XCTUnwrapAsync<T>(_ value: T?) async -> T? { XCTAssertNotNil(value); return value }
+
     /// A page with one element, `clicks` and `el.value` counting what was done to it. `found` is what an earlier
     /// `find` left there.
     private func pageWithAnElement(found: Bool = false) -> FakePage {

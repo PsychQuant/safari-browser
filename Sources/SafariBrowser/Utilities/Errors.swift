@@ -674,8 +674,8 @@ enum SafariBrowserError: LocalizedError {
                   System Settings → Privacy & Security → Accessibility → enable
                   Terminal (or your shell) and re-run the command.
 
-                Without permission, `screenshot` without any of these flags, `--element`
-                and `--content-only` still works
+                Without permission, a `screenshot` that has none of these flags, and
+                neither `--element` nor `--content-only`, still works
                 — it captures the current front Safari window via the legacy CG
                 name match path. `pdf --window N` and `upload --native --window N`
                 also still work because they intentionally raise window N before
