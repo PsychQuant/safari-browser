@@ -1250,7 +1250,8 @@ enum SafariBridge {
                 """, target: target)
         }
         if answer.hasPrefix(leftPDFMark) {
-            await reportPDFThatStayed(String(answer.dropFirst(leftPDFMark.count)), mark: mark, docRef: docRef, warnWriter: warnWriter)
+            let left = pdfThatWasLeft(answer, docRef: docRef)
+            await reportPDFThatStayed(left.address, mark: mark, docRef: left.reference, warnWriter: warnWriter)
         } else if answer.hasPrefix(unmarkedPDFMark) {
             emitDiagnosticLine(uncheckedPDFNote("the PDF could not be marked"), warnWriter: warnWriter)
         }
@@ -1259,6 +1260,16 @@ enum SafariBridge {
     private static let leftPDFMark = "SBPDF:"
     private static let unmarkedPDFMark = "SBPDF?:"
     private static let locationMark = "SBDOC:"
+    private static let currentDocument = "document of "
+
+    /// The address of the PDF in an answer that starts with `leftPDFMark`, and the reference to read its tab with.
+    /// `document of <window>` is whatever tab is the current one when it is read, so the tab that was current at the
+    /// navigation, which the script puts after the address, is named from then on. Without it `docRef` stays.
+    private static func pdfThatWasLeft(_ answer: String, docRef: String) -> (address: String, reference: String) {
+        let parts = answer.dropFirst(leftPDFMark.count).components(separatedBy: "\u{1D}")
+        guard parts.count == 2, docRef.hasPrefix(currentDocument), let tab = Int(parts[1]), tab > 0 else { return (parts[0], docRef) }
+        return (parts[0], "tab \(tab) of \(docRef.dropFirst(currentDocument.count))")
+    }
 
     /// Navigates `docRef` and leaves in `_left` the address of the document it left if that was a PDF, else "".
     /// The PDF's document is marked with a property named `mark`, a name of this call: another document does not have
@@ -1267,13 +1278,23 @@ enum SafariBridge {
     ///
     /// #9: `do JavaScript` avoids a race with the page's own redirects; `set URL` is for when it fails
     /// (`about:blank`, no open tab). A `do JavaScript` that answers nothing leaves its variable undefined.
+    ///
+    /// A `docRef` that means the current tab gets the number of that tab put after the address (`pdfThatWasLeft`).
     static func navigationScript(url: String, docRef: String, mark: String) -> String {
-        let js = "(function(){ var left = '', url = \(url.jsStringLiteral); try { if (document.contentType === 'application/pdf') { "
+        let js = "(function(){ var left = '', url = \(url.jsStringLiteral); try { if (document.contentType === 'application/pdf' || document.contentType === 'text/pdf') { "
             + "var to = ''; try { to = '' + new URL(url, location.href).href; } catch (e) {} "
             + "if (to.indexOf('#') < 0 || to.split('#')[0] !== location.href.split('#')[0]) { "
             + "var kept = false; try { window.\(mark) = 1; kept = window.\(mark) === 1; } catch (e) {} "
             + "left = (kept ? '\(leftPDFMark)' : '\(unmarkedPDFMark)') + location.href; } } } catch (e) {} "
             + "try { window.location.href=url; } catch (e) { try { delete window.\(mark); } catch (_) {} throw e; } return left; })()"
+        let tabNumber = docRef.hasPrefix(currentDocument) ? """
+
+                    if _left starts with "\(leftPDFMark)" then
+                        try
+                            set _left to _left & (character id 29) & (index of current tab of \(docRef.dropFirst(currentDocument.count)))
+                        end try
+                    end if
+            """ : ""
         return """
                     set _left to ""
                     try
@@ -1285,7 +1306,7 @@ enum SafariBridge {
                         set _left to _left as text
                     on error
                         set _left to ""
-                    end try
+                    end try\(tabNumber)
             """
     }
 
@@ -1295,6 +1316,7 @@ enum SafariBridge {
         var interval: TimeInterval = 0.25
         var now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         var sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+        var read: @Sendable (String, TimeInterval) async throws -> String = { try await runAppleScript($0, timeout: $1) }
     }
     /// Test seam.
     @TaskLocal static var pdfReadBack = PDFReadBack()
@@ -1319,19 +1341,20 @@ enum SafariBridge {
         var last = false
         while !last {
             // The last read begins when the wait has ended, so that a warning does not rest on an older answer. It may
-            // take a second longer: less is too short for a busy machine. It takes the mark away: a PDF that stays
-            // would gather one for each `open`.
+            // take a second longer: less is too short for a busy machine. That second is its own when it begins late,
+            // after a pause of the process for one: the tab is asked all the same. It takes the mark away: a PDF that
+            // stays would gather one for each `open`.
             let left = max(0, deadline - wait.now())
             do { try await wait.sleep(min(wait.interval, left)) } catch { return }
-            last = left <= wait.interval || wait.now() >= deadline // a sleep can last longer than asked for
-            let answerBy = deadline + 1 - wait.now()
-            guard answerBy > 0 else { stayed = false; break }
+            let began = wait.now()
+            last = left <= wait.interval || began >= deadline // a sleep can last longer than asked for
+            let end = max(deadline, began) + 1
             do {
-                let answer = try await runAppleScript(
+                let answer = try await wait.read(
                     "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.\(mark) === 1 ? (\(last ? "delete window.\(mark), " : "")'old') : 'new')\" in \(docRef)",
-                    timeout: answerBy)
+                    end - began)
                 let answered = wait.now()
-                guard answered <= deadline + 1 else { stayed = false; break }
+                guard answered <= end else { stayed = false; break }
                 if answer == locationMark + "new" { return }
                 stayed = answer == locationMark + "old"
                 if answered > deadline { break } // it was under way when the wait ended

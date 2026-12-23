@@ -23,6 +23,10 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         private(set) var reads = 0
         /// The address the page was sent to; nothing replaces the document before there is one.
         private(set) var went: String?
+        /// The tab that window 7 shows. This one is tab 2; any other holds a web page.
+        var currentTab = 2
+        /// The time each read was given for its answer.
+        private(set) var allowed: [TimeInterval] = []
 
         init(_ url: String, type: String = "application/pdf", _ follows: Follows = .never, failing: Int? = 0, mark: Mark = .kept,
              readTakes: TimeInterval = 0, resolver: String = "") {
@@ -47,34 +51,49 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         /// The marks that are on the document now.
         var markedProperties: [String] { document.evaluateScript("Object.getOwnPropertyNames(window).filter(function (n) { return n.indexOf('__sbLeftPDF') === 0; })").toArray() as? [String] ?? ["?"] }
 
+        func read(_ script: String, _ timeout: TimeInterval) async throws -> String {
+            allowed.append(timeout)
+            return try await SafariBridge.runAppleScript(script, timeout: timeout)
+        }
+
+        /// Whether the script hands `_left` over: AppleScript answers with its last statement, which can be another one.
+        private static func returnsWhatWasLeft(_ script: String) -> Bool {
+            let lines = script.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            return lines.last { !$0.hasPrefix("end ") } == "return _left"
+        }
+
         func respond(_ script: String) throws -> String {
             sent.append(script)
-            let js = script.components(separatedBy: "do JavaScript \"").last!.components(separatedBy: "\" in tab").first!
-                .replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+            let parts = script.components(separatedBy: "do JavaScript \"").last!.components(separatedBy: "\" in ")
+            let js = parts[0].replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+            let reference = parts[1].components(separatedBy: "\n")[0]
             if script.contains("location.href=url") {
                 if let name = js.range(of: "__sbLeftPDF_[0-9A-F]{32}", options: .regularExpression) {
                     marks.append(String(js[name]))
                     document.evaluateScript(mark.rawValue.replacingOccurrences(of: "MARK", with: marks.last!))
                 }
-                let answer = document.evaluateScript(js)!.toString()!
+                var answer = document.evaluateScript(js)!.toString()!
                 went = document.evaluateScript("went").flatMap { $0.isNull ? nil : $0.toString() }
-                return answer
+                if answer.hasPrefix("SBPDF:"), script.contains("(index of current tab of window id 7)") { answer += "\u{1D}\(currentTab)" }
+                return Self.returnsWhatWasLeft(script) ? answer : ""
             }
             reads += 1
             clock += readTakes
             if failing.map({ reads <= $0 }) ?? true { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
             if case .after(let n, let url) = follows, reads > n, went != nil { document = Self.document(url.absoluteString, type: "text/html") }
-            return document.evaluateScript(js)!.toString()
+            let shown = reference == "document of window id 7" ? currentTab : reference == "tab 2 of window id 7" ? 2 : 0
+            return (shown == 2 ? document : Self.document("https://other.example/", type: "text/html")).evaluateScript(js)!.toString()
         }
     }
 
-    private func open(_ url: String, _ tab: Tab) async throws -> String {
+    private func open(_ url: String, _ tab: Tab,
+                      target: SafariBridge.TargetDocument = .resolvedTab(windowID: 7, tabInWindow: 2, rematch: nil, profile: nil),
+                      pause: @escaping @Sendable (Tab, TimeInterval) -> Void = { $0.advance($1) }) async throws -> String {
         let printed = ExecSubprocessOutputTests.Output()
-        let wait = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { tab.advance($0) })
+        let wait = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { pause(tab, $0) }, read: { try await tab.read($0, $1) })
         try await SafariBridge.$pdfReadBack.withValue(wait) {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.respond($0) }) {
-                try await SafariBridge.openURL(url, target: .resolvedTab(windowID: 7, tabInWindow: 2, rematch: nil, profile: nil),
-                                               warnWriter: { printed.append($0) })
+                try await SafariBridge.openURL(url, target: target, warnWriter: { printed.append($0) })
             }
         }
         return printed.text
@@ -92,7 +111,60 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             """)
         XCTAssertEqual(tab.reads, 20, "one every 0.25 s, the last one when the 5 s end")
         XCTAssertEqual(tab.clock, 5, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(tab.allowed.last), 1, accuracy: 0.001, "a tab that hangs does not hold the command for longer")
         XCTAssertTrue(tab.sent.allSatisfy { $0.contains("tab 2 of window id 7") }, "every read is of the tab that was navigated")
+    }
+
+    // spectra-scenario: navigation / A tab that shows a PDF keeps its document / another tab is shown meanwhile
+    /// The window's current tab was navigated, and another tab is the current one from the second pause on.
+    func testAnotherTabShownDuringTheWaitIsNotTakenForTheNewPage() async throws {
+        let tab = Tab("https://conf.example/p.pdf")
+        let printed = try await open("https://conf.example/news", tab, target: .windowID(7, tabInWindow: nil)) { tab, seconds in
+            tab.advance(seconds)
+            if tab.clock > 0.3 { tab.currentTab = 3 }
+        }
+        XCTAssertTrue(printed.hasPrefix("Warning: after 5 s the tab still runs the PDF it showed before (https://conf.example/p.pdf),"), printed)
+        XCTAssertTrue(tab.sent[0].contains("in document of window id 7\n"), "the navigation names the window as it did")
+        XCTAssertTrue(tab.sent.dropFirst().allSatisfy { $0.hasSuffix("in tab 2 of window id 7") }, tab.sent[1])
+        XCTAssertEqual(tab.markedProperties, [])
+    }
+
+    /// WebKit shows both types with its PDF viewer (`save-pdf` takes both).
+    func testAPDFOfTheOlderTypeIsReadBack() async throws {
+        let printed = try await open("https://conf.example/news", Tab("https://conf.example/p.pdf", type: "text/pdf"))
+        XCTAssertTrue(printed.hasPrefix("Warning: after 5 s"), printed)
+    }
+
+    /// The other form of the script, for a target that has no window id: the same answer comes back.
+    func testTheFormWithoutAWindowIdIsReadBackToo() async throws {
+        for script in [try await Self.navigation(target: .windowTab(window: 1, tabInWindow: 2)), try await Self.navigation(target: .windowID(7, tabInWindow: nil))] {
+            XCTAssertTrue(script.contains("SBPDF:"), script)
+            // The statements that Safari would answer are replaced; what the script hands over is AppleScript's own.
+            let lines = script.components(separatedBy: "\n").compactMap { line -> String? in
+                if line.contains("do JavaScript") { return "set _left to \"SBPDF:x\"" }
+                if line.contains("set URL") || line.contains("get name of") { return nil }
+                if line.contains("activate") { return "delay 0" }
+                if line.contains("tell application") || line == "end tell" { return nil }
+                return line.replacingOccurrences(of: "index of current tab of window id 7", with: "4")
+                    .replacingOccurrences(of: "count of windows", with: "1").replacingOccurrences(of: "make new document", with: "error")
+                    .replacingOccurrences(of: #" with properties \{.*\}"#, with: "", options: .regularExpression)
+            }
+            var error: NSDictionary?
+            let answer = NSAppleScript(source: lines.joined(separator: "\n"))!.executeAndReturnError(&error)
+            XCTAssertNil(error, lines.joined(separator: "\n"))
+            XCTAssertEqual(answer.stringValue, script.contains("index of current tab") ? "SBPDF:x\u{1D}4" : "SBPDF:x")
+        }
+    }
+
+    /// The script that `openURL` sends to navigate `target`.
+    private static func navigation(target: SafariBridge.TargetDocument) async throws -> String {
+        let sent = ExecSubprocessOutputTests.Output()
+        _ = try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+            if script.contains("location.href=url") { sent.append(script) }
+            return script.contains("set windowCount to count of windows")
+                ? FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Home", urls: ["https://conf.example/", "https://conf.example/p.pdf"])]) : ""
+        }) { try await SafariBridge.openURL("https://conf.example/news", target: target) }
+        return sent.text
     }
 
     // spectra-scenario: navigation / A tab that shows a PDF goes to the page / a redirect is not a failure
@@ -190,7 +262,16 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(tab.markedProperties, [])
     }
 
-    /// An answer that comes more than a second after the 5 seconds says nothing about them.
+    /// The process was stopped for ten seconds during a pause: the tab is asked all the same, with a second to answer.
+    func testAProcessThatWasStoppedStillAsks() async throws {
+        let tab = Tab("https://conf.example/p.pdf")
+        let printed = try await open("https://conf.example/news", tab) { tab, seconds in tab.advance(tab.reads == 2 ? 10 : seconds) }
+        XCTAssertTrue(printed.hasPrefix("Warning: after 5 s"), printed)
+        XCTAssertEqual(tab.reads, 3)
+        XCTAssertEqual(tab.markedProperties, [])
+        for (allowed, expected) in zip(tab.allowed, [5.75, 5.5, 1]) { XCTAssertEqual(allowed, expected, accuracy: 0.001) }
+    }
+
     /// A sleep can last longer than asked for: the read after it is the last one all the same, and takes the mark away.
     func testASleepThatRunsPastTheEndIsFollowedByTheLastRead() async throws {
         let tab = Tab("https://conf.example/p.pdf")
@@ -223,6 +304,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(tab.markedProperties, [])
     }
 
+    /// An answer that comes more than a second after the 5 seconds says nothing about them.
     func testAnAnswerThatComesTooLateIsNotUsed() async throws {
         let printed = try await open("https://conf.example/news", Tab("https://conf.example/p.pdf", readTakes: 3))
         XCTAssertTrue(printed.hasPrefix("Note: whether the new page replaced the PDF"), printed)
