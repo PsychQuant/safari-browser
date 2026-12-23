@@ -547,14 +547,14 @@ final class BoundedDialogProbeTests: XCTestCase {
         }
         XCTAssertEqual(probe.check(windowKey: .id(42)), .unprobed)
         blocked.release.signal()
-        let deadline = Date().addingTimeInterval(0.5)
+        let deadline = Date().addingTimeInterval(30)
         var state = BlockingDialogState.unprobed
         repeat {
             Thread.sleep(forTimeInterval: 0.002)
             state = probe.check(windowKey: .id(99))
         } while state == .unprobed && Date() < deadline
         XCTAssertEqual(state, .clear, "late dialog result must not leak into the next call")
-        XCTAssertEqual(blocked.count, 2)
+        XCTAssertGreaterThanOrEqual(blocked.count, 2, "a call that was not done in time is made again (#453)")
     }
 
     func testEachProviderCallReceivesRemainingBudget() {

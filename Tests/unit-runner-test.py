@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """#141: an exit-zero child without a completed suite is not a green run."""
 import importlib.util
+import io
 import os
 from pathlib import Path
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -172,15 +174,66 @@ class UnitRunnerTests(unittest.TestCase):
 
     # spectra-scenario: unit-tests / A test never returns / a process that left the tree holds the output
     def test_a_process_outside_the_tree_cannot_hold_the_run(self):
+        # What it writes does not make it a part of the run.
+        for body in ('', 'print("still here",flush=True); '):
+            with self.subTest(body=body): self.leave_a_process(body)
+
+    def leave_a_process(self, body):
         def stand_in(pids,seconds):
+            left=f'import time\nfor _ in range({seconds*2}): {body}time.sleep(.5)\n'
             return ('print("Test Case testLeft started.",flush=True)\n'
-                    f'child=subprocess.Popen(["/bin/sleep","{seconds}"],start_new_session=True)\n'
+                    f'child=subprocess.Popen([sys.executable,"-c",{left!r}],start_new_session=True)\n'
                     f'open({pids!r}+".new","w").write(str(child.pid))\nos.rename({pids!r}+".new",{pids!r})\nos._exit(0)\n')
         result,pid,_,in_time=self.run_silent(stand_in)
         try: os.kill(pid,signal.SIGKILL)
         except ProcessLookupError: pass
         self.assertTrue(in_time,'the run ended only with the process that held its output')
         self.assertEqual(result.returncode,1)
+        self.assertIn('still holds its output',result.stderr)
+
+    def runner(self):
+        spec=importlib.util.spec_from_file_location('run_unit_tests',RUNNER)
+        runner=importlib.util.module_from_spec(spec); spec.loader.exec_module(runner)
+        return runner
+
+    def end(self, runner, **patches):
+        """What the watchdog does with a `swift` that hangs, in this process: (its exit status, what it wrote)."""
+        child=subprocess.Popen(['/bin/sleep','300'])
+        written=io.StringIO()
+        try:
+            dog=runner.Watchdog(child,.1,['one\n','two\n'])
+            threading.Thread(target=lambda:(child.wait(),dog.finished.set()),daemon=True).start()
+            with unittest.mock.patch.object(runner.sys,'stderr',patches.get('stderr',written)):
+                if 'tree' in patches: runner.process_tree=patches['tree']
+                dog.run()
+            return child.wait(timeout=60),written.getvalue()
+        finally: child.kill()
+
+    def test_the_run_is_ended_when_its_reason_cannot_be_written(self):
+        class Closed:
+            def write(self,_): raise BrokenPipeError()
+            def flush(self): raise BrokenPipeError()
+        code,_=self.end(self.runner(),stderr=Closed())
+        self.assertEqual(code,-signal.SIGKILL)
+
+    # spectra-scenario: unit-tests / The processes cannot be listed
+    def test_processes_that_cannot_be_listed_are_mentioned(self):
+        def tree(_): raise subprocess.TimeoutExpired('ps',30)
+        code,text=self.end(self.runner(),tree=tree)
+        self.assertEqual(code,-signal.SIGKILL)
+        self.assertIn('some of them may still run',text)
+        self.assertNotIn('may still run',self.end(self.runner())[1])
+
+    # spectra-scenario: unit-tests / A long run that keeps writing / dots without a line end
+    def test_output_without_a_line_end_counts(self):
+        runner=self.runner(); pieces=[]
+        stream=io.BufferedReader(io.BytesIO('..é\nab'.encode()))
+        class Slow:
+            data=['.'.encode(),'.é'.encode()[:2],'.é'.encode()[2:]+b'\na',b'b',b'']
+            def read1(self,_): return self.data.pop(0)
+        self.assertEqual(list(runner.lines_of(Slow(),pieces.append)),['..é\n','ab'])
+        self.assertEqual(pieces,['.','..','a','ab'])
+        self.assertEqual(list(runner.lines_of(stream,lambda _:None)),['..é\n','ab'])
 
     # spectra-scenario: unit-tests / A long run that keeps writing
     def test_a_run_that_keeps_talking_is_not_ended(self):
@@ -204,13 +257,13 @@ class UnitRunnerTests(unittest.TestCase):
                 self.assertIn('UNIT_TEST_SILENCE_LIMIT',result.stderr)
                 self.assertNotIn('Test Suite',result.stdout)
         self.assertEqual(self.run_fake(COMPLETE,environment={'UNIT_TEST_SILENCE_LIMIT':'86400'}).returncode,0)
+        for value,seconds in (('86400',86400),('0.5',.5)):
+            with unittest.mock.patch.dict(os.environ,UNIT_TEST_SILENCE_LIMIT=value): self.assertEqual(self.runner().silence_limit(),seconds)
 
     # spectra-scenario: unit-tests / The limit is set / no value
     def test_without_a_setting_the_limit_is_30_minutes(self):
-        spec=importlib.util.spec_from_file_location('run_unit_tests',RUNNER)
-        runner=importlib.util.module_from_spec(spec); spec.loader.exec_module(runner)
         with unittest.mock.patch.dict(os.environ):
             os.environ.pop('UNIT_TEST_SILENCE_LIMIT',None)
-            self.assertEqual(runner.silence_limit(),1800)
+            self.assertEqual(self.runner().silence_limit(),1800)
 
 if __name__=='__main__': unittest.main()
