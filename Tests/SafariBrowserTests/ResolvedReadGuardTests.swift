@@ -386,6 +386,8 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                             let target = ["--url", "w1.example", "--first-match"]
                             switch args[0] {
                             case "js": try await JSCommand.parse(Array(args.dropFirst()) + target).run()
+                            case "text": try await GetText.parse(Array(args.dropFirst()) + target).run()
+                            case "html": try await GetHTML.parse(Array(args.dropFirst()) + target).run()
                             case "find": try await FindCommand.parse(Array(args.dropFirst()) + target).run()
                             default: try await SnapshotCommand.parse(Array(args.dropFirst()) + target).run()
                             }
@@ -400,6 +402,29 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     private func assertNamedOnce(_ got: (error: Error?, stderr: String, fake: FakeSafari), _ label: String, line: UInt = #line) {
         XCTAssertEqual(got.fake.enumerations, 2, "\(label): looked up once more", line: line)
         XCTAssertEqual(got.stderr.components(separatedBy: "--first-match resolved").count - 1, 2, "\(label): \(got.stderr)", line: line)
+    }
+
+    /// The first answer, too long to come at once, was tab 1's. Tab 1 leaves before its length is asked for, or before
+    /// the text is stored to be read in parts; tabs 2 and 3 still match, so without the flag the command would fail.
+    func testTheLaterReadsOfALongElementHonourFirstMatch() async throws {
+        for command in ["text", "html"] {
+            for leaves in [2, 3] {
+                func page(_ text: String) -> FakePage {
+                    let page = FakePage()
+                    page.maxAnswerUnits = 262_144 + 200
+                    page.setDocument(innerText: text)
+                    _ = page.evaluate("document.querySelector = function() { return { textContent: document.body.innerText, innerHTML: document.body.innerText }; }")
+                    return page
+                }
+                let first = page(String(repeating: "a", count: 300_000)), second = page(Self.long)
+                var got: (error: Error?, stderr: String, fake: FakeSafari)?
+                let stdout = try await captured(STDOUT_FILENO) { got = try? await self.inTwoPages([command, "#big"], leaves: leaves, first, second) }
+                let result = try XCTUnwrap(got)
+                XCTAssertNil(result.error, "\(command) \(leaves)")
+                XCTAssertTrue(stdout == Self.long + "\n", "\(command) \(leaves): \(stdout.count) characters printed")
+                assertNamedOnce(result, "\(command) \(leaves)")
+            }
+        }
     }
 
     /// The slot was made in tab 1, and tab 1 leaves before the code is sent: the code and all that is read about it
