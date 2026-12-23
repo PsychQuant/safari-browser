@@ -14,7 +14,7 @@ Each chunk of a result read from a slot SHALL carry the position at which it end
 - **THEN** the command SHALL report the navigation on stderr and succeed without a value, as it does for every other navigation (#82), also when the new page no longer matches the `--url` pattern the target was chosen with
 - **AND** when another tab of the window was closed, moved or navigated meanwhile, it cannot be told that this tab navigated, and the command SHALL fail (the document-targeting specification has the rule)
 
-##### Example: the other tabs
+##### Example: other tabs, between the length and the first part
 
 - **GIVEN** `js --large --window 1 --tab-in-window 1` whose code gives 300,000 characters in tab 1 of three
 - **WHEN** after the length of the result was read, and before its first part, tab 1 goes to `https://elsewhere.example/home`, and either a new tab was opened or tab 3 went to another address
@@ -67,7 +67,7 @@ For `js --large` and `js --output`, the slot SHALL also say whether the user's c
 - **THEN** the command SHALL report the navigation and succeed without a value (#82)
 - **AND** when another tab of the window was closed, moved or navigated meanwhile, it SHALL fail as for a reload, because it cannot be told that this tab navigated (the document-targeting specification has the rule)
 
-##### Example: the other tabs
+##### Example: other tabs, before the code has answered
 
 - **GIVEN** `js --large --window 1 --tab-in-window 1` whose code gives 300,000 characters in tab 1 of three
 - **WHEN** before the code has answered, tab 1 goes to `https://elsewhere.example/home`, and either a new tab was opened or tab 3 went to another address
