@@ -517,10 +517,7 @@ struct UploadCommand: AsyncParsableCommand {
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
         // The file may have grown since its size was checked: never more than one byte past the limit is read.
-        let fileData = try UploadFrame.read(path, upTo: UploadCommand.jsHardCapBytes + 1)
-        guard fileData.count <= UploadCommand.jsHardCapBytes else {
-            throw ValidationError("The file grew past the 10 MB limit of --js after it was checked. Nothing was sent to the page.")
-        }
+        let fileData = try UploadFrame.readWhole(path, limit: UploadCommand.jsHardCapBytes)
         let base64 = fileData.base64EncodedString()
         let fileName = URL(fileURLWithPath: path).lastPathComponent
         let mimeType = guessMimeType(for: fileName)
@@ -627,7 +624,7 @@ struct UploadCommand: AsyncParsableCommand {
         } catch {
             // #454: a round trip that failed leaves the slot in the page. After a timeout the page is busy, and the
             // removal would wait for the same time again; a later call reclaims the slot then.
-            if case SafariBrowserError.processTimedOut = error { throw error }
+            guard ResultSlot.removalIsWorthTrying(after: error) else { throw error }
             _ = try? await SafariBridge.doJavaScript(buffer.delete, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
             throw error
         }

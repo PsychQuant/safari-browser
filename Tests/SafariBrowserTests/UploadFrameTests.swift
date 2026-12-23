@@ -267,7 +267,11 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
                         try await command.run(accessibilityProbe: { false })
                     }
                     XCTFail("\(path) was sent")
-                } catch { XCTAssertTrue("\(error)".contains(says), "\(path): \(error)") }
+                } catch {
+                    XCTAssertTrue("\(error)".contains(says), "\(path): \(error)")
+                    XCTAssertEqual(UploadCommand.exitCode(for: error), .failure, "the command was written correctly")
+                    XCTAssertFalse(UploadCommand.fullMessage(for: error).contains("Usage:"))
+                }
                 XCTAssertEqual(page.sent, [], path)
             }
         }
@@ -293,7 +297,10 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             try await frame.upload("AAAABBBB", chunkSize: 4) { $0.contains("'BBBB'") ? "OK" : page.evaluate($0) ?? "" }
             XCTFail("the last chunk was lost")
         } catch { XCTAssertEqual(error as? UploadFrameFailure, .incomplete) }
-        for failure in [SafariBrowserError.appleScriptFailed("x"), .processTimedOut(command: "x", seconds: 1)] {
+        // What a daemon's client says when the time is over, and when the connection was lost for another reason.
+        let late = DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.ioError(DaemonClient.Error.timedOut).description)
+        for (failure, busy) in [(SafariBrowserError.appleScriptFailed("x"), false), (SafariBrowserError.processTimedOut(command: "x", seconds: 1), true),
+                                (late, true), (DaemonClient.Error.requestOutcomeUnknown("daemon io error: read: Connection reset by peer"), false)] as [(Error, Bool)] {
           XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "nothing is left by what went before")
           do {
             try await frame.upload("AAAAAAAA", chunkSize: 4) {
@@ -301,9 +308,10 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
                 return page.evaluate($0) ?? ""
             }
             XCTFail("the call failed")
-          } catch { XCTAssertTrue(error is SafariBrowserError) }
+          } catch { XCTAssertEqual("\(error)", "\(failure)") }
+          XCTAssertEqual(page.keys(withPrefix: "__sb"), busy ? ["\(frame.slot.key)"] : [], "\(failure): a page that did not answer is not asked again")
+          _ = page.evaluate(frame.removeScript)
         }
-        XCTAssertEqual(page.keys(withPrefix: "__sb"), ["\(frame.slot.key)"], "a page that did not answer is not asked again")
         XCTAssertEqual(page.evaluate("log.length"), "0")
     }
 
@@ -327,6 +335,66 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(gone.contains("no longer in the page") && gone.contains("ten minutes"), gone)
         let silent = await fail { $0.contains("'BBBB'") ? "" : page.evaluate($0) ?? "" }
         XCTAssertTrue(silent.contains("the page did not answer"), silent)
+    }
+
+    /// Without `--frame` the chunks are in a slot too, and a busy page is not asked twice there either.
+    func testAPageThatDidNotAnswerADaemonIsNotAskedToRemoveTheChunks() async throws {
+        for frame in ["iframe.picker", nil] {
+            let page = page()
+            do {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    let reply = try page.respond(script)
+                    if script.contains(".parts.push(") || script.contains(".chunks[0] =") { throw DaemonClient.Error.requestOutcomeUnknown("daemon io error: timeout") }
+                    return reply
+                }) { try await self.send(page: page, frame: frame) }
+                XCTFail("the time was over")
+            } catch DaemonClient.Error.requestOutcomeUnknown {}
+            XCTAssertEqual(page.sent.filter { $0.contains("delete window.__sbr_") && !$0.contains("function") }, [], "\(frame ?? "no frame")")
+        }
+    }
+
+    private func send(page: FakePage, frame: String?) async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1, 2, 3]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await UploadCommand.parse(["--js", frame == nil ? "#top" : "input[type=file]", file.path] + (frame.map { ["--frame", $0] } ?? [])).run(accessibilityProbe: { false })
+    }
+
+    /// A file that grew after its size was checked is refused, not cut; one that just fits is read whole.
+    func testAFileThatGrewPastTheLimitIsNotCut() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(repeating: 7, count: 5).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(try UploadFrame.readWhole(file.path, limit: 5).count, 5)
+        XCTAssertThrowsError(try UploadFrame.readWhole(file.path, limit: 4)) {
+            XCTAssertTrue("\($0)".contains("grew past the 10 MB limit"), "\($0)")
+            XCTAssertEqual(UploadCommand.exitCode(for: $0), .failure)
+        }
+    }
+
+    func testAFileBehindASymbolicLinkIsSent() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("file"), link = folder.appendingPathComponent("link.pdf")
+        try Data(repeating: 7, count: 5).write(to: file)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        let page = page()
+        try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
+            try await UploadCommand.parse(["--js", "#top", link.path]).run(accessibilityProbe: { false })
+        }
+        XCTAssertEqual(page.evaluate("log.join(' ')"), "change:top/link.pdf/5/application/pdf")
+    }
+
+    /// An upload to a frame removes what a killed one left ten minutes ago, and says that it is alive itself.
+    func testAFrameUploadReclaimsOldChunksAndKeepsItsOwnAlive() {
+        let page = page(), frame = UploadFrame(selector: "input[type=file]", frame: "iframe.picker", fileName: "a", mimeType: "t/a")
+        _ = page.evaluate("window.__sbr_old = { u: 1, parts: [] }; window.__sbr_new = { u: \(ResultSlot.stampExpression), parts: [] }")
+        XCTAssertEqual(page.evaluate(frame.prepareScript), "OK")
+        XCTAssertEqual(Set(page.keys(withPrefix: "__sbr_")), ["__sbr_new", "\(frame.slot.key)"])
+        _ = page.evaluate("window.\(frame.slot.key).u = 1")
+        XCTAssertEqual(page.evaluate(frame.chunkScript("AAAA", index: 0)), "OK")
+        XCTAssertEqual(page.evaluate("window.\(frame.slot.key).u > 1"), "true")
     }
 
     func testTheSizeLimitCountsTheFileBehindASymbolicLink() throws {

@@ -1,4 +1,3 @@
-import ArgumentParser
 import Foundation
 
 /// Why `upload --js --frame` did not put the file into a field (#396).
@@ -57,6 +56,13 @@ extension UploadFrameFailure: LocalizedError, CustomStringConvertible {
             return "The file did not reach the page whole. No field was given it; run the command again."
         }
     }
+}
+
+/// A file that `upload --js` does not send. No `ValidationError`: the command was written correctly, so it ends with 1
+/// and shows no usage.
+struct UploadFileRefused: LocalizedError, CustomStringConvertible, Sendable {
+    let description: String
+    var errorDescription: String? { description }
 }
 
 /// `upload --js --frame` (#396). The chunks are kept in a slot of this call (`ResultSlot`): another upload in the
@@ -162,15 +168,24 @@ struct UploadFrame {
         }
     }
 
+    /// The whole of a file of at most `limit` bytes, which is the 10 MB of `--js`.
+    static func readWhole(_ path: String, limit: Int) throws -> Data {
+        let data = try read(path, upTo: limit + 1)
+        guard data.count <= limit else {
+            throw UploadFileRefused(description: "The file grew past the 10 MB limit of --js after it was checked. Nothing was sent to the page.")
+        }
+        return data
+    }
+
     /// The first `limit` bytes of a regular file. What is opened is what is looked at, and opening waits for nobody:
     /// a pipe is refused, as it was before, not waited for.
     static func read(_ path: String, upTo limit: Int) throws -> Data {
         let file = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard file >= 0 else { throw ValidationError("\(oneLine(path)) cannot be read: \(String(cString: strerror(errno)))") }
+        guard file >= 0 else { throw UploadFileRefused(description: "\(oneLine(path)) cannot be read: \(String(cString: strerror(errno)))") }
         let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
         var info = stat()
         guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
-            throw ValidationError("\(oneLine(path)) is not a regular file, and --js sends nothing else. Nothing was sent to the page.")
+            throw UploadFileRefused(description: "\(oneLine(path)) is not a regular file, and --js sends nothing else. Nothing was sent to the page.")
         }
         return try read(upTo: limit) { try handle.read(upToCount: $0) }
     }
