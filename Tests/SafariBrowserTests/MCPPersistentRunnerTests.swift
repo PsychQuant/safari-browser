@@ -113,8 +113,9 @@ final class MCPPersistentRunnerTests: XCTestCase, @unchecked Sendable {
         let call = try await interrupt(image) { _, call in call.cancel() }
         XCTAssertNil(call.refused.exitCode)
         // The call would end by its time limit of 30 s; neither the refusal nor the cancellation waits for that.
-        XCTAssertLessThan(call.refusedAfter, 10)
-        XCTAssertLessThan(call.endedAfter, 10)
+        let slow = "waited for the time limit of the call, or the machine was too slow for this test"
+        XCTAssertLessThan(call.refusedAfter, 10, slow)
+        XCTAssertLessThan(call.endedAfter, 10, slow)
         XCTAssertTrue(call.result.cancelled)
         _ = try trace(await nextCall(call.runner, image))
         await shutDown(call.runner)

@@ -120,7 +120,8 @@ final class BoundedAXWorkerTests: XCTestCase {
                 return "unexpected"
             }, "busy")
         }
-        XCTAssertLessThan(Date().timeIntervalSince(busyStarted), 4, "ten calls that wait for their budget need 8 s")
+        XCTAssertLessThan(Date().timeIntervalSince(busyStarted), 4,
+                          "ten calls that wait for their budget need 8 s; or the machine was too slow for this test")
         XCTAssertEqual(calls.count, 0)
         release.signal()
         XCTAssertEqual(finished.wait(timeout: .now() + patience), .success)

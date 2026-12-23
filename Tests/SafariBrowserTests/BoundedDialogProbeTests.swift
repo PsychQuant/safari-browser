@@ -532,7 +532,7 @@ final class BoundedDialogProbeTests: XCTestCase {
                 waits += [first, busy]
                 bounded = entered && first < 0.3 && busy < 0.03
             }
-            XCTAssertTrue(bounded, "\(operation): \(waits)")
+            XCTAssertTrue(bounded, "\(operation): not bounded in any of the tries, or the machine was too slow for this test: \(waits)")
         }
     }
 

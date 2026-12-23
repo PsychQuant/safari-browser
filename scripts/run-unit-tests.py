@@ -9,6 +9,7 @@ import math
 import os
 import queue
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -107,10 +108,13 @@ def process_tree(root):
     """The process and everything started below it: SwiftPM may run the tests in a process group of their own."""
     output = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=30,
                             check=True).stdout
-    children = {}
+    children, seen = {}, set()
     for line in output.splitlines():
         pid, parent = map(int, line.split())
         children.setdefault(parent, []).append(pid)
+        seen.add(pid)
+    if root not in seen:
+        raise ValueError('the list of processes is not complete')
     tree = [root]
     for pid in tree:
         tree.extend(children.get(pid, []))
@@ -129,9 +133,10 @@ class Output(threading.Thread):
         self.ended = False
 
     def run(self):
-        # A byte that is no UTF-8 is replaced: what a test prints must not decide the run. Line ends are read as a text
-        # file's are.
-        decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder('utf-8')('replace'), translate=True)
+        # What a test prints must not decide the run: a byte that is no UTF-8 is kept, and written on as it came. Line
+        # ends are read as a text file's are.
+        decoder = io.IncrementalNewlineDecoder(
+            codecs.getincrementaldecoder('utf-8')('surrogateescape'), translate=True)
         try:
             while chunk := os.read(self.stream.fileno(), 65536):
                 self.last_heard = time.monotonic()
@@ -201,37 +206,57 @@ def end_processes(child):
     return listed
 
 
-def end_run(child, why, lines, rest):
+def end_run(child, why, lines, rest, passer):
     # First the processes, then the words: writing can fail or block.
     left = '' if end_processes(child) else ' The processes could not be listed, so some of them may still run.'
     last = ''.join(lines[-5:]) + rest or '(nothing at all)'
+    passer.lines.put(rest)
+    passer.lines.put(None)
+    passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
     try:
         sys.stderr.write(f'FAIL: {why}.{left} The last lines:\n{last.rstrip()}\n')
         sys.stderr.flush()
     except (OSError, ValueError):
         pass
+    passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
     return 1
 
 
-def main():
-    limit = silence_limit()
-    capture_machine_state('before the run')
-    # SwiftPM can propagate an XCTest child's early _exit(0) as success.
-    # Require the outer suite summary; a completed individual class is not
-    # proof that the remainder of the suite ran. Swift Testing's separate
-    # zero-test footer must not mask the XCTest summary.
-    child = subprocess.Popen(
-        ['swift', 'test', *sys.argv[1:]],
-        env=dict(os.environ, SKIP_E2E='1'),
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-    )
+class Passer(threading.Thread):
+    """Writes the lines of the run on. Nobody may be reading them, so nothing else waits for this until the run has
+    ended. It writes to the descriptor itself: a lock of `sys.stdout` that is held at the exit would crash it."""
+
+    def __init__(self, descriptor):
+        super().__init__(daemon=True)
+        self.descriptor = descriptor
+        self.lines = queue.SimpleQueue()  # None is the end
+        self.failure = None
+
+    def run(self):
+        while (line := self.lines.get()) is not None:
+            data = line.encode('utf-8', 'surrogateescape')
+            try:
+                while data:
+                    try:
+                        data = data[os.write(self.descriptor, data):]
+                    except BlockingIOError:  # a pipe that was set not to block, and is full
+                        select.select([], [self.descriptor], [])
+            except OSError as error:
+                self.failure = error
+                return
+
+    def pass_on(self, line):
+        if self.failure is not None:
+            raise self.failure
+        self.lines.put(line)
+
+
+def run(child, limit, passer):
     lines = []
     capture = None
 
-    def passed_on(line):
+    def heard(line):
         nonlocal capture
-        sys.stdout.write(line)
-        sys.stdout.flush()
         lines.append(line)
         if capture is None and 'Command timed out' in line:
             # On its own thread: the lines after this one must not wait for the capture.
@@ -241,15 +266,16 @@ def main():
                 capture.start()
             except Exception:
                 pass
+        passer.pass_on(line)
 
     try:
-        stopped = follow(child, limit, passed_on)
-    except KeyboardInterrupt:
-        child.terminate()
-        child.wait()
-        return 130
+        stopped = follow(child, limit, heard)
+    except OSError as error:
+        stopped = f'what the run writes cannot be passed on ({error}); the run is ended', ''
     if stopped is not None:
-        return end_run(child, stopped[0], lines, stopped[1])
+        return end_run(child, stopped[0], lines, stopped[1], passer)
+    passer.lines.put(None)
+    passer.join()
     code = child.returncode
     if capture is not None and capture.ident is not None:
         capture.join(timeout=120)
@@ -267,12 +293,37 @@ def main():
     if summary is None:
         print('FAIL: XCTest completion summary missing or invalid; exit 0 alone is insufficient.', file=sys.stderr)
         return 1
+    if passer.failure is not None:
+        print(f'FAIL: what the run wrote could not be passed on ({passer.failure}).', file=sys.stderr)
+        return 1
     executed, skipped = summary.group(1), summary.group(2)
     if skipped is None:
         print(f'Verified XCTest completion: {executed} tests.')
     else:
         print(f'Verified XCTest completion: {executed} tests ({skipped} skipped).')
     return 0
+
+
+def main():
+    limit = silence_limit()
+    capture_machine_state('before the run')
+    # SwiftPM can propagate an XCTest child's early _exit(0) as success.
+    # Require the outer suite summary; a completed individual class is not
+    # proof that the remainder of the suite ran. Swift Testing's separate
+    # zero-test footer must not mask the XCTest summary.
+    child = subprocess.Popen(
+        ['swift', 'test', *sys.argv[1:]],
+        env=dict(os.environ, SKIP_E2E='1'),
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    passer = Passer(sys.stdout.fileno())
+    passer.start()
+    try:
+        return run(child, limit, passer)
+    except KeyboardInterrupt:
+        child.terminate()
+        child.wait()
+        return 130
 
 
 if __name__ == '__main__':
