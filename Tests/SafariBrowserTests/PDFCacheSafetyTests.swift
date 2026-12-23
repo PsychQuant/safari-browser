@@ -623,6 +623,25 @@ final class PDFCacheSafetyTests: XCTestCase {
         return try captured { try command.run(paths: paths, timeZone: TimeZone(identifier: "UTC")!) }
     }
 
+    // spectra-scenario: pdf-cache / the listing says what a row is for / what list writes
+    func testListSaysWhatARowIsForWithAndWithoutJSON() throws {
+        let c = try cache()
+        let folder = c.paths.temporaryRoot.appendingPathComponent("WebKitPDFs-A")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try WebKitCacheReaderTests.pdfBody.write(to: folder.appendingPathComponent("Paper \u{2014}.pdf"))
+        for source in ["cache", "webkit-pdfs"] {
+            for json in [[], ["--json"]] as [[String]] {
+                let got = try listing(["--source", source] + json, paths: c.paths)
+                XCTAssertFalse(got.out.isEmpty)
+                XCTAssertTrue(got.err.contains("not tied to any tab"), "\(source) \(json): \(got.err)")
+                XCTAssertTrue(got.err.contains("a person has identified"), "\(source) \(json): \(got.err)")
+                XCTAssertFalse(got.out.contains("not tied"), "the caution is not a row")
+                if source == "webkit-pdfs" { XCTAssertFalse(got.err.contains("URL"), "these rows have none: \(got.err)") }
+                if source == "webkit-pdfs", !json.isEmpty { XCTAssertTrue(got.out.contains("Paper \u{2014}.pdf"), got.out) }
+            }
+        }
+    }
+
     func testListDefaultsToFiftyRowsAndTakesALimitAndJSON() throws {
         let c = try cache(pdfs: 60)
         let all = try listing(["--json"], paths: c.paths)

@@ -35,7 +35,11 @@ enum PDFCacheFormat {
     private static func keyPrefix(_ key: String) -> String { String(key.prefix(12)) }
 
     /// A row of the listing is for a person to identify a PDF (#340).
-    static let listingCaution = "pdf-cache: a row is not tied to any tab, and its URL has no query: the same URL can be a different PDF. Select a row only if a person has identified it."
+    static func listingCaution(_ source: PDFCacheSource) -> String {
+        let what = source == .cache ? "its URL has no query: the same URL can be a different PDF"
+                                    : "files with one name can be different PDFs"
+        return "pdf-cache: a row is not tied to any tab, and \(what). Select a row only if a person has identified it."
+    }
 
     // MARK: - Network cache
 
@@ -54,7 +58,7 @@ enum PDFCacheFormat {
                     + "\(pdf.partition.isEmpty ? "-" : field(PDFCacheURL.redact(pdf.partition).display))  "
                     + "\(field(PDFCacheURL.redact(pdf.requestURL).display))  \(pdf.size) B"
             },
-            legend: "pdf-cache: [N]  local-time  key  partition  url (no query, fragment, credentials or path parameters; long ones cut)  size  "
+            legend: "pdf-cache: [N]  local-time  key  partition  url (no query, fragment, credentials or path parameters)  size  "
                 + "(default limit 50; use --limit; a row is not tied to any tab: `pdf-cache get <path> --key <prefix>` is for a PDF a person has identified)")
     }
 
@@ -84,7 +88,7 @@ enum PDFCacheFormat {
                 "[\(index + 1)]  \(timestamp(pdf.date, timeZone: timeZone))  \(field(pdf.name))  \(field(pdf.folder))  \(pdf.size) B"
             },
             legend: "pdf-cache (webkit-pdfs): [N]  local-time  file  folder  size  "
-                + "(default limit 50; use --limit; `pdf-cache get <path> --source webkit-pdfs --file <name>`, or <folder>/<name> when several folders hold that name, is for a file a person has identified)")
+                + "(default limit 50; use --limit; a row is not tied to any tab: `pdf-cache get <path> --source webkit-pdfs --file <name>`, or <folder>/<name> when several folders hold that name, is for a file a person has identified)")
     }
 
     static func temporaryListingJSON(_ pdfs: [TemporaryPDF], limit: Int) throws -> Data {

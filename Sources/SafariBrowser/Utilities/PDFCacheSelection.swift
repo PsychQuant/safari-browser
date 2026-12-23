@@ -28,14 +28,17 @@ enum PDFCacheURL {
         return String(scalars[..<hash])
     }
 
+    /// Not cut: the end of an address is the file name, and two PDFs would look the same without it.
+    private static func shown(_ url: String) -> String { URLText.redactURL(url, limit: .max) }
+
     static func redact(_ url: String) -> Redacted {
         let withoutFragment = removingFragment(url)
         let scalars = withoutFragment.unicodeScalars
         // The query goes first: `URLText` would leave a marker, and here it is a field of its own.
         guard let query = scalars.firstIndex(of: "?") else {
-            return Redacted(display: URLText.redactURL(withoutFragment), hadQuery: false)
+            return Redacted(display: shown(withoutFragment), hadQuery: false)
         }
-        return Redacted(display: URLText.redactURL(String(scalars[..<query])), hadQuery: true)
+        return Redacted(display: shown(String(scalars[..<query])), hadQuery: true)
     }
 
     /// Swift's `==` on strings treats canonically equivalent text as equal; a
@@ -87,7 +90,7 @@ enum PDFCacheSelection {
         if let key {
             let isHex = key.unicodeScalars.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) || ("A"..."F").contains($0) }
             guard key.count >= minimumKeyPrefix, isHex else {
-                throw UsageError(message: "--key needs at least \(minimumKeyPrefix) hexadecimal characters of the key shown by `pdf-cache list`.")
+                throw UsageError(message: "--key needs at least \(minimumKeyPrefix) hexadecimal characters of a key, for a PDF a person has identified in `pdf-cache list` (a row is not tied to any tab).")
             }
             return .key(key)
         }

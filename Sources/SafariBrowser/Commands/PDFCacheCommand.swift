@@ -76,7 +76,7 @@ struct PDFCacheList: ParsableCommand {
             if listed.isEmpty { LocalDataOutput.writeStderr("pdf-cache: no PDF found in the WebKitPDFs folders.\n") }
         }
         // JSON prints no legend, and an agent reading rows is who the caution is for.
-        if json { LocalDataOutput.writeStderr(PDFCacheFormat.listingCaution + "\n") }
+        if json { LocalDataOutput.writeStderr(PDFCacheFormat.listingCaution(source) + "\n") }
         try LocalDataOutput.emit(json: json, jsonData: jsonData, textRows: rendered.rows, legend: rendered.legend)
     }
 }
@@ -87,7 +87,7 @@ struct PDFCacheGet: AsyncParsableCommand {
         abstract: "Copy one cached PDF to a file; needs an explicit selection and never picks for you",
         discussion: """
             Select exactly one of: a tab flag (--url, --url-exact, --url-endswith, --url-regex, \
-            --window [--tab-in-window], --window-id [--tab-in-window], --document, --tab), --key <prefix>, or --source webkit-pdfs --file <name>. \
+            --window [--tab-in-window], --window-id [--tab-in-window], --document, --tab), --key <prefix>, or --source webkit-pdfs --file <name> (or <folder>/<name>). \
             A tab is matched by its exact URL (fragment removed); several matches stop and list the candidates, no match stops and says so. A row of `pdf-cache list` is not tied to any tab: --key and --file are for a PDF a person has identified. Only the default profile's cache is read, so --profile is refused.
             """
     )

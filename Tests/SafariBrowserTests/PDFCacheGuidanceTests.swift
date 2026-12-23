@@ -65,20 +65,6 @@ final class PDFCacheGuidanceTests: XCTestCase {
         XCTAssertTrue(note.contains("`pdf-cache list` does not show them"), note)
     }
 
-    // spectra-scenario: pdf-cache / the listing says what a row is for / legend, caution and refusal
-    func testTheLegendsSayARowIsForAPersonToIdentify() {
-        let cache = PDFCacheFormat.cacheListing([], limit: 1, timeZone: .gmt).legend
-        XCTAssertTrue(cache.contains("not tied to any tab"), cache)
-        XCTAssertTrue(cache.contains("a person has identified"), cache)
-        XCTAssertFalse(cache.contains("select one with"), cache)
-        let files = PDFCacheFormat.temporaryListing([], limit: 1, timeZone: .gmt).legend
-        XCTAssertTrue(files.contains("a person has identified"), files)
-        XCTAssertTrue(files.contains("<folder>/<name>"), files)
-        for text in [cache, PDFCacheFormat.listingCaution, PDFCacheFailure.selectionRequired.message] {
-            XCTAssertTrue(text.contains("not tied to any tab"), text)
-        }
-    }
-
     // MARK: - #337: duplicates in the WebKitPDFs folders can be selected
 
     // spectra-scenario: pdf-cache / same name in two folders / the refusal
@@ -88,6 +74,7 @@ final class PDFCacheGuidanceTests: XCTestCase {
         XCTAssertFalse(text.contains("--key"), text)
         XCTAssertTrue(text.contains("--file <folder>/<name>"), text)
         XCTAssertTrue(text.contains("the same name"), text)
+        XCTAssertTrue(text.contains("files with one name can be different PDFs"), text)
     }
 
     // spectra-scenario: pdf-cache / folder and name select one / which file is selected
@@ -118,15 +105,32 @@ final class PDFCacheGuidanceTests: XCTestCase {
         XCTAssertEqual(try PDFCacheSelection.select(fileName: "WebKitPDFs-A/\(composed)", from: pdfs), pdfs[0])
     }
 
-    func testAskingForASelectionDoesNotOfferTheListingAsTheWay() {
-        let text = PDFCacheFailure.selectionRequired.message
-        XCTAssertTrue(text.contains("a person has identified"), text)
-        XCTAssertTrue(text.contains("not tied to any tab"), text)
-        XCTAssertTrue(text.contains("safari-browser save-pdf"), text)
+    // spectra-scenario: pdf-cache / nothing selected / what the error names
+    func testGetWithoutASelectionNamesTheThreeFormsAndWritesNothing() async {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf").path
+        let text: String
+        do { try await PDFCacheGet.parse([path]).run(); return XCTFail("no selection was accepted") }
+        catch { text = PDFCacheGet.message(for: error) }
+        for form in ["--url", "--window-id", "--key <prefix>", "--file <folder>/<name>"] { XCTAssertTrue(text.contains(form), text) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+    }
+
+    // spectra-scenario: pdf-cache / the listing says what a row is for / errors that name the listing
+    func testErrorsThatNameTheListingSayWhatARowIsFor() {
+        let none = message { try PDFCacheSelection.form(hasTab: false, key: nil, file: nil, source: .cache) }
+        XCTAssertTrue(none.contains("safari-browser save-pdf"), none)
+        XCTAssertTrue(none.contains("--file <folder>/<name>"), none)
+        let file = message { try PDFCacheSelection.select(fileName: "nope.pdf", from: []) }
+        XCTAssertTrue(file.contains("pdf-cache list --source webkit-pdfs"), file)
+        let short = message { try PDFCacheSelection.form(hasTab: false, key: "abc", file: nil, source: .cache) }
+        for text in [none, file, short] {
+            XCTAssertTrue(text.contains("not tied to any tab"), text)
+            XCTAssertTrue(text.contains("a person"), text)
+        }
     }
 
     func testTheHelpAndTheJSONCautionSayTheSame() {
-        XCTAssertTrue(PDFCacheFormat.listingCaution.contains("not tied to any tab"))
+        XCTAssertTrue(PDFCacheFormat.listingCaution(.cache).contains("same URL can be a different PDF"))
         let help = PDFCacheGet.helpMessage()
         XCTAssertTrue(help.contains("not tied to any tab"), help)
         XCTAssertTrue(help.contains("a person has identified"), help)
@@ -175,6 +179,14 @@ final class PDFCacheGuidanceTests: XCTestCase {
             XCTAssertEqual(PDFCacheURL.redact(url).hadQuery, hasQuery, url)
         }
         XCTAssertEqual(PDFCacheURL.redact("https://e.org/a.pdf?sig=SECRET#page=2").display, "https://e.org/a.pdf")
+    }
+
+    /// The file name is at the end, and it is what a person identifies a PDF by.
+    // spectra-scenario: pdf-cache / an address holds a secret outside the query / two long addresses
+    func testALongAddressKeepsItsFileName() {
+        let start = "https://pub.example/" + String(repeating: "a", count: 300)
+        XCTAssertEqual(PDFCacheURL.redact(start + "/alpha.pdf?x=1").display, start + "/alpha.pdf")
+        XCTAssertNotEqual(PDFCacheURL.redact(start + "/alpha.pdf").display, PDFCacheURL.redact(start + "/beta.pdf").display)
     }
 
     /// Display only: matching stays on the whole string.
