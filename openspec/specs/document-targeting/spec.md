@@ -1040,6 +1040,17 @@ Not covered, and not by analogy: the person's own input (the `--url` pattern and
 - **THEN** the error names `https://app.example/a?…` and `https://app.example/b?…` and not the token
 - **AND** when the two look the same once redacted (the raw URLs `https://app.example/a?token=A…` and `https://app.example/a?token=B…` both become `https://app.example/a?…`), the error says that they differ in a part that is not shown
 
+#### Scenario: open from a PDF with a signed address
+
+- **WHEN** `open` navigates a tab that shows a PDF, and after 5 s the tab still runs that PDF
+- **THEN** the warning names the address of the PDF without its query and fragment
+
+##### Example: the query of the PDF
+
+- **GIVEN** the tab shows `https://conf.example/p.pdf?X-Signature=SECRET#page=1`
+- **WHEN** `open https://conf.example/news` leaves it there
+- **THEN** the warning names `https://conf.example/p.pdf?…`, and `SECRET` is not in it
+
 #### Scenario: credentials and non-hierarchical URLs
 
 - **WHEN** a tab's URL is `https://user:SECRET@host.example/x` or `about:blank#SECRET`
