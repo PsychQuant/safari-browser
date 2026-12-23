@@ -92,7 +92,7 @@ When a command's purpose is to make a URL visible to the user (e.g., `open <url>
 - **WHEN** Safari has a tab at `https://web.plaud.ai/` (not currently focused)
 - **AND** user runs `safari-browser open https://web.plaud.ai/`
 - **THEN** the system SHALL focus the existing tab rather than navigate the current tab or open a new duplicate tab
-- **AND** focus resolution SHALL follow the spatial gradient (switch tab within window, or raise window in current Space, or open new tab in current Space if cross-Space)
+- **AND** focus resolution SHALL follow the spatial gradient (switch tab within window, or raise window in current Space, or, for a tab in another Space, what its layer 4 and the two exceptions to it say)
 
 #### Scenario: --replace-tab preserves legacy behavior
 
