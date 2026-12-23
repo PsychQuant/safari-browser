@@ -116,7 +116,8 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         var windowURLReads: [String] {
             scripts.filter { $0.contains("URL of every tab of window id ") && $0 != SafariBridge.listAllWindowsScript }
         }
-        var javaScripts: [String] { scripts.filter { $0.contains("do JavaScript") } }
+        /// Without the question for the visibility that stands by itself (#321): it is no poll and no read.
+        var javaScripts: [String] { scripts.filter { $0.contains("do JavaScript") && !$0.hasSuffix("return _v") } }
         /// One line per script sent, for assertion messages.
         var transcript: String {
             scripts.enumerated().map { "[\($0.offset)] " + $0.element

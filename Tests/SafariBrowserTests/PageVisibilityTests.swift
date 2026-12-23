@@ -23,13 +23,15 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
     }
 
     /// Runs `body` with a Safari that answers the state in front of every reply whose script asks for it.
-    private func warnings(state: String, _ body: () async throws -> Void, scripts: Lines = Lines(), fake: FakeSafari = FakeSafari()) async throws -> [String] {
+    private func warnings(state: String, _ body: () async throws -> Void, scripts: Lines = Lines(), fake: FakeSafari = FakeSafari(),
+                          unanswered: @escaping @Sendable (String) -> Bool = { _ in false }) async throws -> [String] {
         let warned = Lines()
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         try await PageVisibilityWatch.$warn.withValue({ warned.add($0) }) {
             try await DaemonRequestContext.$current.withValue(context) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                     scripts.add(script)
+                    if unanswered(script) { return "" }
                     if script.hasSuffix("return _v") { return state } // asked apart, behind a number
                     // `get count`, and `get value` of `li`: a number, whose script gives no state.
                     if script.contains("'li'") || script.contains("\\\"li\\\"") { return "3.0" }
@@ -172,6 +174,38 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             }
             XCTAssertEqual(warned.count, reason ? 1 : 0, "one warning however many polls")
         }
+    }
+
+    /// `wait --for-url` reads no page, and a condition that does not parse gives no state: both ask once, at the end,
+    /// in the tab the wait looked at last.
+    // spectra-scenario: page-visibility / wait times out on a hidden page / asked at the end
+    func testAWaitThatHasNoStateAsksForItAtItsTimeout() async throws {
+        for args in [["--for-url", "never"], ["--js", "window.ready;"]] {
+            for state in ["hidden", "visible", ""] {
+                let scripts = Lines()
+                let warned = try await warnings(state: state, {
+                    do {
+                        try await WaitCommand.parse(args + ["--timeout", "600"] + self.target).run()
+                        XCTFail("it never holds")
+                    } catch let error as SafariBrowserError {
+                        let text = error.errorDescription ?? ""
+                        XCTAssertTrue(text.hasPrefix("Timeout after 600 ms"), text)
+                        XCTAssertEqual(text.contains("The page was hidden when it was last read"), state == "hidden", "\(args) \(state): \(text)")
+                    }
+                }, scripts: scripts, unanswered: { $0.contains("window.ready;") })
+                XCTAssertEqual(warned.count, args[0] == "--js" && state == "hidden" ? 1 : 0, "\(args) \(state)")
+                let asked = scripts.all.filter { $0.hasSuffix("return _v") }
+                XCTAssertEqual(asked.count, 1, "\(args) \(state)")
+                XCTAssertTrue(asked.allSatisfy { $0.contains("in tab 53 of window id") }, "\(asked)")
+            }
+        }
+    }
+
+    /// The wait that ends well asks nothing more.
+    func testAWaitForAnAddressThatComesAsksForNoState() async throws {
+        let scripts = Lines()
+        _ = try await warnings(state: "hidden", { try await WaitCommand.parse(["--for-url", "http", "--timeout", "600"] + self.target).run() }, scripts: scripts)
+        XCTAssertFalse(scripts.all.contains { $0.contains("visibilityState") }, "\(scripts.all)")
     }
 
     func testAStateThatCannotBeReadDoesNotHideTheLastOne() async throws {
