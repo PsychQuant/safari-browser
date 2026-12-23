@@ -268,8 +268,8 @@ struct WaitCommand: AsyncParsableCommand {
     /// follows the tab from (verify R2).
     ///
     /// #480: when Safari gives no id for the window, the resolved target is a bare window number. It says neither which
-    /// tab was meant by a URL nor whose window it is once the order of the windows changes, so a target with a URL flag
-    /// or `--profile` is refused. Without them the user named a position, and each poll reads that position.
+    /// tab was meant nor whose window it is once the order of the windows changes, so a target that names a tab (by its
+    /// URL or its place) or a profile is refused. What is left is the current tab of a window, read afresh each time.
     private func resolveOnce() async throws -> Watched {
         let (initial, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         let profile = target.resolveProfile()
@@ -301,9 +301,14 @@ struct WaitCommand: AsyncParsableCommand {
             if let profile, !profile.isEmpty {
                 throw SafariBrowserError.windowCannotBeFollowed(target: "the target in the profile \"\(profile)\"")
             }
-            // As the user gave it: a tab that was the current one has become its window by now, and another tab can
-            // be the current one in the next poll.
-            return Watched(original: initial, target: initial, profile: nil, matcher: nil, tab: nil)
+            switch initial {
+            case .windowTab(let window, let tab):
+                throw SafariBrowserError.windowCannotBeFollowed(target: "window \(window) tab \(tab)")
+            case .documentIndex(let n):
+                throw SafariBrowserError.windowCannotBeFollowed(target: "document \(n)")
+            default:
+                return Watched(original: initial, target: initial, profile: nil, matcher: nil, tab: nil)
+            }
         case .resolvedTab(let windowID, let tab, _, _):
             return Watched(original: initial, target: anchored, profile: profile, matcher: nil,
                            tab: (windowID, WaitURLAnchor(position: tab)))

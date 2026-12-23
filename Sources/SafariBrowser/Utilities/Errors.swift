@@ -183,13 +183,13 @@ enum SafariBrowserError: LocalizedError {
             // following the position would run the rest of the protocol in
             // whatever tab slid into it. Steps already sent may have run.
             return """
-                The target tab changed mid-command: \(target). It closed, moved, or stopped being its window's current tab while the command ran.
+                The target tab changed mid-command: \(target). It closed, moved, stopped being its window's current tab, or went to a URL outside the pattern that named it while the command ran.
                 The command was not re-run in another tab; steps sent before the change may already have run in the original tab. Run `safari-browser documents` to re-discover targets, then retry.
                 """
         case .windowCannotBeFollowed(let target):
             return """
                 Cannot wait on \(target): Safari gave no id for its window, so the wait could not tell it from another window later. It did not start.
-                Run the wait again, or name the tab by its place alone: --window N --tab-in-window M, without --profile and a URL flag. N counts all windows of Safari then.
+                Run the wait again, or wait on the current tab of a window with --window N alone. N counts all windows of Safari then.
                 """
         case .fileNotFound(let path):
             return "File not found: \(path)"

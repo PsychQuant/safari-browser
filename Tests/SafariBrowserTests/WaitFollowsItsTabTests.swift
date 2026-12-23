@@ -18,9 +18,6 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         private var reads = 0
         /// Changes the windows after the Nth read of a poll: the list of URLs, or the condition.
         var after: [Int: @Sendable (inout [Window]) -> Void] = [:]
-        /// After this read of a poll, tab 2 of each window is the current one; before, tab 1 is.
-        var selectTab2AfterRead: Int?
-        private var current: Int { selectTab2AfterRead.map { reads >= $0 ? 2 : 1 } ?? 1 }
         /// Every condition runs into the time limit of its script.
         var hangs = false
         /// Whether the condition is one that Safari can run.
@@ -48,7 +45,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             let gone = SafariBrowserError.appleScriptFailed("execution error: Invalid index. (-1719)")
             if script == SafariBridge.listAllWindowsScript {
                 _enumerations += 1
-                return FakeEnumeration.sourceForm(_windows.map { .titledTabs(id: $0.id, profile: $0.profile, urls: $0.urls, currentTab: current) })
+                return FakeEnumeration.sourceForm(_windows.map { .titledTabs(id: $0.id, profile: $0.profile, urls: $0.urls) })
             }
             if let id = number("URL of every tab of window id [0-9]+", in: script) {
                 guard let window = _windows.first(where: { $0.id == id }) else { throw gone }
@@ -60,7 +57,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
                 window = _windows.first { $0.id == id }; tab = number("tab [0-9]+ of", in: script)
             } else {
                 let n = number("(of|document of) window [0-9]+", in: script) ?? 1
-                window = n <= _windows.count ? _windows[n - 1] : nil; tab = number("tab [0-9]+ of window [0-9]+", in: script) == nil ? current
+                window = n <= _windows.count ? _windows[n - 1] : nil; tab = number("tab [0-9]+ of window [0-9]+", in: script) == nil ? 1
                     : number("tab [0-9]+ of", in: script)
             }
             guard let window, let tab, tab >= 1, tab <= window.urls.count else { throw gone }
@@ -149,7 +146,9 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
 
         let left = World([(101, "P", [a, b])])
         left.after[1] = { $0[0].urls[0] = "https://login.example/" }
-        assertChanged(try await run(watched + ["--first-match"], in: left), "left")
+        let gone = try await run(watched + ["--first-match"], in: left)
+        assertChanged(gone, "left")
+        XCTAssertTrue(gone?.localizedDescription.contains("went to a URL outside the pattern") ?? false, gone?.localizedDescription ?? "")
         XCTAssertEqual(left.conditionsRunIn, [])
 
         let last = World([(101, "P", [z, a])])
@@ -224,7 +223,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
     private func assertRefused(_ error: SafariBrowserError?, _ world: World, naming name: String, _ why: String, line: UInt = #line) {
         guard case .windowCannotBeFollowed(let target) = error else { return XCTFail("\(why): \(String(describing: error))", line: line) }
         XCTAssertTrue(target.contains(name), target, line: line)
-        XCTAssertTrue(error?.localizedDescription.contains("--window N --tab-in-window M") ?? false, line: line)
+        XCTAssertTrue(error?.localizedDescription.contains("--window N alone") ?? false, line: line)
         XCTAssertEqual(world.conditionsRunIn + world.askedForVisibility, [], why, line: line)
     }
 
@@ -269,22 +268,23 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    // spectra-scenario: wait / a window without an id / the tab at the position stops being the current one
-    func testATabPositionDoesNotBecomeTheCurrentTabOfItsWindow() async throws {
-        for target in [["--window", "1", "--tab-in-window", "1"], ["--document", "1"]] {
-            for condition in [["--js", "window.ready"], ["--for-url", "/b"]] {
+    // spectra-scenario: wait / a window without an id / a tab named by its place
+    func testATabNamedByItsPlaceIsRefusedWithoutAWindowID() async throws {
+        for (target, name) in [(["--window", "1", "--tab-in-window", "1"], "window 1 tab 1"), (["--window", "1", "--tab-in-window", "2"], "window 1 tab 2"),
+                               (["--document", "1"], "document 1"), (["--document", "2"], "document 2")] {
+            for condition in [["--js", "window.ready"], ["--for-url", "plaud"]] {
                 let world = World([(nil, "P", [a, b])])
-                world.selectTab2AfterRead = 1
-                assertTimeout(try await run(condition + target + ["--timeout", "2000"], in: world), "\(condition) \(target): tab 1 never shows b")
+                let error = try await run(condition + target + ["--timeout", "1000"], in: world)
+                assertRefused(error, world, naming: name, "\(condition) \(target)")
             }
         }
     }
 
-    // spectra-scenario: wait / a window without an id / a position
-    func testAPositionIsReadWithoutAWindowID() async throws {
-        for target in [["--document", "2"], ["--window", "2"], ["--window", "2", "--tab-in-window", "1"]] {
-            for condition in [["--js", "window.ready"], ["--for-url", "w2.example"]] {
-                let world = World([(nil, "工作", ["https://w1.example/"]), (nil, "P", ["https://w2.example/"])]); world.holdsIn = "w2.example/"
+    // spectra-scenario: wait / a window without an id / the current tab
+    func testTheCurrentTabOfAWindowIsReadWithoutAnID() async throws {
+        for (target, page) in [([], "w1.example"), (["--window", "2"], "w2.example")] {
+            for condition in [["--js", "window.ready"], ["--for-url", page]] {
+                let world = World([(nil, "工作", ["https://w1.example/"]), (nil, "P", ["https://w2.example/"])]); world.holdsIn = page + "/"
                 let error = try await run(condition + target + ["--timeout", "1000"], in: world)
                 XCTAssertNil(error, "\(condition) \(target)")
             }
