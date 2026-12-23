@@ -176,7 +176,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let script = fake.scripts[went]
         XCTAssertLessThan(try XCTUnwrap(script.range(of: "window.location.href")).lowerBound, try XCTUnwrap(script.range(of: "activate")).lowerBound, script)
         XCTAssertFalse(fake.scripts[..<went].contains { $0.contains("activate") })
-        XCTAssertEqual(fake.scripts.filter { $0.contains("set _id to id of window 1") }.count, 1, "\(fake.scripts)")
+        XCTAssertEqual(fake.scripts.filter { $0.contains("id of window 1") }.count, 1, "\(fake.scripts)")
         XCTAssertTrue(script.contains("window id 101"), script)
         XCTAssertFalse(script.contains("window 1"), script)
     }
@@ -260,7 +260,14 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
             XCTAssertTrue(printed.hasPrefix(elsewhere ? "note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed"
                                                       : "warning: open --focus-existing raised window 2 to front"), printed)
             XCTAssertEqual(navigations(fake), [])
-            XCTAssertEqual(newTabScripts(fake), elsewhere ? [SafariBridge.openURLInNewTabScript(page, window: .front)] : [])
+            XCTAssertEqual(newTabScripts(fake).count, elsewhere ? 1 : 0, "\(fake.scripts)")
+            if elsewhere {
+                // Written out here: what makes the script cannot also say what it should be.
+                let parts = try XCTUnwrap(newTabScripts(fake).first).components(separatedBy: "make new tab with properties {URL:\"\(page)\"}")
+                XCTAssertEqual(parts.count, 2, "\(fake.scripts)")
+                let place = parts[0].range(of: "tell ", options: .backwards).map { parts[0][$0.lowerBound...] } ?? ""
+                XCTAssertTrue(place.hasPrefix("tell front window\n"), String(place))
+            }
             XCTAssertEqual(fake.scripts.contains { $0.contains("set current tab of window id 202") }, !elsewhere, "\(fake.scripts)")
             XCTAssertEqual(fake.scripts.contains { $0.contains("set index") }, !elsewhere, "\(fake.scripts)")
         }
