@@ -812,28 +812,54 @@ enum SafariBridge {
 
     // MARK: - Focus-existing (Group 8: open default)
 
-    /// Pure helper: given an enumeration of windows, find the first tab
-    /// whose URL exactly matches `url`. Returns `(windowIndex,
-    /// tabInWindow, isCurrent)` or `nil`. Exact match (not substring)
-    /// so `open` does not focus unrelated pages that share a prefix.
-    static func findExactMatch(
-        url: String, in windows: [WindowInfo], profile: String? = nil
-    ) -> (window: Int, windowID: Int?, tabInWindow: Int, isCurrent: Bool)? {
-        for window in windows where profile == nil || window.profile == profile {
-            for tab in window.tabs where tab.url == url {
-                return (window.windowIndex, window.windowID, tab.tabIndex, tab.isCurrent)
-            }
+    /// A tab whose URL is the one `open` was given.
+    struct TabMatch: Sendable, Equatable {
+        let window: Int
+        let windowID: Int?
+        let tabInWindow: Int
+        let isCurrent: Bool
+        /// Whether a new tab would be made in this same window: the front window, or that of the profile.
+        let wouldGetTheNewTab: Bool
+    }
+
+    /// Pure helper: the tabs whose URL exactly matches `url`, one for each window: its current tab when that is one,
+    /// else the first. Exact match (not substring) so `open` does not focus unrelated pages that share a prefix.
+    static func findExactMatches(url: String, in windows: [WindowInfo], profile: String? = nil) -> [TabMatch] {
+        let searched = windows.filter { profile == nil || $0.profile == profile }
+        let front = profile == nil ? 1 : searched.first?.windowIndex
+        return searched.compactMap { window in
+            let tabs = window.tabs.filter { $0.url == url }
+            guard let tab = tabs.first(where: \.isCurrent) ?? tabs.first else { return nil }
+            return TabMatch(window: window.windowIndex, windowID: window.windowID, tabInWindow: tab.tabIndex,
+                            isCurrent: tab.isCurrent, wouldGetTheNewTab: window.windowIndex == front)
         }
-        return nil
+    }
+
+    /// The first of them, in the order of the windows.
+    static func findExactMatch(url: String, in windows: [WindowInfo], profile: String? = nil) -> TabMatch? {
+        findExactMatches(url: url, in: windows, profile: profile).first
     }
 
     /// Async wrapper: enumerate Safari windows and search for an exact
     /// URL match. Used by `open` default dispatch (focus-existing) to
     /// decide between revealing the existing tab and opening a new one.
     /// With `profile` (#360) only that profile's windows are searched.
-    static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (window: Int, windowID: Int?, tabInWindow: Int, isCurrent: Bool)? {
-        let windows = try await listAllWindows()
-        return findExactMatch(url: url, in: windows, profile: profile)
+    ///
+    /// A match that is not in another Space comes first. When all of them are, the one in the window that would get the
+    /// new tab, which is the first that was searched, is focused there: a new tab next to it would only be a second
+    /// one. Else the answer is `crossSpaceNewTab`.
+    static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (match: TabMatch, action: FocusAction)? {
+        let matches = findExactMatches(url: url, in: try await listAllWindows(), profile: profile)
+        let current = matches.isEmpty ? nil : getCurrentSpace()
+        func space(_ match: TabMatch) -> UInt64? { windowSpace(match.window, match.windowID) }
+        let here = matches.first { match in
+            guard let current, let other = space(match) else { return true }
+            return current == other
+        }
+        guard let match = here ?? matches.first else { return nil }
+        let staysThere = here != nil || match.wouldGetTheNewTab
+        return (match, selectFocusAction(targetWindow: match.window, targetIsCurrent: match.isCurrent,
+                                         currentSpace: current, targetSpace: staysThere ? nil : space(match)))
     }
 
     /// One of four spatial-gradient outcomes for `open` focus-existing
@@ -846,6 +872,8 @@ enum SafariBridge {
     /// | `sameWindowTabSwitch` | Target is a background tab of the front window | passively interfering (no warning) |
     /// | `sameSpaceRaise` | Target is in a different window on the current Space | passively interfering (stderr warning) |
     /// | `crossSpaceNewTab` | Target is on a different macOS Space | non-interfering (new tab in current Space) |
+    ///
+    /// `findExactMatchingTab` says when a target on a different Space is focused all the same (#360).
     enum FocusAction: Sendable, Equatable {
         case noop
         case sameWindowTabSwitch
@@ -941,8 +969,10 @@ enum SafariBridge {
         return detectSpace(cgWindowID: cgID)
     }
 
-    /// Test seam: the Space of the window at a position.
-    @TaskLocal static var windowSpace: @Sendable (Int) -> UInt64? = { detectWindowSpace(windowIndex: $0) }
+    /// The Space of a window by its id, or by its position when the listing gave none. A test seam too.
+    @TaskLocal static var windowSpace: @Sendable (_ position: Int, _ id: Int?) -> UInt64? = { position, id in
+        id.flatMap { CGWindowID(exactly: $0) }.map { detectSpace(cgWindowID: $0) } ?? detectWindowSpace(windowIndex: position)
+    }
 
     /// Makes a tab the current one of its window and, with `raise`, brings that window and Safari to the front
     /// (spatial gradient Layers 2 and 3). The window is named by its id. The tab is switched before the window is
@@ -957,9 +987,9 @@ enum SafariBridge {
             """
     }
 
-    /// Focus an existing tab by applying the spatial-interference
-    /// gradient (Layers 1–4). Calls `selectFocusAction` to decide,
-    /// then executes the chosen action:
+    /// Focus an existing tab by executing the action that
+    /// `findExactMatchingTab` chose from the spatial-interference
+    /// gradient (Layers 1–4):
     /// - `.noop`: return immediately.
     /// - `.sameWindowTabSwitch`: switch to the tab, by the window's id when there is one.
     /// - `.sameSpaceRaise`: switch to the tab, then raise its window (raising
@@ -973,30 +1003,21 @@ enum SafariBridge {
     /// three branches it can be the empty string but callers typically
     /// pass the match URL for consistency.
     static func focusExistingTab(
-        window: Int,
-        windowID: Int? = nil,
-        tabInWindow: Int,
-        isCurrent: Bool,
+        _ match: TabMatch,
+        action: FocusAction,
         url: String = "",
         profile: String? = nil,
         newTabWindow: () async throws -> NewTabWindow = { .front },
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
-        let action = selectFocusAction(
-            targetWindow: window,
-            targetIsCurrent: isCurrent,
-            frontWindowIndex: 1,
-            currentSpace: getCurrentSpace(),
-            targetSpace: windowSpace(window)
-        )
         switch action {
         case .noop:
             return
         case .sameWindowTabSwitch:
-            try await runAppleScript(focusTabScript(window: window, windowID: windowID, tab: tabInWindow, raise: false))
+            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
         case .sameSpaceRaise:
-            try await runAppleScript(focusTabScript(window: window, windowID: windowID, tab: tabInWindow, raise: true))
-            warnWriter?("warning: open --focus-existing raised window \(window) to front (the matching tab lives in a background window).\n")
+            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: true))
+            warnWriter?("warning: open --focus-existing raised window \(match.window) to front (the matching tab lives in a background window).\n")
         case .crossSpaceNewTab:
             warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in \(profile == nil ? "the current Space" : "the front window of the profile").\n")
             try await openURLInNewTab(url, window: newTabWindow())

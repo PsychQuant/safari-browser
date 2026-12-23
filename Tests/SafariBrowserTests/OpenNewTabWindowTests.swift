@@ -188,7 +188,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / the page is open there
     func testAProfileAloneFocusesTheTabThatShowsThePage() async throws {
         let fake = Fake()
-        try await open(["https://own.example/2", "--profile", "個人"], on: fake)
+        try await SafariBridge.$windowSpace.withValue({ _, _ in nil }) { try await open(["https://own.example/2", "--profile", "個人"], on: fake) }
         XCTAssertEqual(navigations(fake), [])
         XCTAssertEqual(tabsMade(fake), 0)
         let focus = fake.scripts.filter { $0.contains("set current tab of") }
@@ -200,7 +200,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     /// The window is behind another one: raising it must not make the tab switch land in the other window.
     func testATabInABackgroundWindowIsFocusedByItsWindowsID() async throws {
         let fake = Fake()
-        try await SafariBridge.$windowSpace.withValue({ _ in nil }) { try await open(["https://work.example/2"], on: fake) }
+        try await SafariBridge.$windowSpace.withValue({ _, _ in nil }) { try await open(["https://work.example/2"], on: fake) }
         XCTAssertEqual(tabsMade(fake), 0)
         XCTAssertEqual(navigations(fake), [])
         let focus = fake.scripts.filter { $0.contains("set current tab of") }
@@ -215,6 +215,23 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    private static let behind = SafariBridge.TabMatch(window: 2, windowID: 202, tabInWindow: 2, isCurrent: false, wouldGetTheNewTab: false)
+
+    /// What is said and sent when a window is raised, and when a page in another Space is left alone.
+    func testRaisingAWindowAndLeavingOneAloneAreBothSaid() async throws {
+        for (action, line, sends) in [(SafariBridge.FocusAction.sameSpaceRaise, "warning: open --focus-existing raised window 2 to front", true),
+                                      (.crossSpaceNewTab, "note: open --focus-existing found a match in a different macOS Space", true),
+                                      (.sameWindowTabSwitch, "", true), (.noop, "", false)] {
+            let fake = Fake(), said = ExecSubprocessOutputTests.Output()
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) {
+                try await SafariBridge.focusExistingTab(Self.behind, action: action, url: "https://work.example/2", warnWriter: { said.append($0) })
+            }
+            XCTAssertTrue(line.isEmpty ? said.text.isEmpty : said.text.hasPrefix(line), said.text)
+            XCTAssertEqual(!fake.scripts.isEmpty, sends)
+            XCTAssertEqual(fake.scripts.contains { $0.contains("set index") && $0.contains("activate") }, action == .sameSpaceRaise, "\(fake.scripts)")
+        }
+    }
+
     /// The tab was closed and nothing took its place: the window is not raised, and nothing says that it was.
     func testATabThatIsGoneRaisesNothing() async throws {
         final class Box: @unchecked Sendable { var text = "" }
@@ -226,9 +243,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
                 if script.contains("tab 2 of") { throw SafariBrowserError.appleScriptFailed("Can’t get tab 2. (-1719)") }
                 return ""
             }) {
-                try await SafariBridge.$windowSpace.withValue({ _ in nil }) {
-                    try await SafariBridge.focusExistingTab(window: 2, windowID: 202, tabInWindow: 2, isCurrent: false, warnWriter: { said.text += $0 })
-                }
+                try await SafariBridge.focusExistingTab(Self.behind, action: .sameSpaceRaise, warnWriter: { said.text += $0 })
             }
             XCTFail("the switch failed")
         } catch {}
@@ -246,15 +261,62 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(fake.scripts.contains { $0.contains("set current tab of") || $0.contains("set index") }, "window 101 is left alone")
     }
 
-    /// The page is open in Work, whose window is in another Space; the window in front is another profile's.
-    func testATabInAnotherSpaceIsLeftAloneAndTheNewOneIsMadeInItsProfile() async throws {
-        try XCTSkipIf(SafariBridge.getCurrentSpace() == nil, "the current Space cannot be read here")
-        let fake = Fake()
-        try await SafariBridge.$windowSpace.withValue({ _ in .max }) {
-            try await open(["https://work.example/2", "--profile", "Work"], on: fake)
+    /// Work has two windows, 202 in front of 303, and the window in front of both is another profile's.
+    private func openInWork(_ url: String, inAnotherSpace: Set<Int>, _ tabs: (front: [String], back: [String])) async throws -> Fake {
+        guard let current = SafariBridge.getCurrentSpace() else { throw XCTSkip("the current Space cannot be read here") }
+        let fake = Fake(windows: [(101, "個人", ["https://own.example/1"]), (202, "Work", tabs.front), (303, "Work", tabs.back)])
+        try await SafariBridge.$windowSpace.withValue({ _, id in id.map(inAnotherSpace.contains) == true ? .max : current }) {
+            try await open([url, "--profile", "Work"], on: fake)
         }
-        assertOneNewTab(fake, in: 202, at: "https://work.example/2")
+        XCTAssertEqual(navigations(fake), [])
+        return fake
+    }
+
+    // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / a window in another Space
+    /// The new tab goes to the profile's front window, not to the front window, which is another profile's.
+    func testATabInAnotherSpaceIsLeftAloneAndTheNewOneIsMadeInItsProfile() async throws {
+        let page = "https://work.example/2"
+        let fake = try await openInWork(page, inAnotherSpace: [303], (["https://work.example/1"], [page]))
+        assertOneNewTab(fake, in: 202, at: page)
         XCTAssertFalse(fake.scripts.contains { $0.contains("set current tab of") || $0.contains("set index") }, "nothing is switched or raised")
+    }
+
+    // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / open twice
+    func testATabInTheCurrentSpaceComesFirst() async throws {
+        let page = "https://work.example/2"
+        let fake = try await openInWork(page, inAnotherSpace: [202], ([page], ["https://work.example/1", page]))
+        XCTAssertEqual(tabsMade(fake), 0)
+        XCTAssertEqual(fake.scripts.filter { $0.contains("set current tab of window id 303 to tab 2") && $0.contains("set index of window id 303") }.count, 1, "\(fake.scripts)")
+    }
+
+    // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / already where the new tab would go
+    /// A new tab would be made in the very window that shows the page.
+    func testATabWhereTheNewOneWouldGoIsFocusedInAnySpace() async throws {
+        let page = "https://work.example/2"
+        let fake = try await openInWork(page, inAnotherSpace: [202, 303], (["https://work.example/1", page], [page]))
+        XCTAssertEqual(tabsMade(fake), 0)
+        XCTAssertEqual(fake.scripts.filter { $0.contains("set current tab of window id 202 to tab 2") }.count, 1, "\(fake.scripts)")
+        let front = Fake() // without --profile the front window is that window, and it already shows the page
+        try await SafariBridge.$windowSpace.withValue({ _, _ in .max }) { try await open(["https://own.example/1"], on: front) }
+        XCTAssertEqual(tabsMade(front), 0)
+        XCTAssertFalse(front.scripts.contains { $0.contains("set current tab of") || $0.contains("set index") })
+    }
+
+    /// The Space is asked by the id of the window: the position may be another window's by then.
+    func testTheSpaceIsAskedByTheWindowsID() async throws {
+        let asked = ExecSubprocessOutputTests.Output(), fake = Fake()
+        try await SafariBridge.$windowSpace.withValue({ asked.append("\($0) \($1 ?? 0);"); return nil }) {
+            try await open(["https://work.example/2"], on: fake)
+        }
+        XCTAssertEqual(asked.text, SafariBridge.getCurrentSpace() == nil ? "" : "2 202;")
+    }
+
+    /// The page is open twice in one window, and the second of them is the tab that is shown.
+    func testTheTabThatIsShownComesBeforeAnEarlierOne() {
+        let windows = [SafariBridge.WindowInfo(windowIndex: 1, currentTabIndex: 2, tabs: [
+            .init(tabIndex: 1, url: "https://a.example/", title: "", isCurrent: false),
+            .init(tabIndex: 2, url: "https://a.example/", title: "", isCurrent: true)])]
+        XCTAssertEqual(SafariBridge.findExactMatch(url: "https://a.example/", in: windows)?.tabInWindow, 2)
     }
 
     func testReplaceTabOrATabFlagStillNavigatesInTheProfile() async throws {

@@ -29,7 +29,7 @@ struct OpenCommand: AsyncParsableCommand {
         name: .long,
         help: ArgumentHelp(
             "Opt-out of focus-existing: navigate the current tab of the front window (of the --profile) instead of focusing a matching existing tab.",
-            discussion: "Once the focus-existing default lands (Group 8), this flag restores v2.4 behavior where `open` always replaces the front tab's URL via JavaScript, even when a tab with that URL already exists."
+            discussion: "Once the focus-existing default lands (Group 8), this flag restores v2.4 behavior where `open` always replaces the front tab's URL via JavaScript, even when a tab with that URL already exists. It fails, and replaces nothing, when the window is known to have a dialog open (#360)."
         )
     )
     var replaceTab = false
@@ -127,12 +127,10 @@ struct OpenCommand: AsyncParsableCommand {
             return
         }
 
-        if let match = try await SafariBridge.findExactMatchingTab(url: url, profile: profile) {
+        if let found = try await SafariBridge.findExactMatchingTab(url: url, profile: profile) {
             try await SafariBridge.focusExistingTab(
-                window: match.window,
-                windowID: match.windowID,
-                tabInWindow: match.tabInWindow,
-                isCurrent: match.isCurrent,
+                found.match,
+                action: found.action,
                 url: url,
                 profile: profile,
                 newTabWindow: { try await newTabWindow() },
