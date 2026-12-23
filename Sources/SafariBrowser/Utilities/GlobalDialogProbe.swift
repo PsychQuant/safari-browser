@@ -10,7 +10,8 @@ extension DialogTreeSnapshot {
 }
 
 final class GlobalDialogProbe: @unchecked Sendable {
-    static let shared = GlobalDialogProbe(worker: .shared) { AXDialogProbeProvider() }
+    /// Bound only by tests.
+    @TaskLocal static var shared = GlobalDialogProbe(worker: .shared) { AXDialogProbeProvider() }
     private let worker: BoundedAXWorker
     private let inspect: @Sendable (DispatchTime, Int?) -> WindowDialogObservation
 

@@ -89,6 +89,8 @@ final class ScopedDialogInspectionTests: XCTestCase {
         unknown.fail = "id"
         XCTAssertEqual(scan(unknown).scanResult, .inspectionIncomplete)
         XCTAssertEqual(scan(p, scanner: .init(maxWindows: 1)).scanResult, .inspectionIncomplete)
+        XCTAssertEqual(DialogTreeScanner<ChangingIdentity>().scan(
+            provider: ChangingIdentity(), deadline: .now() + 1, targetWindowID: 42).scanResult, .inspectionIncomplete)
     }
 
     func testIncompleteTargetAndBudgetLimitsNeverDecideOrPress() {
@@ -113,6 +115,11 @@ final class ScopedDialogInspectionTests: XCTestCase {
         p.nodes[1]!.children.append(10)
         p.nodes[10] = Node(role: "AXSheet")
         XCTAssertEqual(scan(p).scanResult, .many(messages: ["Source Body", ""]))
+        XCTAssertEqual(DialogPressExecutor.perform(snapshot: scan(p), deadline: .now() + 1,
+            session: .init { [:] }, expectedWindowID: 42,
+            decide: { _ in XCTFail("two dialogs: nothing may be decided"); return 0 },
+            press: { _, _ in XCTFail("two dialogs: nothing may be pressed"); return .pressed }),
+            .ambiguous(messages: ["Source Body", ""]))
         p = twoWindows()
         p.nodes[4]!.subrole = "AXDialog"
         XCTAssertEqual(scan(p).scanResult, .many(messages: ["Source", ""]))

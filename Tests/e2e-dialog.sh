@@ -146,8 +146,11 @@ case "$SESSION_STATUS" in
 esac
 
 PRE_START=$(now_ms) || exit 1
-PRE=$("$SB" dialog list 2>&1)
+# The answer is on stdout; that a visible dialog can be missing from it is said on stderr (#326).
+PRE_ERR=$(mktemp) || exit 1
+PRE=$("$SB" dialog list 2>"$PRE_ERR")
 PRE_EXIT=$?
+PRE_NOTE=$(cat "$PRE_ERR"); rm -f "$PRE_ERR"
 PRE_END=$(now_ms) || exit 1
 if [[ $((PRE_END - PRE_START)) -lt 1000 ]]; then
     pass "global dialog list returns within 1 s ($((PRE_END - PRE_START)) ms)"
@@ -155,11 +158,11 @@ else
     fail "global dialog list returns within 1 s" "took $((PRE_END - PRE_START)) ms"
 fi
 if [[ "$PRE_EXIT" -ne 0 ]]; then
-    if [[ "$PRE" == *"Accessibility"* || "$PRE" == *"native dialog candidates were found"* ]]; then
-        echo "SKIP: dialog inspection unavailable or multiple dialogs present: $PRE"
+    if [[ "$PRE_NOTE" == *"Accessibility permission required"* || "$PRE_NOTE" == *"native dialog candidates were found"* ]]; then
+        echo "SKIP: dialog inspection unavailable or multiple dialogs present: $PRE_NOTE"
         exit 77
     fi
-    echo "FAIL: dialog list exited $PRE_EXIT: $PRE" >&2
+    echo "FAIL: dialog list exited $PRE_EXIT: $PRE_NOTE" >&2
     exit 1
 fi
 if [[ "$PRE" == "blocking dialog present"* ]]; then

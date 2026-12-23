@@ -4572,19 +4572,6 @@ enum SafariBridge {
 
     /// Strict scan for the `dialog` command: refuses to collapse several
     /// dialogs into one, and reports missing permission as missing permission.
-    static func scanBlockingDialogs(
-        session: GUISession = .live,
-        inspect: (() -> DialogScan)? = nil
-    ) -> DialogScan {
-        switch session.state {
-        case .locked: return .sessionLocked
-        case .unavailable: return .sessionUnavailable
-        case .available: break
-        }
-        if let inspect { return inspect() }
-        return GlobalDialogProbe.shared.scan()
-    }
-
     static func observeBlockingDialogs(windowID: Int? = nil, session: GUISession = .live) -> WindowDialogObservation {
         switch session.state {
         case .locked: return .unavailable(reason: "locked")
@@ -4593,6 +4580,9 @@ enum SafariBridge {
         }
         return GlobalDialogProbe.shared.observe(windowID: windowID)
     }
+
+    /// Test seam: the read that `pressDialogButton` presses from.
+    @TaskLocal static var dialogPressScan: (@Sendable (DispatchTime, Int?) -> DialogTreeSnapshot<AXDialogProbeProvider.Node>)?
 
     /// Press a dialog button via `AXPress`, but only after re-reading the dialog
     /// and letting `decide` rule on what it now says.
@@ -4624,7 +4614,7 @@ enum SafariBridge {
         if let press { return press(decide) }
         return BoundedAXWorker.shared.withExclusive(fallback: .inspectionIncomplete) {
             let deadline = DispatchTime.now() + 0.8
-            let snapshot = DialogTreeScanner<AXDialogProbeProvider>().scan(
+            let snapshot = dialogPressScan?(deadline, windowID) ?? DialogTreeScanner<AXDialogProbeProvider>().scan(
                 provider: AXDialogProbeProvider(session: session), deadline: deadline, targetWindowID: windowID)
             return DialogPressExecutor.perform(snapshot: snapshot, deadline: deadline, session: session,
                 expectedWindowID: expectedWindowID, decide: decide) { element, timeout in

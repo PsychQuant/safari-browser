@@ -35,8 +35,7 @@ safari-browser dialog dismiss --window-id 42 --button '好'
 ```
 
 Use an observed stable Safari ID, not z-order or a window index. The
-`blocking_dialog.window_id` field of `documents --json` can supply this identity
-when its observation succeeds; `null` is not usable. A caller that already owns
+`blocking_dialog.window_id` field of `documents --json` can supply this identity whenever it is not `null`, also for a window whose own inspection was incomplete. A caller that already owns
 a native target can use its known stable ID. No identity fallback is performed.
 
 For a caller-bound message, the existing paired expectation also selects scope:
@@ -65,9 +64,10 @@ AXPress and preceding AX reads are not an atomic transaction; this does not clai
 to eliminate every possible UI race or distinguish identical replacement dialogs
 inside the same window.
 
-The old global `no blocking dialog found` stdout and listing first line remain
-for harness compatibility. A no-candidate result now adds native AX visibility
-guidance on stderr. A visible but unexposed card requires manual handling; do not
+Without a scope the output on stdout is what it was: no window ID is printed, and no
+scoped dismissal is suggested, because that would drop the check that no other window
+has a dialog. A no-candidate result now adds a note on stderr that Safari does not
+expose every dialog. A visible but unexposed card requires manual handling; do not
 replay the save/click, repeatedly retry the same scan, guess Return, or click by
 coordinates. No fallback action was added.
 
@@ -75,15 +75,11 @@ coordinates. No fallback action was added.
 
 The branch was merged with `main` on 2026-12-23, with #333 (a window with a toolbar or
 a tab bar is not a dialog itself, which holds for the selected window too). The full
-unit suite passes on macOS 27. No scoped command was run on a real Safari.
+unit suite passes on macOS 27; its tests run both commands with `--window-id` against
+simulated windows. No scoped command was run on a real Safari.
 
 ## Verification performed in Linux
 
-- `python3 Tests/portable-dialog-tests.py` with Swift 6.0.3 and a local
-  swift-argument-parser 1.5.0 checkout: **58 XCTest cases, zero failures**.
-  This stages real scanner, worker, observation, command/decision and rendering
-  code, with inert macOS bridge/provider/session/daemon/trace boundaries. It is
-  not a full application build and does not validate actual AX attribute reads.
 - Scope-branch mutation: replacing the scoped branch condition with `false`
   caused `testUnrelatedUnreadableWindowDoesNotBlockExplicitTarget` to fail four
   assertions, including no press occurring. Restoring it passed the same case.
@@ -96,9 +92,8 @@ unit suite passes on macOS 27. No scoped command was run on a real Safari.
 
 Other attempted checks, not passes:
 
-- `make test`: the downloaded Linux Swift runtime terminated with SIGILL. Other
-  initial subset attempts also encountered SIGILL; the reproducible single-job
-  runner subsequently completed. The runtime cause was not established.
+- `make test`: the downloaded Linux Swift runtime terminated with SIGILL. The cause was
+  not established.
 - Direct full-project `swift test -j 1`: compilation fails with `no such module
   'Darwin'` on Linux.
 - `Tests/dialog-harness-test.py`: 14/16 passed; the two failures were

@@ -1,3 +1,4 @@
+import ApplicationServices
 import ArgumentParser
 import Foundation
 import XCTest
@@ -106,7 +107,139 @@ final class ScopedDialogCommandTests: XCTestCase {
         XCTAssertTrue(text.contains("dialog dismiss --window-id 42 --button"))
         let none = try DialogListCommand.output(for: .none, windowID: 42)
         XCTAssertEqual(none, "Safari window id 42\nno blocking dialog found")
-        XCTAssertTrue(SafariBrowserError.noBlockingDialog.localizedDescription.contains("Accessibility"))
+        XCTAssertTrue(SafariBrowserError.noBlockingDialog.localizedDescription.contains("exposes"))
         XCTAssertTrue(SafariBrowserError.noBlockingDialog.localizedDescription.contains("manually"))
+    }
+
+    // MARK: - from the command line to the scanner
+
+    /// Window 42 has the dialog; window 99 cannot be read. Only a scan that is confined to 42 is complete.
+    private func withUnreadableNeighbour(_ body: () async throws -> Void) async throws {
+        var windows = DialogTreeScannerTests.dialog
+        windows.roots = [8, 1]
+        windows.nodes[8] = .init(role: "AXWindow", id: 99)
+        windows.unreadableNodes = [8]
+        let provider = windows
+        try await GUISession.$live.withValue(GUISession { [:] }) {
+            try await GlobalDialogProbe.$shared.withValue(GlobalDialogProbe { provider }) { try await body() }
+        }
+    }
+
+    private func isIncomplete(_ error: any Error) -> Bool {
+        if case SafariBrowserError.dialogInspectionIncomplete = error { return true }
+        return false
+    }
+
+    // spectra-scenario: scoped-dialog-inspection / The command confines the scan / list with and without the option
+    func testListScansOnlyTheWindowItWasGiven() async throws {
+        try await withUnreadableNeighbour {
+            let output = try await captured { try await DialogListCommand.parse(["--window-id", "42"]).run() }
+            XCTAssertTrue(output.contains("Source Body"), output)
+            do {
+                try await DialogListCommand.parse([]).run()
+                XCTFail("a scan of all windows is incomplete here")
+            } catch { XCTAssertTrue(isIncomplete(error), "\(error)") }
+        }
+    }
+
+    private final class Scopes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [Int?] = []
+        func add(_ value: Int?) { lock.withLock { values.append(value) } }
+        var all: [Int?] { lock.withLock { values } }
+    }
+
+    // spectra-scenario: scoped-dialog-inspection / The command confines the scan / the read before the press
+    func testDismissConfinesTheReadItPressesFrom() async throws {
+        for args in [["--window-id", "42"], ["--expect-window-id", "42", "--expect-message", "Source Body"]] {
+            let scopes = Scopes()
+            try await withUnreadableNeighbour {
+                try await SafariBridge.$dialogPressScan.withValue({ _, windowID in
+                    scopes.add(windowID)
+                    return DialogTreeSnapshot(isComplete: false)
+                }) {
+                    _ = try await captured {
+                        do {
+                            try await DialogDismissCommand.parse(["--button", "Continue"] + args).run()
+                            XCTFail("the read before the press is incomplete")
+                        } catch { XCTAssertTrue(self.isIncomplete(error), "\(error)") }
+                    }
+                }
+            }
+            XCTAssertEqual(scopes.all, [42], "\(args)")
+        }
+    }
+
+    // MARK: - what is printed
+
+    // spectra-scenario: scoped-dialog-inspection / No scope was given / list and dismiss of all windows
+    func testWithoutAScopeNothingSuggestsOne() async throws {
+        try await GUISession.$live.withValue(GUISession { [:] }) {
+            try await GlobalDialogProbe.$shared.withValue(GlobalDialogProbe { DialogTreeScannerTests.dialog }) {
+                let listing = try await captured { try await DialogListCommand.parse([]).run() }
+                XCTAssertEqual(listing, DialogListCommand.describe(
+                    .init(message: "Source Body", buttons: ["Cancel", "Continue"])) + "\n")
+                XCTAssertTrue(listing.contains("  safari-browser dialog dismiss --button "), listing)
+                XCTAssertFalse(listing.contains("window"), listing)
+            }
+        }
+        let dismissal = try await captured {
+            try DialogDismissCommand.parse(["--button", "Continue"]).execute(
+                inspect: { _ in self.observation() }, press: { _, _, _ in .pressed })
+        }
+        XCTAssertFalse(dismissal.contains("window id"), dismissal)
+    }
+
+    // spectra-scenario: scoped-dialog-inspection / Two dialogs in the scope / what the error says
+    func testAmbiguityNamesTheScope() throws {
+        var two = DialogTreeScannerTests.dialog
+        two.nodes[1]!.children.append(10)
+        two.nodes[10] = .init(role: "AXSheet")
+        let scan = observation(two).scanResult
+        XCTAssertThrowsError(try DialogListCommand.output(for: scan, windowID: 42)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("in Safari window id 42"), error.localizedDescription)
+            XCTAssertFalse(error.localizedDescription.contains("close the extra window"), error.localizedDescription)
+        }
+        XCTAssertThrowsError(try DialogListCommand.output(for: scan)) { error in
+            XCTAssertFalse(error.localizedDescription.contains("window id"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("close the extra window"), error.localizedDescription)
+        }
+        for args in [["--window-id", "42"], ["--expect-window-id", "42", "--expect-message", "Source Body"]] {
+            let command = try DialogDismissCommand.parse(["--button", "Continue"] + args)
+            XCTAssertThrowsError(try command.execute(inspect: { _ in observation(two) }, press: { _, _, _ in .pressed })) {
+                XCTAssertTrue($0.localizedDescription.contains("in Safari window id 42"), $0.localizedDescription)
+            }
+        }
+    }
+
+    // spectra-scenario: scoped-dialog-inspection / A warning about a known window / what it says to run
+    func testWarningsPointAtTheWindowTheyAreAbout() {
+        let dialog = SafariBridge.BlockingDialog(message: "Sure?", buttons: ["OK"])
+        for (key, command) in [(BlockingDialogGate.WindowKey.id(42), "safari-browser dialog list --window-id 42"),
+                               (.front, "safari-browser dialog list")] {
+            for line in [BlockingDialogWarning.firstLine(windowKey: key, dialog: dialog),
+                         BlockingDialogWarning.unmappableLine(windowKey: key)] {
+                XCTAssertTrue(line.hasSuffix(command), line)
+            }
+        }
+    }
+
+    /// Standard output of `body`.
+    private func captured(_ body: () async throws -> Void) async throws -> String {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("scoped-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let handle = try FileHandle(forWritingTo: file)
+        fflush(stdout)
+        let saved = dup(STDOUT_FILENO)
+        dup2(handle.fileDescriptor, STDOUT_FILENO)
+        let result: Result<Void, any Error>
+        do { result = .success(try await body()) } catch { result = .failure(error) }
+        fflush(stdout)
+        dup2(saved, STDOUT_FILENO)
+        close(saved)
+        try handle.close()
+        try result.get()
+        return try String(contentsOf: file, encoding: .utf8)
     }
 }
