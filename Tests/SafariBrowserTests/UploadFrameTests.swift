@@ -297,6 +297,11 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             try await frame.upload("AAAABBBB", chunkSize: 4) { $0.contains("'BBBB'") ? "OK" : page.evaluate($0) ?? "" }
             XCTFail("the last chunk was lost")
         } catch { XCTAssertEqual(error as? UploadFrameFailure, .incomplete) }
+        // The first one twice and the second not at all: the length is right, the content is not.
+        do {
+            try await frame.upload("AAAABBBB", chunkSize: 4) { page.evaluate($0.contains("'BBBB'") ? $0.replacingOccurrences(of: "'BBBB'", with: "'AAAA'").replacingOccurrences(of: "!== 1)", with: "!== 0)") : $0) ?? "" }
+            XCTFail("the first chunk stood in for the second")
+        } catch { XCTAssertEqual(error as? UploadFrameFailure, .incomplete) }
         // What a daemon's client says when the time is over, and when the connection was lost for another reason.
         let late = DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.ioError(DaemonClient.Error.timedOut).description)
         for (failure, busy) in [(SafariBrowserError.appleScriptFailed("x"), false), (SafariBrowserError.processTimedOut(command: "x", seconds: 1), true),
