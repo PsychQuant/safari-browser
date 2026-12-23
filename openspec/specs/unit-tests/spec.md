@@ -177,11 +177,11 @@ code:
 ---
 ### Requirement: A unit test run that says nothing is ended
 
-`scripts/run-unit-tests.py` SHALL end a run that has written no output for the silence limit, and SHALL exit with status 1. It SHALL write to stderr that there was no output for that time, and the last lines that were written. The processes of the run SHALL be ended with it, also those in a process group of their own. When they cannot be listed, stderr SHALL say that some of them may still run. The run SHALL be ended also when stderr cannot be written.
+`scripts/run-unit-tests.py` SHALL end a run that has written no output for the silence limit, and SHALL exit with status 1. It SHALL write to stderr that there was no output for that time, and the last lines that were written, also one without a line end. The processes of the run SHALL be ended with it, also those in a process group of their own. When they cannot be listed, stderr SHALL say that some of them may still run. The run SHALL be ended also when stderr cannot be written.
 
 When `swift` has ended, its output SHALL have 15 seconds, or the silence limit if that is shorter, to end as well. A process that has left the tree of the run SHALL NOT keep the runner waiting for longer, whether it writes or not: the exit status is 1 then.
 
-The limit is on silence, not on the length of the run; every piece of output counts, also without a line end, at the time the run writes it. How fast the output of the runner is read SHALL NOT decide the result, and a run that hangs SHALL be ended also while nobody reads; the runner itself then still waits until its output has been read. When its output cannot be written, because the reader has gone, the exit status SHALL be 1.
+The limit is on silence, not on the length of the run; every piece of output counts, also without a line end, at the time the run writes it. How fast the output of the runner is read SHALL NOT decide the result, and a run that hangs SHALL be ended also while nobody reads; the runner itself then still waits until its output has been read. When its output cannot be written, the line that says that the run passed included, the exit status SHALL be 1, whatever the exit status of `swift` was, and stderr SHALL say so.
 
 The output SHALL be passed on as it came, byte by byte and whatever the locale, except that CR and CR LF count as line ends and are written as LF. A byte that is no UTF-8 SHALL NOT end the run.
 
@@ -195,8 +195,8 @@ The limit SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LI
 ##### Example: a test process in a group of its own
 
 - **GIVEN** a test process that ignores SIGTERM, has a process group of its own, and was started by a process that `swift` started
-- **WHEN** it has written "Test Case testStuck started." and nothing more for the limit
-- **THEN** it is ended, stderr contains that line, and the exit status is 1
+- **WHEN** it has written the line "Test Case testStuck started." and "HALF" without a line end, and nothing more for the limit
+- **THEN** it is ended, stdout and stderr contain both, and the exit status is 1
 
 ##### Example: a process that left the tree holds the output
 
@@ -255,9 +255,10 @@ The limit SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LI
 
 ##### Example: the reader has gone
 
-- **GIVEN** a run that passes, and a runner that writes to a pipe whose reader has gone
-- **WHEN** the run ends
-- **THEN** the exit status is 1, and stderr says that the output could not be passed on
+| The reader goes | `swift` ends with | Exit status, and stderr |
+| --- | --- | --- |
+| before the first line | 0, 1 or 2 | 1, says that the output could not be passed on |
+| after the last line of the run, before the line that says it passed | 0 | 1, says that the output could not be passed on |
 
 #### Scenario: The processes cannot be listed
 
