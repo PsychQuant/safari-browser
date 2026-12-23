@@ -121,6 +121,12 @@ The rows and window ids the system derives from the enumeration SHALL depend onl
 - **WHEN** the current tab of a window of a named profile, with three tabs, has a title holding U+001E, a record for tab 99 of window 1 with a URL on another host, and U+001E again
 - **THEN** the enumeration yields exactly three tabs for that window, the decoded title holds those characters unchanged, and the window keeps its own profile and window id
 
+##### Example: the row of documents --json
+
+- **GIVEN** one tab whose title holds U+001E and a record for another tab
+- **WHEN** the rows of `documents --json` are made
+- **THEN** there is one row, with that title unchanged and the keys `blocking_dialog`, `index`, `is_current`, `profile`, `tab_in_window`, `title`, `url`, `visibility`, `window` and `window_id`
+
 #### Scenario: a title cut inside a surrogate pair
 
 - **WHEN** a window with id 4711 has two tabs, the second of which is current and has the title `a` × 999 followed by an unpaired U+D83D (Safari's 1000-unit cut through `😀`), and the window name is `個人 — ` followed by that title
