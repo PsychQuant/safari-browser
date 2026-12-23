@@ -18,8 +18,13 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         private var reads = 0
         /// Changes the windows after the Nth read of a poll: the list of URLs, or the condition.
         var after: [Int: @Sendable (inout [Window]) -> Void] = [:]
+        /// After this read of a poll, tab 2 of each window is the current one; before, tab 1 is.
+        var selectTab2AfterRead: Int?
+        private var current: Int { selectTab2AfterRead.map { reads >= $0 ? 2 : 1 } ?? 1 }
         /// Every condition runs into the time limit of its script.
         var hangs = false
+        /// Whether the condition is one that Safari can run.
+        var parses = true
         private var _askedForVisibility: [String] = []
         /// The URL of each tab that was asked, by itself, whether it is hidden.
         var askedForVisibility: [String] { lock.withLock { _askedForVisibility } }
@@ -43,7 +48,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             let gone = SafariBrowserError.appleScriptFailed("execution error: Invalid index. (-1719)")
             if script == SafariBridge.listAllWindowsScript {
                 _enumerations += 1
-                return FakeEnumeration.sourceForm(_windows.map { .titledTabs(id: $0.id, profile: $0.profile, urls: $0.urls) })
+                return FakeEnumeration.sourceForm(_windows.map { .titledTabs(id: $0.id, profile: $0.profile, urls: $0.urls, currentTab: current) })
             }
             if let id = number("URL of every tab of window id [0-9]+", in: script) {
                 guard let window = _windows.first(where: { $0.id == id }) else { throw gone }
@@ -55,7 +60,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
                 window = _windows.first { $0.id == id }; tab = number("tab [0-9]+ of", in: script)
             } else {
                 let n = number("(of|document of) window [0-9]+", in: script) ?? 1
-                window = n <= _windows.count ? _windows[n - 1] : nil; tab = number("tab [0-9]+ of window [0-9]+", in: script) == nil ? 1
+                window = n <= _windows.count ? _windows[n - 1] : nil; tab = number("tab [0-9]+ of window [0-9]+", in: script) == nil ? current
                     : number("tab [0-9]+ of", in: script)
             }
             guard let window, let tab, tab >= 1, tab <= window.urls.count else { throw gone }
@@ -69,7 +74,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             if hangs { throw SafariBrowserError.processTimedOut(command: "osascript -e " + script, seconds: 30) }
             defer { read() }
             _conditionsRunIn.append(url)
-            let answer = url.hasSuffix(holdsIn) ? "true|visible" : "|visible"
+            let answer = !parses ? "" : url.hasSuffix(holdsIn) ? "true|visible" : "|visible"
             return script.contains("set _u to URL of") ? url + "\u{1D}" + answer : answer
         }
     }
@@ -78,8 +83,9 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
 
     /// Runs the wait on a clock that only its sleeps move. Nil when it ended well.
     /// The timeouts here are multiples of the 500 ms between polls: a rest below one nanosecond would never pass.
-    private func run(_ args: [String], in world: World) async throws -> SafariBrowserError? {
-        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+    private func run(_ args: [String], in world: World,
+                     probe: @escaping @Sendable (BlockingDialogGate.WindowKey) -> BlockingDialogState = { _ in .clear }) async throws -> SafariBrowserError? {
+        let context = DaemonRequestContext(probe: probe, environment: [:])
         let clock = WaitCommandRoundTripTests.VirtualClock()
         let command = try WaitCommand.parse(args)
         do {
@@ -107,7 +113,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
 
     // MARK: - #475: wait --js and a tab named by its URL
 
-    // spectra-scenario: wait / the condition runs in the tab that was resolved, or nowhere / the tab leaves the pattern
+    // spectra-scenario: wait / the wait stays with the tab that was resolved / the tab leaves the pattern
     func testATabThatLeavesThePatternFailsTheWaitAlsoWhenAnotherTabMatches() async throws {
         for urls in [[a, b], [a, y, b], [a, z]] {
             let world = World([(101, "P", urls)])
@@ -118,7 +124,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    // spectra-scenario: wait / the condition runs in the tab that was resolved, or nowhere / a tab before it closes
+    // spectra-scenario: wait / the wait stays with the tab that was resolved / a tab before it closes
     func testATabThatMovedIsFollowedAndNotTheOneInItsPlace() async throws {
         let world = World([(101, "P", [z, a, b])])
         world.after[2] = { $0[0].urls.removeFirst() }
@@ -133,7 +139,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(error, "the condition held in the tab that moved")
     }
 
-    // spectra-scenario: wait / the condition runs in the tab that was resolved, or nowhere / a change between the two reads
+    // spectra-scenario: wait / the wait stays with the tab that was resolved / a change between the two reads
     func testAnAnswerOfAnotherTabDoesNotCount() async throws {
         let moved = World([(101, "P", [z, a, b])])
         moved.after[1] = { $0[0].urls.removeFirst() }
@@ -152,7 +158,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(error, "its old place is gone, and it is found in the new one")
     }
 
-    // spectra-scenario: wait / the condition runs in the tab that was resolved, or nowhere / an address that keeps changing
+    // spectra-scenario: wait / the wait stays with the tab that was resolved / an address that keeps changing
     func testAnAddressThatKeepsChangingWithinThePatternDoesNotEndTheWait() async throws {
         let world = World([(101, "P", [a, y])]); world.holdsIn = "#9"
         for n in 1...30 { world.after[n] = { $0[0].urls[0] = "https://plaud.example/a#\(min(n, 9))" } }
@@ -160,12 +166,34 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(error, "each poll found another address, until it stood still")
     }
 
-    // spectra-scenario: wait / the condition runs in the tab that was resolved, or nowhere / the address is not sent along
+    // spectra-scenario: wait / the wait stays with the tab that was resolved / the address is not sent along
     func testTheAddressOfThePageIsNotInTheErrorOfATimeout() async throws {
         let world = World([(101, "P", ["https://plaud.example/cb?code=SECRET"])]); world.hangs = true
         let error = try await run(watched, in: world)
         guard case .processTimedOut = error else { return XCTFail(String(describing: error)) }
         XCTAssertFalse(error?.localizedDescription.contains("SECRET") ?? true)
+    }
+
+    /// AppleScript has no regular expressions: the pattern is checked just before the script, and the answer of another
+    /// page still does not count.
+    // spectra-scenario: wait / the wait stays with the tab that was resolved / a regular expression
+    func testWithARegularExpressionAnAnswerOfAnotherPageDoesNotCountEither() async throws {
+        let world = World([(101, "P", [z, a, b])])
+        world.after[1] = { $0[0].urls.removeFirst() }
+        assertTimeout(try await run(["--js", "window.ready", "--url-regex", "plaud.example/[ab]", "--first-match", "--timeout", "2000"], in: world), "b answered once")
+        XCTAssertEqual(world.conditionsRunIn.filter { $0 == b }.count, 1)
+
+        let left = World([(101, "P", [a, b])])
+        left.after[1] = { $0[0].urls[0] = "https://login.example/" }
+        assertChanged(try await run(["--js", "window.ready", "--url-regex", "plaud.example/a", "--timeout", "2000"], in: left), "left")
+        XCTAssertEqual(left.conditionsRunIn, [])
+    }
+
+    func testABlockingDialogOnTheWindowEndsTheWait() async throws {
+        let world = World([(101, "P", [a, b])])
+        let error = try await run(watched + ["--first-match"], in: world, probe: { _ in .present(.init(message: "Leave?", buttons: ["OK"])) })
+        guard case .javaScriptDialogBlocking = error else { return XCTFail(String(describing: error)) }
+        XCTAssertEqual(world.conditionsRunIn, [])
     }
 
     func testANavigationWithinThePatternIsFollowed() async throws {
@@ -176,7 +204,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(world.conditionsRunIn, [a, b])
     }
 
-    // spectra-scenario: wait / the condition runs in the tab that was resolved, or nowhere / the tab closes
+    // spectra-scenario: wait / the wait stays with the tab that was resolved / the tab closes
     func testATabThatClosesNamesNoOtherTab() async throws {
         for closes in [{ $0[0].urls.removeFirst() }, { $0.removeFirst() }] as [@Sendable (inout [Window]) -> Void] {
             let world = World([(101, "P", [a, y]), (102, "工作", [z, z])])
@@ -211,6 +239,25 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: wait / a window without an id / the other window has one
+    func testATabOfAProfileIsLookedUpOnce() async throws {
+        // The first window of P is window 2 of Safari, and the second window of P is window 3, which has an id.
+        for tab in ["1", "2"] {
+            for target in [["--window", "1", "--tab-in-window", tab], ["--document", tab]] {
+                for condition in [["--js", "window.ready"], ["--for-url", "w3.example"]] {
+                    let world = World([(nil, "工作", ["https://w1.example/", y]), (nil, "P", ["https://w2.example/", y]), (303, "P", ["https://w3.example/", "https://w3.example/"])])
+                    world.holdsIn = "w3.example/"
+                    let error = try await run(condition + target + ["--profile", "P", "--timeout", "1000"], in: world)
+                    assertRefused(error, world, naming: "\"P\"", "\(condition) \(target)")
+                    XCTAssertEqual(world.enumerations, 1, "\(condition) \(target)")
+                }
+            }
+        }
+        let known = World([(101, "工作", ["https://w1.example/"]), (102, "P", [y, "https://w2.example/"])]); known.holdsIn = "w2.example/"
+        let error = try await run(["--js", "window.ready", "--window", "1", "--tab-in-window", "2", "--profile", "P", "--timeout", "1000"], in: known)
+        XCTAssertNil(error, "with an id the tab is read")
+    }
+
     // spectra-scenario: wait / a window without an id / a tab named by its URL
     func testATabNamedByItsURLIsRefusedWithoutAWindowID() async throws {
         for profile in [[], ["--profile", "P"]] {
@@ -218,6 +265,17 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
                 let world = World([(nil, "P", [a, b])])
                 let error = try await run(condition + ["--url", "plaud.example/a", "--timeout", "1000"] + profile, in: world)
                 assertRefused(error, world, naming: "plaud.example/a", "\(condition) \(profile)")
+            }
+        }
+    }
+
+    // spectra-scenario: wait / a window without an id / the tab at the position stops being the current one
+    func testATabPositionDoesNotBecomeTheCurrentTabOfItsWindow() async throws {
+        for target in [["--window", "1", "--tab-in-window", "1"], ["--document", "1"]] {
+            for condition in [["--js", "window.ready"], ["--for-url", "/b"]] {
+                let world = World([(nil, "P", [a, b])])
+                world.selectTab2AfterRead = 1
+                assertTimeout(try await run(condition + target + ["--timeout", "2000"], in: world), "\(condition) \(target): tab 1 never shows b")
             }
         }
     }
@@ -234,6 +292,17 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
     }
 
     // MARK: - #481: a condition that cannot run
+
+    /// The note about a condition that was never answered: one answer that did not count does not take it away, and a
+    /// page that answers from ever new addresses does not get it.
+    func testOnlyAConditionThatNeverRanIsCalledUnanswered() async throws {
+        for (parses, unanswered) in [(false, true), (true, false)] {
+            let world = World([(101, "P", [a, y])]); world.parses = parses
+            for n in 1...40 { world.after[n] = { $0[0].urls[0] = "https://plaud.example/a#\(n)" } }
+            guard case .timeout(_, _, let noted) = try await run(watched, in: world) else { return XCTFail("\(parses)") }
+            XCTAssertEqual(noted, unanswered)
+        }
+    }
 
     // spectra-scenario: wait / a condition that cannot run / a comment at the end
     func testACommentAtTheEndOfTheConditionDoesNotBreakIt() throws {
