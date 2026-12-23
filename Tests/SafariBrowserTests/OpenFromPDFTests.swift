@@ -25,11 +25,17 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         private(set) var went: String?
         /// The tab that window 7 shows. This one is tab 2; any other holds a web page.
         var currentTab = 2
+        /// Whether window 7 is the front one, `window 1`; and whether Safari tells the id of a window.
+        var inFront = true, tellsIDs = true
+        /// What the script reads as the numbers of the tab and the window, when it is not what Safari would tell.
+        var numbers: String?
+        private let at: String
         /// The time each read was given for its answer.
         private(set) var allowed: [TimeInterval] = []
 
         init(_ url: String, type: String = "application/pdf", _ follows: Follows = .never, failing: Int? = 0, mark: Mark = .kept,
              readTakes: TimeInterval = 0, resolver: String = "") {
+            at = url
             document = Self.document(url, type: type)
             document.evaluateScript(resolver)
             self.mark = mark
@@ -63,6 +69,13 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         }
 
         func respond(_ script: String) throws -> String {
+            if script.contains("set windowCount to count of windows") {
+                return FakeEnumeration.sourceForm([.titledTabs(id: tellsIDs ? 7 : nil, profile: "Home", urls: ["https://conf.example/", at])])
+            }
+            if script.contains("to get id of window 1") {
+                guard tellsIDs else { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
+                return "7"
+            }
             sent.append(script)
             let parts = script.components(separatedBy: "do JavaScript \"").last!.components(separatedBy: "\" in ")
             let js = parts[0].replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
@@ -74,14 +87,19 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
                 }
                 var answer = document.evaluateScript(js)!.toString()!
                 went = document.evaluateScript("went").flatMap { $0.isNull ? nil : $0.toString() }
-                if answer.hasPrefix("SBPDF:"), script.contains("(index of current tab of window id 7)") { answer += "\u{1D}\(currentTab)" }
+                if answer.hasPrefix("SBPDF:"), script.range(of: #"\(index of current tab of (window id 7|window 1)\) & \(character id 29\) & \(id of \1\)"#, options: .regularExpression) != nil {
+                    answer += numbers ?? "\u{1D}\(currentTab)\u{1D}7"
+                }
                 return Self.returnsWhatWasLeft(script) ? answer : ""
             }
             reads += 1
             clock += readTakes
             if failing.map({ reads <= $0 }) ?? true { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
             if case .after(let n, let url) = follows, reads > n, went != nil { document = Self.document(url.absoluteString, type: "text/html") }
-            let shown = reference == "document of window id 7" ? currentTab : reference == "tab 2 of window id 7" ? 2 : 0
+            // `window 1` is window 7 while that is in front; its tab 2 is the PDF, and every other tab is a web page.
+            let window = reference.components(separatedBy: " of ").last!
+            let here = window == "window id 7" || window == "window 1" && inFront
+            let shown = !here ? 0 : reference.hasPrefix("document of ") ? currentTab : reference.hasPrefix("tab 2 of ") ? 2 : 0
             return (shown == 2 ? document : Self.document("https://other.example/", type: "text/html")).evaluateScript(js)!.toString()
         }
     }
@@ -129,6 +147,44 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(tab.markedProperties, [])
     }
 
+    // spectra-scenario: navigation / A tab that shows a PDF keeps its document / each way to name the tab
+    /// Another window comes to the front, and in window 7 another tab, from the second pause on.
+    func testEveryWayToNameTheTabIsReported() async throws {
+        for tellsIDs in [true, false] {
+            for target: SafariBridge.TargetDocument in [.urlMatch(.contains("p.pdf")), .documentIndex(2), .windowTab(window: 1, tabInWindow: 2), .windowIndex(1), .frontWindow] {
+                let tab = Tab("https://conf.example/p.pdf"); tab.tellsIDs = tellsIDs
+                let printed = try await open("https://conf.example/news", tab, target: target) { tab, seconds in
+                    tab.advance(seconds)
+                    if tab.clock > 0.3 { tab.currentTab = 3; tab.inFront = false }
+                }
+                XCTAssertEqual(tab.went, "https://conf.example/news", "\(target)")
+                XCTAssertTrue(printed.hasPrefix("Warning: after 5 s the tab still runs the PDF"), "\(target), ids \(tellsIDs): \(printed)")
+                XCTAssertTrue(tab.sent.dropFirst().allSatisfy { $0.hasSuffix("in tab 2 of window id 7") }, "\(target), ids \(tellsIDs): \(tab.sent.last ?? "")")
+            }
+        }
+    }
+
+    // spectra-scenario: navigation / A tab that shows a PDF cannot be asked / its number cannot be read
+    func testATabWithoutANumberIsNotGuessed() async throws {
+        for numbers in ["", "\u{1D}2", "\u{1D}\u{1D}7", "\u{1D}0\u{1D}7", "\u{1D}2\u{1D}missing value"] {
+            let tab = Tab("https://conf.example/p.pdf"); tab.tellsIDs = false; tab.numbers = numbers
+            let printed = try await open("https://conf.example/news", tab, target: .frontWindow)
+            XCTAssertTrue(printed.hasPrefix("Note: whether the new page replaced the PDF in the tab could not be checked: which tab it is could not be read."), printed)
+            XCTAssertEqual(tab.reads, 0)
+        }
+    }
+
+    /// A daemon logs what a script answers, so the query and the fragment stay in the page (#230).
+    func testTheAnswerOfTheScriptHasNoQueryAndNoFragment() throws {
+        for (url, answer) in [("https://conf.example/p.pdf?token=SECRET#page=1", "https://conf.example/p.pdf?"),
+                              ("https://conf.example/p.pdf#SECRET", "https://conf.example/p.pdf#"), ("https://conf.example/p.pdf", "https://conf.example/p.pdf")] {
+            for mark in [Tab.Mark.kept, .fixed] {
+                let script = SafariBridge.navigationScript(url: "https://conf.example/news", docRef: "tab 2 of window id 7", mark: "__sbLeftPDF_" + String(repeating: "A", count: 32))
+                XCTAssertEqual(try Tab(url, mark: mark).respond(script + "\nreturn _left"), (mark == .kept ? "SBPDF:" : "SBPDF?:") + answer)
+            }
+        }
+    }
+
     /// WebKit shows both types with its PDF viewer (`save-pdf` takes both).
     func testAPDFOfTheOlderTypeIsReadBack() async throws {
         let printed = try await open("https://conf.example/news", Tab("https://conf.example/p.pdf", type: "text/pdf"))
@@ -145,14 +201,14 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
                 if line.contains("set URL") || line.contains("get name of") { return nil }
                 if line.contains("activate") { return "delay 0" }
                 if line.contains("tell application") || line == "end tell" { return nil }
-                return line.replacingOccurrences(of: "index of current tab of window id 7", with: "4")
+                return line.replacingOccurrences(of: "index of current tab of window id 7", with: "4").replacingOccurrences(of: "id of window id 7", with: "7")
                     .replacingOccurrences(of: "count of windows", with: "1").replacingOccurrences(of: "make new document", with: "error")
                     .replacingOccurrences(of: #" with properties \{.*\}"#, with: "", options: .regularExpression)
             }
             var error: NSDictionary?
             let answer = NSAppleScript(source: lines.joined(separator: "\n"))!.executeAndReturnError(&error)
             XCTAssertNil(error, lines.joined(separator: "\n"))
-            XCTAssertEqual(answer.stringValue, script.contains("index of current tab") ? "SBPDF:x\u{1D}4" : "SBPDF:x")
+            XCTAssertEqual(answer.stringValue, script.contains("index of current tab") ? "SBPDF:x\u{1D}4\u{1D}7" : "SBPDF:x")
         }
     }
 

@@ -1251,7 +1251,10 @@ enum SafariBridge {
         }
         if answer.hasPrefix(leftPDFMark) {
             let left = pdfThatWasLeft(answer, docRef: docRef)
-            await reportPDFThatStayed(left.address, mark: mark, docRef: left.reference, warnWriter: warnWriter)
+            guard let reference = left.reference else {
+                return emitDiagnosticLine(uncheckedPDFNote("which tab it is could not be read"), warnWriter: warnWriter)
+            }
+            await reportPDFThatStayed(left.address, mark: mark, docRef: reference, warnWriter: warnWriter)
         } else if answer.hasPrefix(unmarkedPDFMark) {
             emitDiagnosticLine(uncheckedPDFNote("the PDF could not be marked"), warnWriter: warnWriter)
         }
@@ -1262,39 +1265,57 @@ enum SafariBridge {
     private static let locationMark = "SBDOC:"
     private static let currentDocument = "document of "
 
-    /// The address of the PDF in an answer that starts with `leftPDFMark`, and the reference to read its tab with.
-    /// `document of <window>` is whatever tab is the current one when it is read, so the tab that was current at the
-    /// navigation, which the script puts after the address, is named from then on. Without it `docRef` stays.
-    private static func pdfThatWasLeft(_ answer: String, docRef: String) -> (address: String, reference: String) {
+    private static let windowByID = "window id "
+
+    /// What a reference says about the tab and its window: `tab T of <window>`, or `document of <window>`, which is
+    /// whatever tab is the current one when it is read (`tab` nil).
+    private static func tabAndWindow(_ docRef: String) -> (tab: Int?, window: String) {
+        if docRef.hasPrefix(currentDocument) { return (nil, String(docRef.dropFirst(currentDocument.count))) }
+        let parts = docRef.components(separatedBy: " of ")
+        guard parts.count == 2, parts[0].hasPrefix("tab "), let tab = Int(parts[0].dropFirst(4)) else { return (nil, docRef) }
+        return (tab, parts[1])
+    }
+
+    /// The address of the PDF in an answer that starts with `leftPDFMark`, and the reference to read its tab with: the
+    /// tab and the window that were navigated, by the numbers the script read then where `docRef` does not hold them.
+    /// Another tab or another window can come to the front during the wait. nil when a number is missing.
+    private static func pdfThatWasLeft(_ answer: String, docRef: String) -> (address: String, reference: String?) {
         let parts = answer.dropFirst(leftPDFMark.count).components(separatedBy: "\u{1D}")
-        guard parts.count == 2, docRef.hasPrefix(currentDocument), let tab = Int(parts[1]), tab > 0 else { return (parts[0], docRef) }
-        return (parts[0], "tab \(tab) of \(docRef.dropFirst(currentDocument.count))")
+        let (tab, window) = tabAndWindow(docRef)
+        func number(_ part: Int) -> Int? { parts.count == 3 ? Int(parts[part]).flatMap { $0 > 0 ? $0 : nil } : nil }
+        guard let tab = tab ?? number(1),
+              let window = window.hasPrefix(windowByID) ? window : number(2).map({ windowByID + "\($0)" }) else { return (parts[0], nil) }
+        return (parts[0], "tab \(tab) of \(window)")
     }
 
     /// Navigates `docRef` and leaves in `_left` the address of the document it left if that was a PDF, else "".
     /// The PDF's document is marked with a property named `mark`, a name of this call: another document does not have
-    /// it, whatever its address, and neither another `open` nor the page has one of that name. Nothing is marked when the new address is only another place in the same document. A PDF that
-    /// does not keep the mark is reported with `unmarkedPDFMark`.
+    /// it, whatever its address, and neither another `open` nor the page has one of that name. Nothing is marked when the
+    /// new address is only another place in the same document. A PDF that does not keep the mark is reported with
+    /// `unmarkedPDFMark`. The address ends at its `?` or `#`: a daemon logs what a script answers.
     ///
     /// #9: `do JavaScript` avoids a race with the page's own redirects; `set URL` is for when it fails
     /// (`about:blank`, no open tab). A `do JavaScript` that answers nothing leaves its variable undefined.
     ///
-    /// A `docRef` that means the current tab gets the number of that tab put after the address (`pdfThatWasLeft`).
+    /// The number of the tab and the id of the window follow the address, for a `docRef` that does not hold both
+    /// (`pdfThatWasLeft`).
     static func navigationScript(url: String, docRef: String, mark: String) -> String {
         let js = "(function(){ var left = '', url = \(url.jsStringLiteral); try { if (document.contentType === 'application/pdf' || document.contentType === 'text/pdf') { "
             + "var to = ''; try { to = '' + new URL(url, location.href).href; } catch (e) {} "
             + "if (to.indexOf('#') < 0 || to.split('#')[0] !== location.href.split('#')[0]) { "
             + "var kept = false; try { window.\(mark) = 1; kept = window.\(mark) === 1; } catch (e) {} "
-            + "left = (kept ? '\(leftPDFMark)' : '\(unmarkedPDFMark)') + location.href; } } } catch (e) {} "
+            + "var at = location.href, cut = at.search(/[?#]/); "
+            + "left = (kept ? '\(leftPDFMark)' : '\(unmarkedPDFMark)') + (cut < 0 ? at : at.slice(0, cut + 1)); } } } catch (e) {} "
             + "try { window.location.href=url; } catch (e) { try { delete window.\(mark); } catch (_) {} throw e; } return left; })()"
-        let tabNumber = docRef.hasPrefix(currentDocument) ? """
+        let (tab, window) = tabAndWindow(docRef)
+        let numbers = tab != nil && window.hasPrefix(windowByID) ? "" : """
 
                     if _left starts with "\(leftPDFMark)" then
                         try
-                            set _left to _left & (character id 29) & (index of current tab of \(docRef.dropFirst(currentDocument.count)))
+                            set _left to _left & (character id 29) & (index of current tab of \(window)) & (character id 29) & (id of \(window))
                         end try
                     end if
-            """ : ""
+            """
         return """
                     set _left to ""
                     try
@@ -1306,7 +1327,7 @@ enum SafariBridge {
                         set _left to _left as text
                     on error
                         set _left to ""
-                    end try\(tabNumber)
+                    end try\(numbers)
             """
     }
 
