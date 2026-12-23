@@ -203,7 +203,9 @@ struct ResultSlot: Equatable, Sendable {
     }
 
     /// Whether another round trip to remove the slot is worth it after `error`. After a timeout it is not.
+    /// A daemon's client has an error of its own for it (#396).
     static func removalIsWorthTrying(after error: Error) -> Bool {
+        if let error = error as? DaemonClient.Error, error.isTimeout { return false }
         switch error as? SafariBrowserError {
         case .timeout?, .processTimedOut?: return false
         default: return true
