@@ -92,7 +92,7 @@ The check and the step are separate Apple events, so a tab switch that lands bet
 
 When the system has Accessibility permission (`AXIsProcessTrusted()` returns true) and the user supplies a targeting flag that resolves to a window that is not currently frontmost, the screenshot command SHALL capture that window using the Accessibility bounds path (`_AXUIElementGetWindow` + `kAXPositionAttribute` + `kAXSizeAttribute` + `screencapture -R`) WITHOUT raising the window to the front. This SHALL apply to background windows, minimized windows, and windows on non-active Spaces.
 
-When Accessibility permission is NOT granted, the screenshot command SHALL fall back to the legacy `screencapture -l <windowID>` path, which requires the window to be visible. In that case, the command SHALL emit a stderr warning indicating that enabling Accessibility permission would allow hidden-window capture.
+When Accessibility permission is NOT granted, a screenshot with a targeting flag SHALL fail with `accessibilityNotGranted`, whose message names the targeting flags and says how to grant the permission, and SHALL capture nothing: without Accessibility the window cannot be told from another one. A screenshot without a targeting flag needs no Accessibility permission: it finds the front window by its Core Graphics name.
 
 #### Scenario: Screenshot captures background window without raising
 
@@ -103,12 +103,12 @@ When Accessibility permission is NOT granted, the screenshot command SHALL fall 
 - **AND** window 1 SHALL remain the frontmost window
 - **AND** window 2 SHALL NOT be raised or brought to the active Space
 
-#### Scenario: Screenshot without Accessibility falls back with warning
+#### Scenario: A targeted screenshot without Accessibility fails
 
 - **WHEN** Accessibility permission is NOT granted
-- **AND** user runs `safari-browser screenshot --url plaud /tmp/plaud.png` while the plaud window is a background window
-- **THEN** the system SHALL emit a stderr warning describing how to enable Accessibility permission
-- **AND** SHALL attempt the legacy `screencapture -l` path against the resolved window ID
+- **AND** user runs `safari-browser screenshot --url plaud /tmp/plaud.png`
+- **THEN** the command SHALL fail with `accessibilityNotGranted`, and the message SHALL say how to grant the permission
+- **AND** no file SHALL be written
 
 #### Scenario: A window name cannot change which same-bounds window is captured
 
