@@ -344,6 +344,18 @@ The `--element` option SHALL require Accessibility permission (for `getAXWebArea
 - **WHEN** `screenshot --element h1` runs, and `screenshot --element h1 --url w2.example/1`
 - **THEN** both fail with `accessibilityRequired(flag: "--element")` before anything is sent to Safari
 
+<!-- @trace
+source: screenshot-element-crop
+updated: 2026-04-19
+code:
+  - Sources/SafariBrowser/Commands/ScreenshotCommand.swift
+  - Tests/SafariBrowserTests/ElementCropTests.swift
+  - Sources/SafariBrowser/Utilities/Errors.swift
+  - Sources/SafariBrowser/SafariBridge.swift
+  - Tests/SafariBrowserTests/ErrorsTests.swift
+  - Tests/Fixtures/element-crop-test.html
+-->
+
 ---
 ### Requirement: --element fails closed on no match, multi-match, zero-size, outside-viewport, and invalid selector
 
@@ -553,3 +565,15 @@ All message variants SHALL include the flag name verbatim, the System Settings p
 - **GIVEN** the errors for `--element`, `--content-only` and another flag
 - **WHEN** their descriptions are read
 - **THEN** each says what is captured without a targeting flag, and none contains `--window` or `--url`
+
+<!-- @trace
+source: screenshot-element-crop
+updated: 2026-04-19
+code:
+  - Sources/SafariBrowser/Commands/ScreenshotCommand.swift
+  - Tests/SafariBrowserTests/ElementCropTests.swift
+  - Sources/SafariBrowser/Utilities/Errors.swift
+  - Sources/SafariBrowser/SafariBridge.swift
+  - Tests/SafariBrowserTests/ErrorsTests.swift
+  - Tests/Fixtures/element-crop-test.html
+-->

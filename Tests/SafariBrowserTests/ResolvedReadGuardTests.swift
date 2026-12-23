@@ -735,6 +735,24 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             }
         }
     }
+
+    /// Without the id of its window there is only the position to look at.
+    // spectra-scenario: document-targeting / The code of js navigates its own tab / a window without an id
+    func testAWindowWithoutAnIDIsJudgedByThePositionAlone() async throws {
+        let new = "https://new.example/"
+        for navigates in [true, false] {
+            final class Front: @unchecked Sendable { var url = "https://w1.example/1" }
+            let front = Front()
+            let to = try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                await DaemonRequestContext.$appleScriptRunner.withValue({ _ in front.url }) {
+                    let before = await JSCommand.TabBefore.read(.frontWindow, firstMatch: false, profile: nil)
+                    if navigates { front.url = new }
+                    return await XCTUnwrapAsync(before)?.navigatedTo()
+                }
+            }
+            XCTAssertEqual(to, navigates ? new : nil)
+        }
+    }
     private func XCTUnwrapAsync<T>(_ value: T?) async -> T? { XCTAssertNotNil(value); return value }
 
     /// A page with one element, `clicks` and `el.value` counting what was done to it. `found` is what an earlier
@@ -1009,6 +1027,11 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         for once in ["docTarget: window.page)", "throw Self.pageStepFailure(error, page: window.page)"] {
             XCTAssertEqual(text[end.lowerBound...].components(separatedBy: once).count - 1, 1, once)
         }
+        // Each step that runs in the page names the resolved target.
+        let steps = text[end.lowerBound...].components(separatedBy: "\n").enumerated().filter { $0.element.contains("SafariBridge.doJavaScript(") || $0.element.contains("SafariBridge.getElementBoundsInViewport(") }
+        let lines = text[end.lowerBound...].components(separatedBy: "\n")
+        XCTAssertGreaterThanOrEqual(steps.count, 4)
+        for (n, line) in steps { XCTAssertTrue(lines[n..<min(n + 8, lines.count)].joined().contains("target: docTarget"), line) }
         for call in ["target.resolve", "resolveWindowForCapture(", "resolveNativeTarget(", "resolveToConcreteTarget("] {
             XCTAssertFalse(outside.contains(call), call)
         }
