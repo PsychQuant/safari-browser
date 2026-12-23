@@ -2584,6 +2584,7 @@ enum SafariBridge {
     /// As above for a command that reads on afterwards, also when the call throws (#233). `ranIn` becomes the tab the
     /// code was run in, and stays nil when it was run in none. `target` becomes the tab of the last read: that is
     /// another one when the code itself took its tab away from the pattern, and nothing of this call is there.
+    /// `resultIsThere` is called when the length of a result was read: the code ran then, whatever becomes of the page.
     static func doJavaScriptLarge(
         _ code: String,
         following target: inout TargetDocument,
@@ -2591,7 +2592,8 @@ enum SafariBridge {
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil,
-        slot givenSlot: ResultSlot? = nil
+        slot givenSlot: ResultSlot? = nil,
+        resultIsThere: () -> Void = {}
     ) async throws -> String {
         // #231: a raw `.urlMatch` / `.documentIndex` is resolved ONCE here, as `doJavaScript` does at
         // its own boundary, so the reads that follow address the tab the first read used. Left raw,
@@ -2655,6 +2657,7 @@ enum SafariBridge {
                 if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
                 return ""
             }
+            resultIsThere()
             let result = try await readResultSlot(slot, length: totalLen, target: target, firstMatch: firstMatch)
             if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
             return result

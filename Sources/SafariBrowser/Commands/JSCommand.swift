@@ -180,11 +180,16 @@ struct JSCommand: AsyncParsableCommand {
         // #233: the tab the code was sent to, when that is another one than the target was resolved to.
         var documentTarget = initialTarget
         var preNavURL: String?
+        // Whether the code ran, or will when it is sent. Only then can it have been the code that took the page elsewhere.
+        // With two forms to try it is known to parse in neither, or is too long to be checked: a page that leaves by
+        // itself, before or between the two, looks the same as a navigation then.
+        var codeRuns = false
         do {
             // #76: user code is inlined into the injected string instead of routed through
             // page-context eval() — strict-CSP pages refuse eval, while `do JavaScript` itself
             // is UA-privileged and exempt.
             let forms = JSSyntaxHint.formsToTry(for: jsCode)
+            codeRuns = forms.count == 1
             for (attempt, form) in forms.enumerated() {
                 let wrapper = form == .expression
                     ? JSWrapper.inlineExpression(jsCode) : JSWrapper.inlineStatement(jsCode)
@@ -210,6 +215,7 @@ struct JSCommand: AsyncParsableCommand {
                     throw SafariBrowserError.appleScriptFailed(
                         "JavaScript error: \(message)\(JSWrapper.cspEvalHint(for: message) ?? "")")
                 case .stored(let slot, let length):
+                    codeRuns = true
                     do {
                         return try await readStoredResult(
                             slot: slot, length: length, target: documentTarget, firstMatch: firstMatch)
@@ -236,6 +242,7 @@ struct JSCommand: AsyncParsableCommand {
                     if let navURL = try await Self.navigatedAwayURL(
                         from: preNavURL, target: documentTarget,
                         firstMatch: firstMatch, profile: profile) {
+                        guard codeRuns else { throw SafariBrowserError.appleScriptFailed(Self.unknownRunMessage) }
                         Self.reportNavigation(to: navURL)
                         return nil
                     }
@@ -252,12 +259,17 @@ struct JSCommand: AsyncParsableCommand {
         } catch let error as SafariBrowserError {
             // The wrapper ran but a later round-trip found the tab somewhere else — settle it as
             // navigation if the URL agrees, otherwise the original error stands.
+            guard codeRuns else { throw error }
             try await Self.settleNavigationOrRethrow(
                 error, preNavURL: preNavURL, target: documentTarget,
                 firstMatch: firstMatch, profile: profile)
             return nil
         }
     }
+
+    /// The page went elsewhere, and the code is not known to parse (see `codeRuns`).
+    static let unknownRunMessage =
+        "JavaScript: the page went to another address while the command ran. The code parses neither as an expression nor as a function body here, or is too long to be checked, so it is not known whether it ran or took the page there. It was not sent again."
 
     /// The code parsed and Safari returned nothing, and the tab's URL did not change.
     static let noReplyMessage =
@@ -468,10 +480,12 @@ struct JSCommand: AsyncParsableCommand {
         // Where the code ran. Only what became of that tab says whether the code navigated: when it did, `target`
         // may be another tab that matches. `before` is of `slotTab`.
         var ranIn: SafariBridge.TargetDocument?
+        // With two forms to try the code is not known to run (`runNonLargePath`), until the length of its result was read.
+        var codeRuns = JSSyntaxHint.formsToTry(for: jsCode, shape: .large).count == 1
         do {
             let result = try await runLargePath(
                 jsCode, slot: slot, before: before, following: &target, ranIn: &ranIn, firstMatch: firstMatch,
-                warnWriter: warnWriter, profile: profile)
+                warnWriter: warnWriter, profile: profile, resultIsThere: { codeRuns = true })
             await SafariBridge.removeResultSlot(slot, target: target, firstMatch: firstMatch)
             return result
         } catch {
@@ -482,7 +496,7 @@ struct JSCommand: AsyncParsableCommand {
             case SafariBrowserError.targetTabChanged, SafariBrowserError.ambiguousWindowMatch: changed = true
             default: break
             }
-            if ResultSlot.isIncompleteTransfer(error) || changed, let ranIn, ranIn == slotTab,
+            if codeRuns, ResultSlot.isIncompleteTransfer(error) || changed, let ranIn, ranIn == slotTab,
                let navURL = await before?.navigatedTo() {
                 Self.reportNavigation(to: navURL)
                 return nil
@@ -499,7 +513,8 @@ struct JSCommand: AsyncParsableCommand {
         ranIn: inout SafariBridge.TargetDocument?,
         firstMatch: Bool,
         warnWriter: ((String) -> Void)?,
-        profile: String?
+        profile: String?,
+        resultIsThere: () -> Void
     ) async throws -> String? {
         let slotTab = target
         // #82 / #257 B2: whether the user's code ran is read from the slot, not inferred from there being no
@@ -510,12 +525,14 @@ struct JSCommand: AsyncParsableCommand {
         // cannot parse is then never what meets a page that was replaced between two of the calls. When neither
         // compiles here, or the code is too long to check, both are tried, expression first; the slot's mark is what
         // stops the second from running when the first did.
-        let attempts = JSSyntaxHint.formsToTry(for: jsCode, shape: .large).map { form in
+        let forms = JSSyntaxHint.formsToTry(for: jsCode, shape: .large)
+        let attempts = forms.map { form in
             form == .expression ? JSWrapper.largeExpression(jsCode, slot: slot) : JSWrapper.largeStatement(jsCode, slot: slot)
         }
         for wrapper in attempts {
             let result = try await SafariBridge.doJavaScriptLarge(
-                wrapper, following: &target, ranIn: &ranIn, firstMatch: firstMatch, warnWriter: warnWriter, slot: slot)
+                wrapper, following: &target, ranIn: &ranIn, firstMatch: firstMatch, warnWriter: warnWriter, slot: slot,
+                resultIsThere: resultIsThere)
             if !result.isEmpty { return result }
             // Empty: an error recorded in-band, a legitimately empty result, or a wrapper that never ran.
             // Read the error FIRST: a throw leaves the wrapper's `''` as the stored result, so the length is 0 and
@@ -540,7 +557,7 @@ struct JSCommand: AsyncParsableCommand {
                 throw SafariBrowserError.appleScriptFailed(
                     "JavaScript result: the code started but no result was recorded. It ran; it was not run again.")
             case .gone:
-                if let ranIn, ranIn == slotTab, let navURL = await before?.navigatedTo() {
+                if forms.count == 1, let ranIn, ranIn == slotTab, let navURL = await before?.navigatedTo() {
                     Self.reportNavigation(to: navURL)
                     return nil
                 }

@@ -471,16 +471,21 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(fake.javaScripts.count, 1, fake.transcript)
     }
 
-    func testAFormThatNavigatedIsAlsoCaughtAfterTheSecondForm() async throws {
-        // #82: with neither form known to parse, the statement form may be the one that navigated.
-        // The first check sees the tab where it was, the second form runs, and the second check
-        // finds it elsewhere: that is a navigation, not a syntax error.
+    // spectra-scenario: document-targeting / Code that is not known to run / after the second form
+    func testAPageThatLeavesIsNoNavigationOfCodeThatParsesInNeitherForm() async throws {
+        // #82, #233: neither form is known to parse, so it may have been the page that left. The second check
+        // finds it elsewhere: the code is not said to have run, and nothing is sent again.
         let fake = FakeSafari()
         fake.expressionFormParses = false
         fake.statementFormParses = false      // both replies are lost
         fake.navigatedURL = "https://w1.example/done"
         fake.navigatesFromURLRead = 2
-        try await runJS(["--window", "1", "--tab-in-window", "53", "1 +"], on: fake)
+        do {
+            try await runJS(["--window", "1", "--tab-in-window", "53", "1 +"], on: fake)
+            XCTFail("it is not known that the code ran")
+        } catch let error as SafariBrowserError {
+            guard case .appleScriptFailed(JSCommand.unknownRunMessage) = error else { return XCTFail("\(error)") }
+        }
         XCTAssertEqual(fake.javaScripts.count, 2, fake.transcript)
     }
 

@@ -779,32 +779,69 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// Neither form of the code parses, and the page goes elsewhere by itself between the two: nothing ran.
-    // spectra-scenario: document-targeting / The code of js navigates its own tab / code that did not run
-    func testAPageThatLeavesBeforeAnyCodeRanIsNoNavigationOfTheCode() async throws {
-        final class Left: @unchecked Sendable { var gone = false }
-        let fake = FakeSafari(), page = FakePage(), left = Left()
+    /// `js` with `code`, on tab 1 of window 1, whose page goes to `address` by itself after the `leaves`th script, counted from the
+    /// first that runs in the page.
+    private func leavingByItself(_ args: [String], _ code: String, leaves: Int, to address: String) async throws -> (error: Error?, stderr: String, left: Bool) {
+        final class Sent: @unchecked Sendable { var count = 0 }
+        let fake = FakeSafari(), page = FakePage(), sent = Sent()
+        page.url = "https://w1.example/1"
         [2, 3].forEach { fake.navigate(window: 1, tab: $0, to: "https://other.example/\($0)") }
         var failure: Error?
         let stderr = try await capturedStderr {
             do {
                 try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                        let answer = try fake.respond(script)
-                        guard script.contains("do JavaScript") else { return answer }
-                        let reply = try page.respond(script)
-                        if reply.contains("idle"), !left.gone {
-                            left.gone = true
-                            page.replaceDocument(); fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/home")
-                        }
+                        if script.contains("index of current tab of window id _id") { return "101\u{1D}1" }  // the window in front
+                        // A target without a URL flag is guarded by the current tab, which this stand-in does not know.
+                        let inPage = script.contains("do JavaScript")
+                        let answer = !inPage && script.contains("index of current tab of _w") ? page.url : try fake.respond(script)
+                        if !inPage, sent.count == 0 { return answer }
+                        let reply = inPage ? try page.respond(script) : answer
+                        sent.count += 1
+                        if sent.count == leaves { page.replaceDocument(); page.url = address; fake.navigate(window: 1, tab: 1, to: address) }
                         return reply
-                    }) { try await JSCommand.parse(["--large", "var (", "--url", "w1.example/1"]).run() }
+                    }) { try await JSCommand.parse(args + [code]).run() }
                 }
             } catch { failure = error }
         }
-        XCTAssertTrue(left.gone, "the first form was never found not to have run")
-        XCTAssertNotNil(failure)
-        XCTAssertFalse(stderr.contains("the code navigated the page"), stderr)
+        return (failure, stderr, sent.count >= leaves)
+    }
+
+    /// Nothing of `var (` ever runs, so whenever the page leaves, and wherever it goes, the code did not do it.
+    // spectra-scenario: document-targeting / Code that is not known to run / at any moment, for any target
+    func testAPageThatLeavesIsNeverANavigationOfCodeThatCannotRun() async throws {
+        for large in [[], ["--large"]] as [[String]] {
+            for target in [[], ["--window", "1"], ["--url", "w1.example"], ["--url", "w1.example/1"]] as [[String]] {
+                var moments = 0
+                for leaves in 1...14 {
+                    let got = try await leavingByItself(large + target, "var (", leaves: leaves, to: "https://w1.example/new")
+                    let at = "\(large + target), after script \(leaves): \(String(describing: got.error))"
+                    XCTAssertNotNil(got.error, at)
+                    XCTAssertFalse(got.stderr.contains("the code navigated the page"), at)
+                    if got.left { moments += 1 }
+                }
+                XCTAssertGreaterThanOrEqual(moments, large.isEmpty ? 4 : 8, "\(large + target)")
+            }
+        }
+    }
+
+    /// Code too long to be checked is not known to run either, until a part of its result is there.
+    // spectra-scenario: document-targeting / Code that is not known to run / code that is too long to be checked
+    func testLongCodeIsKnownToRunOnceItsResultIsThere() async throws {
+        let code = "'x'.repeat(300000) /*" + String(repeating: "-", count: JSSyntaxHint.maxHintedLength) + "*/"
+        for (args, sent, result) in [([], 0, 1), (["--large"], 3, 4)] as [([String], Int, Int)] {
+            let target = args + ["--url", "w1.example/1"]
+            if sent > 0 {
+                let early = try await leavingByItself(target, code, leaves: sent, to: "https://elsewhere.example/home")
+                XCTAssertNotNil(early.error)
+                XCTAssertFalse(early.stderr.contains("the code navigated the page"), early.stderr)
+            }
+            for address in ["https://elsewhere.example/home", "https://w1.example/1/new"] {
+                let late = try await leavingByItself(target, code, leaves: result, to: address)
+                XCTAssertNil(late.error, "\(args) \(address)")
+                XCTAssertTrue(late.stderr.contains("the code navigated the page (now at \(address))"), late.stderr)
+            }
+        }
     }
     private func XCTUnwrapAsync<T>(_ value: T?) async -> T? { XCTAssertNotNil(value); return value }
 
@@ -837,6 +874,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                     let got = try await inTwoPages(args, leaves: step, first, second)
                     guard case SafariBrowserError.elementNotFound? = got.error else { XCTFail("\(args) \(step): \(String(describing: got.error))"); continue }
                     XCTAssertEqual([done(first), done(second)], ["0", "0"], "\(args) \(step)")
+                    assertNamedOnce(got, "\(args) \(step)")
                 }
             }
             // It stays, or it leaves before the element is looked for: all of it is in one tab.
