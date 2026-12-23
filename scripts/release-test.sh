@@ -164,6 +164,7 @@ EOF
 #!/bin/bash
 echo "security $*" >> "$FAKE_LOG"
 if [ "$1" = find-identity ]; then
+  [ -n "${FAKE_IDENTITY_HOOK:-}" ] && { LIVE="$(dirname "$FAKE_LOG")/repo" GIT="$REAL_GIT" /bin/bash -c "$FAKE_IDENTITY_HOOK" >&2 || exit 1; }
   valid=0
   for a in "$@"; do [ "$a" = -v ] && valid=1; done
   name="${FAKE_IDENTITY_NAME:-Developer ID Application: Example Person (ABCDE12345)}"
@@ -201,14 +202,19 @@ echo "swift $*" >> "$FAKE_LOG"
 for a in "$@"; do
   [ "$a" = "--show-bin-path" ] && { echo "$FAKE_BIN_PATH"; exit 0; }
 done
-[ "$1" = --version ] && { printf 'Apple Swift version %s\nTarget: arm64-apple-macosx\n' "${FAKE_SWIFT_VERSION:-9.9}"; exit 0; }
+# FAKE_TOOLCHAIN_HOOK runs when the version is asked for, which is first done between the clone and the build.
+if [ "$1" = --version ]; then
+  [ -n "${FAKE_TOOLCHAIN_HOOK:-}" ] && { LIVE="$(dirname "$FAKE_LOG")/repo" /bin/bash -c "$FAKE_TOOLCHAIN_HOOK" || exit 1; }
+  V="${FAKE_SWIFT_VERSION:-9.9}"; [ -n "${FAKE_SWIFT_VERSION_AFTER:-}" ] && [ -d "$FAKE_BIN_PATH" ] && V="$FAKE_SWIFT_VERSION_AFTER"
+  printf 'Apple Swift version %s\nTarget: arm64-apple-macosx\n' "$V"; exit 0
+fi
 [ "$1" = build ] || exit 64
 # where the build ran and what it could see (#309)
 echo "build-dir $(pwd -P)" >> "$FAKE_LOG"
 LIVE="$(dirname "$FAKE_LOG")/repo"
 mkdir -p "$FAKE_BIN_PATH"; ls -A > "$FAKE_BIN_PATH/build-files"
 [ -n "${FAKE_BUILD_HOOK:-}" ] && { LIVE="$LIVE" GIT="$REAL_GIT" /bin/bash -c "$FAKE_BUILD_HOOK" || { echo "hook failed" >> "$FAKE_LOG"; exit 1; }; }
-echo "swift-exec ${SWIFT_EXEC:-none}" >> "$FAKE_LOG"
+echo "swift-exec ${SWIFT_EXEC:-none} ${SWIFT_EXEC_MANIFEST:-none} ${SWIFTPM_BUILD_DIR:-none} ${SWIFTPM_MIRROR_CONFIG:-none}" >> "$FAKE_LOG"
 cp other.txt "$FAKE_BIN_PATH/built-other"; cp Package.resolved "$FAKE_BIN_PATH/built-resolved" 2>/dev/null
 prev=""; for a in "$@"; do [ "$prev" = --config-path ] && { ls -A "$a" > "$FAKE_BIN_PATH/config-dir.tmp" && /bin/mv "$FAKE_BIN_PATH/config-dir.tmp" "$FAKE_BIN_PATH/config-dir"; }; prev="$a"; done
 if [ -n "${FAKE_EXPECT_OUT:-}" ]; then
@@ -410,6 +416,7 @@ EOF
   cat > "$1/ditto" <<'EOF'
 #!/bin/bash
 echo "ditto $*" >> "$FAKE_LOG"
+[ -n "${FAKE_ZIP_HOOK:-}" ] && { LIVE="$(dirname "$FAKE_LOG")/repo" GIT="$REAL_GIT" /bin/bash -c "$FAKE_ZIP_HOOK" || exit 1; }
 [ -n "${FAKE_DITTO_FAIL:-}" ] && { echo "fake ditto: no space left on device" >&2; exit 1; }
 if [ -n "${FAKE_LOCK_STAGE:-}" ]; then
   /usr/bin/ditto "$@" || exit 1
@@ -884,7 +891,7 @@ assert_eq "11b the result is at the top level, nothing nested" "DRYRUN-NOT-NOTAR
 PROVENANCE
 Package.resolved
 safari-browser
-safari-browser.sha256" "$(ls -A "$C/repo/dist/v1.2.3-DRYRUN")"
+safari-browser.sha256" "$(LC_ALL=C ls -A "$C/repo/dist/v1.2.3-DRYRUN")"
 
 # 11c. an EMPTY directory that is already there is not ours to reuse or delete
 C="$(new_case occupied)"
@@ -1019,7 +1026,7 @@ no_artifacts "$C" && ok "17c no artifacts were left" || fail "17c no artifacts w
 C="$NOTARIZED_CASE"
 COMMIT="$("$REAL_GIT" -C "$C/repo" rev-parse 'v1.2.3^{commit}')"
 assert_has "18 it tells the user how to push the tag" "git push origin refs/tags/v1.2.3" "$C/stdout"
-assert_has "18 it tells the user how to see what the remote has" "git ls-remote origin 'refs/tags/v1.2.3' 'refs/tags/v1.2.3^{}'" "$C/stdout"
+assert_has "18 it tells the user how to see what the remote has" "git ls-remote https://github.com/example-owner/example-repo.git 'refs/tags/v1.2.3' 'refs/tags/v1.2.3^{}'" "$C/stdout"
 assert_has "18 it prints the commit the tag must show" "$COMMIT" "$C/stdout"
 assert_has "18 it tells the user how to create the release" "gh release create v1.2.3" "$C/stdout"
 grep -E '^  gh release create ' "$C/stdout" | grep -q -- '--verify-tag' \
@@ -1051,6 +1058,7 @@ TAG_COMMIT="$("$REAL_GIT" -C "$C/repo" rev-parse 'v3.0.0^{commit}')"
 TAG_OBJECT="$("$REAL_GIT" -C "$C/repo" rev-parse v3.0.0)"
 assert_has "18a the commit it prints is the tagged commit" "$TAG_COMMIT" "$C/stdout"
 assert_lacks "18a it does not print the tag object as the commit" "$TAG_OBJECT" "$C/stdout"
+assert_has "18a another host is asked by the name of the remote" "git ls-remote origin 'refs/tags/v3.0.0'" "$C/stdout"
 LS_LINE="$(grep -E '^  git ls-remote ' "$C/stdout" | head -1 | sed 's/#.*$//')"
 LS_ARGS="$(bash -c 'git() { for a in "$@"; do printf "ARG:%s\n" "$a"; done; }; '"$LS_LINE")"
 case "$LS_ARGS" in
@@ -1350,6 +1358,43 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
 assert_ok "29a other pins, entitlements and scripts in the checkout during the build do not matter" "$RC"
 assert_eq "29a the output holds the pins of the start" "$PINS" "$(cat "$C/repo/dist/v1.2.3-DRYRUN/Package.resolved" 2>/dev/null)"
 
+# ... and neither does the script itself, which bash would otherwise read on from while it runs: the same file is
+# written again in place, once with a line that is no longer than before and once with everything moved
+# spectra-scenario: build-and-install / The live checkout changes while the release is built / the script itself
+RELEASE_KEPT="$RELEASE"
+for EDIT in 's/signing"$/EDITED!"/' '1,/^set -u/d'; do
+  C="$(new_case "script-edited-${#EDIT}")"
+  RELEASE="$C/release.sh"; cp "$RELEASE_KEPT" "$RELEASE"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 SCRIPT_COPY="$RELEASE" SCRIPT_EDIT="$EDIT" \
+    FAKE_BUILD_HOOK='sed "$SCRIPT_EDIT" "$SCRIPT_COPY" > "$SCRIPT_COPY.new" && ! cmp -s "$SCRIPT_COPY.new" "$SCRIPT_COPY" && cat "$SCRIPT_COPY.new" > "$SCRIPT_COPY"'
+  assert_ok "29a the script written again during the build does not matter ($EDIT)" "$RC"
+  assert_has "29a the step of the start ran ($EDIT)" "→ signing" "$C/stdout"
+  assert_lacks "29a and not the new one ($EDIT)" "EDITED!" "$C/stdout"
+done
+RELEASE="$RELEASE_KEPT"
+
+# ... the stamping script is the clone's, also when the checkout's changes before the build begins
+C="$(new_case live-stamp)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_TOOLCHAIN_HOOK='printf "#!/bin/sh\nexit 1\n" > "$LIVE/scripts/stamp-version.sh"'
+assert_ok "29a the stamping script of the checkout is not the one that runs" "$RC"
+assert_has "29a it was changed" "exit 1" "$C/repo/scripts/stamp-version.sh"
+
+# ... the commit is the one HEAD named at the start, and the identifier is that commit's
+C="$(new_case head-moves-early)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
+  FAKE_IDENTITY_HOOK='cd "$LIVE" && sed s/com.example.safari-browser/com.example.other/ Sources/SafariBrowser/Info.plist > ../plist && cat ../plist > Sources/SafariBrowser/Info.plist && "$GIT" commit -qam other'
+assert_ok "29a a commit while the identities are listed does not matter" "$RC"
+assert_has "29a the checkout has another identifier by then" "com.example.other" "$C/repo/Sources/SafariBrowser/Info.plist"
+assert_has "29a PROVENANCE names the commit of the start" "commit: $("$REAL_GIT" -C "$C/repo" rev-parse 'v1.2.3^{commit}')" "$C/repo/dist/v1.2.3-DRYRUN/PROVENANCE"
+
+# 29l. another toolchain is chosen while the build runs: which one compiled it is not known
+C="$(new_case toolchain-switched)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SWIFT_VERSION_AFTER=10.0
+assert_refused "29l a toolchain that changed during the build is refused" "$RC"
+assert_has "29l the refusal shows both" "Apple Swift version 9.9" "$C/stderr"
+assert_has "29l the refusal shows both (after)" "Apple Swift version 10.0" "$C/stderr"
+assert_lacks "29l nothing was signed" "codesign --force" "$C/calls.log"
+
 # 29b. the tag is moved during the build: the binary is no longer what the tag names
 # spectra-scenario: build-and-install / The tag moves while the release is built / a moved tag
 C="$(new_case retag)"
@@ -1491,11 +1536,12 @@ assert_ok "29f the default attributes file of the user does not matter" "$RC"
 # 29g. the signature guard that runs is the one that was checked, and no other compiler is used
 C="$(new_case guard-replaced)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" SWIFT_EXEC=/elsewhere/swiftc \
+  SWIFT_EXEC_MANIFEST=/elsewhere/swiftc SWIFTPM_BUILD_DIR=/elsewhere/build SWIFTPM_MIRROR_CONFIG=/elsewhere/mirrors.json \
   FAKE_BUILD_HOOK='printf "#!/bin/sh\necho replaced-guard >> \"\$FAKE_LOG\"\n" > "$LIVE/../shims/fake-verify"'
 assert_ok "29g a guard rebuilt during the build does not matter" "$RC"
 assert_lacks "29g the replacement did not run" "replaced-guard" "$C/calls.log"
 assert_has "29g the checked one did" "verify --require-shape" "$C/calls.log"
-assert_has "29g SWIFT_EXEC does not reach the build" "swift-exec none" "$C/calls.log"
+assert_has "29g none of the four variables reaches the build" "swift-exec none none none none" "$C/calls.log"
 
 # 29h. the tag is moved while Apple looks at the binary: no push commands for another commit
 C="$(new_case retag-late)"
@@ -1504,6 +1550,13 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 \
 assert_refused "29h a tag moved during notarization is refused" "$RC"
 assert_has "29h the refusal names the tag" "v1.2.3 no longer points at" "$C/stderr"
 assert_lacks "29h no push command is printed" "git push" "$C/stdout"
+
+# ... and one that is moved just before is not sent to Apple at all
+C="$(new_case retag-before-submit)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 \
+  FAKE_ZIP_HOOK='cd "$LIVE" && "$GIT" commit -q --allow-empty -m later && "$GIT" tag -f v1.2.3 >/dev/null'
+assert_refused "29h a tag moved before the submission is refused" "$RC"
+assert_lacks "29h nothing is sent" "notarytool submit" "$C/calls.log"
 
 # 29i. a cdhash that codesign did not really give is not recorded
 C="$(new_case cdhash-fails)"

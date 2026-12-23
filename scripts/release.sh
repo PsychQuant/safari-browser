@@ -76,6 +76,9 @@
 #   - The zip sent to Apple is a submission container, not a deliverable (a bare Mach-O
 #     cannot take a stapled ticket, measured on v2.7.0; see docs/release.md). It is built in a
 #     rehearsal too, so a ditto or TMPDIR problem shows up before the real run.
+#   - Everything below is one `{ ... }`. bash reads a script while it runs it, and this file
+#     may be written again in place during the build; a group is read to its end first.
+{
 set -u
 unset CDPATH   # with it, `cd <relative path>` can lead to another folder of that name
 
@@ -352,6 +355,12 @@ BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$SRC/$INFO_PLIST" 2>/d
 # SWIFT_EXEC would compile with another compiler than the one PROVENANCE names.
 BUILD=(env -u SWIFTPM_MIRROR_CONFIG -u SWIFTPM_BUILD_DIR -u SWIFT_EXEC -u SWIFT_EXEC_MANIFEST swift build -c release --arch arm64 --arch x86_64
        --force-resolved-versions --config-path "$SWIFTPM_CONFIG")
+# where it is built, so a tool that picks the toolchain per folder picks the same one
+toolchain() {
+  (cd "$SRC" && swift --version 2>/dev/null) || die "swift --version failed"
+  (cd "$SRC" && xcrun --sdk macosx --show-sdk-version 2>/dev/null) || die "could not read the SDK version"
+}
+TOOLCHAIN="$(toolchain)" || exit 1
 echo "→ building $TAG (Universal)"
 (cd "$SRC" && ./scripts/stamp-version.sh "$VERSION_FILE" -- "${BUILD[@]}") \
   || die "build failed"
@@ -360,9 +369,12 @@ for PINS in "$WORK/Package.resolved" "$SRC/Package.resolved"; do
   [ "$(sha256_of "$PINS")" = "$RESOLVED_HASH" ] || die "Package.resolved changed during the build ($PINS)."
 done
 BIN_DIR="$(cd "$SRC" && "${BUILD[@]}" --show-bin-path)" || die "could not locate the build products"
-# where it was built, so a tool that picks the toolchain per folder picks the same one
-SWIFT_VERSION="$(cd "$SRC" && swift --version 2>/dev/null)" || die "swift --version failed"
-SDK_VERSION="$(cd "$SRC" && xcrun --sdk macosx --show-sdk-version 2>/dev/null)" || die "could not read the SDK version"
+TOOLCHAIN_AFTER="$(toolchain)" || exit 1
+[ "$TOOLCHAIN_AFTER" = "$TOOLCHAIN" ] || die "the toolchain changed during the build, so which one compiled the binary is not known:
+before: $TOOLCHAIN
+after:  $TOOLCHAIN_AFTER"
+SDK_VERSION="$(printf '%s\n' "$TOOLCHAIN" | tail -1)"
+SWIFT_VERSION="$(printf '%s\n' "$TOOLCHAIN" | sed '$d')"
 check_tag
 [ -x "$BIN_DIR/$BINARY_NAME" ] || die "no $BINARY_NAME in $BIN_DIR"
 
@@ -541,7 +553,9 @@ if [ "$NOTARIZE" = 1 ]; then
   echo "that is not on the remote (otherwise it creates one at the tip of the default branch):"
   printf '  git push origin refs/tags/%q\n' "$TAG"   # in full: a branch may have the tag's name
   # TAG passed TAG_SHAPE ([0-9A-Za-z.-] only), so plain single quotes are safe and readable here
-  printf "  git ls-remote origin 'refs/tags/%s' 'refs/tags/%s^{}'\n" "$TAG" "$TAG"
+  # The push goes to the push address of origin; `ls-remote origin` would ask its fetch address, which can be another.
+  ASK="origin"; [ -n "$REPO_SLUG" ] && ASK="https://github.com/$REPO_SLUG.git"
+  printf "  git ls-remote %s 'refs/tags/%s' 'refs/tags/%s^{}'\n" "$ASK" "$TAG" "$TAG"
   echo "  (the commit it shows for the tag must be $COMMIT)"
   echo "Just before uploading, check that the files are still the ones this run produced:"
   printf '  shasum -a 256 %q\n' "$OUT/$BINARY_NAME"
@@ -557,3 +571,5 @@ else
     echo "  (the signature's hash did go to Apple's timestamp server; RELEASE_TIMESTAMP=none avoids that)"
   fi
 fi
+exit 0
+}

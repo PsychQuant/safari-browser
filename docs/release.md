@@ -63,7 +63,7 @@ are marked skip-worktree or assume-unchanged (git status cannot see edits to tho
 
 The build does not run in that checkout. The script clones the tag into
 `.build/release-checkout/src` and builds there (#309), so you and other sessions may edit,
-commit and switch branches meanwhile; the versions, the entitlements and the scripts are taken at the start. Moving the tag stops the run when it is seen: after the build, and before a submission to Apple. The clone is
+commit and switch branches meanwhile; the versions, the entitlements and the scripts, `release.sh` itself included, are taken at the start. Choosing another toolchain (`xcode-select`) stops the run after the build. Moving the tag stops the run when it is seen: after the build, and before a submission to Apple. The clone is
 deleted at the end, also after Ctrl-C. After a `kill -9` or a crash it is still there, and the next run says so.
 
 Dependencies are built at the versions in this checkout's `Package.resolved`, and SwiftPM
@@ -125,7 +125,7 @@ taken back.
 
 ```bash
 git push origin refs/tags/v2.7.0
-git ls-remote origin 'refs/tags/v2.7.0' 'refs/tags/v2.7.0^{}'
+git ls-remote https://github.com/<owner>/<name>.git 'refs/tags/v2.7.0' 'refs/tags/v2.7.0^{}'
 shasum -a 256 dist/v2.7.0/safari-browser
 gh release create v2.7.0 --verify-tag [--prerelease] --repo <owner>/<name> dist/v2.7.0/safari-browser dist/v2.7.0/safari-browser.sha256 --title v2.7.0 --notes '…team <TEAM_ID>…'
 ```
@@ -133,8 +133,8 @@ gh release create v2.7.0 --verify-tag [--prerelease] --repo <owner>/<name> dist/
 For an annotated tag, `ls-remote` shows the tag object on the `refs/tags/<tag>` line and the
 commit on the `refs/tags/<tag>^{}` line; for a lightweight tag there is only the first line.
 `shasum` checks, just before the upload, that the file is still the one the run produced.
-`--repo` is the repository `origin` points at, so the push and the release go to the same
-place; when `origin` is not a github.com remote the line leaves it out and says so. The
+`--repo` and the address after `ls-remote` are the repository `git push` sends `origin` to,
+so the push, the check and the release are about the same place; when `origin` is not a github.com remote the line leaves it out and says so. The
 release notes name the signing team ID (see the next section for what that does and does
 not prove).
 
