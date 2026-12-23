@@ -1313,6 +1313,12 @@ The later reads of one command (a text or HTML too long for one answer, the step
 - **WHEN** `get text --url w1.example --first-match` runs
 - **THEN** the whole text of tab 2 is printed, the tabs were listed twice, and standard error names tab 1 and then tab 2, each once
 
+##### Example: js --large, before the code is sent
+
+- **GIVEN** tabs 1 and 2 match, and tab 1 leaves the pattern after `js --large '__reload()'` made the place for its result there
+- **WHEN** the code runs in tab 2 and replaces the page at the same address
+- **THEN** the command fails because the page was replaced, no navigation is reported, and tab 2 is named once
+
 #### Scenario: The cookie download does not follow the first match
 
 - **WHEN** `save-image --with-cookies` was resolved with `--first-match`, the tab navigates elsewhere before the read, and several other tabs match
@@ -1323,12 +1329,6 @@ The later reads of one command (a text or HTML too long for one answer, the step
 - **GIVEN** tabs 1, 2 and 3 of one window match `w1.example`, and tab 1 navigates elsewhere right after the first lookup
 - **WHEN** `save-image out --element img --with-cookies --url w1.example --first-match` runs
 - **THEN** it fails with the ambiguous-match error, and standard error names tab 1 only
-
-##### Example: js --large, before the code is sent
-
-- **GIVEN** tabs 1 and 2 match, and tab 1 leaves the pattern after `js --large '__reload()'` made the place for its result there
-- **WHEN** the code runs in tab 2 and replaces the page at the same address
-- **THEN** the command fails because the page was replaced, no navigation is reported, and tab 2 is named once
 
 #### Scenario: The tab goes away between two steps of find
 
