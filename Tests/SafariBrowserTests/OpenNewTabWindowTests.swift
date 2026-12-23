@@ -166,6 +166,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The order in which `--replace-tab` without a target works: the id, the tab, then Safari to the front (#360).
+    // spectra-scenario: document-targeting / open --replace-tab reads the id of the front window once / the front window has id 101
     func testReplaceTabNavigatesBeforeSafariIsActivated() async throws {
         let fake = Fake()
         try await openUnderDialog(["https://n.example/", "--replace-tab"], state: .clear, on: fake)
@@ -175,6 +176,9 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let script = fake.scripts[went]
         XCTAssertLessThan(try XCTUnwrap(script.range(of: "window.location.href")).lowerBound, try XCTUnwrap(script.range(of: "activate")).lowerBound, script)
         XCTAssertFalse(fake.scripts[..<went].contains { $0.contains("activate") })
+        XCTAssertEqual(fake.scripts.filter { $0.contains("set _id to id of window 1") }.count, 1, "\(fake.scripts)")
+        XCTAssertTrue(script.contains("window id 101"), script)
+        XCTAssertFalse(script.contains("window 1"), script)
     }
 
     // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / the page is not open
