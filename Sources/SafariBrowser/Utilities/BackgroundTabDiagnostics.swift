@@ -68,15 +68,16 @@ enum BackgroundTabDiagnostics {
         guard observation == .background else { return nil }
         switch cause {
         case .timeout:
-            // #392: the timeout error that follows ends with its Console.app hint, so this line comes with
-            // something to try before that. The tab was looked at after the timeout, and which of the
-            // reasons applies is not known; the script may have run.
+            // #392: when the timeout reaches the user, its error ends with a Console.app hint, so this line comes
+            // with something to try before that. The command can also go on without the script, a clean-up step
+            // for one, and succeed. The tab was looked at after the timeout, and which of the reasons applies is
+            // not known; the script may have run.
             return """
-            Warning: the command ran out of time, and its target was a background tab when checked. Safari may \
-            have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
-            observation does not prove any of them. Before the Console.app hint below, recheck the target, \
-            run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. Try the \
-            command again only if it is safe to repeat: it may have taken effect.
+            Warning: a script of the command ran out of time, and its target was a background tab when checked. Safari \
+            may have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
+            observation does not prove any of them. Before you follow a Console.app hint, recheck the target, \
+            run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. If the \
+            command failed, try it again only if it is safe to repeat: it may have taken effect.
             """
         case .emptyText:
             return """

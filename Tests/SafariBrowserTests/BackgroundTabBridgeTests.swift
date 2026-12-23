@@ -39,11 +39,11 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
             printed.append("Error: " + ((error as? SafariBrowserError)?.errorDescription ?? "\(error)"))
         }
         XCTAssertEqual(printed.text, """
-            Warning: the command ran out of time, and its target was a background tab when checked. Safari may \
-            have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
-            observation does not prove any of them. Before the Console.app hint below, recheck the target, \
-            run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. Try the \
-            command again only if it is safe to repeat: it may have taken effect.
+            Warning: a script of the command ran out of time, and its target was a background tab when checked. Safari \
+            may have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
+            observation does not prove any of them. Before you follow a Console.app hint, recheck the target, \
+            run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. If the \
+            command failed, try it again only if it is safe to repeat: it may have taken effect.
             Error: Process timed out after 30 seconds: fixture
             Hint: if this recurs, check Console.app for System Events or Apple Event dispatcher issues.
             """)
@@ -68,13 +68,39 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(steps.text, "dialog id(71);do JavaScript in tab 2 of window id 71;tab;", "one look for a dialog, one script, one look at the tab")
         XCTAssertEqual(code, 1)
         XCTAssertEqual(printed, """
-            Warning: the command ran out of time, and its target was a background tab when checked. Safari may \
-            have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
-            observation does not prove any of them. Before the Console.app hint below, recheck the target, \
-            run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. Try the \
-            command again only if it is safe to repeat: it may have taken effect.
+            Warning: a script of the command ran out of time, and its target was a background tab when checked. Safari \
+            may have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
+            observation does not prove any of them. Before you follow a Console.app hint, recheck the target, \
+            run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. If the \
+            command failed, try it again only if it is safe to repeat: it may have taken effect.
             Error: Process timed out after 30 seconds: fixture
             Hint: if this recurs, check Console.app for System Events or Apple Event dispatcher issues.\n
+            """)
+    }
+
+    // spectra-scenario: background-tab-diagnostics / A clean-up step times out / the slot of a large result
+    /// `js --large` has its result and only the removal of its slot runs out of time: the command succeeds, and the
+    /// warning does not say that it failed. No writer is given to that step, so this is also the way without one.
+    func testACleanUpThatTimesOutDoesNotReadAsAFailedCommand() async throws {
+        let steps = ExecSubprocessOutputTests.Output(), page = FakePage()
+        var code: Int32 = -1
+        var printed = ""
+        let result = try await Self.captured(STDOUT_FILENO) {
+            printed = try await Self.captured(STDERR_FILENO) {
+                code = await Self.command(["js", "--large", "1+1", "--window-id", "71", "--tab-in-window", "2"], steps: steps) { source in
+                    if source.contains("do JavaScript \"delete window.") { throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30) }
+                    return try page.respond(source)
+                }
+            }
+        }
+        XCTAssertEqual(code, 0, printed)
+        XCTAssertEqual(result, "2\n")
+        XCTAssertEqual(printed, """
+            Warning: a script of the command ran out of time, and its target was a background tab when checked. Safari \
+            may have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
+            observation does not prove any of them. Before you follow a Console.app hint, recheck the target, \
+            run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. If the \
+            command failed, try it again only if it is safe to repeat: it may have taken effect.\n
             """)
     }
 

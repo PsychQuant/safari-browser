@@ -663,7 +663,7 @@ remaining absent from Safari’s visible dialog tree. After a process timeout or
 an empty `get text` result, fixed-tab targets get a bounded, read-only activity
 check. If the resolved tab is still in the background, stderr explains that a
 pending dialog may be hidden; after a timeout it also says that Safari may have
-suspended the tab, and what to try before the error's Console.app hint. These are diagnostic possibilities, not proof; empty text keeps its original success status and timeouts keep
+suspended the tab, and what to try before following the error's Console.app hint. These are diagnostic possibilities, not proof; empty text keeps its original success status and timeouts keep
 their original error. Unknown/stale observations produce no background claim.
 
 Recheck the target, run `safari-browser tab focus` with the same target flags
