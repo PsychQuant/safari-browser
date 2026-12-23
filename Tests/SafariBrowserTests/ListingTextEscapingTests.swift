@@ -72,6 +72,7 @@ final class ListingTextEscapingTests: XCTestCase {
                        ["2\tProject — Q1  draft\thttps://a.test/"])
     }
 
+    // spectra-scenario: window-enumeration / a title that holds a forged record / the row of documents --json
     func testJSONKeepsTitlesAndProfilesUnchanged() {
         let documents = [
             SafariBridge.DocumentInfo(index: 1, window: 1, tabInWindow: 1, title: forged,
@@ -81,6 +82,8 @@ final class ListingTextEscapingTests: XCTestCase {
         let rows = DocumentsCommand.jsonRows(documents, observation: observation)
         XCTAssertEqual(rows[0]["title"] as? String, forged)
         XCTAssertEqual(rows[0]["profile"] as? String, forged)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].keys.sorted(), ["blocking_dialog", "index", "is_current", "profile", "tab_in_window", "title", "url", "visibility", "window", "window_id"])
         let tabs = [SafariBridge.TabInfo(index: 1, title: forged, url: "https://real.test/", windowID: 7)]
         XCTAssertEqual(TabsCommand.jsonRows(tabs, observation: observation)[0]["title"] as? String, forged)
     }
