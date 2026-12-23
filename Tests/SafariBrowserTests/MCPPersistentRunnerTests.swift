@@ -43,19 +43,43 @@ final class MCPPersistentRunnerTests: XCTestCase, @unchecked Sendable {
         while failure?.contains("pending") == true, ProcessInfo.processInfo.systemUptime < deadline { failure = await runner.shutdown() }
         XCTAssertNil(failure, line: line)
     }
-    /// A call that is running, and how the runner refused another one meanwhile. That it refuses shows that the call has
-    /// started: a fixed pause does not, on a busy machine (#453).
-    private func activeCall(_ runner: MCPPersistentRunner, _ image: String) async throws -> (call: Task<MCPCommandResult, Never>, refused: MCPCommandResult, seconds: TimeInterval) {
+    /// The next call after one that was ended. The runner refuses it while it is still cleaning up, which takes a busy
+    /// machine longer than the 2 s it waits; such a call did nothing and is made again (#453).
+    private func nextCall(_ runner: MCPPersistentRunner, _ image: String) async -> MCPCommandResult {
+        let deadline = ProcessInfo.processInfo.systemUptime + mcpStartupBudget
+        while true {
+            let result = await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image)
+            guard result.failure?.contains("pending") == true, result.failure?.contains("not executed") == true,
+                  ProcessInfo.processInfo.systemUptime < deadline else { return result }
+        }
+    }
+
+    private struct Interrupted {
+        let runner: MCPPersistentRunner, result: MCPCommandResult, refused: MCPCommandResult
+        let refusedAfter: TimeInterval, endedAfter: TimeInterval
+    }
+    private struct NothingToInterrupt: Error {}
+    /// Interrupts a call that its worker is running, and says how another call was refused meanwhile. The refusal alone
+    /// shows only that the call was accepted. That it was sent shows in its own failure, which then speaks of side
+    /// effects; a call that was ended before that tests something else, and another runner gets more time (#453).
+    private func interrupt(_ image: String, by interruption: (MCPPersistentRunner, Task<MCPCommandResult, Never>) async -> Void) async throws -> Interrupted {
         for pause in [50, 500, 5000] {
+            let runner = runner()
+            _ = try trace(await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image))
             let call = Task { await runner.run(arguments: ["wait", "120000"], input: Data(), expectedImage: image) }
             try await Task.sleep(for: .milliseconds(pause))
             let asked = ProcessInfo.processInfo.systemUptime
             let refused = await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image)
-            if refused.failure?.contains("busy") == true { return (call, refused, ProcessInfo.processInfo.systemUptime - asked) }
-            call.cancel(); _ = await call.value
+            let interrupted = ProcessInfo.processInfo.systemUptime
+            if refused.failure?.contains("busy") == true { await interruption(runner, call) } else { call.cancel() }
+            let result = await call.value
+            let ended = ProcessInfo.processInfo.systemUptime
+            if refused.failure?.contains("busy") == true, result.failure?.contains("may already have occurred") == true {
+                return Interrupted(runner: runner, result: result, refused: refused, refusedAfter: interrupted - asked, endedAfter: ended - interrupted)
+            }
+            await shutDown(runner)
         }
-        struct NotRefused: Error {}
-        throw NotRefused()
+        throw NothingToInterrupt()
     }
 
     func testSequentialCallsReuseActualWorkerAndShutdownCleansIdleProcess() async throws {
@@ -85,19 +109,15 @@ final class MCPPersistentRunnerTests: XCTestCase, @unchecked Sendable {
     }
 
     func testBusyCancellationAndLaterDistinctCall() async throws {
-        let runner = runner(), image = try identity()
-        _ = try trace(await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image))
-        // The active call ends by its time limit of 30 s; neither the refusal nor the cancellation waits for that.
-        let (active, busy, seconds) = try await activeCall(runner, image)
-        XCTAssertNil(busy.exitCode)
-        XCTAssertLessThan(seconds, 10)
-        let cancelStart = ProcessInfo.processInfo.systemUptime
-        active.cancel()
-        let cancelled = await active.value
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - cancelStart, 10)
-        XCTAssertTrue(cancelled.cancelled); XCTAssertNotNil(cancelled.failure)
-        _ = try trace(await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image))
-        await shutDown(runner)
+        let image = try identity()
+        let call = try await interrupt(image) { _, call in call.cancel() }
+        XCTAssertNil(call.refused.exitCode)
+        // The call would end by its time limit of 30 s; neither the refusal nor the cancellation waits for that.
+        XCTAssertLessThan(call.refusedAfter, 10)
+        XCTAssertLessThan(call.endedAfter, 10)
+        XCTAssertTrue(call.result.cancelled)
+        _ = try trace(await nextCall(call.runner, image))
+        await shutDown(call.runner)
     }
 
     func testTimeoutAndShutdownCancelActiveWorkWithoutReusingIt() async throws {
@@ -106,22 +126,25 @@ final class MCPPersistentRunnerTests: XCTestCase, @unchecked Sendable {
         let ((before, late, next), _) = await runUntilStarted(timeouts: [0.3, 1, 5, mcpStartupBudget]) { timeout in
             let runner = runner(timeout: timeout)
             func call(_ milliseconds: String) async -> MCPCommandResult { await runner.run(arguments: ["wait", milliseconds], input: Data(), expectedImage: image) }
+            let began = ProcessInfo.processInfo.systemUptime
             let before = await call("0")
+            let launched = ProcessInfo.processInfo.systemUptime
             let late = before.failure == nil ? await call("120000") : before
-            let next = before.failure == nil ? await call("0") : before
+            // How late it may be is measured on this machine: the first call launches a worker, which takes longer than
+            // ending one. 2 s are what the runner gives the clean-up.
+            let seconds = ProcessInfo.processInfo.systemUptime - launched, room = 2 + 1 + 20 * (launched - began)
+            if before.failure == nil {
+                XCTAssertLessThan(seconds, timeout + room, "the time limit of \(timeout) s came late, or the machine was too slow for this test")
+            }
+            let next = before.failure == nil ? await nextCall(runner, image) : before
             await shutDown(runner)
             return ((before, late, next), before.failure == nil && next.failure == nil, before.failure ?? next.failure)
         }
         XCTAssertTrue(late.failure?.contains("timed out") == true)
         XCTAssertNotEqual(try trace(next).processID, try trace(before).processID)
 
-        let runner = runner()
-        _ = try trace(await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image))
-        let (active, _, _) = try await activeCall(runner, image)
-        await shutDown(runner)
-        let result = await active.value
-        XCTAssertNotNil(result.failure)
-        XCTAssertTrue(result.cancelled)
+        let ended = try await interrupt(image) { runner, _ in await shutDown(runner) }
+        XCTAssertTrue(ended.result.cancelled)
     }
 
     /// A machine that pauses between two calls for longer than the idle time lets the worker retire, rightly. A longer

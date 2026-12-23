@@ -25,7 +25,7 @@ META = {'io.modelcontextprotocol/protocolVersion': MODERN,
 WAIT = 60
 # How long what must be ended runs by itself, in milliseconds: longer than any wait here, and so is the server's own
 # time limit (300 s unless given), so that a wait that ends well shows that it was ended.
-SLOW = '600000'
+SLOW = '240000'
 
 class Client:
     def __init__(self, *args, binary=BIN, worker_mode=WORKER_MODE, environment=None):
@@ -71,7 +71,8 @@ class Client:
             result = self.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result']
             if not result['isError'] or time.monotonic() >= deadline:
                 return result
-            assert 'Another tool is running or stopping' in str(result['structuredContent'].get('failure')), result
+            failure = str(result['structuredContent'].get('failure'))
+            assert 'Another tool is running or stopping' in failure or 'cleanup is pending' in failure, result
             time.sleep(0.05)
     def close(self):
         if self.process.stderr.closed:
@@ -476,7 +477,8 @@ class MCPStdioTests(unittest.TestCase):
                         environment=dict(os.environ, SAFARI_BROWSER_TRACE_TIMING='1'))
         try:
             first = self.trace(client.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result'])['processID']
-            deadline = time.monotonic() + WAIT
+            # Not WAIT: an ignored option leaves the default of 30 s, and the worker would be gone by then as well.
+            deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 info = self.process_info(first)
                 if info is None or info[3].startswith('Z'):

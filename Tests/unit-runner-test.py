@@ -10,7 +10,7 @@ RUNNER = Path(__file__).resolve().parents[1] / 'scripts/run-unit-tests.py'
 COMPLETE = "Test Suite 'All tests' passed at 2026-09-12 01:00:00.\n\t Executed 12 tests, with 0 failures (0 unexpected) in 1.000 (1.001) seconds\n"
 
 class UnitRunnerTests(unittest.TestCase):
-    def run_fake(self, output, code=0, tools=None):
+    def run_fake(self, output, code=0, tools=None, environment=None):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / 'swift'
             fake.write_text('#!/usr/bin/env python3\nimport os,sys\nassert sys.argv[1] == "test"\nassert os.environ["SKIP_E2E"] == "1"\nprint('+repr(output)+')\nsys.exit('+str(code)+')\n')
@@ -20,7 +20,7 @@ class UnitRunnerTests(unittest.TestCase):
                 tool = Path(tmp) / name
                 tool.write_text('#!/bin/sh\n'+script+'\n')
                 tool.chmod(0o755)
-            return subprocess.run(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),text=True,capture_output=True)
+            return subprocess.run(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],**(environment or {})),text=True,capture_output=True)
 
     def test_complete_suite_passes(self):
         self.assertEqual(self.run_fake(COMPLETE).returncode,0)
@@ -131,5 +131,44 @@ class UnitRunnerTests(unittest.TestCase):
                 self.assertIn('12.500 s',listing)
                 self.assertIn('failed',listing)
                 self.assertNotIn('slowest tests',result.stdout)
+
+    # #453: a test that never returns must not hold the run for ever.
+    def test_a_run_that_says_nothing_is_ended_with_its_children(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            children=Path(tmp)/'pids'
+            fake=Path(tmp)/'swift'
+            # As SwiftPM may do, the test process is in a group of its own; it keeps the output open and ignores SIGTERM.
+            stuck=Path(tmp)/'stuck.py'
+            stuck.write_text('import os,signal,sys,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n'
+                             'print("Test Case testStuck started.",flush=True)\n'
+                             'open(sys.argv[1],"w").write(str(os.getpid()))\ntime.sleep(60)\n')
+            fake.write_text('#!/usr/bin/env python3\nimport subprocess,sys\n'
+                            f'subprocess.Popen([sys.executable,{str(stuck)!r},{str(children)!r}],start_new_session=True).wait()\n')
+            fake.chmod(0o755)
+            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT='3')
+            result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True,timeout=100)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('no output for 3 s',result.stderr)
+            self.assertIn('testStuck',result.stderr)
+            pid=int(children.read_text())
+            state=subprocess.run(['/bin/ps','-o','stat=','-p',str(pid)],capture_output=True,text=True).stdout.strip()
+            self.assertTrue(state=='' or state.startswith('Z'),state)
+
+    def test_a_run_that_keeps_talking_is_not_ended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake=Path(tmp)/'swift'
+            fake.write_text('#!/usr/bin/env python3\nimport time\nfor _ in range(12):\n    print("line",flush=True); time.sleep(.5)\nprint('+repr(COMPLETE)+')\n')
+            fake.chmod(0o755)
+            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT='5')
+            result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True,timeout=100)
+            self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_a_limit_that_is_no_number_is_refused(self):
+        for value in ('','x','0','-1','nan','inf'):
+            with self.subTest(value=value):
+                result=self.run_fake(COMPLETE,environment={'UNIT_TEST_SILENCE_LIMIT':value})
+                self.assertEqual(result.returncode,2)
+                self.assertIn('UNIT_TEST_SILENCE_LIMIT',result.stderr)
+                self.assertNotIn('Test Suite',result.stdout)
 
 if __name__=='__main__': unittest.main()

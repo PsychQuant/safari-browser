@@ -81,11 +81,16 @@ final class BoundedAXWorkerTests: XCTestCase {
         XCTAssertGreaterThan(deadline, 0, "the operation never ran in time", line: line)
         let left = (Double(deadline) - Double(clock.now)) / 1_000_000_000
         XCTAssertLessThanOrEqual(left, seconds + 0.000_001, line: line)
-        // The other side needs a moment before the call.
-        let started = DispatchTime.now().uptimeNanoseconds, seen = Clock()
-        let deadlineOnce = Date().addingTimeInterval(patience)
-        while seen.now == 0, Date() < deadlineOnce { _ = worker.run(budget: budget, fallback: 0) { seen.now = $0.uptimeNanoseconds; return 1 } }
-        XCTAssertGreaterThanOrEqual((Double(seen.now) - Double(started)) / 1_000_000_000, seconds - 0.000_001, line: line)
+        // The other side needs a moment before the call, of the call whose operation ran.
+        let patient = Date().addingTimeInterval(patience)
+        while Date() < patient {
+            let seen = Clock(), started = DispatchTime.now().uptimeNanoseconds
+            _ = worker.run(budget: budget, fallback: 0) { seen.now = $0.uptimeNanoseconds; return 1 }
+            let deadline = seen.now
+            guard deadline != 0 else { continue }
+            return XCTAssertGreaterThanOrEqual((Double(deadline) - Double(started)) / 1_000_000_000, seconds - 0.000_001, line: line)
+        }
+        XCTFail("the operation never ran in time", line: line)
     }
     private final class Clock: @unchecked Sendable {
         private let lock = NSLock()

@@ -3,8 +3,10 @@
 
 Also records the machine's state for a slow run (#274); that part is evidence only.
 """
+import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -76,7 +78,78 @@ def report_slowest(lines, count=10):
         pass
 
 
+# #453: a test that never returns must not hold the run for ever; it cannot end itself. The limit is on silence, not
+# on the whole run, and wide: a slow build, or output that XCTest holds back, is silent for minutes.
+SILENCE_LIMIT = 1800
+
+
+def silence_limit():
+    text = os.environ.get('UNIT_TEST_SILENCE_LIMIT', str(SILENCE_LIMIT))
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds > 0):
+        sys.exit(refuse(f'UNIT_TEST_SILENCE_LIMIT must be a number of seconds above 0, not {text!r}.'))
+    return seconds
+
+
+def refuse(message):
+    print(f'run-unit-tests: {message}', file=sys.stderr)
+    return 2
+
+
+def process_tree(root):
+    """The process and everything started below it: SwiftPM may run the tests in a process group of their own."""
+    output = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=30).stdout
+    children = {}
+    for line in output.splitlines():
+        pid, parent = map(int, line.split())
+        children.setdefault(parent, []).append(pid)
+    tree = [root]
+    for pid in tree:
+        tree.extend(children.get(pid, []))
+    return tree
+
+
+class Watchdog(threading.Thread):
+    """Ends the run, and reports it as failed, when it has said nothing for `limit` seconds."""
+
+    def __init__(self, child, limit, lines):
+        super().__init__(daemon=True)
+        self.child, self.limit, self.lines = child, limit, lines
+        self.heard = time.monotonic()
+        self.finished = threading.Event()
+        self.expired = False
+
+    def run(self):
+        while True:
+            left = self.heard + self.limit - time.monotonic()
+            if self.finished.wait(max(left, 0.01)):
+                return
+            if time.monotonic() - self.heard >= self.limit:
+                break
+        self.expired = True
+        last = ''.join(self.lines[-5:]) or '(nothing at all)\n'
+        sys.stderr.write(f'FAIL: no output for {self.limit:g} s; the run is ended. XCTest may hold lines back, so the test '
+                         f'that hangs can be a later one than the last lines name:\n{last}')
+        sys.stderr.flush()
+        try:
+            tree = process_tree(self.child.pid)
+        except Exception:
+            tree = [self.child.pid]
+        for pid in tree:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        # Something that is not below the child may still hold the pipe that the main thread reads.
+        if not self.finished.wait(10):
+            os._exit(1)
+
+
 def main():
+    limit = silence_limit()
     capture_machine_state('before the run')
     # SwiftPM can propagate an XCTest child's early _exit(0) as success.
     # Require the outer suite summary; a completed individual class is not
@@ -88,12 +161,15 @@ def main():
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     lines = []
+    watchdog = Watchdog(child, limit, lines)
+    watchdog.start()
     capture = None
     try:
         for line in child.stdout:
             sys.stdout.write(line)
             sys.stdout.flush()
             lines.append(line)
+            watchdog.heard = time.monotonic()
             if capture is None and 'Command timed out' in line:
                 # On its own thread: reading the child's output must not wait
                 # for the capture, or a full pipe would slow the tests it times.
@@ -104,10 +180,13 @@ def main():
                 except Exception:
                     pass
         code = child.wait()
+        watchdog.finished.set()
     except KeyboardInterrupt:
         child.terminate()
         child.wait()
         return 130
+    if watchdog.expired:
+        return 1
     if capture is not None and capture.ident is not None:
         capture.join(timeout=120)
     report_slowest(lines)
