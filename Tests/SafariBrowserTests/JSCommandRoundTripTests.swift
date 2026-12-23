@@ -41,8 +41,9 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         /// #221: raised by every whole-window URL read (a poll), after its delay.
         var windowURLReadError: Error?
         private var urlPolls = 0
-        /// #221: what a `wait --js` poll answers (`"true"` makes the condition hold); empty otherwise.
-        var waitJavaScriptAnswer = ""
+        /// #221: what a `wait --js` poll answers (`"true"` makes the condition hold). A page that ran the condition
+        /// answers with a `|` in any case (#481).
+        var waitJavaScriptAnswer = "|"
         /// #221: seconds the Nth `wait --js` poll takes (index 0 is the first poll); polls past the
         /// end take `javaScriptDelay`.
         var waitPollDelays: [TimeInterval] = []
@@ -77,8 +78,6 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         var legacyEnumeration = false
         /// #252: the profile of each window; every window is in 個人 when this is nil.
         var profiles: [String]?
-        /// #252: raised by the first `wait --js` poll only.
-        var firstWaitPollError: Error?
 
         init(tabCounts: [Int] = [96, 2, 6, 1, 4], failJSContaining: String? = nil) {
             self.tabCounts = tabCounts
@@ -222,7 +221,6 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                         Thread.sleep(forTimeInterval: delay)
                         if Task.isCancelled { lock.withLock { cancelledDuringPoll = true } }
                     }
-                    if number == 1, let firstWaitPollError { throw firstWaitPollError }
                     if let waitPollError { throw waitPollError }
                     waitPollAnswer = waitConditionHoldsFromPoll.map { number >= $0 } == true ? "true" : waitJavaScriptAnswer
                 } else if javaScriptDelay > 0 {

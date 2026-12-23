@@ -32,7 +32,8 @@ enum SafariBrowserError: LocalizedError {
     case invalidTabIndex(Int)
     /// Seconds, not necessarily whole: `wait --timeout` is given in milliseconds (#232).
     /// `pageHidden`: the page was hidden when it was last asked (#321).
-    case timeout(seconds: Double, pageHidden: Bool = false)
+    /// `conditionUnanswered`: no poll of `wait --js` got an answer, which a syntax error gives too (#481).
+    case timeout(seconds: Double, pageHidden: Bool = false, conditionUnanswered: Bool = false)
     case processTimedOut(command: String, seconds: Int)
     case invalidTimeout(Double)
     case systemEventsNotResponding(underlying: String)
@@ -123,11 +124,15 @@ enum SafariBrowserError: LocalizedError {
     /// `documentNotFound`: that error lists every open tab of every profile,
     /// which the default target never did before it was anchored.
     case anchoredTargetChanged(target: String)
+    /// #480: a tab named by its URL is in a window that Safari gives no id for, so `wait` has nothing to follow it by.
+    case tabCannotBeFollowed(pattern: String)
     /// #355: Safari's window enumeration (`listAllWindowsScript`) came back in a shape the decoder
     /// rejects (`SafariBridge.decodeWindowEnumeration` lists the checks). The command stops instead
     /// of acting on a list it cannot trust. `reason` names positions, counts and kinds of value only,
     /// never a title, window name or URL (page-controlled text, #227). `kind` picks the advice.
     case windowEnumerationCorrupt(reason: String, kind: WindowEnumerationProblem = .shape)
+
+    private static let hiddenPageNote = "The page was hidden when it was last read, so it may not have been drawn: its tab is not the current one, its window is covered completely, or the display sleeps."
 
     var errorDescription: String? {
         switch self {
@@ -181,14 +186,23 @@ enum SafariBrowserError: LocalizedError {
                 The target tab changed mid-command: \(target). It closed, moved, or stopped being its window's current tab while the command ran.
                 The command was not re-run in another tab; steps sent before the change may already have run in the original tab. Run `safari-browser documents` to re-discover targets, then retry.
                 """
+        case .tabCannotBeFollowed(let pattern):
+            return """
+                The tab matching \(pattern) cannot be followed: Safari gave no id for its window, so the wait could not tell it from another tab later. Nothing was read.
+                Run the wait again, or name the tab by its place: --window N --tab-in-window M.
+                """
         case .fileNotFound(let path):
             return "File not found: \(path)"
         case .invalidTabIndex(let index):
             return "Invalid tab index: \(index)"
-        case .timeout(let seconds, let pageHidden):
-            if pageHidden {
+        case .timeout(let seconds, let pageHidden, let conditionUnanswered):
+            if conditionUnanswered {
                 return (Self.timeout(seconds: seconds).errorDescription ?? "")
-                    + "\nThe page was hidden when it was last read, so it may not have been drawn: its tab is not the current one, its window is covered completely, or the display sleeps."
+                    + "\nThe condition was never answered, so it may not have run: it has to be one expression (no `;`, no `var`), and Safari does not say when it is not."
+                    + (pageHidden ? "\n" + Self.hiddenPageNote : "")
+            }
+            if pageHidden {
+                return (Self.timeout(seconds: seconds).errorDescription ?? "") + "\n" + Self.hiddenPageNote
             }
             // #232: a whole number of seconds reads as it always did. Anything else is shown in
             // milliseconds, the unit `wait --timeout` takes, so that 200 ms is not "0 seconds".

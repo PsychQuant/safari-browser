@@ -760,15 +760,12 @@ enum SafariBridge {
         case .resolvedTab, .anchoredCurrentTab, .urlMatch, .documentIndex:
             return concrete
         case .windowTab(let window, let tab):
-            // #255: one small read (window id + tab count) anchors the target. Never with
-            // `--profile`: there the window index counts only that profile's windows, which only
-            // the enumeration knows, so anchoring by Safari's own window index could pick another
-            // profile's window. `resolveToConcreteTarget` usually sends such a target through the
-            // enumeration already, but a record without a window id (`missing value`) can still
-            // hand a positional target back, so this guard is what keeps the cheap read from ever
-            // running with a profile. `JSCommandRoundTripTests` pins both.
-            if (profile ?? "").isEmpty,
-               let anchored = anchoredWindowTab(
+            // #480: with `--profile` the enumeration above has already turned "the Nth window of the profile" into
+            // Safari's own number (the record had no window id, `missing value`). Looking that number up within the
+            // profile once more would count it twice, and anchoring by it could read a window that took its place.
+            if !(profile ?? "").isEmpty { return concrete }
+            // #255: one small read (window id + tab count) anchors the target.
+            if let anchored = anchoredWindowTab(
                 tab: tab, anchor: await readTabAnchor(windowIndex: window), profile: profile) {
                 return anchored
             }
@@ -2305,10 +2302,13 @@ enum SafariBridge {
         // cannot be skipped by any caller. Round-trip count is unchanged
         // (resolveToAppleScript would have enumerated anyway).
         var target = initialTarget
+        // #480: what comes back without a window id is Safari's own number, no longer one within the profile.
+        var numberedWithin = profile
         switch target {
         case .urlMatch, .documentIndex:
             target = try await resolveToConcreteTarget(
                 target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+            numberedWithin = nil
         default:
             break
         }
@@ -2316,7 +2316,7 @@ enum SafariBridge {
             target,
             firstMatch: firstMatch,
             warnWriter: warnWriter,
-            profile: profile
+            profile: numberedWithin
         )
         // #126: a dialog freezes this tab's JavaScript. Refuse now, by name,
         // instead of letting osascript find out after its 30 s timeout (#108).
@@ -2703,6 +2703,22 @@ enum SafariBridge {
     static func tabURLs(windowID: Int) async throws -> [String] {
         let text = try await runAppleScriptSourceForm(tabURLsScript(windowID: windowID))
         return try decodeTabURLs(text, windowID: windowID)
+    }
+
+    /// #475: runs code once in a tab that the caller follows through its window's URLs, and only while that tab still
+    /// shows `url`, the address it had in the list the caller just read; checked in the same AppleScript. Unlike
+    /// `doJavaScript` it never looks the pattern up again: a tab that stopped showing `url` is an error for which
+    /// `isTargetDangleError` is true, and nothing ran. `matcher` is the pattern, for the diagnostics.
+    static func doJavaScript(
+        _ code: String, inTab tab: Int, ofWindowID windowID: Int, whileItShows url: String, matcher: UrlMatcher
+    ) async throws -> String {
+        let place = try await resolveScriptTarget(
+            .resolvedTab(windowID: windowID, tabInWindow: tab, rematch: matcher, profile: nil))
+        try BlockingDialogGate.shared.throwIfBlocked(place.key)
+        return try await dispatchJS(
+            code, docRef: place.reference,
+            target: .resolvedTab(windowID: windowID, tabInWindow: tab, rematch: .exact(url), profile: nil),
+            dialogKey: place.key, diagnosticTarget: place.diagnosticTarget, warnWriter: nil)
     }
 
     /// The script `tabURLs(windowID:)` runs. The list is evaluated into a variable first, as the

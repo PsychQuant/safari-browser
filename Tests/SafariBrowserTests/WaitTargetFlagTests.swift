@@ -2,8 +2,8 @@ import Foundation
 import XCTest
 @testable import SafariBrowser
 
-/// #252: `wait` hands `--first-match` and `--profile` on in two places, when it resolves its target and in every poll.
-/// No test ran `wait` with either flag, so one that got lost on the way would have made it watch another tab.
+/// #252: `wait` with `--first-match` and with `--profile`. No test ran it with either flag, so one that got lost on the
+/// way would have made it watch another tab. What the tab does while the wait runs is in `WaitFollowsItsTabTests`.
 final class WaitTargetFlagTests: XCTestCase, @unchecked Sendable {
     typealias FakeSafari = JSCommandRoundTripTests.FakeSafari
 
@@ -57,19 +57,6 @@ final class WaitTargetFlagTests: XCTestCase, @unchecked Sendable {
             guard case .ambiguousWindowMatch = error else { return XCTFail("\(condition): \(String(describing: error))") }
             XCTAssertTrue(polls(fake).isEmpty, "\(condition)\n\(fake.transcript)")
         }
-    }
-
-    func testAPollThatLooksTheTabUpAgainKeepsFirstMatch() async throws {
-        // Two tabs of the window match. The first poll finds that the tab changed and looks it up again.
-        let fake = FakeSafari(tabCounts: [12])
-        fake.firstWaitPollError = SafariBrowserError.appleScriptFailed(
-            "execution error: SB_TARGET_CHANGED: URL of target tab no longer matches (9001)")
-        let (error, stderr) = try await runWait(["--js", "window.ready", "--url", "example/1", "--first-match"], on: fake)
-        assertTimedOut(error, fake, ["--js"])
-        XCTAssertEqual(fake.enumerations, 2, fake.transcript)
-        XCTAssertGreaterThanOrEqual(fake.javaScripts.count, 2, fake.transcript)
-        XCTAssertTrue(fake.javaScripts.allSatisfy { $0.contains("tab 1 of window id 101") }, fake.transcript)
-        XCTAssertEqual(stderr.components(separatedBy: "https://w1.example/12").count - 1, 1, "the second look warned again:\n\(stderr)")
     }
 
     // MARK: - --profile
