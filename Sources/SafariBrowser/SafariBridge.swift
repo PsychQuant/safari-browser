@@ -859,7 +859,8 @@ enum SafariBridge {
         guard let match = here ?? matches.first else { return nil }
         let action = selectFocusAction(targetWindow: match.window, targetIsCurrent: match.isCurrent,
                                        currentSpace: current, targetSpace: here != nil ? nil : space(match))
-        return (match, action == .crossSpaceNewTab && match.wouldGetTheNewTab ? .crossSpaceTabSwitch : action)
+        // Also for the front window, which `selectFocusAction` decides without a look at its Space.
+        return (match, here == nil && match.wouldGetTheNewTab ? .crossSpaceTabSwitch : action)
     }
 
     /// One of four spatial-gradient outcomes for `open` focus-existing
@@ -997,7 +998,8 @@ enum SafariBridge {
     /// - `.sameWindowTabSwitch`: switch to the tab, by the window's id when there is one.
     /// - `.sameSpaceRaise`: switch to the tab, then raise its window (raising
     ///   renumbers the windows); emits a stderr warning via `warnWriter`.
-    /// - `.crossSpaceTabSwitch`: switch to the tab where it is, without raising
+    /// - `.crossSpaceTabSwitch`: switch to the tab where it is, unless it is the
+    ///   current one already, without raising
     ///   its window or Safari; emits a stderr note.
     /// - `.crossSpaceNewTab`: open a new tab in the window `newTabWindow`
     ///   gives: the front window, or the front one of the profile when
@@ -1024,8 +1026,10 @@ enum SafariBridge {
             try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: true))
             warnWriter?("warning: open --focus-existing raised window \(match.window) to front (the matching tab lives in a background window).\n")
         case .crossSpaceTabSwitch:
-            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
-            warnWriter?("note: open --focus-existing found the page in window \(match.window), in a different macOS Space — its tab was made the current one there, and the window was not raised.\n")
+            if !match.isCurrent {
+                try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
+            }
+            warnWriter?("note: open --focus-existing found the page in window \(match.window), in a different macOS Space — its tab is the current one there, and the window was not raised.\n")
         case .crossSpaceNewTab:
             warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in \(profile == nil ? "the current Space" : "the front window of the profile").\n")
             try await openURLInNewTab(url, window: newTabWindow())
