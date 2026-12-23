@@ -5,18 +5,22 @@ import Darwin
 
 /// How long a run may take whose time is not what its test checks (#442). A passing run does not wait for it.
 /// Each test that waits next to a run cancels it when it ends early; it does not wait for the worker to be gone. Should
-/// that fail too, a worker ends by itself: most sleep 120 s, one 30 s.
+/// that fail too, the worker of such a test ends by itself after 120 s.
 let mcpStartupBudget: TimeInterval = 30
 
 /// For a test whose subject is the timeout: the worker has to have started by then, and on a busy machine an
 /// interpreter needs longer than a short timeout leaves it. Such a run says nothing, so it is made again with
 /// a longer timeout; the last one counts whatever happened (#442). An attempt that is given up must still have
-/// cleaned up after itself: a pending or lost process is a failure of the product, not of a busy machine.
+/// cleaned up after itself, and may not have ended before its timeout: a pending or lost process, and a timeout that is
+/// reported early, are failures of the product, not of a busy machine.
 func runUntilStarted<Value>(timeouts: [TimeInterval], file: StaticString = #filePath, line: UInt = #line,
                             _ run: (TimeInterval) async throws -> (value: Value, started: Bool, failure: String?)) async rethrows -> (value: Value, timeout: TimeInterval) {
     for timeout in timeouts.dropLast() {
+        let began = ProcessInfo.processInfo.systemUptime
         let attempt = try await run(timeout)
         if attempt.started { return (attempt.value, timeout) }
+        let seconds = ProcessInfo.processInfo.systemUptime - began
+        XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout, "gave up a \(timeout) s run that ended early: \(attempt.failure ?? "no failure")", file: file, line: line)
         XCTAssertTrue(attempt.failure?.contains("timed out") == true, "gave up a \(timeout) s run that failed otherwise: \(attempt.failure ?? "no failure")", file: file, line: line)
         for unclean in ["pending", "ownership"] {
             XCTAssertFalse(attempt.failure?.contains(unclean) == true, "gave up a \(timeout) s run that did not clean up: \(attempt.failure ?? "")", file: file, line: line)
@@ -60,7 +64,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
                 arguments: ["import os,signal; print('stopped-fixture',flush=True); os.kill(os.getpid(),signal.SIGSTOP)"],
                 input: Data(), expectedImage: "test")
             let seconds = ProcessInfo.processInfo.systemUptime - started
-            // Of every attempt, also one that is given up: a timeout that is reported early is the product's failure.
+            // Here for the attempt that counts; `runUntilStarted` looks at the ones that are given up.
             XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout, "the \(timeout) s run ended early: \(result.failure ?? "no failure")")
             return (result, !result.stdout.isEmpty, result.failure)
         }
@@ -78,7 +82,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
             let result = await runner.run(arguments: ["import os,signal; print('stopped-supervisor',flush=True); os.kill(os.getpid(),signal.SIGSTOP)"],
                                           input: Data(), expectedImage: "fixture")
             let seconds = ProcessInfo.processInfo.systemUptime - started
-            // Of every attempt, also one that is given up: a timeout that is reported early is the product's failure.
+            // Here for the attempt that counts; `runUntilStarted` looks at the ones that are given up.
             XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout, "the \(timeout) s run ended early: \(result.failure ?? "no failure")")
             return (result, !result.stdout.isEmpty, result.failure)
         }
@@ -114,7 +118,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: directory) }
         let started = directory.appendingPathComponent("started"), release = directory.appendingPathComponent("release"), effect = directory.appendingPathComponent("effect")
         let runner = fixture()
-        let active = Task { await runner.run(arguments: ["import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch();\nwhile not pathlib.Path(sys.argv[2]).exists(): time.sleep(.005)", started.path, release.path], input: Data(), expectedImage: "fixture") }
+        let active = Task { await runner.run(arguments: ["import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); end=time.monotonic()+120\nwhile not pathlib.Path(sys.argv[2]).exists() and time.monotonic()<end: time.sleep(.005)", started.path, release.path], input: Data(), expectedImage: "fixture") }
         defer { active.cancel() }
         try await wait(for: started)
         // Without the first worker the second request says nothing, and could run to its own timeout.
@@ -151,7 +155,9 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
             timeout: mcpStartupBudget, cleanupTimeout: 0.05, lifecycle: lifecycle)
         let first = await runner.run(arguments: ["print('first')"], input: Data(), expectedImage: "fixture")
         let ended = ProcessInfo.processInfo.systemUptime
-        XCTAssertLessThan(ended - (try XCTUnwrap(gate.firstAskedAt)), 5, "Unconfirmed retirement must return within its userspace budget")
+        // The budget is 0.05 s. A runner that does not look at it waits its default of 2 s, and a busy machine may
+        // need more than the 0.05 s (#442), so the line is just under the 2 s.
+        XCTAssertLessThan(ended - (try XCTUnwrap(gate.firstAskedAt)), 1.9, "Unconfirmed retirement must return within its userspace budget")
         XCTAssertEqual(first.stdout, Data("first\n".utf8))
         XCTAssertTrue(first.failure?.contains("pending") == true)
         let rejected = await runner.run(arguments: ["import pathlib,sys; pathlib.Path(sys.argv[1]).touch()", effect.path], input: Data(), expectedImage: "fixture")
@@ -250,11 +256,13 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
                 let runner = fixture(timeout: timeout)
                 let task = Task { await runner.run(arguments: [script, started.path, group.path], input: Data(), expectedImage: "test") }
                 defer { task.cancel() }
-                if cancel {
-                    try await wait(for: started)
-                    task.cancel()
-                }
+                if cancel { try await wait(for: started) }
+                let cancelledAt = ProcessInfo.processInfo.systemUptime
+                if cancel { task.cancel() }
                 let result = await task.value
+                if cancel {
+                    XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - cancelledAt, 10, "a cancellation waits neither for the 120 s of the processes nor for the \(timeout) s timeout")
+                }
                 if let number = (try? String(contentsOf: group, encoding: .utf8)).flatMap({ pid_t($0) }) {
                     let gone = try await processGoes(-number)
                     XCTAssertTrue(gone, "A process of the group outlived a \(timeout) s run")

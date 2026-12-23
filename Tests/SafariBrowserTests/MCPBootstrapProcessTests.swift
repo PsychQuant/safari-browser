@@ -49,6 +49,15 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
             XCTAssertGreaterThan(left, 10, "The helper's own deadline is \(left) s away, too close for a prompt exit to mean anything (\(trace))",
                                  file: file, line: line)
         }
+        /// Sends `signal` to the helper's group. A failure says why, and when: the reason is read at once (#380, #442).
+        @discardableResult func send(signal: Int32, _ name: String, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+            let result = kill(-child.pid, signal), reason = errno
+            note(result == 0 ? "\(name) sent" : "\(name) failed with errno \(reason)")
+            if result != 0 {
+                XCTFail("\(name) failed with errno \(reason); the helper was \(String(describing: try? child.observe())) (\(trace))", file: file, line: line)
+            }
+            return result == 0
+        }
         func cleanup() {
             metadata.close(); lease.close()
             guard case .reaped = child.retire(timeout: 2) else { return XCTFail("Owned bootstrap fixture was not reaped") }
@@ -162,7 +171,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         // its environment read loop (which comes after arming the lease).
         let partial = Data(repeating: 32, count: 256 * 1024)
         XCTAssertEqual(try fixture.send(partial), partial.count, "\(fixture.trace), of a \(Self.startupBudget) s budget")
-        XCTAssertEqual(try fixture.child.observe(), .running)
+        XCTAssertEqual(try fixture.child.observe(), .running, fixture.trace)
         fixture.lease.close() // Metadata stays open, so its EOF cannot end this test.
         fixture.assertDeadlineAhead()
         XCTAssertTrue(try fixture.exited(within: Self.promptBudget), fixture.trace)
@@ -188,7 +197,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         let fixture = try launch(marker: marker); defer { fixture.cleanup() }
         let prefix = Data(repeating: 32, count: 256 * 1024)
         XCTAssertEqual(try fixture.send(prefix), prefix.count, "\(fixture.trace), of a \(Self.startupBudget) s budget")
-        XCTAssertEqual(kill(-fixture.child.pid, SIGTERM), 0)
+        fixture.send(signal: SIGTERM, "SIGTERM")
         // Metadata and lease remain OPEN, and no host retirement/KILL runs
         // before the assertion. Only the read-loop cancellation check can
         // reject promptly; the final spawn gate is unreachable without EOF.
@@ -218,7 +227,7 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
             writable.revents = 0
         }
         fixture.note("the pipe had room")
-        guard kill(-fixture.child.pid, SIGSTOP) == 0 else { return XCTFail("SIGSTOP: errno \(errno) (\(fixture.trace))") }
+        guard fixture.send(signal: SIGSTOP, "SIGSTOP") else { return }
         let deadline = ProcessInfo.processInfo.systemUptime + Self.startupBudget
         var stopped = false
         repeat {
@@ -236,8 +245,8 @@ final class MCPBootstrapProcessTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try fixture.send(environment), environment.count, fixture.trace)
         fixture.metadata.close()
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
-        XCTAssertEqual(kill(-fixture.child.pid, SIGTERM), 0)
-        XCTAssertEqual(kill(-fixture.child.pid, SIGCONT), 0)
+        fixture.send(signal: SIGTERM, "SIGTERM")
+        fixture.send(signal: SIGCONT, "SIGCONT")
         fixture.assertDeadlineAhead()
         XCTAssertTrue(try fixture.exited(within: Self.promptBudget), fixture.trace)
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "A cancellation delivered before CLI spawn must prevent the owned side effect")
