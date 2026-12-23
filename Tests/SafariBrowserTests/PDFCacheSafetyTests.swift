@@ -636,6 +636,8 @@ final class PDFCacheSafetyTests: XCTestCase {
                 XCTAssertTrue(got.err.contains("not tied to any tab"), "\(source) \(json): \(got.err)")
                 XCTAssertTrue(got.err.contains("a person has identified"), "\(source) \(json): \(got.err)")
                 XCTAssertFalse(got.out.contains("not tied"), "the caution is not a row")
+                let different = source == "cache" ? "the same URL can be a different PDF" : "files with one name can be different PDFs"
+                XCTAssertTrue(got.err.contains(different), "\(source) \(json): \(got.err)")
                 if source == "webkit-pdfs" { XCTAssertFalse(got.err.contains("URL"), "these rows have none: \(got.err)") }
                 if source == "webkit-pdfs", !json.isEmpty { XCTAssertTrue(got.out.contains("Paper \u{2014}.pdf"), got.out) }
             }

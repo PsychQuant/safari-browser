@@ -123,7 +123,8 @@ final class PDFCacheGuidanceTests: XCTestCase {
         let file = message { try PDFCacheSelection.select(fileName: "nope.pdf", from: []) }
         XCTAssertTrue(file.contains("pdf-cache list --source webkit-pdfs"), file)
         let short = message { try PDFCacheSelection.form(hasTab: false, key: "abc", file: nil, source: .cache) }
-        for text in [none, file, short] {
+        let key = message { try PDFCacheSelection.select(keyPrefix: "AAAAAAAA", scan: WebKitCacheReader.Scan(pdfs: [], unreadableKeys: [])) }
+        for text in [none, file, short, key] {
             XCTAssertTrue(text.contains("not tied to any tab"), text)
             XCTAssertTrue(text.contains("a person"), text)
         }
@@ -131,9 +132,10 @@ final class PDFCacheGuidanceTests: XCTestCase {
 
     func testTheHelpAndTheJSONCautionSayTheSame() {
         XCTAssertTrue(PDFCacheFormat.listingCaution(.cache).contains("same URL can be a different PDF"))
-        let help = PDFCacheGet.helpMessage()
-        XCTAssertTrue(help.contains("not tied to any tab"), help)
-        XCTAssertTrue(help.contains("a person has identified"), help)
+        // The width of the terminal decides where the lines of the help break.
+        let help = PDFCacheGet.helpMessage().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        XCTAssertTrue(help.contains("A row of `pdf-cache list` is not tied to any tab: --key and --file are for a PDF a person has identified."), help)
+        XCTAssertTrue(help.contains("(or <folder>/<name>)"), help)
     }
 
     // spectra-scenario: pdf-cache / folder and name select one / what matches nothing
