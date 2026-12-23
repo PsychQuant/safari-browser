@@ -345,6 +345,10 @@ struct JSCommand: AsyncParsableCommand {
             case .tab(let tab, let window, let urls):
                 guard let now = try? await SafariBridge.tabURLs(windowID: window), now.count >= urls.count,
                       now[..<(tab - 1)] == urls[..<(tab - 1)] else { return nil }
+                // Its own address once more on the right: a new tab pushed it aside. The next tab's address in its
+                // place: it was closed.
+                func onTheRight(_ all: [String]) -> Int { all[tab...].filter { $0 == urls[tab - 1] }.count }
+                guard onTheRight(now) <= onTheRight(urls), urls.count == tab || now[tab - 1] != urls[tab] else { return nil }
                 var right = now[tab...]
                 for url in urls[tab...] {
                     guard let at = right.firstIndex(of: url) else { return nil }
@@ -413,7 +417,7 @@ struct JSCommand: AsyncParsableCommand {
 
     /// Pure message builder so the wording is testable without capturing stderr.
     static func navigationNote(for url: String) -> String {
-        "note: the code navigated the page (now at \(URLText.redactURL(url))); it ran successfully but returned no readable value — the page context that would carry it was replaced.\n"
+        "note: the code navigated the page (now at \(URLText.redactURL(url))); it ran successfully, but its value was not read — the tab is not at the address the code ran at any more.\n"
     }
 
     /// #76: `--large` / `--output` path without page-context eval().
@@ -468,7 +472,10 @@ struct JSCommand: AsyncParsableCommand {
             await SafariBridge.removeResultSlot(slot, target: target, firstMatch: firstMatch, after: error)
             // The page was left between the store and a read: a navigation, not a damaged transfer or a lost tab.
             var changed = false
-            if case SafariBrowserError.targetTabChanged = error { changed = true }
+            switch error {
+            case SafariBrowserError.targetTabChanged, SafariBrowserError.ambiguousWindowMatch: changed = true
+            default: break
+            }
             if ResultSlot.isIncompleteTransfer(error) || changed, let ranIn, ranIn == slotTab,
                let navURL = await before?.navigatedTo() {
                 Self.reportNavigation(to: navURL)
@@ -532,7 +539,7 @@ struct JSCommand: AsyncParsableCommand {
                     return nil
                 }
                 throw SafariBrowserError.appleScriptFailed(
-                    "JavaScript result: the page was replaced while the command ran (the result slot is gone, and either the address did not change or other tabs of the window changed as well), so it cannot be known whether the code ran. It was not run again.")
+                    "JavaScript result: the page was replaced while the command ran (the result slot is gone, and it cannot be told that the tab navigated: its address did not change, or other tabs of the window changed as well, or it shows the address of the next tab), so it cannot be known whether the code ran. It was not run again.")
             case .notStarted:
                 continue                                         // nothing ran for this form: try the next
             }

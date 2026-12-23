@@ -526,6 +526,77 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// As above, but two tabs that match were opened meanwhile, so that the second lookup is ambiguous.
+    // spectra-scenario: document-targeting / The code of js navigates its own tab / two more tabs that match
+    func testANavigationIsReportedAlsoWhenTheSecondLookupIsAmbiguous() async throws {
+        final class Tab: @unchecked Sendable { var gone = false }
+        let fake = FakeSafari(), page = FakePage(), tab = Tab(), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        [2, 3].forEach { fake.navigate(window: 1, tab: $0, to: "https://other.example/") }
+        var failure: Error?
+        let stderr = try await capturedStderr {
+            do {
+                try await DaemonRequestContext.$current.withValue(context) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        let answer = try fake.respond(script)
+                        guard script.contains("do JavaScript") else { return answer }
+                        let reply = try page.respond(script)
+                        if script.contains("__goAway"), !tab.gone {
+                            tab.gone = true
+                            page.replaceDocument()
+                            fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/home")
+                            [8, 9].forEach { fake.openTab(window: 1, "https://w1.example/\($0)") }
+                            return ""
+                        }
+                        return reply
+                    }) { try await JSCommand.parse(["--large", "(window.__goAway = 1)", "--url", "w1.example"]).run() }
+                }
+            } catch { failure = error }
+        }
+        XCTAssertTrue(tab.gone)
+        XCTAssertNil(failure)
+        XCTAssertTrue(stderr.contains("the code navigated the page (now at https://elsewhere.example/home)"), stderr)
+    }
+
+    /// `tab unmark` read the title of tab 1, which leaves before the title is written: tab 2 keeps its own.
+    // spectra-scenario: document-targeting / The first match navigates away before the read / tab unmark
+    func testUnmarkWritesOnlyWhereTheTitleIsTheOneItRead() async throws {
+        for (leaves, title) in [(2, "second"), (nil, "second")] as [(Int?, String)] {
+            final class Sent: @unchecked Sendable { var count = 0 }
+            let fake = FakeSafari(), first = FakePage(), second = FakePage(), sent = Sent()
+            _ = first.evaluate("var document = { title: '\\u200bfirst\\u200b' }"); _ = second.evaluate("var document = { title: '\(title)' }")
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            _ = try await capturedStderr {
+                try? await DaemonRequestContext.$current.withValue(context) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        guard script.contains("do JavaScript") else { return try fake.respond(script) }
+                        sent.count += 1
+                        if sent.count == leaves { fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }
+                        _ = try fake.respond(script)
+                        return try (script.contains("tab 2 of window id 101") ? second : first).respond(script)
+                    }) { try await TabUnmarkCommand.parse(["--url", "w1.example", "--first-match"]).run() }
+                }
+            }
+            XCTAssertGreaterThanOrEqual(sent.count, 2)
+            XCTAssertEqual(second.evaluate("document.title"), title, "\(String(describing: leaves))")
+            if leaves == nil { XCTAssertEqual(first.evaluate("document.title"), "first") }
+        }
+    }
+
+    /// The code ran in tab 2, and the page of tab 2 is replaced after the length was read. That tab 1 left, before the
+    /// code was sent, is no navigation of the code.
+    func testATransferThatBreaksInTheOtherTabIsNoNavigationOfTheFirst() async throws {
+        final class Replaced: @unchecked Sendable { var done = false }
+        let second = FakePage(), replaced = Replaced()
+        second.beforeRun = { script in
+            guard script.contains("t.substring(a, e)"), !replaced.done else { return }
+            replaced.done = true; second.replaceDocument()
+        }
+        let got = try await inTwoPages(["js", "--large", "'x'.repeat(300000)"], leaves: 2, FakePage(), second)
+        XCTAssertTrue(replaced.done)
+        XCTAssertNotNil(got.error)
+        XCTAssertFalse(got.stderr.contains("the code navigated the page"), got.stderr)
+    }
+
     /// The page is left before the result is recorded, or between its length and its first part. A tab that was opened
     /// meanwhile, by the code for one, does not matter; when another tab went somewhere too, this one cannot be told
     /// from it any more.
@@ -603,6 +674,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: document-targeting / The tab of js --large goes away while its result is read / what the tabs show
     func testOnlyATabWhoseNeighboursStayedIsSaidToHaveNavigated() async throws {
         let new = "https://new.example/"
+        func open(_ fake: FakeSafari) -> (String) -> Void { { fake.openTab(window: 1, $0) } }
         let cases: [(name: String, tab: Int, change: (FakeSafari) -> Void, to: String?)] = [
             ("nothing changed", 2, { _ in }, nil),
             ("it navigated", 2, { $0.navigate(window: 1, tab: 2, to: new) }, new),
@@ -619,6 +691,13 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             ("it navigated, and another tab too", 2, { $0.navigate(window: 1, tab: 2, to: new); $0.navigate(window: 1, tab: 3, to: "https://other.example/") }, nil),
             ("it navigated, and the tab before it too", 2, { $0.navigate(window: 1, tab: 2, to: new); $0.navigate(window: 1, tab: 1, to: "https://other.example/") }, nil),
             ("it navigated, and another tab was closed", 2, { $0.navigate(window: 1, tab: 2, to: new); $0.close(window: 1, tab: 3) }, nil),
+            ("a new tab in front of it", 2, {
+                $0.close(window: 1, tab: 2); $0.close(window: 1, tab: 2)
+                [new, "https://w1.example/2", "https://w1.example/3"].forEach(open($0))
+            }, nil),
+            ("closed, and a new tab with the next one's address", 2, { $0.close(window: 1, tab: 2); $0.openTab(window: 1, "https://w1.example/3") }, nil),
+            // This one did navigate. It looks like the case above.
+            ("it navigated to the next one's address", 2, { $0.navigate(window: 1, tab: 2, to: "https://w1.example/3") }, nil),
             // Safari has no id for a tab: this one cannot be told from a navigation.
             ("the last one closed, and a new tab in its place", 3, { $0.close(window: 1, tab: 3); $0.openTab(window: 1, new) }, new),
         ]

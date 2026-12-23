@@ -219,7 +219,8 @@ struct TabUnmarkCommand: AsyncParsableCommand {
                     target: resolvedTarget,
                     firstMatch: firstMatch,
                     warnWriter: warnWriter,
-                    profile: profile
+                    profile: profile,
+                    replacing: title
                 )
             }
             // No marker present → nothing to do, exit 0.

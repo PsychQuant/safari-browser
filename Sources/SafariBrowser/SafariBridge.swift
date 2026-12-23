@@ -2760,14 +2760,19 @@ enum SafariBridge {
         target: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
-        profile: String? = nil
+        profile: String? = nil,
+        replacing expected: String? = nil
     ) async throws -> String {
+        // #233: with `replacing`, only a tab that still has that title is written to: the target may be another tab
+        // than the one the title was read from.
+        let write = "document.title = \(newTitle.jsStringLiteral)"
+        let script = expected.map { "document.title === \($0.jsStringLiteral) && (\(write))" } ?? write
         // Use JS path because `set name of <docRef>` in AppleScript is
         // unreliable across Safari versions and gets immediately
         // overwritten when the page's own <title> updates. Setting
         // `document.title` is the canonical web-standard mechanism.
         _ = try await doJavaScript(
-            "document.title = \(newTitle.jsStringLiteral)",
+            script,
             target: target,
             firstMatch: firstMatch,
             warnWriter: warnWriter,
