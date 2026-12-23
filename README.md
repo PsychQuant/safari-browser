@@ -717,10 +717,14 @@ once on stderr; stdout and the exit status stay as they are, except that a read 
 needs nearly all of its 30 seconds (15 through the daemon) can now run out of time. When `wait --js` times out
 on a hidden page its error names that too. `documents --json` has `visibility`
 (`visible`, `hidden`, `unknown`) on every row, and with a targeting flag the text
-listing marks the rows `[hidden]`.
+listing marks the rows `[hidden]`. The current tab of a window is asked only when the
+window is known to be free of a dialog, which takes the Accessibility permission and a
+session that is not locked; without them it is `unknown`. The steps of `exec` that a
+daemon runs itself give no warning.
 
 For a long run on a site that needs drawing, give it a window of its own that
-stays uncovered (`open --new-window`), and keep the display awake with
+stays uncovered (`open --new-window`; with profiles `open --new-window --profile P --allow-hid`,
+since Safari picks the profile otherwise), and keep the display awake with
 `caffeinate -u -t <seconds>`; `caffeinate -d` keeps it from going to sleep but
 does not wake it. Waking a display changes what the person at the Mac sees, so a
 script asks first; safari-browser does neither by itself. While a page is hidden,

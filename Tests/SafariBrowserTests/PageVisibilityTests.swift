@@ -530,6 +530,22 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
     }
 
+    /// The two menus above the item have their labels too, and nothing is pressed until each of the three is found
+    /// exactly once.
+    func testNothingIsPressedBeforeTheWholeWayThroughTheMenuIsKnown() throws {
+        let lines = ProfileWindow.menuScript(profile: "Work").split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let way = ["set _file to (menu bar items of menu bar 1 whose name is \"File\" or name is \"檔案\")",
+                   "if (count of _file) is not 1 then return \"NO_MENU\"",
+                   "set _new to (menu items of menu 1 of item 1 of _file whose name is \"New Window\" or name is \"新增視窗\")",
+                   "if (count of _new) is not 1 then return \"NO_MENU\"",
+                   "if not (exists menu 1 of item 1 of _new) then return \"NO_MENU\"",
+                   "set _item to (menu items of menu 1 of item 1 of _new whose name is \"New Work Window\" or name is \"新增Work視窗\")",
+                   "if (count of _item) is not 1 then return \"NO_ITEM\"",
+                   "click item 1 of _item", "return \"PRESSED\""]
+        XCTAssertEqual(lines.filter { way.contains($0) }, way)
+        XCTAssertEqual(lines.filter { $0.contains("click") }.count, 1)
+    }
+
     // spectra-scenario: page-visibility / The new window cannot be told / no item, no window, two windows
     func testWhenTheWindowIsNotCertainThePageIsNotOpened() async throws {
         let cases: [(String, [(id: Int, profile: String)], ProfileWindow.Failure)] = [
