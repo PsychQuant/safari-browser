@@ -33,6 +33,22 @@ Dialog list and dismiss SHALL accept a positive `--window-id`. Paired dismissal 
 | 42 and one without an id | 42 | incomplete |
 | 42, and 99 when it is asked again | 42 | incomplete |
 
+#### Scenario: The command confines the scan
+- **WHEN** window 42 has a complete native confirm, window 99 cannot be read, and a command is given window 42
+- **THEN** each scan that the command makes is confined to window 42
+
+##### Example: list with and without the option
+
+- **GIVEN** those two windows
+- **WHEN** `dialog list --window-id 42` runs, and then `dialog list`
+- **THEN** the first prints the dialog and the second fails as incomplete
+
+##### Example: the read before the press
+
+- **GIVEN** those two windows
+- **WHEN** `dialog dismiss --window-id 42 --button Continue` runs, or the same with `--expect-window-id 42 --expect-message "Source Body"` in place of `--window-id`
+- **THEN** the read that the press is decided on is confined to window 42
+
 ---
 ### Requirement: Complete target evidence
 Scoped inspection SHALL preserve native-dialog classification, WebArea exclusion, traversal limits, multiple-candidate refusal, and complete message/button details. Exhausted time or node budgets SHALL NOT authorize pressing an already discovered candidate.
@@ -53,7 +69,7 @@ Scoped inspection SHALL preserve native-dialog classification, WebArea exclusion
 
 ---
 ### Requirement: Scoped reporting and handoff
-Listing and post-press reporting SHALL identify an explicitly selected scope. Incomplete and no-candidate diagnostics SHALL explain the native AX visibility boundary and human handoff when a visible dialog remains. They SHALL NOT recommend repeated identical inspection or replaying the page action as recovery.
+Listing and post-press reporting SHALL identify an explicitly selected scope. Incomplete and no-candidate diagnostics SHALL explain the native AX visibility boundary and human handoff when a visible dialog remains. They SHALL NOT recommend repeated identical inspection or replaying the page action as recovery. Without a scope, listing and dismissal SHALL print no window id and SHALL NOT suggest a scoped dismissal, which would drop the check that no other window has a dialog. An error about several dialogs SHALL name the scope, when there is one, and SHALL then not suggest closing another window. A warning about a window whose id is known SHALL give the listing command with that id.
 
 #### Scenario: Visible but unexposed card
 - **WHEN** Safari displays a card that the supported native AX traversal cannot identify
@@ -64,3 +80,35 @@ Listing and post-press reporting SHALL identify an explicitly selected scope. In
 - **GIVEN** an inspection that is incomplete
 - **WHEN** its error is printed
 - **THEN** it names `--window-id` and handling the dialog manually, and does not say to run `dialog list` again
+
+#### Scenario: No scope was given
+- **WHEN** `dialog list` or `dialog dismiss` runs without `--window-id` and `--expect-window-id`, and one window has a dialog
+- **THEN** its output names no window, and the command it suggests has no `--window-id`
+
+##### Example: list and dismiss of all windows
+
+- **GIVEN** window 42 with a confirm that says "Source Body" and has "Cancel" and "Continue"
+- **WHEN** `dialog list` runs, and then `dialog dismiss --button Continue`
+- **THEN** the listing is the message, the buttons and `safari-browser dialog dismiss --button "<title>"`, and neither command prints a window id
+
+#### Scenario: Two dialogs in the scope
+- **WHEN** a scan finds more than one dialog
+- **THEN** the error says in which window it looked when a window was given
+
+##### Example: what the error says
+
+| Scope | Names the window | Suggests closing the extra window |
+| ----- | ---------------- | --------------------------------- |
+| window 42 | yes | no |
+| none | no | yes |
+
+#### Scenario: A warning about a known window
+- **WHEN** a command warns that a window has a dialog, or that a window could not be inspected
+- **THEN** the warning ends with the listing command for that window
+
+##### Example: what it says to run
+
+| Window | Ends with |
+| ------ | --------- |
+| id 42 | `safari-browser dialog list --window-id 42` |
+| the front window, id unknown | `safari-browser dialog list` |
