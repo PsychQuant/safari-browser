@@ -188,8 +188,8 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             }
             do {
                 // A child that could not be read when the window was judged fails here again (`ReadOnce`), so nothing
-                // of what may be its toolbar goes into the candidate. A toolbar can still turn up among the children
-                // beyond `maxNodes`, which were not looked at.
+                // of what may be its toolbar goes into the candidate. A toolbar or a tab bar can still turn up among the
+                // children that were not judged: beyond `maxNodes`, or after the time for judging had ended.
                 let role = try reads.role(node, timeout: remaining(deadline))
                 if role == "AXWebArea" { continue }
                 if isWindow, depth == 1, DialogCandidate.isChromeRole(role) {
@@ -197,6 +197,10 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     continue
                 }
                 let subrole = try reads.subrole(node, timeout: remaining(deadline))
+                if isWindow, depth == 1, role == DialogCandidate.tabBar.role, subrole == DialogCandidate.tabBar.subrole {
+                    complete = false
+                    continue
+                }
                 // A second native dialog inside the candidate is a separate
                 // decision. Do not mix its controls into an outer sheet.
                 if depth > 0 && isDialog(role: role, subrole: subrole) {
