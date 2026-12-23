@@ -308,9 +308,10 @@ test-mutation-gate:
 # test-install-signature-strict` refuses to pass on a partial run — that is
 # the target to use on a machine that has both identities, and the one this
 # repo's own verification uses.
-test-all: test-stamp-version test-release test-performance-trace test-repository-tracking test-unit test-smoke test-daemon-executor test-daemon-peer-disconnect test-daemon-socket-dir test-dialog-harness test-signature-entrypoint test-data-interruption test-mcp test-mcp-termination test-command-pacing test-background-dialog-harness test-current-dialog-harness test-strict-build
+test-all: test-stamp-version test-release test-performance-trace test-repository-tracking test-unit test-smoke test-daemon-executor test-daemon-peer-disconnect test-daemon-socket-dir test-dialog-harness test-signature-entrypoint test-data-interruption test-mcp test-mcp-termination test-command-pacing test-background-dialog-harness test-current-dialog-harness
 	@ALLOW_INCOMPLETE=1 $(MAKE) --no-print-directory test-install-signature
-	@echo "✓ unit + smoke + install-signature green"
+	@$(MAKE) --no-print-directory test-strict-build
+	@echo "✓ unit + smoke + install-signature + strict build green"
 
 # ── Live-Safari tiers (local only — Safari must be running) ──────────
 # Each depends on build-debug + runs against $SAFARI_BROWSER_BIN (the fresh

@@ -22,6 +22,11 @@ package() { # body of the library, body of the test
 }
 run() { bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?; }
 
+# make test-all runs it, after everything else
+env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -C "$REPO" -n test-all > "$DIR/log" 2>&1
+check "make test-all runs the signature tests" grep -q 'install-signature-test' "$DIR/log"
+check "and the strict build after them" [ "$(grep -o 'install-signature-test\|scripts/strict-build\.sh' "$DIR/log" | tail -1)" = scripts/strict-build.sh ]
+
 mkdir -p "$DIR/.build"; echo kept > "$DIR/.build/marker" # the usual build of the package
 package '' ''
 run
@@ -48,7 +53,7 @@ run
 check "a warning next to code that does not compile fails" [ "$RC" = 1 ]
 check "the warning is listed" grep -q "Lib.swift:2:5: warning:.*inLibrary" "$DIR/log"
 check "and so is the error that only the second build reached" grep -q "T.swift:5:.*error:" "$DIR/log"
-check "the list says what it can miss" grep -q "warnings there are missing" "$DIR/log"
+check "the list says what it can miss" grep -q "had not compiled by then are missing" "$DIR/log"
 check "with the toolchain" grep -qi "swift version" "$DIR/log"
 
 # an error that only the second build reaches and that takes several lines
@@ -69,11 +74,19 @@ check "and is not counted as a warning" grep -q "1 warning(s)" "$DIR/log"
 
 # the strict build cannot run, and the code has a warning
 package 'let inLibrary = 1' ''
+mkdir "$DIR/bin"
+printf '%s\n' '#!/bin/bash' 'case " $* " in *" -warnings-as-errors "*) echo "error: no room for the strict build"; exit 1 ;; esac' "exec \"$(command -v swift)\" \"\$@\"" > "$DIR/bin/swift"
+chmod +x "$DIR/bin/swift"
+PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
+rm -r "$DIR/bin"
+check "a strict build that cannot run fails" [ "$RC" = 1 ]
+check "with the reason it could not" grep -q "error: no room for the strict build" "$DIR/log"
+check "and the warnings of the other build" grep -q "1 warning(s)" "$DIR/log"
+
+# something else is where the folder should be
 rm -rf "$DIR/.build/strict"; : > "$DIR/.build/strict"
 run
-check "a strict build that cannot run fails" [ "$RC" = 1 ]
-check "with the reason it could not" grep -q "error:.*strict" "$DIR/log"
-rm -f "$DIR/.build/strict"
+check "a file in the place of the folder is no obstacle" grep -q "Lib.swift:2:5: error:.*inLibrary" "$DIR/log"
 
 # a warning that belongs to no line of code comes from the package manager
 package '' ''
@@ -115,6 +128,26 @@ for TIME in first second; do
   check "a warning of the linker fails the $TIME time" [ "$RC" = 1 ]
   check "and is listed the $TIME time" grep -q "ld: warning:.*no/such/directory" "$DIR/log"
 done
+
+# a run that was killed after its build leaves the folder, and a build in it would not warn again
+REAL="$(command -v swift)"
+mkdir "$DIR/bin"
+printf '%s\n' '#!/bin/bash' "\"$REAL\" \"\$@\"; RC=\$?" '[ "$1" != build ] || kill -9 "$(cat "$TOKILL")"' 'exit $RC' > "$DIR/bin/swift"
+chmod +x "$DIR/bin/swift"
+TOKILL="$DIR/pid" PATH="$DIR/bin:$PATH" bash -c 'echo $$ > "$TOKILL"; exec bash "$1"' - "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1
+rm -r "$DIR/bin"
+check "a killed run leaves its folder" [ -d "$DIR/.build/strict" ]
+run
+check "a warning of the linker is seen after it" [ "$RC" = 1 ]
+check "and is listed" grep -q "ld: warning:.*no/such/directory" "$DIR/log"
+
+# two runs at once
+bash "$DIR/scripts/strict-build.sh" > "$DIR/first" 2>&1 & FIRST=$!
+sleep 1
+run
+wait "$FIRST"; FIRST=$?
+check "one of two runs at once waits for the other" grep -q "waiting for another run" "$DIR/log" "$DIR/first"
+check "and both list the warning" [ "$RC$FIRST$(cat "$DIR/log" "$DIR/first" | grep -c '^strict-build: .*with these warnings')" = 112 ]
 
 # a program whose linker warning is said while something else fails the build is not done with: it warns again
 # after the other thing is put right
