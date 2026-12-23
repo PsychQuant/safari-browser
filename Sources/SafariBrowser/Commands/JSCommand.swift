@@ -410,19 +410,23 @@ struct JSCommand: AsyncParsableCommand {
         // from a page that was replaced at the same address.
         let preNavURL = try? await SafariBridge.getCurrentURL(
             target: target, firstMatch: firstMatch, warnWriter: nil, profile: profile)
+        // Where the code ran. Only what became of that tab says whether the code navigated: when it did, `target`
+        // may be another tab that matches. `preNavURL` is the address of `slotTab`.
+        var ranIn: SafariBridge.TargetDocument?
         do {
             let result = try await runLargePath(
-                jsCode, slot: slot, preNavURL: preNavURL, following: &target, firstMatch: firstMatch,
+                jsCode, slot: slot, preNavURL: preNavURL, following: &target, ranIn: &ranIn, firstMatch: firstMatch,
                 warnWriter: warnWriter, profile: profile)
             await SafariBridge.removeResultSlot(slot, target: target, firstMatch: firstMatch)
             return result
         } catch {
             await SafariBridge.removeResultSlot(slot, target: target, firstMatch: firstMatch, after: error)
-            // The page was left between the length read and a chunk read: a navigation, not a damaged transfer.
-            // `preNavURL` is the address of `slotTab`; of another tab the code ran in none was read.
-            if ResultSlot.isIncompleteTransfer(error), target == slotTab,
+            // The page was left between the store and a read: a navigation, not a damaged transfer or a lost tab.
+            var changed = false
+            if case SafariBrowserError.targetTabChanged = error { changed = true }
+            if ResultSlot.isIncompleteTransfer(error) || changed, let ranIn, ranIn == slotTab,
                let navURL = try await Self.navigatedAwayURL(
-                from: preNavURL, target: target, firstMatch: firstMatch, profile: profile) {
+                from: preNavURL, target: ranIn, firstMatch: firstMatch, profile: profile) {
                 Self.reportNavigation(to: navURL)
                 return nil
             }
@@ -435,6 +439,7 @@ struct JSCommand: AsyncParsableCommand {
         slot: ResultSlot,
         preNavURL: String?,
         following target: inout SafariBridge.TargetDocument,
+        ranIn: inout SafariBridge.TargetDocument?,
         firstMatch: Bool,
         warnWriter: ((String) -> Void)?,
         profile: String?
@@ -453,14 +458,14 @@ struct JSCommand: AsyncParsableCommand {
         }
         for wrapper in attempts {
             let result = try await SafariBridge.doJavaScriptLarge(
-                wrapper, following: &target, firstMatch: firstMatch, warnWriter: warnWriter, slot: slot)
+                wrapper, following: &target, ranIn: &ranIn, firstMatch: firstMatch, warnWriter: warnWriter, slot: slot)
             if !result.isEmpty { return result }
             // Empty: an error recorded in-band, a legitimately empty result, or a wrapper that never ran.
             // Read the error FIRST: a throw leaves the wrapper's `''` as the stored result, so the length is 0 and
             // progress alone cannot tell it from an empty result; only the recorded message (or the `threw` flag) can.
-            try await throwLargeRuntimeErrorIfAny(slot: slot, following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
+            try await throwLargeRuntimeErrorIfAny(slot: slot, following: &target, firstMatch: firstMatch)
             let progress = ResultSlot.parseProgress(try await SafariBridge.doJavaScript(
-                slot.progressScript, following: &target, firstMatch: firstMatch, warnWriter: warnWriter))
+                slot.progressScript, following: &target, firstMatch: firstMatch))
             switch progress {
             case .threw:
                 // The message read above found nothing to report, so it could not be read back; the flag says it threw.
@@ -478,8 +483,8 @@ struct JSCommand: AsyncParsableCommand {
                 throw SafariBrowserError.appleScriptFailed(
                     "JavaScript result: the code started but no result was recorded. It ran; it was not run again.")
             case .gone:
-                if target == slotTab, let navURL = try await Self.navigatedAwayURL(
-                    from: preNavURL, target: target, firstMatch: firstMatch, profile: profile) {
+                if let ranIn, ranIn == slotTab, let navURL = try await Self.navigatedAwayURL(
+                    from: preNavURL, target: ranIn, firstMatch: firstMatch, profile: profile) {
                     Self.reportNavigation(to: navURL)
                     return nil
                 }
@@ -503,10 +508,9 @@ struct JSCommand: AsyncParsableCommand {
     private func throwLargeRuntimeErrorIfAny(
         slot: ResultSlot,
         following target: inout SafariBridge.TargetDocument,
-        firstMatch: Bool,
-        warnWriter: ((String) -> Void)?
+        firstMatch: Bool
     ) async throws {
-        let raw = try await SafariBridge.doJavaScript(slot.errorScript, following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
+        let raw = try await SafariBridge.doJavaScript(slot.errorScript, following: &target, firstMatch: firstMatch)
         guard let errMsg = ResultSlot.parseError(raw) else { return }
         throw SafariBrowserError.appleScriptFailed("JavaScript error: \(errMsg)\(JSWrapper.cspEvalHint(for: errMsg) ?? "")")
     }

@@ -2422,16 +2422,18 @@ enum SafariBridge {
         profile: String? = nil,
         slot givenSlot: ResultSlot? = nil
     ) async throws -> String {
-        var target = initialTarget
-        return try await doJavaScriptLarge(code, following: &target, firstMatch: firstMatch, warnWriter: warnWriter,
+        var target = initialTarget, ranIn: TargetDocument?
+        return try await doJavaScriptLarge(code, following: &target, ranIn: &ranIn, firstMatch: firstMatch, warnWriter: warnWriter,
                                            profile: profile, slot: givenSlot)
     }
 
-    /// As above for a command that reads on afterwards: `target` becomes the tab the code ran in, also when the call
-    /// throws (#233).
+    /// As above for a command that reads on afterwards, also when the call throws (#233). `ranIn` becomes the tab the
+    /// code was run in, and stays nil when it was run in none. `target` becomes the tab of the last read: that is
+    /// another one when the code itself took its tab away from the pattern, and nothing of this call is there.
     static func doJavaScriptLarge(
         _ code: String,
         following target: inout TargetDocument,
+        ranIn: inout TargetDocument?,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil,
@@ -2475,8 +2477,10 @@ enum SafariBridge {
             // #233: every round trip goes to the tab the one before it was answered by. What is stored is in that
             // tab, so a tab that is looked up again after the store has none of it, and the read fails.
             _ = try await doJavaScript(slot.storeScript(code), following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: storeProfile)
+            ranIn = target
+            // The reads get no `warnWriter`: the tab was named by now, and what another one answers is not used.
 
-            let lenStr = try await doJavaScript(slot.lengthScript, following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
+            let lenStr = try await doJavaScript(slot.lengthScript, following: &target, firstMatch: firstMatch)
             // #76 INVARIANT: for a caller that passed its own slot, an unset length and an empty result both come
             // back as "" and the slot is NOT removed here — JSCommand.runLargePath reads the slot's progress
             // afterward to tell "the code ran and its result is empty" from "the wrapper never started", and
@@ -2487,7 +2491,7 @@ enum SafariBridge {
                 // and this read, or the slot was reclaimed after a stall). Only this branch reads the progress, one
                 // more round trip; an empty result (length 0) does not. Only an answer of exactly `gone` is an error.
                 if ownsSlot, lenStr.trimmingCharacters(in: .whitespacesAndNewlines) == JSWrapper.lenUnsetSentinel,
-                   try await doJavaScript(slot.progressScript, following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
+                   try await doJavaScript(slot.progressScript, following: &target, firstMatch: firstMatch)
                        .trimmingCharacters(in: .whitespacesAndNewlines) == "gone" {
                     throw SafariBrowserError.appleScriptFailed(
                         "\(ResultSlot.incompleteTransferPrefix): the result slot was gone when its length was read "
@@ -2497,7 +2501,7 @@ enum SafariBridge {
                 if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
                 return ""
             }
-            let result = try await readResultSlot(slot, length: totalLen, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            let result = try await readResultSlot(slot, length: totalLen, target: target, firstMatch: firstMatch)
             if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
             return result
         } catch {
@@ -2532,15 +2536,14 @@ enum SafariBridge {
         _ slot: ResultSlot,
         length totalLen: Int,
         target initialTarget: TargetDocument,
-        firstMatch: Bool = false,
-        warnWriter: ((String) -> Void)? = nil
+        firstMatch: Bool = false
     ) async throws -> String {
         var target = initialTarget
         var result = ""
         var offset = 0
         while offset < totalLen {
             let raw = try await doJavaScript(
-                slot.readScript(offset: offset, total: totalLen), following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
+                slot.readScript(offset: offset, total: totalLen), following: &target, firstMatch: firstMatch)
             let frame = try ResultSlot.parseFrame(raw, offset: offset, total: totalLen)
             result += frame.text
             offset = frame.end

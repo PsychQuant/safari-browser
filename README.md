@@ -1326,7 +1326,7 @@ that don't need a CG window ID: `snapshot --url <pattern>`, `get text
 content via JavaScript without crossing the window-ID boundary.
 
 `screenshot` without a targeting flag (`--window`, `--window-id`, `--url`
-and its variants, `--document`, `--profile`), `--element` or
+and its variants, `--document`, `--tab`, `--profile`), `--element` or
 `--content-only` still works without Accessibility — it captures the current front Safari window via legacy CG name match.
 
 ### Wait

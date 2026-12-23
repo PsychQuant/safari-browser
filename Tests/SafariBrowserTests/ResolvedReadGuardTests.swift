@@ -421,6 +421,40 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         assertNamedOnce(plain, "js")
     }
 
+    /// The code itself takes tab 1 out of the pattern, while tab 2 still matches (or none does). It ran, so that is a
+    /// navigation, and tab 2, where nothing ran, is not named.
+    // spectra-scenario: document-targeting / The code of js navigates its own tab / with and without another match
+    func testACodeThatNavigatesItsTabIsNotTakenForOneThatMayNotHaveRun() async throws {
+        final class Tabs: @unchecked Sendable { var gone = false }
+        for (args, others) in [(["--large"], true), (["--large"], false), ([], true), ([], false)] {
+            let fake = FakeSafari(), first = FakePage(), second = FakePage(), tabs = Tabs()
+            if !others { [2, 3].forEach { fake.navigate(window: 1, tab: $0, to: "https://other.example/") } }
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            let stderr = try await capturedStderr {
+                do {
+                    try await DaemonRequestContext.$current.withValue(context) {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                            _ = try fake.respond(script)
+                            guard script.contains("do JavaScript") else { return try fake.respond(script) }
+                            let reply = try (script.contains("tab 1 of window id 101") ? first : second).respond(script)
+                            if script.contains("__goAway"), !tabs.gone {
+                                tabs.gone = true
+                                first.replaceDocument()
+                                fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/home")
+                                // The address was read before the code ran; the answer of the code is lost.
+                                return script.contains("(character id 29) & _r") ? "https://w1.example/1\u{1D}" : ""
+                            }
+                            return reply
+                        }) { try await JSCommand.parse(args + ["(window.__goAway = 1)", "--url", "w1.example", "--first-match"]).run() }
+                    }
+                } catch { XCTFail("\(args) \(others): \(error)") }
+            }
+            XCTAssertTrue(tabs.gone)
+            XCTAssertTrue(stderr.contains("the code navigated the page (now at https://elsewhere.example/home)"), "\(args) \(others): \(stderr)")
+            XCTAssertFalse(stderr.contains("window 1 tab 2 (of"), "\(args) \(others): \(stderr)")
+        }
+    }
+
     /// A page with one element, `clicks` and `el.value` counting what was done to it. `found` is what an earlier
     /// `find` left there.
     private func pageWithAnElement(found: Bool = false) -> FakePage {
@@ -429,7 +463,9 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             var clicks = 0, el = { tagName: 'BUTTON', isConnected: true, offsetParent: {}, value: '', click: function() { clicks++; },
                 scrollIntoView: function() {}, dispatchEvent: function() {}, getBoundingClientRect: function() { return { left: 0, top: 0, width: 9, height: 9 }; } };
             var Event = function() {}, getComputedStyle = function() { return {}; };
-            var document = { querySelector: function() { return el; }, elementFromPoint: function() { return null; } };
+            el.children = []; el.textContent = 'x';
+            var label = { textContent: 'x', getAttribute: function() { return null; }, querySelector: function() { return el; } };
+            var document = { querySelector: function() { return el; }, querySelectorAll: function(s) { return s === 'label' ? [label] : [el]; }, elementFromPoint: function() { return null; } };
             \(found ? "window.__sbFound = el;" : "")
             """)
         return page
@@ -466,6 +502,16 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             let failed = try await inTwoPages(args, leaves: 0, gone, FakePage())
             guard case SafariBrowserError.elementNotFound? = failed.error else { XCTFail("\(args): \(String(describing: failed.error))"); continue }
             XCTAssertEqual(done(gone), "0")
+        }
+    }
+
+    /// Every way to look for an element marks it as this command's own.
+    func testEveryLocatorOfFindClicksWhatItFound() async throws {
+        for locator in ["text", "role", "label", "placeholder"] {
+            let page = pageWithAnElement()
+            let got = try await inTwoPages(["find", locator, "x", "click"], leaves: 0, page, FakePage())
+            XCTAssertNil(got.error, locator)
+            XCTAssertEqual(page.evaluate("clicks"), "1", locator)
         }
     }
 
@@ -664,6 +710,9 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         let outside = text[..<start.lowerBound] + text[end.lowerBound...]
         XCTAssertEqual(text.components(separatedBy: "resolveWindowForCapture(window: ").count - 1, 1)
         XCTAssertEqual(text[end.lowerBound...].components(separatedBy: "captureWindow()").count - 1, 1)
+        for once in ["docTarget: window.page)", "throw Self.pageStepFailure(error, page: window.page)"] {
+            XCTAssertEqual(text[end.lowerBound...].components(separatedBy: once).count - 1, 1, once)
+        }
         for call in ["target.resolve", "resolveWindowForCapture(", "resolveNativeTarget(", "resolveToConcreteTarget("] {
             XCTAssertFalse(outside.contains(call), call)
         }
