@@ -114,14 +114,28 @@ final class BackgroundTabDiagnosticsTests: XCTestCase {
     }
 
     func testWarningIsLimitedToConfirmedBackgroundAndExplainsUncertainty() throws {
-        XCTAssertNil(BackgroundTabDiagnostics.warning(for: .unknown))
-        XCTAssertNil(BackgroundTabDiagnostics.warning(for: .current))
-        let warning = try XCTUnwrap(BackgroundTabDiagnostics.warning(for: .background))
+        for cause in [BackgroundTabDiagnostics.Cause.timeout, .emptyText] {
+            XCTAssertNil(BackgroundTabDiagnostics.warning(for: .unknown, after: cause))
+            XCTAssertNil(BackgroundTabDiagnostics.warning(for: .current, after: cause))
+        }
+        let warning = try XCTUnwrap(BackgroundTabDiagnostics.warning(for: .background, after: .emptyText))
+        XCTAssertFalse(warning.contains("ran out of time"), "Nothing timed out when the text was empty")
         for phrase in ["background", "pending dialog", "may", "hidden", "does not prove", "recheck", "tab focus", "same target flags", "dialog list"] {
             XCTAssertTrue(warning.lowercased().contains(phrase), "Missing recovery guidance: \(phrase)")
         }
         XCTAssertFalse(warning.contains("https://"))
     }
+
+    /// #392: the last thing printed is the timeout's Console.app hint; the warning before it says what to try first.
+    func testWarningAfterATimeoutSaysWhatToTryBeforeTheConsoleHint() {
+        XCTAssertEqual(BackgroundTabDiagnostics.warning(for: .background, after: .timeout),
+            "Warning: a script of the command ran out of time, and its target was a background tab when checked. "
+            + "Safari may have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; "
+            + "this observation does not prove any of them. Before you follow a Console.app hint, recheck the target, run "
+            + "`safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. If the "
+            + "command failed, try it again only if it is safe to repeat: it may have taken effect.")
+    }
+
     func testGeneratedAppleScriptCompilesWithoutRunningSafari() throws {
         let source = try XCTUnwrap(BackgroundTabDiagnostics.script(for:
             BackgroundTabDiagnosticTarget(windowID: 71, tabIndex: 2, matcher: nil)))
