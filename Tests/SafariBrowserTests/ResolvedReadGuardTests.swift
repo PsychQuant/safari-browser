@@ -529,8 +529,8 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     /// The page is left before the result is recorded, or between its length and its first part. A tab that was opened
     /// meanwhile, by the code for one, does not matter; when another tab went somewhere too, this one cannot be told
     /// from it any more.
-    // spectra-scenario: js-execution / The page was left / the other tabs
-    // spectra-scenario: js-execution / The page is replaced by a navigation / the other tabs
+    // spectra-scenario: js-execution / The page was left / other tabs, between the length and the first part
+    // spectra-scenario: js-execution / The page is replaced by a navigation / other tabs, before the code has answered
     func testANavigationIsReportedAsLongAsTheOtherTabsAreStillThere() async throws {
         final class Left: @unchecked Sendable { var gone = false }
         for (point, lost) in [("__goAway", true), ("t.substring(a, e)", false)] {
