@@ -90,7 +90,7 @@ enum SafariBrowserError: LocalizedError {
     /// which is why it is here and not a `ValidationError`: those exit 64 and
     /// print a usage block, telling a script its arguments were wrong when the
     /// world simply had no dialog in it.
-    case noBlockingDialog
+    case noBlockingDialog(windowID: Int? = nil)
     case dialogInspectionIncomplete
     /// More than one window is showing a dialog. Fail-closed per the repo's
     /// multi-match rule: silently taking the first is the silent-wrong-target
@@ -102,7 +102,7 @@ enum SafariBrowserError: LocalizedError {
     /// Two or more buttons carry the named title.
     case dialogButtonAmbiguous(titled: String, count: Int)
     /// The dialog changed between being read and being pressed.
-    case dialogChangedBeforePress(nowMessage: String, nowButtons: [String])
+    case dialogChangedBeforePress(nowMessage: String, nowButtons: [String], inAnotherWindow: Bool = false)
     /// `AXUIElementPerformAction` did not return success. `delivered` is
     /// deliberately three-valued: `kAXErrorCannotComplete` means messaging
     /// failed *or the application has not yet responded*, and a non-responding
@@ -335,8 +335,8 @@ enum SafariBrowserError: LocalizedError {
                 + "If targeted inspection also fails, stop retrying and inspect Safari manually. "
                 + "Safari does not expose every dialog that is visible to other programs. "
                 + "Do not repeat the page action or guess a button."
-        case .noBlockingDialog:
-            return DialogListCommand.noDialogMessage + ". " + DialogListCommand.undetectedDialogGuidance
+        case .noBlockingDialog(let windowID):
+            return DialogListCommand.noDialogMessage + (windowID.map { " in Safari window id \($0)" } ?? "") + ". " + DialogListCommand.undetectedDialogGuidance
 
         case .ambiguousBlockingDialog(let messages, let windowID):
             return """
@@ -359,9 +359,10 @@ enum SafariBrowserError: LocalizedError {
                 Pressing an arbitrary one is the un-asked-for action this command exists to avoid.
                 """
 
-        case .dialogChangedBeforePress(let nowMessage, let nowButtons):
+        case .dialogChangedBeforePress(let nowMessage, let nowButtons, let inAnotherWindow):
             return """
-                the dialog changed between reading it and pressing — nothing was clicked.
+                \(inAnotherWindow ? "the dialog is now in another Safari window than the one it was read in"
+                                  : "the dialog changed between reading it and pressing") — nothing was clicked.
                 It now reads: \(BlockingDialogWarning.messageText(nowMessage))
                 Buttons: \(BlockingDialogWarning.buttonsText(nowButtons))
                 Re-run `dialog list`, with the same `--window-id` if one was given, and decide again — pressing a button on a dialog you have

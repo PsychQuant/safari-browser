@@ -256,7 +256,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
         case .accessibilityDenied:
             throw SafariBrowserError.accessibilityRequired(flag: "dialog dismiss")
         case .none:
-            throw SafariBrowserError.noBlockingDialog
+            throw SafariBrowserError.noBlockingDialog(windowID: inspectionWindowID)
         case .many(let messages):
             throw SafariBrowserError.ambiguousBlockingDialog(messages: messages, windowID: inspectionWindowID)
         case .one(let d):
@@ -304,6 +304,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
                 switch inspect(inspectionWindowID).scanResult {
                 case .inspectionIncomplete:
                     print("pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.")
+                    DialogListCommand.reportVisibilityLimit()
                 case .none:
                     if let inspectionWindowID { print("inspection scope: Safari window id \(inspectionWindowID)") }
                     print("pressed; no dialog remains")
@@ -312,7 +313,9 @@ struct DialogDismissCommand: AsyncParsableCommand {
                     print("pressed; a dialog is still present: "
                           + BlockingDialogWarning.messageText(still))
                 case .many:
-                    print("pressed; more than one dialog is now present in the inspection scope; inspect Safari before another action")
+                    print(inspectionWindowID.map {
+                        "pressed; more than one dialog is now present in Safari window id \($0); inspect Safari before another action"
+                    } ?? "pressed; more than one dialog is now present — run `dialog list`")
                 case .sessionLocked:
                     print("pressed; could not re-check: " + SafariBrowserError.guiSessionLocked.localizedDescription)
                 case .sessionUnavailable:
@@ -339,7 +342,9 @@ struct DialogDismissCommand: AsyncParsableCommand {
                     throw SafariBrowserError.dialogButtonAmbiguous(titled: title, count: count)
                 default:
                     throw SafariBrowserError.dialogChangedBeforePress(
-                        nowMessage: current.message, nowButtons: current.buttons)
+                        nowMessage: current.message, nowButtons: current.buttons,
+                        // Refused before the buttons were compared: it is not in the window that was read.
+                        inAnotherWindow: refusal == nil)
                 }
             case .indexOutOfRange(let count):
                 throw SafariBrowserError.dialogChangedBeforePress(

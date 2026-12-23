@@ -72,7 +72,8 @@ class HarnessBoundaryTests(unittest.TestCase):
         result, _ = self.run_harness(known_dialog=True)
         self.assertEqual(result.returncode, 77, result.stdout + result.stderr)
 
-    # What `dialog list` writes when there is no dialog, and its errors, as the Swift sources word them (#326).
+    # What `dialog list` writes when there is no dialog, and its errors, shortened. The incomplete one names
+    # Accessibility on purpose: that word alone does not mean that a permission is missing (#326).
     note = 'Only dialogs that Safari exposes to other programs can be found.'
     incomplete = ('Error: Dialog inspection could not inspect its scope completely. A dialog may not be '
                   'exposed through the native Accessibility tree.')

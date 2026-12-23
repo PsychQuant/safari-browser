@@ -4581,9 +4581,6 @@ enum SafariBridge {
         return GlobalDialogProbe.shared.observe(windowID: windowID)
     }
 
-    /// Test seam: the read that `pressDialogButton` presses from.
-    @TaskLocal static var dialogPressScan: (@Sendable (DispatchTime, Int?) -> DialogTreeSnapshot<AXDialogProbeProvider.Node>)?
-
     /// Press a dialog button via `AXPress`, but only after re-reading the dialog
     /// and letting `decide` rule on what it now says.
     ///
@@ -4613,20 +4610,7 @@ enum SafariBridge {
         }
         if let press { return press(decide) }
         return BoundedAXWorker.shared.withExclusive(fallback: .inspectionIncomplete) {
-            let deadline = DispatchTime.now() + 0.8
-            let snapshot = dialogPressScan?(deadline, windowID) ?? DialogTreeScanner<AXDialogProbeProvider>().scan(
-                provider: AXDialogProbeProvider(session: session), deadline: deadline, targetWindowID: windowID)
-            return DialogPressExecutor.perform(snapshot: snapshot, deadline: deadline, session: session,
-                expectedWindowID: expectedWindowID, decide: decide) { element, timeout in
-                guard AXUIElementSetMessagingTimeout(element, timeout) == .success,
-                      DispatchTime.now().uptimeNanoseconds < deadline.uptimeNanoseconds else { return .inspectionIncomplete }
-                let err = AXUIElementPerformAction(element, kAXPressAction as CFString)
-                if err == .success { return .pressed }
-                // CannotComplete also means the application has not responded;
-                // it must not tell a caller that retrying is certainly safe.
-                let provesNoOp = (err == .actionUnsupported || err == .invalidUIElement)
-                return .pressUnconfirmed(axError: err.rawValue, certainlyNotDelivered: provesNoOp)
-            }
+            DialogPressBoundary.current.perform(expectedWindowID, windowID, session, decide)
         }
     }
 

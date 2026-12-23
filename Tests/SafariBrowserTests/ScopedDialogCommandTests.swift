@@ -1,4 +1,3 @@
-import ApplicationServices
 import ArgumentParser
 import Foundation
 import XCTest
@@ -107,21 +106,21 @@ final class ScopedDialogCommandTests: XCTestCase {
         XCTAssertTrue(text.contains("dialog dismiss --window-id 42 --button"))
         let none = try DialogListCommand.output(for: .none, windowID: 42)
         XCTAssertEqual(none, "Safari window id 42\nno blocking dialog found")
-        XCTAssertTrue(SafariBrowserError.noBlockingDialog.localizedDescription.contains("exposes"))
-        XCTAssertTrue(SafariBrowserError.noBlockingDialog.localizedDescription.contains("manually"))
+        XCTAssertTrue(SafariBrowserError.noBlockingDialog().localizedDescription.contains("exposes"))
+        XCTAssertTrue(SafariBrowserError.noBlockingDialog().localizedDescription.contains("manually"))
     }
 
     // MARK: - from the command line to the scanner
 
     /// Window 42 has the dialog; window 99 cannot be read. Only a scan that is confined to 42 is complete.
-    private func withUnreadableNeighbour(_ body: () async throws -> Void) async throws {
+    private func withUnreadableNeighbour(_ body: (DialogTreeScannerTests.Provider) async throws -> Void) async throws {
         var windows = DialogTreeScannerTests.dialog
         windows.roots = [8, 1]
         windows.nodes[8] = .init(role: "AXWindow", id: 99)
         windows.unreadableNodes = [8]
         let provider = windows
         try await GUISession.$live.withValue(GUISession { [:] }) {
-            try await GlobalDialogProbe.$shared.withValue(GlobalDialogProbe { provider }) { try await body() }
+            try await GlobalDialogProbe.$shared.withValue(GlobalDialogProbe { provider }) { try await body(provider) }
         }
     }
 
@@ -132,7 +131,7 @@ final class ScopedDialogCommandTests: XCTestCase {
 
     // spectra-scenario: scoped-dialog-inspection / The command confines the scan / list with and without the option
     func testListScansOnlyTheWindowItWasGiven() async throws {
-        try await withUnreadableNeighbour {
+        try await withUnreadableNeighbour { _ in
             let output = try await captured { try await DialogListCommand.parse(["--window-id", "42"]).run() }
             XCTAssertTrue(output.contains("Source Body"), output)
             do {
@@ -142,31 +141,52 @@ final class ScopedDialogCommandTests: XCTestCase {
         }
     }
 
-    private final class Scopes: @unchecked Sendable {
+    private final class Pressed: @unchecked Sendable {
         private let lock = NSLock()
-        private var values: [Int?] = []
-        func add(_ value: Int?) { lock.withLock { values.append(value) } }
-        var all: [Int?] { lock.withLock { values } }
+        private var nodes: [Int] = []
+        func add(_ node: Int) { lock.withLock { nodes.append(node) } }
+        var all: [Int] { lock.withLock { nodes } }
+    }
+
+    /// The command against `windows` as they are when it reads them for the press. Everything but the read of a window
+    /// and the press itself is the product. Returns the nodes that were pressed.
+    private func pressing(_ windows: DialogTreeScannerTests.Provider, _ body: () async throws -> Void) async throws -> [Int] {
+        let pressed = Pressed()
+        let boundary = DialogPressBoundary(provider: { _ in windows }, press: { node, _, _ in pressed.add(node); return .pressed })
+        try await DialogPressBoundary.$current.withValue(boundary) { try await body() }
+        return pressed.all
     }
 
     // spectra-scenario: scoped-dialog-inspection / The command confines the scan / the read before the press
     func testDismissConfinesTheReadItPressesFrom() async throws {
-        for args in [["--window-id", "42"], ["--expect-window-id", "42", "--expect-message", "Source Body"]] {
-            let scopes = Scopes()
-            try await withUnreadableNeighbour {
-                try await SafariBridge.$dialogPressScan.withValue({ _, windowID in
-                    scopes.add(windowID)
-                    return DialogTreeSnapshot(isComplete: false)
-                }) {
+        try await withUnreadableNeighbour { windows in
+            for args in [["--window-id", "42"], ["--expect-window-id", "42", "--expect-message", "Source Body"]] {
+                let pressed = try await pressing(windows) {
+                    _ = try await captured { try await DialogDismissCommand.parse(["--button", "Continue"] + args).run() }
+                }
+                XCTAssertEqual(pressed, [7], "\(args)")
+            }
+        }
+    }
+
+    // spectra-scenario: guarded-dialog-expectations / No expectation is given / the same words in another window
+    func testWithoutAScopeTheSameDialogInAnotherWindowIsNotPressed() async throws {
+        var moved = DialogTreeScannerTests.dialog
+        moved.nodes[1]!.id = 99
+        try await GUISession.$live.withValue(GUISession { [:] }) {
+            try await GlobalDialogProbe.$shared.withValue(GlobalDialogProbe { DialogTreeScannerTests.dialog }) {
+                let command = try DialogDismissCommand.parse(["--button", "Continue"])
+                let refused = try await pressing(moved) {
                     _ = try await captured {
-                        do {
-                            try await DialogDismissCommand.parse(["--button", "Continue"] + args).run()
-                            XCTFail("the read before the press is incomplete")
-                        } catch { XCTAssertTrue(self.isIncomplete(error), "\(error)") }
+                        do { try await command.run(); XCTFail("window 99 was not the one that was read") } catch {
+                            XCTAssertTrue(error.localizedDescription.contains("in another Safari window"), error.localizedDescription)
+                        }
                     }
                 }
+                XCTAssertEqual(refused, [])
+                let pressed = try await pressing(DialogTreeScannerTests.dialog) { _ = try await captured { try await command.run() } }
+                XCTAssertEqual(pressed, [7])
             }
-            XCTAssertEqual(scopes.all, [42], "\(args)")
         }
     }
 
@@ -188,6 +208,56 @@ final class ScopedDialogCommandTests: XCTestCase {
                 inspect: { _ in self.observation() }, press: { _, _, _ in .pressed })
         }
         XCTAssertFalse(dismissal.contains("window id"), dismissal)
+        XCTAssertTrue(dismissal.hasSuffix("pressed; a dialog is still present: \"Source Body\"\n"), dismissal)
+    }
+
+    // spectra-scenario: scoped-dialog-inspection / After the press / what is said
+    func testWhatIsSaidAfterThePress() async throws {
+        var two = DialogTreeScannerTests.dialog
+        two.nodes[1]!.children.append(10)
+        two.nodes[10] = .init(role: "AXSheet")
+        let none = WindowDialogObservation(snapshot: DialogTreeSnapshot<Int>())
+        let incomplete = WindowDialogObservation.unavailable(reason: "incomplete")
+        let note = DialogListCommand.undetectedDialogGuidance + "\n"
+        for (after, args, said, noted) in [
+            (observation(two), [], "pressed; more than one dialog is now present — run `dialog list`\n", ""),
+            (observation(two), ["--window-id", "42"], "pressed; more than one dialog is now present in Safari window id 42; inspect Safari before another action\n", ""),
+            (none, [], "pressed; no dialog remains\n", note),
+            (none, ["--window-id", "42"], "inspection scope: Safari window id 42\npressed; no dialog remains\n", note),
+            (incomplete, [], "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.\n", note),
+        ] as [(WindowDialogObservation, [String], String, String)] {
+            var reads = 0
+            let command = try DialogDismissCommand.parse(["--button", "Continue"] + args)
+            var errors = ""
+            let output = try await captured {
+                errors = try await self.captured(STDERR_FILENO) {
+                    try command.execute(inspect: { _ in reads += 1; return reads == 1 ? self.observation() : after }, press: { _, _, _ in .pressed })
+                }
+            }
+            XCTAssertTrue(output.hasSuffix(said), output)
+            XCTAssertEqual(errors, noted)
+        }
+    }
+
+    // spectra-scenario: scoped-dialog-inspection / Nothing is found / list and dismiss
+    func testWhenNothingIsFoundTheWindowAndTheLimitAreNamed() async throws {
+        let empty = DialogTreeScannerTests.Provider()
+        try await GUISession.$live.withValue(GUISession { [:] }) {
+            try await GlobalDialogProbe.$shared.withValue(GlobalDialogProbe { empty }) {
+                for (args, listed, missing) in [([], "no blocking dialog found\n", "no blocking dialog found. "),
+                                                (["--window-id", "42"], "Safari window id 42\nno blocking dialog found\n", "no blocking dialog found in Safari window id 42. ")] {
+                    var output = ""
+                    let errors = try await captured(STDERR_FILENO) {
+                        output = try await self.captured { try await DialogListCommand.parse(args).run() }
+                    }
+                    XCTAssertEqual(output, listed)
+                    XCTAssertEqual(errors, DialogListCommand.undetectedDialogGuidance + "\n")
+                    do { try await DialogDismissCommand.parse(["--button", "OK"] + args).run(); XCTFail("nothing to dismiss") } catch {
+                        XCTAssertEqual(error.localizedDescription, missing + DialogListCommand.undetectedDialogGuidance)
+                    }
+                }
+            }
+        }
     }
 
     // spectra-scenario: scoped-dialog-inspection / Two dialogs in the scope / what the error says
@@ -224,19 +294,19 @@ final class ScopedDialogCommandTests: XCTestCase {
         }
     }
 
-    /// Standard output of `body`.
-    private func captured(_ body: () async throws -> Void) async throws -> String {
+    /// What `body` writes to a stream of the process, standard output if none is given.
+    private func captured(_ stream: Int32 = STDOUT_FILENO, _ body: () async throws -> Void) async throws -> String {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("scoped-\(UUID().uuidString)")
         FileManager.default.createFile(atPath: file.path, contents: nil)
         defer { try? FileManager.default.removeItem(at: file) }
         let handle = try FileHandle(forWritingTo: file)
-        fflush(stdout)
-        let saved = dup(STDOUT_FILENO)
-        dup2(handle.fileDescriptor, STDOUT_FILENO)
+        fflush(nil)
+        let saved = dup(stream)
+        dup2(handle.fileDescriptor, stream)
         let result: Result<Void, any Error>
         do { result = .success(try await body()) } catch { result = .failure(error) }
-        fflush(stdout)
-        dup2(saved, STDOUT_FILENO)
+        fflush(nil)
+        dup2(saved, stream)
         close(saved)
         try handle.close()
         try result.get()

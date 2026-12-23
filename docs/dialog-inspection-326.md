@@ -64,10 +64,11 @@ AXPress and preceding AX reads are not an atomic transaction; this does not clai
 to eliminate every possible UI race or distinguish identical replacement dialogs
 inside the same window.
 
-Without a scope the output on stdout is what it was: no window ID is printed, and no
+Without a scope `dialog list` prints on stdout what it did: no window ID is printed, and no
 scoped dismissal is suggested, because that would drop the check that no other window
 has a dialog. A no-candidate result now adds a note on stderr that Safari does not
-expose every dialog. A visible but unexposed card requires manual handling; do not
+expose every dialog. After a press whose result could not be read, `dialog dismiss` now
+says to look at Safari instead of running `dialog list`. A visible but unexposed card requires manual handling; do not
 replay the save/click, repeatedly retry the same scan, guess Return, or click by
 coordinates. No fallback action was added.
 
