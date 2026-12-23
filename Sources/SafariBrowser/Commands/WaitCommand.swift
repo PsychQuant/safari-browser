@@ -101,9 +101,9 @@ struct WaitCommand: AsyncParsableCommand {
 
     func validate() throws {
         try validateJitter()
-        // #481: neither can ever hold; an unset shell variable gives them.
+        // #481: an unset shell variable gives them, and neither says what to wait for.
         for (flag, value) in [("--js", js), ("--for-url", forUrl)] {
-            if let value, value.allSatisfy(\.isWhitespace) { throw ValidationError("\(flag) is empty, so the wait could only time out") }
+            if let value, value.allSatisfy(\.isWhitespace) { throw ValidationError("\(flag) is empty: it does not say what to wait for") }
         }
         if milliseconds == nil && forUrl == nil && js == nil && jitter == nil {
             // #23 verify R1 finding: detect the rename trap. Users running

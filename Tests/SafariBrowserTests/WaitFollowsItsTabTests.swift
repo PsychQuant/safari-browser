@@ -25,6 +25,10 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         private var _askedForVisibility: [String] = []
         /// The URL of each tab that was asked, by itself, whether it is hidden.
         var askedForVisibility: [String] { lock.withLock { _askedForVisibility } }
+        private var _diagnosed = 0
+        /// How often a script that ran out of time was followed by the question about its tab.
+        var diagnosed: Int { lock.withLock { _diagnosed } }
+        func diagnose() -> String { lock.withLock { _diagnosed += 1 }; return "" }
         /// The page where the condition holds, by the end of its URL.
         var holdsIn = "/b"
 
@@ -67,7 +71,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
                !url.contains(String(script[found].split(separator: "\"")[1])) {
                 throw SafariBrowserError.appleScriptFailed("execution error: SB_TARGET_CHANGED (9001)")
             }
-            guard script.contains("do JavaScript") else { return url }
+            guard script.contains("do JavaScript") else { defer { read() }; return url }
             if hangs { throw SafariBrowserError.processTimedOut(command: "osascript -e " + script, seconds: 30) }
             defer { read() }
             _conditionsRunIn.append(url)
@@ -88,7 +92,10 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         do {
             try await DaemonRequestContext.$current.withValue(context) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ try world.respond($0) }) {
-                    try await command.run(sleep: { clock.advance(nanoseconds: $0) }, now: { clock.now })
+                    // Asked after a script that ran out of time, past the runner above: it would reach the real Safari.
+                    try await BackgroundTabDiagnostics.$query.withValue({ _ in world.diagnose() }) {
+                        try await command.run(sleep: { clock.advance(nanoseconds: $0) }, now: { clock.now })
+                    }
                 }
             }
             return nil
@@ -171,6 +178,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         let error = try await run(watched, in: world)
         guard case .processTimedOut = error else { return XCTFail(String(describing: error)) }
         XCTAssertFalse(error?.localizedDescription.contains("SECRET") ?? true)
+        XCTAssertEqual(world.diagnosed, 1, "the question about the background tab went to the stand-in")
     }
 
     /// AppleScript has no regular expressions: the pattern is checked just before the script, and the answer of another
@@ -182,9 +190,9 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         assertTimeout(try await run(["--js", "window.ready", "--url-regex", "plaud.example/[ab]", "--first-match", "--timeout", "2000"], in: world), "b answered once")
         XCTAssertEqual(world.conditionsRunIn.filter { $0 == b }.count, 1)
 
-        let left = World([(101, "P", [a, b])])
-        left.after[1] = { $0[0].urls[0] = "https://login.example/" }
-        assertChanged(try await run(["--js", "window.ready", "--url-regex", "plaud.example/a", "--timeout", "2000"], in: left), "left")
+        let left = World([(101, "P", [z, a, b])])
+        left.after[1] = { $0[0].urls[1] = "https://login.example/" }
+        assertChanged(try await run(["--js", "window.ready", "--url-regex", "plaud.example/[ab]", "--first-match", "--timeout", "2000"], in: left), "left")
         XCTAssertEqual(left.conditionsRunIn, [])
     }
 
@@ -291,7 +299,25 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: wait / a window without an id / the order of the windows changes
+    func testAWindowNumberIsCountedAfreshWithoutAnID() async throws {
+        for condition in [["--js", "window.ready"], ["--for-url", "w1.example"]] {
+            let world = World([(nil, "工作", ["https://w1.example/"]), (nil, "P", ["https://w2.example/"])]); world.holdsIn = "w1.example/"
+            world.after[1] = { $0.swapAt(0, 1) }
+            let error = try await run(condition + ["--window", "2", "--timeout", "2000"], in: world)
+            XCTAssertNil(error, "\(condition)")
+        }
+    }
+
     // MARK: - #481: a condition that cannot run
+
+    /// The page that is asked whether it is hidden is the one the wait watched last, not the one in its first place.
+    func testTheVisibilityIsAskedOfTheTabThatWasFollowed() async throws {
+        let world = World([(101, "P", [z, a, y])]); world.parses = false
+        world.after[1] = { $0[0].urls.removeFirst() }
+        assertTimeout(try await run(watched, in: world), "never answered")
+        XCTAssertEqual(world.askedForVisibility, [a])
+    }
 
     /// The note about a condition that was never answered: one answer that did not count does not take it away, and a
     /// page that answers from ever new addresses does not get it.
