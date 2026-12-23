@@ -365,6 +365,117 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(stderr.contains("the code navigated the page"), stderr)
     }
 
+    /// Two tabs that match, each a page of its own that runs what it is sent. Tab 1 leaves the pattern just before
+    /// JavaScript number `leaves` is sent (0: it stays).
+    private func inTwoPages(_ args: [String], leaves: Int, _ first: FakePage, _ second: FakePage) async throws -> (error: Error?, stderr: String, fake: FakeSafari) {
+        final class Sent: @unchecked Sendable { var count = 0; var error: Error? }
+        let fake = FakeSafari(), sent = Sent()
+        first.url = "https://w1.example/1"; second.url = "https://w1.example/2"
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        let stderr = try await capturedStderr {
+            do {
+                try await DaemonRequestContext.$current.withValue(context) {
+                    try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                            guard script.contains("do JavaScript") else { return try fake.respond(script) }
+                            sent.count += 1
+                            if sent.count == leaves { fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }
+                            _ = try fake.respond(script)
+                            return try (script.contains("tab 2 of window id 101") ? second : first).respond(script)
+                        }) {
+                            let target = ["--url", "w1.example", "--first-match"]
+                            switch args[0] {
+                            case "js": try await JSCommand.parse(Array(args.dropFirst()) + target).run()
+                            case "find": try await FindCommand.parse(Array(args.dropFirst()) + target).run()
+                            default: try await SnapshotCommand.parse(Array(args.dropFirst()) + target).run()
+                            }
+                        }
+                    }
+                }
+            } catch { sent.error = error }
+        }
+        return (sent.error, stderr, fake)
+    }
+
+    private func assertNamedOnce(_ got: (error: Error?, stderr: String, fake: FakeSafari), _ label: String, line: UInt = #line) {
+        XCTAssertEqual(got.fake.enumerations, 2, "\(label): looked up once more", line: line)
+        XCTAssertEqual(got.stderr.components(separatedBy: "--first-match resolved").count - 1, 2, "\(label): \(got.stderr)", line: line)
+    }
+
+    /// The slot was made in tab 1, and tab 1 leaves before the code is sent: the code and all that is read about it
+    /// are tab 2's, and the address of tab 1 says nothing about a navigation of tab 2.
+    // spectra-scenario: document-targeting / The first match navigates away before the read / js --large, before the code is sent
+    func testWhatJSReadsAfterTheCodeIsInTheTabItRanIn() async throws {
+        for (code, message) in [("''", nil), ("'abc'", nil), ("(function(){ throw new Error('boom') })()", "boom"),
+                                ("__reload()", "the page was replaced while the command ran")] as [(String, String?)] {
+            let got = try await inTwoPages(["js", "--large", code], leaves: 2, FakePage(), FakePage())
+            XCTAssertEqual(got.error == nil, message == nil, "\(code): \(String(describing: got.error))")
+            if let message { XCTAssertTrue("\(String(describing: got.error))".contains(message), "\(code): \(String(describing: got.error))") }
+            XCTAssertFalse(got.stderr.contains("the code navigated the page"), "\(code): \(got.stderr)")
+            assertNamedOnce(got, code)
+        }
+        // Without --large, nothing ran in either tab.
+        let plain = try await inTwoPages(["js", "var ("], leaves: 1, FakePage(), FakePage())
+        XCTAssertTrue("\(String(describing: plain.error))".contains("syntax error"), "\(String(describing: plain.error))")
+        XCTAssertFalse(plain.stderr.contains("the code navigated the page"), plain.stderr)
+        assertNamedOnce(plain, "js")
+    }
+
+    /// A page with one element, `clicks` and `el.value` counting what was done to it. `found` is what an earlier
+    /// `find` left there.
+    private func pageWithAnElement(found: Bool = false) -> FakePage {
+        let page = FakePage()
+        _ = page.evaluate("""
+            var clicks = 0, el = { tagName: 'BUTTON', isConnected: true, offsetParent: {}, value: '', click: function() { clicks++; },
+                scrollIntoView: function() {}, dispatchEvent: function() {}, getBoundingClientRect: function() { return { left: 0, top: 0, width: 9, height: 9 }; } };
+            var Event = function() {}, getComputedStyle = function() { return {}; };
+            var document = { querySelector: function() { return el; }, elementFromPoint: function() { return null; } };
+            \(found ? "window.__sbFound = el;" : "")
+            """)
+        return page
+    }
+
+    /// `find` leaves the element in the page of one tab. When that tab goes away in the middle, the command fails and
+    /// nothing is done in the other one, not to an element that an earlier `find` left there either.
+    // spectra-scenario: document-targeting / The tab goes away between two steps of find / click and fill
+    func testFindActsOnlyOnTheElementItFound() async throws {
+        for (args, steps) in [(["find", "role", "x", "click"], 3), (["find", "role", "x", "fill", "hello"], 2)] {
+            func done(_ page: FakePage) -> String? { page.evaluate("clicks + el.value") }
+            let result = args.contains("click") ? "1" : "0hello"
+            for step in 2...steps {
+                for stale in [false, true] {
+                    let first = pageWithAnElement(), second = pageWithAnElement(found: stale)
+                    let got = try await inTwoPages(args, leaves: step, first, second)
+                    guard case SafariBrowserError.elementNotFound? = got.error else { XCTFail("\(args) \(step): \(String(describing: got.error))"); continue }
+                    XCTAssertEqual([done(first), done(second)], ["0", "0"], "\(args) \(step)")
+                }
+            }
+            // It stays, or it leaves before the element is looked for: all of it is in one tab.
+            let first = pageWithAnElement(), second = pageWithAnElement()
+            let stayed = try await inTwoPages(args, leaves: 0, first, second)
+            XCTAssertNil(stayed.error)
+            XCTAssertEqual([done(first), done(second)], [result, "0"])
+            let other = pageWithAnElement()
+            let left = try await inTwoPages(args, leaves: 1, pageWithAnElement(), other)
+            XCTAssertNil(left.error)
+            XCTAssertEqual(done(other), result)
+            assertNamedOnce(left, "\(args)")
+            // The page took the element out in the meantime.
+            let gone = pageWithAnElement()
+            _ = gone.evaluate("var asked = 0; Object.defineProperty(el, 'isConnected', { get: function() { return ++asked < \(steps - 1); } })")
+            let failed = try await inTwoPages(args, leaves: 0, gone, FakePage())
+            guard case SafariBrowserError.elementNotFound? = failed.error else { XCTFail("\(args): \(String(describing: failed.error))"); continue }
+            XCTAssertEqual(done(gone), "0")
+        }
+    }
+
+    /// The first answer of `snapshot` is empty here, so it is read in parts, in the tab the first one was asked of.
+    func testBothReadsOfSnapshotAreInOneTab() async throws {
+        for args in [["snapshot"], ["snapshot", "--page"]] {
+            assertNamedOnce(try await inTwoPages(args, leaves: 1, FakePage(), FakePage()), "\(args)")
+        }
+    }
+
     /// The same fallback as a step of `exec`, whose flag used to end at the native read.
     func testAnExecStepReadsTheLongTextOfTheOtherTab() async throws {
         let got = try await readInParts({
@@ -476,15 +587,24 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: screenshot / A targeted screenshot without Accessibility fails
     func testACaptureOfANamedWindowNeedsAccessibility() async throws {
         let desktop = GUISession { [:] } // unlocked
-        for args in [["--url-exact", "https://w2.example/1"], ["--profile", "個人"]] {
+        for args in [["--url", "w2.example/1"], ["--url-exact", "https://w2.example/1"], ["--profile", "個人"], ["--window", "1"]] {
             let fake = FakeSafari()
-            let resolved = try await capture(args, on: fake)
-            let window = try XCTUnwrap(resolved.window)
             do {
-                _ = try await drive(fake) { try await SafariBridge.resolveWindowForCapture(window: window, session: desktop, trusted: false) }
+                _ = try await drive(fake) { try await ScreenshotCommand.parse(args).captureWindow(session: desktop, trusted: false) }
                 XCTFail("\(args): a window was found without the permission")
             } catch SafariBrowserError.accessibilityNotGranted {}
-            XCTAssertEqual(fake.enumerations, fake.scripts.count, "nothing after the lookup: \(fake.scripts)")
+            XCTAssertEqual(fake.enumerations, fake.scripts.filter { !$0.contains("get id of window") }.count, "nothing after the lookup: \(fake.scripts)")
+        }
+        // The two crops need it with and without a target, and say so by their own name.
+        for flag in ["--element", "--content-only"] {
+            for args in [[], ["--url", "w2.example/1"]] {
+                let fake = FakeSafari()
+                do {
+                    _ = try await drive(fake) { try await ScreenshotCommand.parse([flag] + (flag == "--element" ? ["h1"] : []) + args).captureWindow(session: desktop, trusted: false) }
+                    XCTFail(flag)
+                } catch SafariBrowserError.accessibilityRequired(let named) { XCTAssertEqual(named, flag) }
+                XCTAssertEqual(fake.scripts, [])
+            }
         }
         let message = try XCTUnwrap(SafariBrowserError.accessibilityNotGranted.errorDescription)
         for part in ["--window", "--url", "--profile", "Privacy & Security → Accessibility"] { XCTAssertTrue(message.contains(part), part) }
@@ -509,6 +629,18 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(stderr.components(separatedBy: "--first-match resolved").count - 1, 1, stderr)
     }
 
+    /// The tab that was captured is no longer the one that is shown when a page step comes to it.
+    func testAPageStepInATabThatIsNotShownAnymoreSaysSo() {
+        let changed = SafariBrowserError.appleScriptFailed("SB_TARGET_CHANGED: tab 1 is no longer the current tab (-2700)")
+        let anchored = ScreenshotCommand.pageStepFailure(changed, page: .anchoredCurrentTab(windowID: 101, tabInWindow: 1, profile: nil))
+        let text = anchored.localizedDescription
+        XCTAssertTrue(text.contains("The target tab changed mid-command") && text.contains("window id 101 tab 1") && !text.contains("SB_TARGET"), text)
+        for (error, page) in [(changed, .windowID(101, tabInWindow: nil)), (.noSafariWindow, .anchoredCurrentTab(windowID: 101, tabInWindow: 1, profile: nil))]
+            as [(SafariBrowserError, SafariBridge.TargetDocument)] {
+            XCTAssertEqual(ScreenshotCommand.pageStepFailure(error, page: page).localizedDescription, error.localizedDescription)
+        }
+    }
+
     /// A target that names only a window: each page step goes to the tab that is current then.
     func testPageStepsOfAWindowFollowItsCurrentTab() async throws {
         for args in [["--window-id", "101"], ["--profile", "個人"]] {
@@ -523,14 +655,16 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     }
 
     /// A shape check: the page steps need a real capture, so nothing drives them here. Nothing in the
-    /// command may resolve the flags again outside `resolveCaptureTarget`.
+    /// command may resolve the flags again outside `resolveCaptureTarget`, or find the window again outside `captureWindow`.
     func testScreenshotResolvesItsFlagsInOnePlace() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/SafariBrowser/Commands/ScreenshotCommand.swift")
         let text = try String(contentsOf: file, encoding: .utf8)
         let start = try XCTUnwrap(text.range(of: "func resolveCaptureTarget()")), end = try XCTUnwrap(text.range(of: "    func run() async throws {"))
         let outside = text[..<start.lowerBound] + text[end.lowerBound...]
-        for call in ["target.resolve", "resolveNativeTarget(", "resolveToConcreteTarget("] {
+        XCTAssertEqual(text.components(separatedBy: "resolveWindowForCapture(window: ").count - 1, 1)
+        XCTAssertEqual(text[end.lowerBound...].components(separatedBy: "captureWindow()").count - 1, 1)
+        for call in ["target.resolve", "resolveWindowForCapture(", "resolveNativeTarget(", "resolveToConcreteTarget("] {
             XCTAssertFalse(outside.contains(call), call)
         }
     }

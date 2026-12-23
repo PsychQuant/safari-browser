@@ -796,32 +796,3 @@ final class CommandParsingTests: XCTestCase {
         XCTAssertEqual(command.target.resolve(), .frontWindow)
     }
 }
-
-// MARK: - Equatable conformance for tests
-
-extension SafariBridge.TargetDocument: Equatable {
-    public static func == (lhs: SafariBridge.TargetDocument, rhs: SafariBridge.TargetDocument) -> Bool {
-        switch (lhs, rhs) {
-        case (.frontWindow, .frontWindow):
-            return true
-        case (.windowIndex(let l), .windowIndex(let r)):
-            return l == r
-        case (.urlMatch(let l), .urlMatch(let r)):
-            return l == r
-        case (.windowTab(let lw, let lt), .windowTab(let rw, let rt)):
-            return lw == rw && lt == rt
-        case (.documentIndex(let l), .documentIndex(let r)):
-            return l == r
-        case (.resolvedTab(let lw, let lt, let lm, let lp), .resolvedTab(let rw, let rt, let rm, let rp)):
-            // #180: positional-anchoring tests assert on `.resolvedTab`.
-            return lw == rw && lt == rt && lm == rm && lp == rp
-        case (.anchoredCurrentTab(let lw, let lt, let lp), .anchoredCurrentTab(let rw, let rt, let rp)):
-            return lw == rw && lt == rt && lp == rp
-        case (.windowID(let l, let lt, let lf), .windowID(let r, let rt, let rf)):
-            // #352: `--window-id W` (tab only with `--tab-in-window` and `--profile`); #354: the `--window N` it was pinned from.
-            return l == r && lt == rt && lf == rf
-        default:
-            return false
-        }
-    }
-}

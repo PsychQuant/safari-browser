@@ -73,7 +73,7 @@ enum SafariBridge {
     /// `document 1`, `count of tabs of front window`, and even the
     /// `current tab of front window` that #21 originally found blocked. Only
     /// `do JavaScript` blocks (which is #89's business, not targeting's).
-    enum TargetDocument: Sendable {
+    enum TargetDocument: Sendable, Equatable {
         case frontWindow
         case windowIndex(Int)
         /// Select document by URL via a `UrlMatcher` sum-type. Variance
@@ -2422,6 +2422,21 @@ enum SafariBridge {
         profile: String? = nil,
         slot givenSlot: ResultSlot? = nil
     ) async throws -> String {
+        var target = initialTarget
+        return try await doJavaScriptLarge(code, following: &target, firstMatch: firstMatch, warnWriter: warnWriter,
+                                           profile: profile, slot: givenSlot)
+    }
+
+    /// As above for a command that reads on afterwards: `target` becomes the tab the code ran in, also when the call
+    /// throws (#233).
+    static func doJavaScriptLarge(
+        _ code: String,
+        following target: inout TargetDocument,
+        firstMatch: Bool = false,
+        warnWriter: ((String) -> Void)? = nil,
+        profile: String? = nil,
+        slot givenSlot: ResultSlot? = nil
+    ) async throws -> String {
         // #231: a raw `.urlMatch` / `.documentIndex` is resolved ONCE here, as `doJavaScript` does at
         // its own boundary, so the reads that follow address the tab the first read used. Left raw,
         // each follow-up read re-resolved without `firstMatch` and an ambiguous `--url` failed on
@@ -2438,7 +2453,6 @@ enum SafariBridge {
         // would list the windows once more to check an id that was read from the profile's windows a moment
         // ago. A target that already names a window by id is left alone, and the store is given the profile
         // with it as before.
-        var target = initialTarget
         var storeProfile = profile
         switch target {
         case .urlMatch, .documentIndex:
