@@ -124,8 +124,8 @@ enum SafariBrowserError: LocalizedError {
     /// `documentNotFound`: that error lists every open tab of every profile,
     /// which the default target never did before it was anchored.
     case anchoredTargetChanged(target: String)
-    /// #480: a tab named by its URL is in a window that Safari gives no id for, so `wait` has nothing to follow it by.
-    case tabCannotBeFollowed(pattern: String)
+    /// #480: Safari gives no id for the window of a target that `wait` has to know again in the next poll.
+    case windowCannotBeFollowed(target: String)
     /// #355: Safari's window enumeration (`listAllWindowsScript`) came back in a shape the decoder
     /// rejects (`SafariBridge.decodeWindowEnumeration` lists the checks). The command stops instead
     /// of acting on a list it cannot trust. `reason` names positions, counts and kinds of value only,
@@ -186,10 +186,10 @@ enum SafariBrowserError: LocalizedError {
                 The target tab changed mid-command: \(target). It closed, moved, or stopped being its window's current tab while the command ran.
                 The command was not re-run in another tab; steps sent before the change may already have run in the original tab. Run `safari-browser documents` to re-discover targets, then retry.
                 """
-        case .tabCannotBeFollowed(let pattern):
+        case .windowCannotBeFollowed(let target):
             return """
-                The tab matching \(pattern) cannot be followed: Safari gave no id for its window, so the wait could not tell it from another tab later. Nothing was read.
-                Run the wait again, or name the tab by its place: --window N --tab-in-window M.
+                Cannot wait on \(target): Safari gave no id for its window, so the wait could not tell it from another window later. It did not start.
+                Run the wait again, or name the tab by its place alone: --window N --tab-in-window M, without --profile and a URL flag. N counts all windows of Safari then.
                 """
         case .fileNotFound(let path):
             return "File not found: \(path)"
@@ -198,7 +198,7 @@ enum SafariBrowserError: LocalizedError {
         case .timeout(let seconds, let pageHidden, let conditionUnanswered):
             if conditionUnanswered {
                 return (Self.timeout(seconds: seconds).errorDescription ?? "")
-                    + "\nThe condition was never answered, so it may not have run: it has to be one expression (no `;`, no `var`), and Safari does not say when it is not."
+                    + "\nThe condition was never answered, so it may not have run: it has to be one expression, so a `;` at its end or a `var` does not parse, and Safari does not say so."
                     + (pageHidden ? "\n" + Self.hiddenPageNote : "")
             }
             if pageHidden {

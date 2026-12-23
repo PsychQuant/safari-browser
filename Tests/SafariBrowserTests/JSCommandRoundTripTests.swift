@@ -235,7 +235,13 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                     throw SafariBrowserError.appleScriptFailed(
                         "execution error: Safari got an error: Can’t get tab. Invalid index. (-1719)")
                 }
-                if let waitPollAnswer { return waitPollAnswer }
+                if let waitPollAnswer {
+                    // #475: a tab named by its URL answers with the address it had just before.
+                    guard script.contains("set _u to URL of"), let t = Self.firstInt(after: "set _t to tab ", in: script),
+                          let id = Self.firstInt(after: "of window id ", in: script) else { return waitPollAnswer }
+                    let list = lock.withLock { urls(ofWindow: id - idBase) }
+                    return (t >= 1 && t <= list.count ? list[t - 1] : "") + "\u{1D}" + waitPollAnswer
+                }
                 if script.contains("'SB1:OK:'") {
                     let dispatch = lock.withLock { () -> Int in wrapperDispatches += 1; return wrapperDispatches }
                     if dispatch <= guardTripsOnFirstWrapperDispatches {

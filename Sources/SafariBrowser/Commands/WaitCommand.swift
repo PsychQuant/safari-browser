@@ -267,9 +267,9 @@ struct WaitCommand: AsyncParsableCommand {
     /// URLs from the resolving enumeration, the baseline `WaitURLAnchor`
     /// follows the tab from (verify R2).
     ///
-    /// #480: when Safari gives no id for the window, the resolved target is a bare number, and a number has two
-    /// meanings with `--profile`. A target named by a position is then resolved afresh by every poll, as the user
-    /// gave it; a tab named by its URL cannot be followed, and the wait fails.
+    /// #480: when Safari gives no id for the window, the resolved target is a bare window number. It says neither which
+    /// tab was meant by a URL nor whose window it is once the order of the windows changes, so a target with a URL flag
+    /// or `--profile` is refused. Without them the user named a position, and each poll reads that position.
     private func resolveOnce() async throws -> Watched {
         let (initial, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         let profile = target.resolveProfile()
@@ -277,7 +277,7 @@ struct WaitCommand: AsyncParsableCommand {
             let (anchored, urls) = try await SafariBridge.resolveURLTargetWithWindowURLs(
                 initial, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             guard case .resolvedTab(let windowID, let tab, _, _) = anchored, let urls else {
-                throw SafariBrowserError.tabCannotBeFollowed(pattern: matcher.description)
+                throw SafariBrowserError.windowCannotBeFollowed(target: "the tab matching \(matcher.description)")
             }
             guard let anchor = WaitURLAnchor(following: tab, in: urls) else {
                 throw SafariBrowserError.anchoredTargetChanged(target: Self.describe(initial, anchored))
@@ -289,7 +289,10 @@ struct WaitCommand: AsyncParsableCommand {
             initial, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
         switch anchored {
         case .windowIndex, .windowTab:
-            return Watched(original: initial, target: initial, profile: profile, matcher: nil, tab: nil)
+            if let profile, !profile.isEmpty {
+                throw SafariBrowserError.windowCannotBeFollowed(target: "the target in the profile \"\(profile)\"")
+            }
+            return Watched(original: initial, target: anchored, profile: nil, matcher: nil, tab: nil)
         case .resolvedTab(let windowID, let tab, _, _):
             return Watched(original: initial, target: anchored, profile: profile, matcher: nil,
                            tab: (windowID, WaitURLAnchor(position: tab)))
@@ -438,8 +441,11 @@ struct WaitCommand: AsyncParsableCommand {
                 return watch.last
             }) {
                 // #321: the page adds its visibility to the answer itself; the bridge does not ask again.
-                let result = try await PageVisibilityWatch.$current.withValue(nil) {
+                guard let result = try await PageVisibilityWatch.$current.withValue(nil, operation: {
                     try await Self.poll(Self.pollScript(expression), in: &watched)
+                }) else {
+                    answered = true  // by another page than the one that was read: this poll says nothing
+                    return false
                 }
                 let parts = result.trimmingCharacters(in: .whitespacesAndNewlines)
                     .split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
@@ -453,13 +459,13 @@ struct WaitCommand: AsyncParsableCommand {
         }
     }
 
-    /// Runs the condition once in the tab the wait watches.
+    /// Runs the condition once in the tab the wait watches. Nil when its address changed twice while this looked.
     ///
     /// #475: a tab named by its URL is followed from poll to poll as `wait --for-url` follows it, and the wait fails
-    /// when it leaves the pattern. The condition runs only while that tab shows the URL that was just read: the
-    /// general JavaScript read would look the pattern up again and go on in another tab that matches, and a check of
-    /// the pattern alone would accept a matching tab that slid into the place.
-    private static func poll(_ script: String, in watched: inout Watched) async throws -> String {
+    /// when it leaves the pattern. An answer counts only when the tab showed the URL that was just read: the general
+    /// JavaScript read would look the pattern up again and go on in another tab that matches, and a check of the
+    /// pattern alone would accept a matching tab that slid into the place.
+    private static func poll(_ script: String, in watched: inout Watched) async throws -> String? {
         guard let matcher = watched.matcher else {
             do {
                 return try await SafariBridge.doJavaScript(
@@ -468,15 +474,20 @@ struct WaitCommand: AsyncParsableCommand {
                 throw JSCommand.anchoredFailure(error, original: watched.original, anchored: watched.target)
             }
         }
-        // The tab can move or navigate between the two reads; nothing ran then, so it is followed once more.
+        // The tab can move or navigate between the two reads; it is followed once more then. A page that changes its
+        // address all the time is still the same tab: the next poll goes on, and fails if the tab is lost.
         for _ in 1...2 {
-            guard let url = try await watched.currentURL(), let tab = watched.tab, matcher.matches(url) else { break }
+            guard let url = try await watched.currentURL(), let tab = watched.tab, matcher.matches(url) else {
+                throw watched.changed
+            }
             do {
-                return try await SafariBridge.doJavaScript(
-                    script, inTab: tab.anchor.tab, ofWindowID: tab.windowID, whileItShows: url, matcher: matcher)
+                if let answer = try await SafariBridge.doJavaScript(
+                    script, inTab: tab.anchor.tab, ofWindowID: tab.windowID, whileItShows: url, matcher: matcher) {
+                    return answer
+                }
             } catch let error as SafariBrowserError where SafariBridge.isTargetDangleError(error) {}
         }
-        throw watched.changed
+        return nil
     }
 
     /// Answers `true|<state>` or `|<state>`; the state is `visible`, `hidden` or nothing (#321). The condition comes

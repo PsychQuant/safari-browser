@@ -228,7 +228,12 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
                         XCTAssertTrue(text.hasPrefix("Timeout after 600 ms"), text)
                         XCTAssertEqual(text.contains("The page was hidden when it was last read"), state == "hidden", "\(args) \(state): \(text)")
                         // spectra-scenario: wait / a condition that cannot run / the condition does not parse
-                        XCTAssertEqual(text.contains("The condition was never answered"), args[0] == "--js", "\(args) \(state): \(text)")
+                        for part in ["The condition was never answered", "may not have run", "one expression"] {
+                            XCTAssertEqual(text.contains(part), args[0] == "--js", "\(args) \(state) \(part): \(text)")
+                        }
+                        if args[0] == "--js", let condition = text.range(of: "The condition"), let hidden = text.range(of: "The page was hidden") {
+                            XCTAssertLessThan(condition.lowerBound, hidden.lowerBound, "the condition comes first")
+                        }
                     }
                 }, scripts: scripts, unanswered: { $0.contains("window.ready;") })
                 XCTAssertEqual(warned.count, args[0] == "--js" && state == "hidden" ? 1 : 0, "\(args) \(state)")
