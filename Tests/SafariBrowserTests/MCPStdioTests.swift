@@ -205,8 +205,9 @@ final class MCPStdioTests: XCTestCase, @unchecked Sendable {
         }
         start(payload)
         start(payload)
-        try await wait { writer.reservedBytes >= full || !ended.all.isEmpty }
+        try await wait { writer.queuedBytes >= full || !ended.all.isEmpty }
         XCTAssertEqual(ended.all, [], "two full frames fit")
+        XCTAssertEqual(writer.queuedBytes, full)
         XCTAssertEqual(writer.reservedBytes, full)
         for (count, frame) in [(1, payload), (2, Data("{}".utf8))] {
             start(frame)
@@ -216,6 +217,7 @@ final class MCPStdioTests: XCTestCase, @unchecked Sendable {
         await writer.close()
         try await wait { ended.all.count >= 4 }
         XCTAssertEqual(ended.all, [.writeQueueFull, .writeQueueFull, .closed, .closed], "closing ends the two blocked frames")
+        XCTAssertEqual(writer.reservedBytes, 0, "a write that ended gives its place back")
         _ = pipe
     }
 

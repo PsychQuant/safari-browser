@@ -86,6 +86,8 @@ final class MCPStdioWriter: @unchecked Sendable {
     /// The bytes of the writes that were admitted and have not ended, for the tests: a write that is admitted and
     /// one that has not started yet cannot be told apart from outside.
     var reservedBytes: Int { admission.reservedBytes }
+    /// The bytes in the queue itself, for the tests: a write that was admitted can still be refused there.
+    var queuedBytes: Int { state.queue.sync { state.queuedBytes } }
 
     /// Adds LF and returns only after all bytes have entered the output stream.
     /// Cancellation closes the writer: an interrupted partial frame cannot be retried
@@ -293,7 +295,7 @@ private final class WriteState: @unchecked Sendable {
     private var suspended = true
     private var terminalError: Error?
     private var pending: [Pending] = []
-    private var queuedBytes = 0
+    private(set) var queuedBytes = 0
 
     init(fileDescriptor: Int32, limit: Int) throws {
         self.limit = limit
