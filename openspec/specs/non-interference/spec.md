@@ -42,7 +42,7 @@ The following opt-in flags are defined:
 
 | Flag | Permits |
 |---|---|
-| `--allow-hid` | Keyboard/mouse control via System Events |
+| `--allow-hid` | Keyboard/mouse control via System Events; for `open --new-window --profile`, a press of Safari's menu that opens a window and brings it to the front |
 | `--native` | Native file dialog interaction via System Events |
 | `--mark-tab` / `--mark-tab-persist` | Wraps target tab title with the zero-width ownership marker — passively interfering when opted in. See `tab-ownership-marker` capability. |
 

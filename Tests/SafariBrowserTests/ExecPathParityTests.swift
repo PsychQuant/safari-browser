@@ -407,7 +407,7 @@ final class ExecPathParityTests: XCTestCase, @unchecked Sendable {
             let page = FakePage()
             page.setDocument(innerText: "inner")
             let answer: @Sendable (String) -> String = { source in
-                if source.contains("get text of") { return native }
+                if source.contains(" text of ") { return native }
                 if source.contains("do JavaScript") { return (try? page.respond(source)) ?? "" }
                 return ""
             }

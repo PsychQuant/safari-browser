@@ -1242,9 +1242,6 @@ enum SafariBridge {
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
-        // #9: Use do JavaScript for navigation to avoid race with page's own JS redirects.
-        // Fallback to set URL when do JavaScript fails (e.g., about:blank, no open tabs).
-        let jsCode = "window.location.href=\(url.jsStringLiteral)"
         // #360: the front window is read once, so that the window looked at for a dialog is the one navigated.
         // No window (or no answer) leaves the position, and with it the new document below.
         var target = target
@@ -1272,13 +1269,9 @@ enum SafariBridge {
         // Route through runTargetedAppleScript so `--url typo open ...` also
         // gets the user-friendly documentNotFound error with available docs
         // listed, matching the read-only getter behavior.
-        let navigate = """
-                    try
-                        do JavaScript "\(jsCode.escapedForAppleScript)" in \(docRef)
-                    on error
-                        set URL of \(docRef) to "\(url.escapedForAppleScript)"
-                    end try
-            """
+        let mark = "__sbLeftPDF_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let navigate = navigationScript(url: url, docRef: docRef, mark: mark)
+        let answer: String
         if windowID != nil {
             // The reference is read first: `get` on a missing object raises
             // -1728 or -1719, a targeting miss, while the `set URL` fallback
@@ -1286,25 +1279,173 @@ enum SafariBridge {
             // window). Both forms of the reference have a name. `activate` last: the
             // reference names the window by id, so a raised window cannot
             // redirect it, and a miss leaves Safari where it was.
-            _ = try await runTargetedAppleScript("""
+            answer = try await runTargetedAppleScript("""
                 tell application "Safari"
                     get name of \(docRef)
                 \(navigate)
                     activate
+                    return _left
                 end tell
                 """, target: target)
-            return
+        } else {
+            answer = try await runTargetedAppleScript("""
+                tell application "Safari"
+                    activate
+                    if (count of windows) = 0 then
+                        make new document with properties {URL:"\(url.escapedForAppleScript)"}
+                        return ""
+                    else
+                \(navigate)
+                        return _left
+                    end if
+                end tell
+                """, target: target)
         }
-        _ = try await runTargetedAppleScript("""
-            tell application "Safari"
-                activate
-                if (count of windows) = 0 then
-                    make new document with properties {URL:"\(url.escapedForAppleScript)"}
-                else
-            \(navigate)
-                end if
-            end tell
-            """, target: target)
+        if answer.hasPrefix(leftPDFMark) {
+            let left = pdfThatWasLeft(answer, docRef: docRef)
+            guard let reference = left.reference else {
+                return emitDiagnosticLine(uncheckedPDFNote("which tab it is could not be read"), warnWriter: warnWriter)
+            }
+            await reportPDFThatStayed(left.address, mark: mark, docRef: reference, warnWriter: warnWriter)
+        } else if answer.hasPrefix(unmarkedPDFMark) {
+            emitDiagnosticLine(uncheckedPDFNote("the PDF could not be marked"), warnWriter: warnWriter)
+        }
+    }
+
+    private static let leftPDFMark = "SBPDF:"
+    private static let unmarkedPDFMark = "SBPDF?:"
+    private static let locationMark = "SBDOC:"
+    private static let currentDocument = "document of "
+
+    private static let windowByID = "window id "
+
+    /// What a reference says about the tab and its window: `tab T of <window>`, or `document of <window>`, which is
+    /// whatever tab is the current one when it is read (`tab` nil).
+    private static func tabAndWindow(_ docRef: String) -> (tab: Int?, window: String) {
+        if docRef.hasPrefix(currentDocument) { return (nil, String(docRef.dropFirst(currentDocument.count))) }
+        let parts = docRef.components(separatedBy: " of ")
+        guard parts.count == 2, parts[0].hasPrefix("tab "), let tab = Int(parts[0].dropFirst(4)) else { return (nil, docRef) }
+        return (tab, parts[1])
+    }
+
+    /// The address of the PDF in an answer that starts with `leftPDFMark`, and the reference to read its tab with: the
+    /// tab and the window that were navigated, by the numbers the script read then where `docRef` does not hold them.
+    /// Another tab or another window can come to the front during the wait. nil when a number is missing.
+    private static func pdfThatWasLeft(_ answer: String, docRef: String) -> (address: String, reference: String?) {
+        let parts = answer.dropFirst(leftPDFMark.count).components(separatedBy: "\u{1D}")
+        let (tab, window) = tabAndWindow(docRef)
+        func number(_ part: Int) -> Int? { parts.count == 3 ? Int(parts[part]).flatMap { $0 > 0 ? $0 : nil } : nil }
+        guard let tab = tab ?? number(1),
+              let window = window.hasPrefix(windowByID) ? window : number(2).map({ windowByID + "\($0)" }) else { return (parts[0], nil) }
+        return (parts[0], "tab \(tab) of \(window)")
+    }
+
+    /// Navigates `docRef` and leaves in `_left` the address of the document it left if that was a PDF, else "".
+    /// The PDF's document is marked with a property named `mark`, a name of this call: another document does not have
+    /// it, whatever its address, and neither another `open` nor the page has one of that name. Nothing is marked when the
+    /// new address is only another place in the same document. A PDF that does not keep the mark is reported with
+    /// `unmarkedPDFMark`. The address ends at its `?` or `#`: a daemon logs what a script answers.
+    ///
+    /// #9: `do JavaScript` avoids a race with the page's own redirects; `set URL` is for when it fails
+    /// (`about:blank`, no open tab). A `do JavaScript` that answers nothing leaves its variable undefined.
+    ///
+    /// The number of the tab and the id of the window follow the address, for a `docRef` that does not hold both
+    /// (`pdfThatWasLeft`).
+    static func navigationScript(url: String, docRef: String, mark: String) -> String {
+        let js = "(function(){ var left = '', url = \(url.jsStringLiteral); try { if (document.contentType === 'application/pdf' || document.contentType === 'text/pdf') { "
+            + "var to = ''; try { to = '' + new URL(url, location.href).href; } catch (e) {} "
+            + "if (to.indexOf('#') < 0 || to.split('#')[0] !== location.href.split('#')[0]) { "
+            + "var kept = false; try { window.\(mark) = 1; kept = window.\(mark) === 1; } catch (e) {} "
+            + "var at = location.href, cut = at.search(/[?#]/); "
+            + "left = (kept ? '\(leftPDFMark)' : '\(unmarkedPDFMark)') + (cut < 0 ? at : at.slice(0, cut + 1)); } } } catch (e) {} "
+            + "try { window.location.href=url; } catch (e) { try { delete window.\(mark); } catch (_) {} throw e; } return left; })()"
+        let (tab, window) = tabAndWindow(docRef)
+        let numbers = tab != nil && window.hasPrefix(windowByID) ? "" : """
+
+                    if _left starts with "\(leftPDFMark)" then
+                        try
+                            set _left to _left & (character id 29) & (index of current tab of \(window)) & (character id 29) & (id of \(window))
+                        end try
+                    end if
+            """
+        return """
+                    set _left to ""
+                    try
+                        set _left to do JavaScript "\(js.escapedForAppleScript)" in \(docRef)
+                    on error
+                        set URL of \(docRef) to "\(url.escapedForAppleScript)"
+                    end try
+                    try
+                        set _left to _left as text
+                    on error
+                        set _left to ""
+                    end try\(numbers)
+            """
+    }
+
+    /// How long `open` waits for a tab that showed a PDF to run another document (#322).
+    struct PDFReadBack: Sendable {
+        var budget: TimeInterval = 5
+        var interval: TimeInterval = 0.25
+        var now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        var sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+        var read: @Sendable (String, TimeInterval) async throws -> String = { try await runAppleScript($0, timeout: $1) }
+    }
+    /// Test seam.
+    @TaskLocal static var pdfReadBack = PDFReadBack()
+
+    private static func uncheckedPDFNote(_ why: String) -> String {
+        """
+        Note: whether the new page replaced the PDF in the tab could not be checked: \(why). \
+        Look at `location.href` with `js` before relying on it.
+        """
+    }
+
+    /// #322: a tab that showed a PDF was seen to get the new address while its document stayed the PDF, so that
+    /// everything after `open` ran on the PDF. A document without the mark ends the wait, whatever its address. A
+    /// document that is still the PDF is only reported, not a failure: a server that takes longer than the wait looks
+    /// the same. The navigation is done, so nothing here fails the command: a cancelled wait just ends.
+    private static func reportPDFThatStayed(
+        _ old: String, mark: String, docRef: String, warnWriter: ((String) -> Void)?
+    ) async {
+        let wait = pdfReadBack
+        let deadline = wait.now() + wait.budget
+        var stayed = false
+        var last = false
+        while !last {
+            // The last read begins when the wait has ended, so that a warning does not rest on an older answer. It may
+            // take a second longer: less is too short for a busy machine. That second is its own when it begins late,
+            // after a pause of the process for one: the tab is asked all the same. It takes the mark away: a PDF that
+            // stays would gather one for each `open`.
+            let left = max(0, deadline - wait.now())
+            do { try await wait.sleep(min(wait.interval, left)) } catch { return }
+            let began = wait.now()
+            last = left <= wait.interval || began >= deadline // a sleep can last longer than asked for
+            let end = max(deadline, began) + 1
+            do {
+                let answer = try await wait.read(
+                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.\(mark) === 1 ? (\(last ? "delete window.\(mark), " : "")'old') : 'new')\" in \(docRef)",
+                    end - began)
+                let answered = wait.now()
+                guard answered <= end else { stayed = false; break }
+                if answer == locationMark + "new" { return }
+                stayed = answer == locationMark + "old"
+                if answered > deadline { break } // it was under way when the wait ended
+            } catch is CancellationError {
+                return
+            } catch {
+                stayed = false
+                if wait.now() > deadline { break }
+            }
+        }
+        let seconds = String(format: "%g", wait.budget)
+        emitDiagnosticLine(stayed
+            ? """
+            Warning: after \(seconds) s the tab still runs the PDF it showed before (\(URLText.redactURL(old))), \
+            although Safari may already give it the new address. The new page may only be slow to answer; if it does \
+            not appear, open it with `--new-tab`. Until then `js` and the other commands act on the PDF.
+            """
+            : uncheckedPDFNote("it gave no answer when the \(seconds) s ended"), warnWriter: warnWriter)
     }
 
     /// Open `url` in a new tab of the window `window` names. Only window-level
@@ -2317,10 +2458,14 @@ enum SafariBridge {
                     "SB_TARGET_CHANGED: URL of target tab no longer matches \(matcher.description)")
             }
         }
-        return try await runTargetedAppleScript(
-            jsDispatchScript(code, docRef: docRef, target: target, captureURL: captureURL),
+        // #321: a command that reads the page also learns whether the page is drawn.
+        PageVisibilityWatch.current?.place = docRef
+        let watch = PageVisibilityWatch.current.flatMap { $0.asks ? $0 : nil }
+        let reply = try await runTargetedAppleScript(
+            jsDispatchScript(code, docRef: docRef, target: target, captureURL: captureURL, visibility: watch != nil),
             target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
             profile: profile)
+        return watch?.take(reply) ?? reply
     }
 
     /// The AppleScript for one JS dispatch (pure, so the four shapes can be pinned and compiled
@@ -2333,8 +2478,9 @@ enum SafariBridge {
     /// With `captureURL` (#255) the URL read comes BEFORE any guard, so the guard and the
     /// `do JavaScript` stay adjacent: whatever the guard confirmed is what the code runs in.
     static func jsDispatchScript(
-        _ code: String, docRef: String, target: TargetDocument, captureURL: Bool
+        _ code: String, docRef: String, target: TargetDocument, captureURL: Bool, visibility: Bool = false
     ) -> String {
+        func run(_ ref: String) -> String { doJavaScriptStatement(code, in: ref, captureURL: captureURL, visibility: visibility) }
         let body: [String]
         if case .anchoredCurrentTab(let windowID, let tab, _) = target {
             let ref = "tab \(tab) of _w"
@@ -2342,7 +2488,7 @@ enum SafariBridge {
                 "set _w to window id \(windowID)",
                 urlCaptureStatement(in: ref, captureURL: captureURL),
                 "if (index of current tab of _w) is not \(tab) then error \"SB_TARGET_CHANGED: tab \(tab) is no longer the current tab of window id \(windowID)\" number 9001",
-                doJavaScriptStatement(code, in: ref, captureURL: captureURL),
+                run(ref),
             ]
         } else if case .resolvedTab(_, _, .some(let matcher), _) = target,
                   let guardClause = urlGuardClause(for: matcher) {
@@ -2350,12 +2496,12 @@ enum SafariBridge {
                 "set _t to \(docRef)",
                 urlCaptureStatement(in: "_t", captureURL: captureURL),
                 guardClause,
-                doJavaScriptStatement(code, in: "_t", captureURL: captureURL),
+                run("_t"),
             ]
         } else {
             body = [
                 urlCaptureStatement(in: docRef, captureURL: captureURL),
-                doJavaScriptStatement(code, in: docRef, captureURL: captureURL),
+                run(docRef),
             ]
         }
         // Empty entries (no `captureURL`) leave no blank line, so the stateless scripts stay
@@ -2380,8 +2526,16 @@ enum SafariBridge {
     /// The AppleScript statement that runs `code` in `ref`. With `captureURL` (#255) it answers
     /// `URL GS result` (`urlCaptureStatement` must already have run), so the caller learns where
     /// the tab was BEFORE the code ran without a second round trip.
-    static func doJavaScriptStatement(_ code: String, in ref: String, captureURL: Bool) -> String {
+    /// With `visibility` (#321) the state in `_v` goes in front of the reply (`PageVisibilityWatch.take`).
+    static func doJavaScriptStatement(_ code: String, in ref: String, captureURL: Bool, visibility: Bool = false) -> String {
         let escaped = code.escapedForAppleScript
+        if visibility {
+            return "set _r to do JavaScript \"\(escaped)\" in \(ref)\n    "
+                + (captureURL
+                    ? PageVisibilityWatch.readStatement(in: ref) + "\n    "
+                        + captureReplyTail.replacingOccurrences(of: "return _u", with: "return \(PageVisibilityWatch.replyPrefix) & _u")
+                    : PageVisibilityWatch.returnStatement(in: ref))
+        }
         guard captureURL else { return "do JavaScript \"\(escaped)\" in \(ref)" }
         return [
             "set _r to do JavaScript \"\(escaped)\" in \(ref)",
@@ -2674,12 +2828,10 @@ enum SafariBridge {
             warnWriter: warnWriter,
             profile: profile
         )
-        let text = try await runTargetedAppleScript("""
-            tell application "Safari"
-                get text of \(scriptTarget.reference)
-            end tell
-            """, target: target, dialogKey: scriptTarget.key, diagnosticTarget: scriptTarget.diagnosticTarget, warnWriter: warnWriter,
-            profile: profile)
+        let text = try await readProperty("text", of: scriptTarget.reference) {
+            try await runTargetedAppleScript($0, target: target, dialogKey: scriptTarget.key,
+                                             diagnosticTarget: scriptTarget.diagnosticTarget, warnWriter: warnWriter, profile: profile)
+        }
         // #89: this is the worst of the dialog symptoms — an empty string with
         // exit 0. A script reading it concludes "the page has no content",
         // which is the opposite of the truth: the page is fine and a dialog is
@@ -2875,11 +3027,37 @@ enum SafariBridge {
             warnWriter: warnWriter,
             profile: profile
         )
-        return try await runTargetedAppleScript("""
+        return try await readProperty("source", of: docRef) {
+            try await runTargetedAppleScript($0, target: target, profile: profile)
+        }
+    }
+
+    /// Reads `text` or `source`; for a command that reads the page also whether it is drawn (#321).
+    private static func readProperty(_ name: String, of ref: String, run: (String) async throws -> String) async throws -> String {
+        guard let watch = PageVisibilityWatch.current, watch.asks else {
+            return try await run("""
+                tell application "Safari"
+                    get \(name) of \(ref)
+                end tell
+                """)
+        }
+        return watch.take(try await run("""
             tell application "Safari"
-                get source of \(docRef)
+                set _r to \(name) of \(ref)
+                \(PageVisibilityWatch.returnStatement(in: ref))
             end tell
-            """, target: target, profile: profile)
+            """))
+    }
+
+    /// The state alone, for a command whose answer cannot carry it (#321): at most 2 seconds in all.
+    static func readVisibility(in ref: String) async -> PageVisibility {
+        guard let state = try? await runAppleScript("""
+                  tell application "Safari"
+                      \(PageVisibilityWatch.readStatement(in: ref))
+                  end tell
+                  return _v
+                  """, timeout: 2) else { return .unknown }
+        return PageVisibility(state: state)
     }
 
     // MARK: - Document / Tab Management

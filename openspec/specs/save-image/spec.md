@@ -129,7 +129,7 @@ The subcommand SHALL cap the resource size at 10 MB. It SHALL emit a stderr warn
 
 The base64 payload transfer from Safari to Swift SHALL reuse the existing chunked read of `SafariBridge.doJavaScriptLarge` (`readResultSlot`) to avoid V8 O(n²) string-concatenation pathology (the same safety pattern established by #24 for `upload --js`).
 
-The transfer SHALL be kept in a page slot of the call's own (`ResultSlot`, #190), never in fixed page globals: the fetch's progress, error, size and data URL SHALL be written to that slot only, and the slot SHALL be removed (best effort) when the call ends, whatever the outcome (#341). When the slot is gone before the fetch completes (the page was replaced), the subcommand SHALL fail with `downloadFailed` instead of waiting for the timeout.
+The transfer SHALL be kept in a page slot of the call's own (`ResultSlot`, #190), never in fixed page globals: the fetch's progress, error, size and data URL SHALL be written to that slot only, and the slot SHALL be removed (best effort) when the call ends, whether it succeeded or failed (#341). After a step of the transfer that the page did not answer in time, that of a request to a daemon included, the page is busy and SHALL NOT be asked to remove it, which would be waited for again; the slot then stays until the page is left or a later command that keeps something in the page removes it. When the slot is gone before the fetch completes (the page was replaced), the subcommand SHALL fail with `downloadFailed` instead of waiting for the timeout.
 
 #### Scenario: Two --with-cookies downloads on one page each get their own bytes
 
@@ -161,6 +161,17 @@ The transfer SHALL be kept in a page slot of the call's own (`ResultSlot`, #190)
 - **THEN** the subcommand SHALL emit a stderr warning indicating JS bridge overhead may be significant at this size
 - **AND** SHALL proceed with the download
 - **AND** SHALL write the file normally
+
+#### Scenario: A --with-cookies transfer whose page does not answer in time
+
+- **WHEN** a step of the transfer times out, reported by a daemon or by the command's own process
+- **THEN** the command fails with that timeout and sends the page nothing more
+
+##### Example: a daemon and none
+
+- **GIVEN** a transfer that was started in the page
+- **WHEN** the next step times out, or fails for another reason
+- **THEN** after the timeout no script follows, and after the other failure one that removes the transfer
 
 
 <!-- @trace
