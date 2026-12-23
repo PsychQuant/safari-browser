@@ -181,7 +181,7 @@ code:
 
 When `swift` has ended, its output SHALL have 15 seconds, or the silence limit if that is shorter, to end as well. A process that has left the tree of the run SHALL NOT keep the runner waiting for longer, whether it writes or not: the exit status is 1 then.
 
-The limit is on silence, not on the length of the run; every piece of output counts, also without a line end. It SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LIMIT`. A value that is not a number above 0 and at most 86400 SHALL be refused with exit status 2 before the tests start.
+The limit is on silence, not on the length of the run; every piece of output counts, also without a line end, at the time the run writes it. How fast the output of the runner is read SHALL NOT decide the result. A byte that is no UTF-8 SHALL be replaced and SHALL NOT end the run; CR and CR LF SHALL count as line ends. It SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LIMIT`. A value that is not a number above 0 and at most 86400 SHALL be refused with exit status 2 before the tests start.
 
 #### Scenario: A test never returns
 
@@ -200,21 +200,58 @@ The limit is on silence, not on the length of the run; every piece of output cou
 - **WHEN** the time for the output to end has passed, whether that process writes meanwhile or not
 - **THEN** the runner exits with status 1 while that process still runs, and stderr says that a process still holds the output
 
+##### Example: it closed its output
+
+- **GIVEN** a `swift` that closes its output and does not end
+- **WHEN** the limit has passed
+- **THEN** it is ended, stderr says that it did not end, and the exit status is 1
+
+##### Example: the time for the output to end
+
+| Silence limit | `swift` has ended, its output is still open: ended after |
+| ------------- | -------------------------------------------------------- |
+| 1800 s | 15 s |
+| 6 s | 6 s |
+
 #### Scenario: A long run that keeps writing
 
 - **WHEN** a run takes longer than the silence limit, and no pause in its output is as long
 - **THEN** it is not ended
 
-##### Example: dots without a line end
+##### Example: lines, and dots without a line end
 
-- **GIVEN** a run that writes "." now and then, and no line end
-- **WHEN** each pause is shorter than the limit
-- **THEN** each "." counts as output
+- **GIVEN** a run that writes a line, or a "." without a line end, now and then
+- **WHEN** each pause is shorter than the limit and the run is longer than it
+- **THEN** the run is not ended, and it passes with its summary
+
+##### Example: its output is read late
+
+- **GIVEN** a run that passes and writes more than a pipe holds
+- **WHEN** nobody reads the output of the runner until the limit has passed
+- **THEN** the whole output arrives, and the exit status is 0
+
+#### Scenario: What is read
+- **WHEN** a run that passes writes bytes that are no UTF-8, or other line ends than LF
+- **THEN** its summary is found, and the exit status is 0
+
+##### Example: other bytes and line ends
+
+| Before the summary | Result |
+| ------------------ | ------ |
+| the bytes FF FE and LF | passes |
+| `50%` and CR | passes |
+| lines that end with CR LF | passes, written with LF |
 
 #### Scenario: The processes cannot be listed
 
 - **WHEN** a run is ended and the list of processes cannot be read
 - **THEN** `swift` is ended, and stderr says that some processes of the run may still run
+
+##### Example: ps fails
+
+- **GIVEN** a run that says nothing, and a `ps` that ends with status 1, prints no list, or is missing
+- **WHEN** the limit has passed
+- **THEN** `swift` is ended, and stderr says that some processes may still run
 
 #### Scenario: The limit is set
 
