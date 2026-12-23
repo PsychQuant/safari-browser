@@ -53,7 +53,7 @@ extension UploadFrameFailure: LocalizedError, CustomStringConvertible {
                 replaced, or the upload may have stood still for more than ten minutes.
                 """
         case .incomplete:
-            return "The file did not reach the page whole. No field was given it; run the command again."
+            return "The upload failed: only part of the file reached the page. No field was given it; run the command again."
         }
     }
 }
@@ -118,6 +118,7 @@ struct UploadFrame {
             if (!s || !s.parts) return 'GONE';
             delete \(ref);
             var full = s.parts.join('');
+            s.parts = [];
             if (full.length !== \(length)) return 'INCOMPLETE';
             \(find)
             if (el !== s.el || d !== s.d) return 'CHANGED';

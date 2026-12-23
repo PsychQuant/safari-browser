@@ -181,7 +181,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         case .fileNotTaken(let s, let f): words = [s, f, "did not take the file"]
         case .fieldReplaced(let s, let f): words = [s, f, "was replaced"]
         case .pageReplaced: words = ["The data of this upload is no longer in the page"]
-        case .incomplete: words = ["did not reach the page whole"]
+        case .incomplete: words = ["only part of the file reached the page"]
         case nil: words = ["(another error)"]
         }
         for word in words { XCTAssertTrue(error.localizedDescription.contains(word), "\(word): \(error.localizedDescription)", line: line) }
@@ -411,6 +411,36 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         try FileHandle(forWritingTo: big).truncate(atOffset: 11 * 1_048_576)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: big)
         XCTAssertThrowsError(try UploadCommand.parse(["input", link.path, "--js", "--frame", "iframe"]))
+    }
+
+    // spectra-scenario: file-upload / A path that names no file / a big file with a slash after its name
+    /// A file with a slash after its name is no file, however big it is.
+    func testAPathThatNamesNoFileIsNotFoundWhateverItsSizeWouldBe() async throws {
+        let big = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(count: 11 * 1_048_576).write(to: big)
+        defer { try? FileManager.default.removeItem(at: big) }
+        XCTAssertThrowsError(try UploadCommand.parse(["--js", "input", big.path]))
+        for frame in [["--frame", "iframe.picker"], []] {
+            do {
+                try await UploadCommand.parse(["--js", "input", big.path + "/"] + frame).run(accessibilityProbe: { false })
+                XCTFail("sent")
+            } catch SafariBrowserError.fileNotFound(let path) { XCTAssertEqual(path, big.path + "/") }
+        }
+    }
+
+    // spectra-scenario: file-upload / A field in a same-origin frame / a window that is not in front
+    private final class Sent: @unchecked Sendable { var scripts: [String] = [] }
+    /// Every script of an upload into a frame goes to the tab the command names.
+    func testAFrameUploadStaysInTheTabThatWasNamed() async throws {
+        let page = page(), sent = Sent()
+        page.beforeRun = { if $0.contains("do JavaScript") { sent.scripts.append($0) } }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(count: 300_000).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let command = try UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker", "--window-id", "4711"])
+        try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) { try await command.run(accessibilityProbe: { false }) }
+        XCTAssertEqual(sent.scripts.count, 4)   // the look-up, two chunks, the file
+        for script in sent.scripts { XCTAssertTrue(script.contains("window id 4711"), String(script.suffix(200))) }
     }
 
     func testAFieldThatDoesNotTakeTheFileIsAFailureAndNoEventIsSent() async throws {

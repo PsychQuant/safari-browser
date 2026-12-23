@@ -186,12 +186,11 @@ struct UploadCommand: AsyncParsableCommand {
     internal func checkJsSizeCap() throws {
         let expandedPath = resolvedPath
         // Missing file is a separate error thrown in run(); don't double-error.
-        // The size of the file that is read, not of a symbolic link to it (#396).
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: (expandedPath as NSString).resolvingSymlinksInPath),
-              let size = attrs[.size] as? Int else {
-            return
-        }
-        if let notice = try jsSizeNotice(size: size) { FileHandle.standardError.write(Data(notice.utf8)) }
+        // The size of the file that is read, not of a symbolic link to it (#396). `stat` takes the path as the read
+        // does: a file's name with a slash after it names nothing.
+        var info = stat()
+        guard stat(expandedPath, &info) == 0 else { return }
+        if let notice = try jsSizeNotice(size: Int(info.st_size)) { FileHandle.standardError.write(Data(notice.utf8)) }
     }
 
     /// What there is to say about the size of the file on the JS path; fails above the cap.
@@ -212,7 +211,7 @@ struct UploadCommand: AsyncParsableCommand {
 
                 For larger files use --native (which now accepts --url / --tab / --document via the \
                 native-path resolver, #26):
-                  safari-browser upload --native "\(selector)" "\(filePath)" --url <pattern>
+                  safari-browser upload --native "\(UploadFrame.oneLine(selector))" "\(UploadFrame.oneLine(filePath))" --url <pattern>
 
                 --native requires Accessibility permission but is the canonical large-file path
                 (mimics human "choose file" dialog exactly). Small files (<10 MB) can still use --js.
