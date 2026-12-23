@@ -318,22 +318,55 @@ class UnitRunnerTests(unittest.TestCase):
         for limit in (2, 15, 60):
             with tempfile.TemporaryDirectory() as tmp:
                 fake,pids=Path(tmp)/'swift',Path(tmp)/'pids'
-                fake.write_text(f'#!/usr/bin/env python3\nimport os,time\nfor _ in range(3000): print("x"*70,flush=True)\nopen({str(pids)!r}+".new","w").write(str(os.getpid()))\nos.rename({str(pids)!r}+".new",{str(pids)!r})\ntime.sleep({3*limit+300})\n')
+                fake.write_text(f'#!/usr/bin/env python3\nimport os,time\nopen({str(pids)!r}+".new","w").write(str(os.getpid()))\nos.rename({str(pids)!r}+".new",{str(pids)!r})\nfor _ in range(3000): print("x"*70,flush=True)\ntime.sleep({3*limit+300})\n')
                 fake.chmod(0o755)
                 env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
                 child=subprocess.Popen(['python3',str(RUNNER)],env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
                 until=time.monotonic()+limit+60
                 while not pids.exists() and child.poll() is None and time.monotonic()<until: time.sleep(.05)
-                # The run can end before the last line is written on: `swift` that was too slow to start is tried again.
                 if pids.exists():
-                    time.sleep(limit); self.assert_gone(int(pids.read_text()))
+                    time.sleep(limit)
+                    try: self.assert_gone(int(pids.read_text()))
+                    except AssertionError: child.kill(); child.communicate(); raise
                     time.sleep(17)  # longer than the runner waits before it says why
                 output,said=child.communicate()
             if output.count('x'*70)==3000:
                 self.assertEqual(child.returncode,1)
                 self.assertIn(f'no output for {limit} s',said)
                 return
-        self.fail(said)
+        self.fail(said)  # `swift` was too slow in each try
+
+    # spectra-scenario: unit-tests / What is read / the last bytes of a run that is ended
+    def test_the_last_bytes_of_a_run_that_is_ended_are_kept(self):
+        for last,written in ((b'50%\r',b'50%\n'),(b'HALF\xe4\xb8',b'HALF\xe4\xb8')):
+            with self.subTest(last=last):
+                runner=self.runner(); read,write=os.pipe(); lines=[]
+                child=subprocess.Popen(['/bin/sleep','300'],stdout=subprocess.PIPE)
+                passer=runner.Passer(write); passer.start()
+                try:
+                    child.stdout.close(); source,sink=os.pipe(); child.stdout=os.fdopen(source,'rb')
+                    os.write(sink,b'one\n'+last)
+                    why,rest=runner.follow(child,1,lambda text:(lines.append(text),passer.lines.put(text)))
+                    with unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said:
+                        self.assertEqual(runner.end_run(child,why,lines,rest,passer),1)
+                    self.assertEqual(os.read(read,100),b'one\n'+written)
+                    self.assertIn(last.rstrip(b'\r').decode('utf-8','surrogateescape'),said.getvalue())
+                finally:
+                    child.kill(); child.wait(); os.close(sink)
+                    for thread in threading.enumerate():
+                        if isinstance(thread,runner.Output): thread.join(10)
+                    child.stdout.close(); os.close(read); os.close(write)
+
+    # spectra-scenario: unit-tests / What is read / the verdict comes last
+    def test_the_verdict_is_the_last_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake=Path(tmp)/'swift'
+            text=self.TIMED_OUT+"Test Case '-[S.A testOne]' passed (0.010 seconds).\n"+COMPLETE
+            fake.write_text(f'#!/usr/bin/env python3\nprint({text!r})\n'); fake.chmod(0o755)
+            result=subprocess.run(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        self.assertEqual(result.returncode,0)
+        self.assertLess(result.stdout.index('Executed 12 tests'),result.stdout.index('slowest tests'))
+        self.assertEqual(result.stdout.splitlines()[-1],'Verified XCTest completion: 12 tests.')
 
     def test_a_full_pipe_that_does_not_block_is_waited_for(self):
         read,write=os.pipe(); os.set_blocking(write,False)
@@ -354,20 +387,48 @@ class UnitRunnerTests(unittest.TestCase):
 
     # spectra-scenario: unit-tests / What is read / the reader has gone
     def test_a_run_whose_output_cannot_be_passed_on_fails(self):
-        # The reader goes before the first line, or when only the verdict of the runner is left to write.
-        for code,late in ((0,False),(1,False),(2,False),(0,True)):
-            with self.subTest(code=code,late=late), tempfile.TemporaryDirectory() as tmp:
+        # The reader goes before the first line, or when only the verdict of the runner is left to write; stderr can be
+        # gone with it, as after `2>&1 | head`.
+        for code,late,both in ((0,False,False),(1,False,False),(2,False,False),(0,True,False),(0,False,True),(2,False,True),(0,True,True)):
+            with self.subTest(code=code,late=late,both=both), tempfile.TemporaryDirectory() as tmp:
                 fake,go=Path(tmp)/'swift',Path(tmp)/'go'
                 fake.write_text(f'#!/usr/bin/env python3\nimport os,sys,time\nprint({COMPLETE!r},flush=True)\nuntil=time.monotonic()+60\nwhile not os.path.exists({str(go)!r}) and time.monotonic()<until: time.sleep(.05)\nsys.exit({code})\n')
                 fake.chmod(0o755)
-                child=subprocess.Popen(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-                if late: self.assertIn(b'Executed',b''.join(child.stdout.readline() for _ in range(2)))
-                if late: child.stdout.readline()  # the empty line of `print`
+                child=subprocess.Popen(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),stdout=subprocess.PIPE,stderr=subprocess.STDOUT if both else subprocess.PIPE)
+                if late:
+                    while b'Executed' not in child.stdout.readline(): pass
+                    child.stdout.readline()  # the empty line of `print`
                 child.stdout.close(); go.touch()
-                said=child.stderr.read().decode(); child.stderr.close()
+                said='' if both else child.stderr.read().decode()
+                if not both: child.stderr.close()
                 self.assertEqual(child.wait(60),1,said)
-                self.assertIn('passed on',said)
-                self.assertNotIn('BrokenPipeError',said)
+                if not both:
+                    self.assertIn('passed on',said)
+                    self.assertNotIn('BrokenPipeError',said)
+
+    # spectra-scenario: unit-tests / What is read / the reader has gone and the run goes on
+    def test_a_run_is_ended_when_its_reader_has_gone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake,pids=Path(tmp)/'swift',Path(tmp)/'pids'
+            fake.write_text(f'#!/usr/bin/env python3\nimport os,time\nopen({str(pids)!r},"w").write(str(os.getpid()))\nprint("one line",flush=True)\ntime.sleep(180)\n')
+            fake.chmod(0o755)
+            child=subprocess.Popen(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            started=time.monotonic(); child.stdout.close(); said=child.stderr.read().decode(); child.stderr.close()
+            self.assertLess(time.monotonic()-started,60,'the run was not ended at once, or the machine was too slow for this test')
+            self.assertEqual(child.wait(60),1); self.assert_gone(int(pids.read_text()))
+        self.assertIn('passed on',said)
+        self.assertNotIn('no output for',said)
+
+    # spectra-scenario: unit-tests / What is read / the reader has gone and the run hangs
+    def test_a_hung_run_also_says_that_its_output_was_lost(self):
+        runner=self.runner(); read,write=os.pipe(); os.close(read)
+        child=subprocess.Popen(['/bin/sleep','300'],stdout=subprocess.PIPE)
+        passer=runner.Passer(write); passer.start()
+        try:
+            with unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said:
+                self.assertEqual(runner.end_run(child,'no output for 1 s',['one\n'],'rest',passer),1)
+        finally: child.kill(); child.wait(); child.stdout.close(); os.close(write)
+        self.assertIn('no output for 1 s',said.getvalue()); self.assertIn('could not be passed on',said.getvalue())
 
     # spectra-scenario: unit-tests / A long run that keeps writing / lines, and dots without a line end
     def test_a_run_that_keeps_talking_is_not_ended(self):

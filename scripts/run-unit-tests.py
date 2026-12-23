@@ -3,8 +3,6 @@
 
 Also records the machine's state for a slow run (#274); that part is evidence only.
 """
-import codecs
-import io
 import math
 import os
 import queue
@@ -99,8 +97,17 @@ def silence_limit():
     return seconds
 
 
+def say(message):
+    """To stderr, which can be gone as well: that decides nothing."""
+    try:
+        sys.stderr.write(message + '\n')
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+
+
 def refuse(message):
-    print(f'run-unit-tests: {message}', file=sys.stderr)
+    say(f'run-unit-tests: {message}')
     return 2
 
 
@@ -133,18 +140,13 @@ class Output(threading.Thread):
         self.ended = False
 
     def run(self):
-        # What a test prints must not decide the run: a byte that is no UTF-8 is kept, and written on as it came. Line
-        # ends are read as a text file's are.
-        decoder = io.IncrementalNewlineDecoder(
-            codecs.getincrementaldecoder('utf-8')('surrogateescape'), translate=True)
         try:
             while chunk := os.read(self.stream.fileno(), 65536):
                 self.last_heard = time.monotonic()
-                self.pieces.put(decoder.decode(chunk))
+                self.pieces.put(chunk)
         finally:
             self.last_heard = time.monotonic()
             self.ended = True
-            self.pieces.put(decoder.decode(b'', final=True))
             self.pieces.put(None)
 
 
@@ -152,34 +154,48 @@ GRACE = 15  # seconds that the output has to end in once `swift` has ended
 PAUSE = 1   # between two looks at a silent run
 
 
-def follow(child, limit, line):
+def as_text(data):
+    """Line ends are read as a text file's are. What a test prints must not decide the run: a byte that is no UTF-8 is
+    kept, and `Passer` writes it on as it came."""
+    return data.replace(b'\r\n', b'\n').replace(b'\r', b'\n').decode('utf-8', 'surrogateescape')
+
+
+def follow(child, limit, line, look=lambda: None):
     """Hands each line of the run to `line` until `swift` and its output have ended. Returns None then, or why the run
-    has to be ended, with the start of a line that was not finished."""
+    has to be ended, with the start of a line that was not finished. `look` is called again and again meanwhile, and can
+    end this with an exception."""
     output = Output(child.stdout)
     output.start()
-    swift_ended, rest = None, ''
+    swift_ended, rest = None, b''
     while True:
+        look()
         try:
             piece = output.pieces.get(timeout=min(limit / 4, PAUSE))
         except queue.Empty:
-            piece = ''
+            piece = b''
             now = time.monotonic()
             if child.returncode is None and now - output.last_heard >= limit:
                 return (f'no output for {limit:g} s; the run is ended. XCTest may hold lines back, so the test '
-                        'that hangs can be a later one than the last lines name'), rest
+                        'that hangs can be a later one than the last lines name'), as_text(rest)
         if piece is None:
             break
-        *whole, rest = (rest + piece).split('\n')
-        for text in whole:
+        # No byte of a character of UTF-8 looks like a line end, so the bytes can be cut. A CR at the end may be half of
+        # a CR LF.
+        cut = (rest + piece).rfind(b'\n') + 1
+        whole, rest = (rest + piece)[:cut], (rest + piece)[cut:]
+        if b'\r' in rest[:-1]:
+            cut = rest[:-1].rfind(b'\r') + 1
+            whole, rest = whole + rest[:cut], rest[cut:]
+        for text in as_text(whole).split('\n')[:-1]:  # `splitlines` would cut at other characters as well
             line(text + '\n')
         if swift_ended is None and child.poll() is not None:
             swift_ended = time.monotonic()
         # What still writes once `swift` has ended is not the run any more.
         grace = min(GRACE, limit)
         if swift_ended is not None and not output.ended and time.monotonic() - swift_ended >= grace:
-            return f'swift has ended, but a process it left behind still holds its output after {grace:g} s', rest
+            return f'swift has ended, but a process it left behind still holds its output after {grace:g} s', as_text(rest)
     if rest:
-        line(rest)
+        line(as_text(rest))
     try:
         child.wait(timeout=max(0, output.last_heard + limit - time.monotonic()))
     except subprocess.TimeoutExpired:
@@ -213,13 +229,14 @@ def end_run(child, why, lines, rest, passer):
     passer.lines.put(rest)
     passer.lines.put(None)
     passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
-    try:
-        sys.stderr.write(f'FAIL: {why}.{left} The last lines:\n{last.rstrip()}\n')
-        sys.stderr.flush()
-    except (OSError, ValueError):
-        pass
+    say(f'FAIL: {why}.{left} The last lines:\n{last.rstrip()}')
     passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
+    if passer.failure is not None:
+        say(NOT_PASSED_ON.format(passer.failure))
     return 1
+
+
+NOT_PASSED_ON = 'FAIL: what the run wrote could not be passed on ({}).'
 
 
 class Passer(threading.Thread):
@@ -229,11 +246,14 @@ class Passer(threading.Thread):
     def __init__(self, descriptor):
         super().__init__(daemon=True)
         self.descriptor = descriptor
-        self.lines = queue.SimpleQueue()  # None is the end
+        self.lines = queue.SimpleQueue()  # None is the end; an event is set when what came before it is written
         self.failure = None
 
     def run(self):
         while (line := self.lines.get()) is not None:
+            if isinstance(line, threading.Event):
+                line.set()
+                continue
             data = line.encode('utf-8', 'surrogateescape')
             try:
                 while data:
@@ -245,10 +265,16 @@ class Passer(threading.Thread):
                 self.failure = error
                 return
 
-    def pass_on(self, line):
+    def drain(self):
+        """Waits until everything is written, or cannot be."""
+        written = threading.Event()
+        self.lines.put(written)
+        while not written.wait(.1) and self.is_alive():
+            pass
+
+    def look(self):
         if self.failure is not None:
             raise self.failure
-        self.lines.put(line)
 
 
 def run(child, limit, passer):
@@ -266,28 +292,29 @@ def run(child, limit, passer):
                 capture.start()
             except Exception:
                 pass
-        passer.pass_on(line)
+        passer.lines.put(line)
 
     try:
-        stopped = follow(child, limit, heard)
+        stopped = follow(child, limit, heard, passer.look)
     except OSError as error:
         stopped = f'what the run writes cannot be passed on ({error}); the run is ended', ''
     if stopped is not None:
         return end_run(child, stopped[0], lines, stopped[1], passer)
+    passer.drain()
+    if capture is not None and capture.ident is not None:
+        capture.join(timeout=120)
+    report_slowest(lines)
     status, words = verdict(child.returncode, ''.join(lines))
-    # The verdict goes the way of all output: it is not lost, and does not fail, for another reason than the lines.
+    # The verdict comes last, and goes the way of all output: it is not lost, and does not fail, for another reason.
     if status == 0:
         passer.lines.put(words + '\n')
     passer.lines.put(None)
     passer.join()
-    if capture is not None and capture.ident is not None:
-        capture.join(timeout=120)
-    report_slowest(lines)
     if passer.failure is not None:
-        print(f'FAIL: what the run wrote could not be passed on ({passer.failure}).', file=sys.stderr)
+        say(NOT_PASSED_ON.format(passer.failure))
         return 1
     if status != 0 and words:
-        print(words, file=sys.stderr)
+        say(words)
     return status
 
 
@@ -332,4 +359,5 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    # Everything is written by now. Python would try once more to write what a gone reader left behind, and end with 120.
+    os._exit(main())
