@@ -166,7 +166,7 @@ safari-browser pdf --tab 2 --allow-hid out.pdf  # --tab alias for --document
 - 不想授權 Accessibility → 改用 document-scoped 命令（`snapshot --url`, `get text --url`, `get source --url`）讀 DOM content 不需要 CG window ID。
 - **Upload 路由**（#26 更新 #23 的 split path）：
   - Explicit `--js` → JS DataTransfer（受 10 MB 硬上限限制 from #24）
-  - `--js --frame <css>`（#396）→ 欄位在同源 iframe 裡；frame 與欄位都要恰好一個，否則在傳檔案之前報錯（`UploadFrameFailure`）；檔案以 frame 自己的 `File`／`DataTransfer` 建立，送 `input` 與 `change` 之後不再讀欄位（頁面可能已經清空它）。分段放在這次呼叫自己的 `ResultSlot`（不是頂層路徑共用的 `__sbUploadChunks`），槽也記住欄位本身：頁面或欄位在傳輸中被換掉就失敗。頂層路徑刻意不變（第一個符合的、只送 `change`）。`make test-upload-frame-webkit` 用離屏 WKWebView 跑同一份腳本
+  - `--js --frame <css>`（#396）→ 欄位在同源 iframe 裡；frame 與欄位都要恰好一個，否則在傳檔案之前報錯（`UploadFrameFailure`）；檔案以 frame 自己的 `File`／`DataTransfer` 建立，送 `input` 與 `change` 之後不再讀欄位（頁面可能已經清空它）。分段放在這次呼叫自己的 `ResultSlot`，槽也記住欄位本身：頁面或欄位在傳輸中被換掉就失敗。頂層路徑刻意不變（第一個符合的、只送 `change`）。`make test-upload-frame-webkit` 用離屏 WKWebView 跑同一份腳本
   - Explicit `--native` / `--allow-hid` → native file dialog 走 resolver
   - 無 flag 時：AX 可用 → native + resolver；AX 不可用 → JS fallback + 10 MB 上限檢查
   - `--url plaud` 搭配 11 MB 檔案不再像 #24 那樣無解 — AX 可用就走 native，**不**觸發 10 MB 上限

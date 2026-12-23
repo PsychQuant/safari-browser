@@ -1,3 +1,4 @@
+import ArgumentParser
 import Foundation
 
 /// Why `upload --js --frame` did not put the file into a field (#396).
@@ -48,16 +49,19 @@ extension UploadFrameFailure: LocalizedError, CustomStringConvertible {
         case .fieldReplaced(let selector, let frame):
             return "The field \(selector) in the frame \(frame) was replaced while the file was being sent. The new one was not given the file; run the command again."
         case .pageReplaced:
-            return "The page was replaced while the file was being sent. No field was given the file."
+            return """
+                The data of this upload is no longer in the page, so no field was given the file. The page may have been reloaded or \
+                replaced, or the upload may have stood still for more than ten minutes.
+                """
         case .incomplete:
             return "The file did not reach the page whole. No field was given it; run the command again."
         }
     }
 }
 
-/// `upload --js --frame` (#396). The chunks are kept in a slot of this call (`ResultSlot`), not under the one name
-/// the upload into the page itself uses: another upload in the page cannot write into it, a page that is replaced
-/// has no slot, and one that is left behind is removed by a later call.
+/// `upload --js --frame` (#396). The chunks are kept in a slot of this call (`ResultSlot`): another upload in the
+/// page cannot write into it, a page that is replaced has no slot, and one that is left behind is removed by a later
+/// call. The slot also holds the field and its document, which is why the address of the page is not compared here.
 struct UploadFrame {
     let selector: String
     let frame: String
@@ -107,10 +111,10 @@ struct UploadFrame {
             var s = \(ref);
             if (!s || !s.parts) return 'GONE';
             delete \(ref);
-            \(find)
-            if (el !== s.el || d !== s.d) return 'CHANGED';
             var full = s.parts.join('');
             if (full.length !== \(length)) return 'INCOMPLETE';
+            \(find)
+            if (el !== s.el || d !== s.d) return 'CHANGED';
             try {
                 var bin = atob(full);
                 full = null;
@@ -153,9 +157,22 @@ struct UploadFrame {
             }
             try check(try await evaluate(giveScript(length: base64.utf8.count)))
         } catch {
-            _ = try? await evaluate(removeScript)
+            if ResultSlot.removalIsWorthTrying(after: error) { _ = try? await evaluate(removeScript) }
             throw error
         }
+    }
+
+    /// The first `limit` bytes of a regular file. What is opened is what is looked at, and opening waits for nobody:
+    /// a pipe is refused, as it was before, not waited for.
+    static func read(_ path: String, upTo limit: Int) throws -> Data {
+        let file = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { throw ValidationError("\(oneLine(path)) cannot be read: \(String(cString: strerror(errno)))") }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw ValidationError("\(oneLine(path)) is not a regular file, and --js sends nothing else. Nothing was sent to the page.")
+        }
+        return try read(upTo: limit) { try handle.read(upToCount: $0) }
     }
 
     /// What `read` gives, up to `limit` bytes: one read may give less than it was asked for, and nothing is the end.
@@ -193,6 +210,7 @@ struct UploadFrame {
         case "CHANGED": throw UploadFrameFailure.fieldReplaced(selector, frame: frame)
         case "GONE": throw UploadFrameFailure.pageReplaced
         case "INCOMPLETE": throw UploadFrameFailure.incomplete
+        case "": throw SafariBrowserError.appleScriptFailed("JS file injection failed: the page did not answer")
         default: throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(Self.oneLine(answer))")
         }
     }

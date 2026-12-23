@@ -180,7 +180,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         case .notAFileField(let s, let f): words = [s, f, "not a file field"]
         case .fileNotTaken(let s, let f): words = [s, f, "did not take the file"]
         case .fieldReplaced(let s, let f): words = [s, f, "was replaced"]
-        case .pageReplaced: words = ["The page was replaced"]
+        case .pageReplaced: words = ["The data of this upload is no longer in the page"]
         case .incomplete: words = ["did not reach the page whole"]
         case nil: words = ["(another error)"]
         }
@@ -234,10 +234,43 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(UploadFrame.read(upTo: 100, from: piece), Data((7..<10).map { UInt8($0) }))
     }
 
-    /// 5 to 10 MB is slow, and `--native` is no way out inside a frame.
-    func testTheAdviceOfABigFileFitsTheFrame() throws {
-        XCTAssertFalse(UploadCommand.slowWarning(size: 6 * 1_048_576, inFrame: true).contains("--native"))
-        XCTAssertTrue(UploadCommand.slowWarning(size: 6 * 1_048_576, inFrame: false).hasSuffix("Consider --native.\n"))
+    /// 5 to 10 MB is slow and more is refused, and `--native` is no way out inside a frame.
+    func testTheAdviceAboutABigFileFitsTheFrame() throws {
+        let inFrame = try UploadCommand.parse(["input", "/no/such/file", "--js", "--frame", "iframe"])
+        let inPage = try UploadCommand.parse(["input", "/no/such/file", "--js"])
+        XCTAssertNil(try inFrame.jsSizeNotice(size: 5 * 1_048_576))
+        let slow = try XCTUnwrap(inFrame.jsSizeNotice(size: 6 * 1_048_576))
+        XCTAssertTrue(slow.contains("6.0 MB") && !slow.contains("--native"), slow)
+        XCTAssertTrue(try XCTUnwrap(inPage.jsSizeNotice(size: 6 * 1_048_576)).hasSuffix("Consider --native.\n"))
+        XCTAssertThrowsError(try inFrame.jsSizeNotice(size: 11 * 1_048_576)) {
+            XCTAssertTrue("\($0)".contains("--native cannot reach a field inside a frame") && !"\($0)".contains("safari-browser upload --native"), "\($0)")
+        }
+        XCTAssertThrowsError(try inPage.jsSizeNotice(size: 11 * 1_048_576)) { XCTAssertTrue("\($0)".contains("safari-browser upload --native"), "\($0)") }
+    }
+
+    // spectra-scenario: file-upload / A file that --js does not send / a pipe
+    /// Not a file with bytes of its own: the field keeps what it has, with and without a frame.
+    func testAPipeAFolderAndAFileThatCannotBeReadAreRefused() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pipe = folder.appendingPathComponent("pipe"), secret = folder.appendingPathComponent("secret")
+        XCTAssertEqual(mkfifo(pipe.path, 0o600), 0) // nobody writes to it: opening it the usual way waits for ever
+        XCTAssertTrue(FileManager.default.createFile(atPath: secret.path, contents: Data([1]), attributes: [.posixPermissions: 0]))
+        for (path, says) in [(pipe.path, "is not a regular file"), (folder.path, "is not a regular file"), ("/dev/null", "is not a regular file"),
+                             (secret.path, "cannot be read: Permission denied")] {
+            for frame in [["--frame", "iframe.picker"], []] {
+                let page = page()
+                let command = try UploadCommand.parse(["--js", frame.isEmpty ? "#top" : "input[type=file]", path] + frame)
+                do {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
+                        try await command.run(accessibilityProbe: { false })
+                    }
+                    XCTFail("\(path) was sent")
+                } catch { XCTAssertTrue("\(error)".contains(says), "\(path): \(error)") }
+                XCTAssertEqual(page.sent, [], path)
+            }
+        }
     }
 
     /// A handler of `input` may take the frame's constructors away; `change` still follows.
@@ -260,15 +293,40 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             try await frame.upload("AAAABBBB", chunkSize: 4) { $0.contains("'BBBB'") ? "OK" : page.evaluate($0) ?? "" }
             XCTFail("the last chunk was lost")
         } catch { XCTAssertEqual(error as? UploadFrameFailure, .incomplete) }
-        do {
+        for failure in [SafariBrowserError.appleScriptFailed("x"), .processTimedOut(command: "x", seconds: 1)] {
+          XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "nothing is left by what went before")
+          do {
             try await frame.upload("AAAAAAAA", chunkSize: 4) {
-                if $0.contains(".parts.push("), page.evaluate("window.\(frame.slot.key).parts.length") == "1" { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
+                if $0.contains(".parts.push("), page.evaluate("window.\(frame.slot.key).parts.length") == "1" { throw failure }
                 return page.evaluate($0) ?? ""
             }
             XCTFail("the call failed")
-        } catch { XCTAssertTrue(error is SafariBrowserError) }
-        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+          } catch { XCTAssertTrue(error is SafariBrowserError) }
+        }
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), ["\(frame.slot.key)"], "a page that did not answer is not asked again")
         XCTAssertEqual(page.evaluate("log.length"), "0")
+    }
+
+    /// What is missing is said first, also when the field is gone too, and a page that answers nothing is said to.
+    func testAMissingChunkAMissingSlotAndNoAnswerAreToldApart() async throws {
+        let page = page()
+        let frame = UploadFrame(selector: "input[type=file]", frame: "iframe.picker", fileName: "a", mimeType: "t/a")
+        func fail(_ answer: @escaping (String) -> String) async -> String {
+            do { try await frame.upload("AAAABBBB", chunkSize: 4, evaluate: { answer($0) }); return "no failure" } catch { return "\(error)" }
+        }
+        let missing = await fail { script in
+            if script.contains("'BBBB'") { _ = page.evaluate("var kept = fields['input[type=file]']; fields['input[type=file]'] = []"); return "OK" }
+            return page.evaluate(script) ?? ""
+        }
+        XCTAssertEqual(missing, "\(UploadFrameFailure.incomplete)")
+        _ = page.evaluate("fields['input[type=file]'] = kept")
+        let gone = await fail { script in
+            if script.contains("'BBBB'") { _ = page.evaluate("delete window.\(frame.slot.key)") }
+            return page.evaluate(script) ?? ""
+        }
+        XCTAssertTrue(gone.contains("no longer in the page") && gone.contains("ten minutes"), gone)
+        let silent = await fail { $0.contains("'BBBB'") ? "" : page.evaluate($0) ?? "" }
+        XCTAssertTrue(silent.contains("the page did not answer"), silent)
     }
 
     func testTheSizeLimitCountsTheFileBehindASymbolicLink() throws {
