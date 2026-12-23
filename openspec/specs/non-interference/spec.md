@@ -224,6 +224,8 @@ When a command (such as `open <url>` in its default focus-existing mode) needs t
 
 Space membership SHALL be detected via the CGWindow API (`kCGWindowWorkspace` or equivalent). If Space detection fails due to missing permissions, the system SHALL default to the same-Space behavior (layer 3, raise window) rather than introduce unauthorized cross-Space interference, and SHALL emit a stderr note that Space detection was unavailable.
 
+Layer 4 has two exceptions. A match in the window in which the new tab would be made (the front window; with `--profile`, the front window of that profile) is focused there whatever its Space, because a new tab would only be a second one next to it, and with `--profile` the new tab of layer 4 is made in the front window of that profile, wherever it is (#360).
+
 This gradient SHALL apply uniformly to every command that performs focus-existing, not only `open`.
 
 #### Scenario: Layer 1 — target already focused is a no-op
@@ -267,12 +269,6 @@ This gradient SHALL apply uniformly to every command that performs focus-existin
 - **WHEN** a future command beyond `open` invokes focus-existing semantics (e.g., a hypothetical `focus` subcommand)
 - **THEN** its interference classification SHALL follow the same spatial gradient defined here
 - **AND** SHALL NOT redefine the gradient behavior locally
-
-<!-- @trace
-source: tab-targeting-v2
-updated: 2026-04-18
-code:
--->
 
 ---
 ### Requirement: Daemon process is passively interfering and user-terminable
