@@ -185,6 +185,13 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: document-targeting / open from a PDF with a signed address / the query of the PDF
+    func testTheWarningDoesNotShowTheQueryOfThePDF() async throws {
+        let printed = try await open("https://conf.example/news", Tab("https://conf.example/p.pdf?X-Signature=SECRET#page=1"))
+        XCTAssertTrue(printed.contains("https://conf.example/p.pdf?…"), printed)
+        XCTAssertFalse(printed.contains("SECRET"), printed)
+    }
+
     /// WebKit shows both types with its PDF viewer (`save-pdf` takes both).
     func testAPDFOfTheOlderTypeIsReadBack() async throws {
         let printed = try await open("https://conf.example/news", Tab("https://conf.example/p.pdf", type: "text/pdf"))
