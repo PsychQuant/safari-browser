@@ -69,7 +69,7 @@ Scoped inspection SHALL preserve native-dialog classification, WebArea exclusion
 
 ---
 ### Requirement: Scoped reporting and handoff
-Listing and post-press reporting SHALL identify an explicitly selected scope. Incomplete and no-candidate diagnostics SHALL explain the native AX visibility boundary and human handoff when a visible dialog remains. They SHALL NOT recommend repeated identical inspection or replaying the page action as recovery. Without a scope, listing and dismissal SHALL print no window id and SHALL NOT suggest a scoped dismissal, which would drop the check that no other window has a dialog. An error about several dialogs SHALL name the scope, when there is one, and SHALL then not suggest closing another window. A warning about a window whose id is known SHALL give the listing command with that id.
+Listing and post-press reporting SHALL identify an explicitly selected scope. Incomplete and no-candidate diagnostics SHALL explain the native AX visibility boundary and human handoff when a visible dialog remains. They SHALL NOT recommend repeated identical inspection or replaying the page action as recovery. Without a scope, listing and dismissal SHALL print no window id and SHALL NOT suggest a scoped dismissal, which would drop the check that no other window has a dialog. An error about several dialogs SHALL name the scope, when there is one, and SHALL then not suggest closing another window. The two warnings that a window has a dialog, or could not be inspected, SHALL give the listing command with the window's id when it is known. An error or a report after a press that several dialogs are there, or that none was found, SHALL name the scope when there is one. Other messages that say to run `dialog list` SHALL say to give the same `--window-id`, if one was given. A dialog that was found in one window and is in another one when it is read for the press SHALL be reported as such.
 
 #### Scenario: Visible but unexposed card
 - **WHEN** Safari displays a card that the supported native AX traversal cannot identify
@@ -112,3 +112,32 @@ Listing and post-press reporting SHALL identify an explicitly selected scope. In
 | ------ | --------- |
 | id 42 | `safari-browser dialog list --window-id 42` |
 | the front window, id unknown | `safari-browser dialog list` |
+
+#### Scenario: After the press
+- **WHEN** a button was pressed and the scope is read again
+- **THEN** the report says what is there now, and names the scope when there is one
+
+##### Example: what is said
+
+| Found after the press | Scope | Standard output ends with |
+| --------------------- | ----- | ------------------------- |
+| two dialogs | none | "pressed; more than one dialog is now present — run `dialog list`" |
+| two dialogs | window 42 | "pressed; more than one dialog is now present in Safari window id 42; inspect Safari before another action" |
+| none | none | "pressed; no dialog remains" |
+| none | window 42 | the scope, and "pressed; no dialog remains" |
+| an incomplete answer | none | "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press." |
+
+Without a dialog, and after an incomplete answer, standard error says that Safari does not expose every dialog.
+
+#### Scenario: Nothing is found
+- **WHEN** a complete scan finds no dialog
+- **THEN** the answer names the scope when there is one, and says that Safari does not expose every dialog
+
+##### Example: list and dismiss
+
+| Command | Says |
+| ------- | ---- |
+| `dialog list` | "no blocking dialog found", and the note on standard error |
+| `dialog list --window-id 42` | the scope and "no blocking dialog found", and the note on standard error |
+| `dialog dismiss --button OK` | fails with "no blocking dialog found." and the note |
+| `dialog dismiss --button OK --window-id 42` | fails with "no blocking dialog found in Safari window id 42." and the note |
