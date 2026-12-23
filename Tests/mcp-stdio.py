@@ -20,6 +20,12 @@ MODE_ARGS = ['--worker-mode=' + WORKER_MODE] if WORKER_MODE else []
 MODERN = '2026-07-28'
 META = {'io.modelcontextprotocol/protocolVersion': MODERN,
         'io.modelcontextprotocol/clientCapabilities': {}}
+# How long to wait for what should happen, in seconds. Each wait ends as soon as it happens; the limit is wide because
+# a busy machine may need seconds to launch a process (#453).
+WAIT = 60
+# How long what must be ended runs by itself, in milliseconds: longer than any wait here, and so is the server's own
+# time limit (300 s unless given), so that a wait that ends well shows that it was ended.
+SLOW = '600000'
 
 class Client:
     def __init__(self, *args, binary=BIN, worker_mode=WORKER_MODE, environment=None):
@@ -48,7 +54,7 @@ class Client:
         self.process.stdin.write(json.dumps(request).encode() + b'\n')
         self.process.stdin.flush()
         return request.get('id')
-    def receive(self, timeout=5):
+    def receive(self, timeout=WAIT):
         line = self.lines.get(timeout=timeout)
         if line is None:
             raise AssertionError('server stdout ended: ' + self.process.stderr.read().decode(errors='replace'))
@@ -58,18 +64,27 @@ class Client:
         response = self.receive()
         assert response['id'] == identifier, response
         return response
+    def call_when_free(self):
+        """A short call, made again while the server says that it is busy with another one."""
+        deadline = time.monotonic() + WAIT
+        while True:
+            result = self.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result']
+            if not result['isError'] or time.monotonic() >= deadline:
+                return result
+            assert 'Another tool is running or stopping' in str(result['structuredContent'].get('failure')), result
+            time.sleep(0.05)
     def close(self):
         if self.process.stderr.closed:
             return b''
         if not self.process.stdin.closed:
             self.process.stdin.close()
         try:
-            self.process.wait(timeout=5)
+            self.process.wait(timeout=WAIT)
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait()
             raise AssertionError('MCP process did not clean up after EOF')
-        self.thread.join(timeout=1)
+        self.thread.join(timeout=WAIT)
         stderr = self.process.stderr.read()
         self.process.stdout.close()
         self.process.stderr.close()
@@ -120,7 +135,7 @@ class MCPStdioTests(unittest.TestCase):
                  (['wait', '--url=a', '--document=2', '--', '0'], 'safari.wait', {'options': {'url': 'a', 'document': '2'}, 'positionals': {'milliseconds': '0'}})]
         for argv, name, args in cases:
             with self.subTest(argv=argv):
-                cli = subprocess.run([BIN] + argv, capture_output=True, timeout=5)
+                cli = subprocess.run([BIN] + argv, capture_output=True, timeout=WAIT)
                 result = self.client.call(name, args)['result']
                 captured = result['structuredContent']
                 self.assertEqual(captured['exit_code'], cli.returncode)
@@ -139,20 +154,19 @@ class MCPStdioTests(unittest.TestCase):
         self.client.send('ping')
         self.assertEqual(self.client.receive()['result']['resultType'], 'complete')
     def test_cancel_busy_ping_and_eof(self):
-        self.client.send('tools/call', {'name': 'safari.wait', 'arguments': {'positionals': {'milliseconds': '30000'}}}, identifier='slow')
+        self.client.send('tools/call', {'name': 'safari.wait', 'arguments': {'positionals': {'milliseconds': SLOW}}}, identifier='slow')
         self.client.send('ping', identifier='ping')
         self.assertEqual(self.client.receive()['id'], 'ping')
         busy = self.client.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result']
         self.assertTrue(busy['isError'])
         self.assertIn('not executed', busy['structuredContent']['failure'])
         self.client.send('notifications/cancelled', {'requestId': 'slow'}, notification=True)
-        time.sleep(0.15)
+        free = self.client.call_when_free()
+        self.assertFalse(free['isError'], free)
         self.client.send('ping', identifier='after')
         self.assertEqual(self.client.receive()['id'], 'after')
-        self.client.send('tools/call', {'name': 'safari.wait', 'arguments': {'positionals': {'milliseconds': '30000'}}}, identifier='eof')
-        start = time.monotonic()
-        self.assertEqual(self.client.close(), b'')
-        self.assertLess(time.monotonic() - start, 3)
+        self.client.send('tools/call', {'name': 'safari.wait', 'arguments': {'positionals': {'milliseconds': SLOW}}}, identifier='eof')
+        self.assertEqual(self.client.close(), b'')  # it gives up after WAIT, long before the call would end
     def test_legacy_and_malformed_messages(self):
         self.client.send('initialize', {'protocolVersion': '2025-11-25', 'capabilities': {}, 'clientInfo': {'name': 'test', 'version': '1'}}, modern=False)
         self.assertEqual(self.client.receive()['result']['protocolVersion'], '2025-11-25')
@@ -191,7 +205,7 @@ class MCPStdioTests(unittest.TestCase):
                 self.assertTrue(found)
                 replacement.write_bytes(data)
                 replacement.chmod(0o755)
-                signed = subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', str(replacement)], capture_output=True, timeout=30)
+                signed = subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', str(replacement)], capture_output=True, timeout=WAIT)
                 self.assertEqual(signed.returncode, 0, signed.stderr)
                 os.replace(replacement, executable)
                 result = client.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result']
@@ -220,7 +234,7 @@ class MCPStdioTests(unittest.TestCase):
     def test_backpressured_output_does_not_block_eof_or_cancellation(self):
         for cancel in (False, True):
             with self.subTest(cancel=cancel):
-                process = subprocess.Popen([BIN, 'mcp', *MODE_ARGS, '--timeout=2'], stdin=subprocess.PIPE,
+                process = subprocess.Popen([BIN, 'mcp', *MODE_ARGS], stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 def send(identifier, method, params, notification=False):
                     request = {'jsonrpc': '2.0', 'method': method, 'params': dict(params)}
@@ -230,10 +244,10 @@ class MCPStdioTests(unittest.TestCase):
                     process.stdin.write(json.dumps(request).encode() + b'\n')
                     process.stdin.flush()
                 try:
-                    send('slow', 'tools/call', {'name': 'safari.wait', 'arguments': {'positionals': {'milliseconds': '30000'}}})
+                    send('slow', 'tools/call', {'name': 'safari.wait', 'arguments': {'positionals': {'milliseconds': SLOW}}})
                     # Wait until the real worker exists, so cancellation cannot
                     # accidentally pass by cancelling a call before it starts.
-                    deadline = time.monotonic() + 1
+                    deadline = time.monotonic() + WAIT
                     child = None
                     actual = None
                     info = None
@@ -261,7 +275,7 @@ class MCPStdioTests(unittest.TestCase):
                     send('x' * 262144, 'ping', {})
                     if cancel:
                         send(None, 'notifications/cancelled', {'requestId': 'slow'}, notification=True)
-                        deadline = time.monotonic() + 0.8
+                        deadline = time.monotonic() + WAIT
                         while time.monotonic() < deadline:
                             child = subprocess.run(['/usr/bin/pgrep', '-P', str(process.pid)], capture_output=True)
                             if child.returncode == 1:
@@ -269,11 +283,9 @@ class MCPStdioTests(unittest.TestCase):
                             time.sleep(0.01)
                         self.assertEqual(child.returncode, 1, 'cancel blocked behind stdout')
                     process.stdin.close()
-                    process.wait(timeout=1)
+                    process.wait(timeout=WAIT)
                 finally:
-                    # On RED, allow the bounded worker timeout to clean up first.
                     if process.poll() is None:
-                        time.sleep(2.2)
                         process.kill()
                         process.wait()
                     if not process.stdin.closed:
@@ -291,14 +303,15 @@ class MCPStdioTests(unittest.TestCase):
 
     def test_private_oneshot_bootstrap_requires_owned_descriptors(self):
         result = subprocess.run([BIN, 'wait', '0'], env=dict(os.environ, SAFARI_BROWSER_MCP_DIRECT='2'),
-                                capture_output=True, start_new_session=True, timeout=3)
+                                capture_output=True, start_new_session=True, timeout=WAIT)
         self.assertEqual(result.returncode, 64)
         self.assertEqual(result.stdout, b'')
         self.assertIn(b'Invalid isolated worker bootstrap', result.stderr)
 
     def test_host_death_retires_actual_workers_including_large_argument_preselection(self):
         # No observed PID is used as signal authority. A failing old worker runs
-        # only wait 5000 and exits naturally; only our Popen host is killed.
+        # only a wait of `alone` seconds and exits naturally; only our Popen host is killed.
+        alone = 2 * WAIT
         def table():
             rows = {}
             output = subprocess.check_output(['/bin/ps', '-axo', 'pid=,ppid=,stat=,comm='], text=True)
@@ -310,17 +323,17 @@ class MCPStdioTests(unittest.TestCase):
 
         for large in (False, True):
             with self.subTest(mode=self.client.mode, large=large):
-                client = Client('--timeout=10')
+                client = Client()
                 observed = set()
                 try:
                     warm = client.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result']
                     self.assertFalse(warm['isError'], warm)
-                    value = ('0' * (os.sysconf('SC_ARG_MAX') // 2 + 4096) if large else '') + '5000'
+                    value = ('0' * (os.sysconf('SC_ARG_MAX') // 2 + 4096) if large else '') + str(alone * 1000)
                     client.send('tools/call', {'name': 'safari.wait', 'arguments': {'positionals': {'milliseconds': value}}})
                     busy = client.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result']
                     self.assertTrue(busy['isError'])
                     self.assertIn('Another tool is running or stopping', busy['structuredContent']['failure'])
-                    deadline = time.monotonic() + 2
+                    deadline = time.monotonic() + WAIT
                     while time.monotonic() < deadline:
                         rows = table()
                         owned = {client.process.pid}
@@ -339,8 +352,8 @@ class MCPStdioTests(unittest.TestCase):
                         time.sleep(.01)
                     self.assertTrue(observed, 'No actual execution process was observed')
                     client.process.kill()
-                    client.process.wait(timeout=3)
-                    deadline = time.monotonic() + 1
+                    client.process.wait(timeout=WAIT)
+                    deadline = time.monotonic() + WAIT
                     live = observed
                     while live and time.monotonic() < deadline:
                         rows = table()
@@ -353,7 +366,7 @@ class MCPStdioTests(unittest.TestCase):
                     # A RED old runner may be orphaned; do not signal from ps.
                     # The harmless fixture is time-bounded, and we observe its
                     # natural completion before allowing the test to finish.
-                    deadline = time.monotonic() + 7
+                    deadline = time.monotonic() + alone + WAIT
                     while observed and time.monotonic() < deadline:
                         rows = table()
                         observed = {pid for pid in observed if pid in rows and not rows[pid][1].startswith('Z')}
@@ -364,11 +377,11 @@ class MCPStdioTests(unittest.TestCase):
     def test_nested_exec_children_stay_owned_through_cancel_and_eof(self):
         for cancel in (False, True):
             with self.subTest(cancel=cancel):
-                client = Client('--timeout=2')
+                client = Client()
                 grandchild = None
                 try:
-                    client.send('tools/call', {'name': 'safari.exec', 'arguments': {'stdin': '[{"cmd":"wait","args":["30000"]}]'}}, identifier='nested')
-                    deadline = time.monotonic() + 1
+                    client.send('tools/call', {'name': 'safari.exec', 'arguments': {'stdin': '[{"cmd":"wait","args":["' + SLOW + '"]}]'}}, identifier='nested')
+                    deadline = time.monotonic() + WAIT
                     while time.monotonic() < deadline:
                         child = subprocess.run(['/usr/bin/pgrep', '-P', str(client.process.pid)], capture_output=True, text=True)
                         if child.stdout.strip():
@@ -388,7 +401,7 @@ class MCPStdioTests(unittest.TestCase):
                             if nested.stdout.strip():
                                 grandchild = int(nested.stdout.split()[0])
                                 info = self.process_info(grandchild)
-                                if info and 'wait 30000' in info[4]:
+                                if info and 'wait ' + SLOW in info[4]:
                                     self.assertEqual(leader_info[2], leader)
                                     self.assertEqual(worker_info[1], leader)
                                     self.assertEqual(worker_info[2], leader)
@@ -397,14 +410,14 @@ class MCPStdioTests(unittest.TestCase):
                         time.sleep(0.01)
                     self.assertIsNotNone(grandchild, 'nested CLI did not start')
                     self.assertIsNotNone(info, 'nested CLI was not observable')
-                    self.assertIn('wait 30000', info[4])
+                    self.assertIn('wait ' + SLOW, info[4])
                     self.assertEqual(info[2], leader, 'nested CLI escaped the locally launched worker/supervisor group')
                     time.sleep(0.05)
                     if cancel:
                         client.send('notifications/cancelled', {'requestId': 'nested'}, notification=True)
                     else:
                         client.close()
-                    deadline = time.monotonic() + 0.8
+                    deadline = time.monotonic() + WAIT
                     while time.monotonic() < deadline:
                         info = self.process_info(grandchild)
                         if info is None or info[3].startswith('Z'):
@@ -431,7 +444,7 @@ class MCPStdioTests(unittest.TestCase):
             result = self.client.call('safari.daemon.status', {'options': options})['result']
             self.assertFalse(result['isError'], result)
         finally:
-            stopped = subprocess.run([BIN, 'daemon', 'stop', '--name', name, '--socket-dir', directory], capture_output=True, timeout=8)
+            stopped = subprocess.run([BIN, 'daemon', 'stop', '--name', name, '--socket-dir', directory], capture_output=True, timeout=WAIT)
             if stopped.returncode == 0:
                 shutil.rmtree(directory)
             self.assertEqual(stopped.returncode, 0,
@@ -463,7 +476,7 @@ class MCPStdioTests(unittest.TestCase):
                         environment=dict(os.environ, SAFARI_BROWSER_TRACE_TIMING='1'))
         try:
             first = self.trace(client.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result'])['processID']
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + WAIT
             while time.monotonic() < deadline:
                 info = self.process_info(first)
                 if info is None or info[3].startswith('Z'):
@@ -480,11 +493,11 @@ class MCPStdioTests(unittest.TestCase):
 
     def test_worker_identity_guard_and_hidden_entry(self):
         env = dict(os.environ, SAFARI_BROWSER_MCP_IMAGE_ID='different-build', SAFARI_BROWSER_MCP_DIRECT='1')
-        child = subprocess.run([BIN, '__mcp-exec', 'wait', '0'], env=env, capture_output=True, timeout=5)
+        child = subprocess.run([BIN, '__mcp-exec', 'wait', '0'], env=env, capture_output=True, timeout=WAIT)
         self.assertNotEqual(child.returncode, 0)
         self.assertIn(b'executable changed', child.stderr)
         env.pop('SAFARI_BROWSER_MCP_IMAGE_ID')
-        child = subprocess.run([BIN, '__mcp-exec', 'wait', '0'], env=env, capture_output=True, timeout=5)
+        child = subprocess.run([BIN, '__mcp-exec', 'wait', '0'], env=env, capture_output=True, timeout=WAIT)
         self.assertNotEqual(child.returncode, 0)
         self.assertIn(b'internal MCP worker', child.stderr)
 
