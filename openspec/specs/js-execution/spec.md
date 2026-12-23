@@ -263,6 +263,7 @@ For `js --large` and `js --output`, the slot SHALL also say whether the user's c
 - **WHEN** the slot is gone and the tab's address is not the one it had before
 - **THEN** the command SHALL report the navigation and succeed without a value (#82)
 - **AND** when another tab of the window was closed, moved or navigated meanwhile, it SHALL fail as for a reload, because it cannot be told that this tab navigated (the document-targeting specification has the rule)
+- **AND** when the code is not known to run, because it parses in neither form here or is too long to be checked, it SHALL fail as well, unless the length of its result had been read (the document-targeting specification has the examples)
 
 ##### Example: other tabs, before the code has answered
 
