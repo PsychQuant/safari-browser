@@ -4,7 +4,7 @@ set -u
 set +e # a caller can hand down errexit in SHELLOPTS, and most cases here fail on purpose
 unset CDPATH
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-DIR="$(mktemp -d "${TMPDIR:-/tmp}/strict-build-test.XXXXXX")" || exit 2
+DIR="$(mktemp -d "${TMPDIR:-/tmp}/sb-test.XXXXXX")" || exit 2 # no "strict" in the name: a check looks for that folder
 DIR="$(cd "$DIR" && pwd)" || exit 2 # TMPDIR can be relative
 trap 'rm -rf "$DIR"' EXIT
 FAILED=0
@@ -22,6 +22,7 @@ package() { # body of the library, body of the test
 }
 run() { bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?; }
 
+mkdir -p "$DIR/.build"; echo kept > "$DIR/.build/marker" # the usual build of the package
 package '' ''
 run
 check "code without warnings passes" [ "$RC" = 0 ]
@@ -34,6 +35,7 @@ check "and the one of the tests, which the strict build never reached" grep -q "
 check "with their number" grep -q "2 warning(s)" "$DIR/log"
 run
 check "a second run lists them again" grep -q "2 warning(s)" "$DIR/log"
+check "the usual build is left alone" [ "$(cd "$DIR/.build" && echo *)" = marker ]
 
 package '' 'let inTests = 1'
 run
@@ -106,11 +108,34 @@ check "an inherited errexit does not end it before the list" grep -q "1 warning(
 package '' ''
 
 # the linker warns, the build passes, and a build that has nothing to do would not say it again
-sed -i '' 's|dependencies: \["Lib"\]|&, linkerSettings: [.unsafeFlags(["-L/no/such/directory"])]|' "$DIR/Package.swift"
+LINKER='s|dependencies: \["Lib"\]|$&, linkerSettings: [.unsafeFlags(["-L/no/such/directory"])]|'
+perl -pi -e "$LINKER" "$DIR/Package.swift"
 for TIME in first second; do
   run
   check "a warning of the linker fails the $TIME time" [ "$RC" = 1 ]
   check "and is listed the $TIME time" grep -q "ld: warning:.*no/such/directory" "$DIR/log"
+done
+
+# a program whose linker warning is said while something else fails the build is not done with: it warns again
+# after the other thing is put right
+package '' 'let inTests = 1'
+mkdir -p "$DIR/Sources/tool"; echo 'print(1)' > "$DIR/Sources/tool/main.swift"
+perl -pi -e 's|targets: \[|targets: [.executableTarget(name: "tool", linkerSettings: [.unsafeFlags(["-L/no/such/directory"])]), |' "$DIR/Package.swift"
+run
+check "a warning of the linker next to one of the compiler fails" [ "$RC" = 1 ]
+perl -ni -e 'print unless /inTests/' "$DIR/Tests/LibTests/T.swift"
+run
+check "and still does when the other one is gone" [ "$RC" = 1 ]
+check "with the linker's" grep -q "ld: warning:.*no/such/directory" "$DIR/log"
+rm -r "$DIR/Sources/tool"
+
+# SwiftPM keeps what it read from a manifest, and does not say again what it warned of
+package 'let inLibrary = 1' ''
+echo '#warning("in the manifest")' >> "$DIR/Package.swift"
+for TIME in first second; do
+  run
+  check "a warning of Package.swift fails the $TIME time" [ "$RC" = 1 ]
+  check "and is listed with the others the $TIME time" sh -c 'tail -8 "$1" | grep -q "warning:.*in the manifest" && grep -q "2 warning(s)" "$1"' - "$DIR/log"
 done
 package '' ''
 
@@ -118,7 +143,7 @@ mkdir -p "$DIR/elsewhere/scripts"
 RC="$(cd "$DIR" && CDPATH="$DIR/elsewhere" bash scripts/strict-build.sh > "$DIR/log" 2>&1; echo $?)"
 check "an inherited CDPATH does not lead it elsewhere" [ "$RC" = 0 ]
 check "and prints no folder" sh -c '! grep -q "elsewhere\|^/" "$1"' - "$DIR/log"
-check "nothing is left of the second build" [ -z "$(ls -d "$DIR"/.build/strict-listing* 2>/dev/null)" ]
+check "nothing is left of the second build, and the usual one is untouched" [ "$(cd "$DIR/.build" && echo *)" = "marker strict" ]
 
 package 'let broken: Int = "x"' ''
 run

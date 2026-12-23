@@ -392,7 +392,7 @@ fact defined elsewhere. The suite counts them at runtime; a copy in prose
 cannot.)
 
 ```bash
-make test-all                          # green anywhere; partial runs allowed, and announced
+make test-all                          # needs no signing identity; partial runs allowed, and announced
 make test-strict-build                 # Sources and tests with warnings as errors; part of test-all
 make test-install-signature-strict     # refuses to pass on a partial run
 make test-mutation-gate                # does the suite DETECT the fixes it contains?

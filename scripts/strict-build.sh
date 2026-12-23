@@ -15,6 +15,12 @@ command -v perl > /dev/null || { echo "strict-build: needs perl to read the outp
 
 cd "$(dirname "$0")/.." || exit 2
 STRICT=.build/strict
+LISTING=
+# A build that finds everything done does not say its warnings again, and would pass: what a build leaves is kept
+# only when it had none. For the same reason the manifest is read anew each time; what Package.swift warns of is
+# otherwise said once, and never again on this machine.
+trap 'rm -rf "$STRICT" ${LISTING:+"$LISTING"}' EXIT
+build() { local folder="$1"; shift; swift build --build-tests --manifest-cache none --scratch-path "$folder" "$@" 2>&1; }
 
 # swift build writes colours and hyperlinks into its output even when it is not a terminal.
 plain() { perl -pe 's/\e\[[0-9;]*m//g; s/\e\]8;;.*?(\e\\|\a)//g'; }
@@ -33,17 +39,16 @@ warnings() {
 unread() { echo "strict-build: the output of swift build could not be read (perl failed)" >&2; exit 2; }
 
 echo "→ swift build --build-tests -Xswiftc -warnings-as-errors"
-OUTPUT="$(swift build --build-tests --scratch-path "$STRICT" -Xswiftc -warnings-as-errors 2>&1)"
+OUTPUT="$(build "$STRICT" -Xswiftc -warnings-as-errors)"
 STATUS=$?
 OUTPUT="$(printf '%s\n' "$OUTPUT" | plain)" || unread
 if [ "$STATUS" = 0 ]; then
   # A warning of the package manager itself is not the compiler's to turn into an error, and whether it
   # fails the build is up to the toolchain.
   WARNINGS="$(printf '%s\n' "$OUTPUT" | warnings)" || unread
-  [ -n "$WARNINGS" ] || { echo "strict-build: no warnings"; exit 0; }
+  [ -n "$WARNINGS" ] || { trap - EXIT; echo "strict-build: no warnings"; exit 0; }
   printf '%s\n' "$WARNINGS" >&2
   echo "strict-build: the build passed with these warnings, with $(swift --version 2>/dev/null | head -1)" >&2
-  rm -rf "$STRICT" # a build that finds everything done does not say its warnings again, and would pass
   exit 1
 fi
 
@@ -52,8 +57,7 @@ echo "strict-build: failed (exit status $STATUS) with $(swift --version 2>/dev/n
 echo "strict-build: building again without the flag, to list every warning" >&2
 mkdir -p .build
 LISTING="$(mktemp -d .build/strict-listing.XXXXXX)" || exit 1
-trap 'rm -rf "$LISTING"' EXIT
-LISTED="$(swift build --build-tests --scratch-path "$LISTING" 2>&1)"
+LISTED="$(build "$LISTING")"
 LISTED_STATUS=$?
 LISTED="$(printf '%s\n' "$LISTED" | plain)" || unread
 WARNINGS="$(printf '%s\n' "$LISTED" | warnings)" || unread
