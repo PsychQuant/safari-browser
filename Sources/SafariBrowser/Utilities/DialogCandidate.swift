@@ -6,6 +6,8 @@ import Foundation
 /// keeps its own copy of the dialog test and walks the whole window, chrome
 /// included. A window root with a dialog subrole is a dialog there only when it
 /// is not a browser window: one with a toolbar or a tab bar directly under it (#333).
+/// When that could not be told in time, the root stays a candidate, a toolbar or tab
+/// bar directly under it is not entered, and the answer is incomplete.
 enum DialogCandidate {
     /// A native dialog or sheet, matched by role or subrole — the same test the
     /// scanner makes. The probe applies it only below its target window and

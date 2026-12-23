@@ -29,6 +29,8 @@ final class DialogTreeScannerTests: XCTestCase {
         let subroles = CurrentWindowDialogProbeTests.Reads()
         /// A role that takes all the time it is given.
         var slowRoleOf: Int?
+        /// The same for a subrole.
+        var slowSubroleOf: Int?
         /// A role that is answered, but only after this time.
         var lateRoleOf: (node: Int, after: TimeInterval)?
         let reads = CurrentWindowDialogProbeTests.Reads()
@@ -61,6 +63,10 @@ final class DialogTreeScannerTests: XCTestCase {
         }
         func subrole(_ node: Int, timeout: Float) throws -> String? {
             try check("subrole")
+            if slowSubroleOf == node {
+                Thread.sleep(forTimeInterval: TimeInterval(timeout))
+                throw DialogProbeReadError.unavailable
+            }
             if let first = firstSubroleOf, first.node == node, subroles.next() == 1 {
                 guard let subrole = first.subrole else { throw DialogProbeReadError.unavailable }
                 return subrole
@@ -389,13 +395,15 @@ final class DialogTreeScannerTests: XCTestCase {
 
     /// A child that does not answer takes half of the time at most: the sheet before it is still found.
     func testASlowChildLeavesTimeForTheSheetNextToIt() {
-        var p = browserWindow(below: [
-            4: Node(), 7: Node(role: "AXSheet", children: [9]), 9: Node(role: "AXButton", title: "Cancel"),
-        ], children: [7, 4])
-        p.slowRoleOf = 4
-        let result = DialogTreeScanner<Provider>().scan(provider: p, deadline: .now() + 0.8)
-        XCTAssertFalse(result.isComplete)
-        XCTAssertTrue(result.candidates.contains { $0.element == 7 }, "\(result.candidates.map(\.element))")
+        for slow in ["role", "subrole"] {
+            var p = browserWindow(below: [
+                4: Node(role: "AXOpaqueProviderGroup"), 7: Node(role: "AXSheet", children: [9]), 9: Node(role: "AXButton", title: "Cancel"),
+            ], children: [7, 4])
+            if slow == "role" { p.slowRoleOf = 4 } else { p.slowSubroleOf = 4 }
+            let result = DialogTreeScanner<Provider>().scan(provider: p, deadline: .now() + 0.8)
+            XCTAssertFalse(result.isComplete, slow)
+            XCTAssertTrue(result.candidates.contains { $0.element == 7 }, "\(slow) \(result.candidates.map(\.element))")
+        }
     }
 
     /// A child that answers late, but does: judging the window had ended, so what comes after it was not judged, and

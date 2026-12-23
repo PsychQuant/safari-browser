@@ -725,7 +725,9 @@ a sheet on the window, so a Safari control there is not reported as a blocking
 dialog. `dialog list`, `dialog dismiss`, `is dialog` and the dialog state in
 `documents` / `tabs` still inspect the whole window, window root included
 (#326); only a browser window itself, which has a toolbar or a tab bar directly
-under it, and that toolbar are not taken for a dialog (#333). With `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1` the debug line also names
+under it, and that toolbar are not taken for a dialog (#333). When Safari does
+not answer in time which of the two a window is, the answer says that it is
+incomplete, and `dialog dismiss` presses nothing. With `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1` the debug line also names
 where a found dialog sits, as a role path (`present at AXWindow/… > …`, roles
 only, never text).
 
