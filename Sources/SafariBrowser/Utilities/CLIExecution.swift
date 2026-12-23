@@ -24,10 +24,12 @@ enum CLIExecution {
                           bytes: message.isEmpty ? Data() : Data((message + "\n").utf8))
     }
 
+    /// `dialogProbe` is a test seam: what the persistent mode asks for a dialog, instead of Accessibility.
     static func execute(arguments: [String]? = nil, mode: Mode = .standalone,
                         environment: [String: String] = ProcessInfo.processInfo.environment,
+                        dialogProbe: ((BlockingDialogGate.WindowKey) -> BlockingDialogState)? = nil,
                         diagnosticSink: (Stream, Data) -> Void = writeDiagnostic) async -> Int32 {
-        let invocation = mode == .persistent ? MCPInvocationContext(environment: environment) : nil
+        let invocation = mode == .persistent ? MCPInvocationContext(probe: dialogProbe, environment: environment) : nil
         let timing = mode == .persistent ? invocation?.timing
             : (PerformanceTrace.isEnabled(environment) ? PerformanceTrace.Collector() : nil)
         let span = timing?.begin(.command)
