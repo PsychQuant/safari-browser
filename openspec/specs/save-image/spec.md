@@ -173,6 +173,13 @@ The transfer SHALL be kept in a page slot of the call's own (`ResultSlot`, #190)
 - **WHEN** the next step times out, or fails for another reason
 - **THEN** after the timeout no script follows, and after the other failure one that removes the transfer
 
+
+<!-- @trace
+source: save-image-subcommand
+updated: 2026-04-24
+code:
+-->
+
 ---
 ### Requirement: Output path is trusted verbatim with no MIME inference
 

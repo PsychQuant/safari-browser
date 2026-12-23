@@ -211,7 +211,7 @@ struct UploadCommand: AsyncParsableCommand {
 
                 For larger files use --native (which now accepts --url / --tab / --document via the \
                 native-path resolver, #26):
-                  safari-browser upload --native "\(UploadFrame.oneLine(selector))" "\(UploadFrame.oneLine(filePath))" --url <pattern>
+                  safari-browser upload --native "\(selector)" "\(filePath)" --url <pattern>
 
                 --native requires Accessibility permission but is the canonical large-file path
                 (mimics human "choose file" dialog exactly). Small files (<10 MB) can still use --js.

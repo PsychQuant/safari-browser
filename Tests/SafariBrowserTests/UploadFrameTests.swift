@@ -198,6 +198,21 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         } catch { XCTAssertFalse(error.localizedDescription.unicodeScalars.contains("\u{1B}"), error.localizedDescription) }
     }
 
+    func testTheLineAfterAnUploadIsOneLineWhateverTheFileIsCalled() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)a\nb\u{1B}.pdf")
+        try Data([1]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let page = page(), err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
+                try await UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker"]).run(accessibilityProbe: { false })
+            }
+        } catch { _ = err.stop(); throw error }
+        let said = err.stop()
+        XCTAssertTrue(said.contains("a\\u{a}b\\u{1b}.pdf (1 bytes)"), said)
+        XCTAssertEqual(said.filter { $0 == "\n" }.count, 1, said)
+    }
+
     /// The page's `DataTransfer` may put another file in.
     func testAnotherFileInTheFieldIsNotTakenForThisOne() async throws {
         let page = page()
@@ -419,7 +434,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         let big = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data(count: 11 * 1_048_576).write(to: big)
         defer { try? FileManager.default.removeItem(at: big) }
-        XCTAssertThrowsError(try UploadCommand.parse(["--js", "input", big.path]))
+        XCTAssertThrowsError(try UploadCommand.parse(["--js", "input", big.path])) { XCTAssertTrue("\($0)".contains("capped at 10 MB"), "\($0)") }
         for frame in [["--frame", "iframe.picker"], []] {
             do {
                 try await UploadCommand.parse(["--js", "input", big.path + "/"] + frame).run(accessibilityProbe: { false })
