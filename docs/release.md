@@ -64,7 +64,7 @@ are marked skip-worktree or assume-unchanged (git status cannot see edits to tho
 The build does not run in that checkout. The script clones the tag into
 `.build/release-checkout/src` and builds there (#309), so you and other sessions may edit,
 commit and switch branches meanwhile; the versions, the entitlements and the scripts, `release.sh` itself included, are taken at the start. Another toolchain (`xcode-select`) that reports another Swift or SDK version stops the run after the build. Do not clean `.build` (`make clean`, `swift package clean`) during the build; while Apple looks at the binary it does no harm. Moving the tag stops the run when it is seen: after the build, and before a submission to Apple. The clone is
-deleted at the end, also after Ctrl-C. After a `kill -9` or a crash it is still there, and the next run says so.
+deleted once the signature is checked, and when the run stops earlier, also after Ctrl-C. After a `kill -9` or a crash it is still there, and the next run says so.
 
 Dependencies are built at the versions in this checkout's `Package.resolved`, and SwiftPM
 may not pick others, and a tag that tracks a `.swiftpm/configuration` folder (mirrors, registries) is refused; without the file the script refuses (`swift package resolve` makes

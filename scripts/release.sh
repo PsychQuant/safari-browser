@@ -374,7 +374,7 @@ check_copy "during the build"
 for PINS in "$WORK/Package.resolved" "$SRC/Package.resolved"; do
   [ "$(sha256_of "$PINS")" = "$RESOLVED_HASH" ] || die "Package.resolved changed during the build ($PINS)."
 done
-# Now, and not at the end: whoever cleans .build while Apple looks at the binary would take it away.
+# Now, because the clone is deleted before Apple looks at the binary.
 cp "$WORK/Package.resolved" "$STAGE/Package.resolved" || die "could not keep the Package.resolved to deliver"
 BIN_DIR="$(cd "$SRC" && "${BUILD[@]}" --show-bin-path)" || die "could not locate the build products"
 TOOLCHAIN_AFTER="$(toolchain)" || exit 1
@@ -435,6 +435,9 @@ codesign --verify --strict --all-architectures -R="$PINNED_REQUIREMENT" "$SHIPPE
 REPORTED="$("$SHIPPED" --version 2>&1)" \
   || die "the signed binary could not report its version: $REPORTED"
 [ "$REPORTED" = "$TAG" ] || die "the binary reports '$REPORTED', expected '$TAG'"
+# Nothing below needs the clone. It goes now and not at the end: .build may be cleaned while
+# Apple looks at the binary, and a folder of that name is then another release's.
+rm -rf "$WORK" 2>/dev/null && WORK=""
 
 # --- what it was built from ---------------------------------------------------------
 

@@ -469,6 +469,9 @@ new_repo() { # dir [tag]
 # output. Prints the directory; the caller reads $CASE/repo, $CASE/calls.log, …
 new_case() { # name [tag]
   local c="$TMPROOT/$1"
+  # A name used twice would add git's messages to the path below, and the commands of the
+  # case would run in the live checkout. This is a subshell: $$ is the whole test.
+  [ ! -e "$c" ] || { echo "release-test: there is a case '$1' already" >&2; kill -TERM $$; exit 1; }
   mkdir -p "$c/tmp"
   make_shims "$c/shims"
   new_repo "$c/repo" "${2:-v1.2.3}"
@@ -1524,8 +1527,9 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
 assert_refused "29d a symbolic link under Sources/ is refused" "$RC"
 assert_has "29d the refusal names the link" "Sources/SafariBrowser/Linked.swift" "$C/stderr"
 nothing_built "29d (source link)" "$C"
-for LINKED in Package@swift-6.0.swift scripts/stamp-version.sh; do
+for LINKED in Package@swift-6.0.swift scripts/stamp-version.sh Tests/tool.swift; do
   C="$(new_case "tracked-link-${LINKED##*/}")"
+  mkdir -p "$C/repo/$(dirname "$LINKED")"
   (cd "$C/repo" && cp -L "$LINKED" "$C/target" 2>/dev/null || cp Package.swift "$C/target"
    cd "$C/repo" && rm -f "$LINKED" && ln -s "$C/target" "$LINKED" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m link && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
   run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
@@ -1613,6 +1617,19 @@ PINS="$(cat "$C/repo/Package.resolved")"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 FAKE_NOTARY_HOOK='/bin/rm -rf "$LIVE/.build"'
 assert_ok "29h .build deleted during notarization does not matter" "$RC"
 assert_eq "29h the output holds the pins" "$PINS" "$(cat "$C/repo/dist/v1.2.3/Package.resolved" 2>/dev/null)"
+
+# ... and another release that is built there by then keeps its folder
+# spectra-scenario: build-and-install / The build folder is cleaned while Apple looks at the release / another release meanwhile
+C="$(new_case second-release)"; : > "$C/foreign-checkout"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 \
+  FAKE_NOTARY_HOOK='/bin/rm -rf "$LIVE/.build" && /bin/mkdir -p "$LIVE/.build/release-checkout/src" && echo other > "$LIVE/.build/release-checkout/src/x"'
+assert_ok "29h a second release during notarization does not matter" "$RC"
+assert_exists "29h and its folder is not deleted" "$C/repo/.build/release-checkout/src/x"
+C="$(new_case clone-gone-early)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 \
+  FAKE_NOTARY_HOOK='[ ! -e "$LIVE/.build/release-checkout" ] || echo clone-still-there >> "$FAKE_LOG"'
+assert_ok "29h a run that looks for the clone during notarization succeeds" "$RC"
+assert_lacks "29h the clone is gone before anything is sent" "clone-still-there" "$C/calls.log"
 
 # ... and one that is moved just before is not sent to Apple at all
 C="$(new_case retag-before-submit)"
@@ -1717,6 +1734,12 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
 assert_ok "32c a rehearsal folder that is a link is no error" "$RC"
 assert_has "32c and is not taken for a rehearsal" "no record of a rehearsal of v1.2.3" "$C/stdout"
 assert_lacks "32c what it leads to is not shown" "SECRET" "$C/stderr"
+C="$(new_case rehearsal-file-elsewhere)"
+mkdir -p "$C/repo/dist/v1.2.3-DRYRUN" && echo "SECRET" > "$C/private" && ln -s "$C/private" "$C/repo/dist/v1.2.3-DRYRUN/PROVENANCE"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+assert_ok "32c a record that is a link is no error" "$RC"
+assert_has "32c and is not taken for a record" "no record of a rehearsal of v1.2.3" "$C/stdout"
+assert_lacks "32c what the link leads to is not shown" "SECRET" "$C/stderr"
 C="$(new_case rehearsal-unreadable)"
 mkdir -p "$C/repo/dist/v1.2.3-DRYRUN" && echo x > "$C/repo/dist/v1.2.3-DRYRUN/PROVENANCE" && (umask 777; cp /dev/null "$C/unreadable") && mv -f "$C/unreadable" "$C/repo/dist/v1.2.3-DRYRUN/PROVENANCE"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
