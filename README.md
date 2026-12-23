@@ -467,6 +467,8 @@ safari-browser back / forward / reload / close
 ```
 
 `open <url>` focuses the tab that already shows the page, or opens a new tab.
+A page that is open only in another macOS Space is left there, and gets a new tab
+in the front window.
 With `--profile P` it does the same within P's windows; the page P shows now is
 left alone. `--replace-tab`, or a flag that names a tab or a window, puts the
 page in that tab instead. That fails when the window is known to have a dialog
