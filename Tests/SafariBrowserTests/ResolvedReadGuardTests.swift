@@ -404,6 +404,24 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(got.stderr.components(separatedBy: "--first-match resolved").count - 1, 2, "\(label): \(got.stderr)", line: line)
     }
 
+    /// Tab 1 leaves before the length is asked for, and tab 2, where the read goes on, has no such element.
+    func testALongElementThatTheOtherTabDoesNotHaveIsNotAnEmptyOne() async throws {
+        for command in ["text", "html"] {
+            for leaves in [2, 3] {
+                let first = FakePage(), second = FakePage()
+                first.maxAnswerUnits = 262_144 + 200
+                first.setDocument(innerText: Self.long)
+                _ = first.evaluate("document.querySelector = function() { return { textContent: document.body.innerText, innerHTML: document.body.innerText }; }")
+                second.setDocument(innerText: "")
+                _ = second.evaluate("document.querySelector = function() { return null; }")
+                var got: (error: Error?, stderr: String, fake: FakeSafari)?
+                let stdout = try await captured(STDOUT_FILENO) { got = try? await self.inTwoPages([command, "#big"], leaves: leaves, first, second) }
+                guard case .elementNotFound("#big")? = try XCTUnwrap(got).error as? SafariBrowserError else { XCTFail("\(command) \(leaves): \(String(describing: got?.error))"); continue }
+                XCTAssertEqual(stdout, "", "\(command) \(leaves)")
+            }
+        }
+    }
+
     /// The first answer, too long to come at once, was tab 1's. Tab 1 leaves before its length is asked for, or before
     /// the text is stored to be read in parts; tabs 2 and 3 still match, so without the flag the command would fail.
     func testTheLaterReadsOfALongElementHonourFirstMatch() async throws {
@@ -508,6 +526,43 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// The page is left before the result is recorded, or between its length and its first part. A tab that was opened
+    /// meanwhile, by the code for one, does not matter; when another tab went somewhere too, this one cannot be told
+    /// from it any more.
+    // spectra-scenario: js-execution / The page was left / the other tabs
+    // spectra-scenario: js-execution / The page is replaced by a navigation / the other tabs
+    func testANavigationIsReportedAsLongAsTheOtherTabsAreStillThere() async throws {
+        final class Left: @unchecked Sendable { var gone = false }
+        for (point, lost) in [("__goAway", true), ("t.substring(a, e)", false)] {
+            for opened in [true, false] {
+                let fake = FakeSafari(), page = FakePage(), left = Left(), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+                var failure: Error?
+                let stderr = try await capturedStderr {
+                    do {
+                        try await DaemonRequestContext.$current.withValue(context) {
+                            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                                let answer = try fake.respond(script)
+                                guard script.contains("do JavaScript") else { return answer }
+                                guard script.contains(point), !left.gone else { return try page.respond(script) }
+                                left.gone = true
+                                if lost { _ = try page.respond(script) }
+                                page.replaceDocument()
+                                fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/home")
+                                if opened { fake.openTab(window: 1, "https://opened.example/") }
+                                else { fake.navigate(window: 1, tab: 3, to: "https://other.example/") }
+                                return lost ? "" : try page.respond(script)
+                            }) { try await JSCommand.parse(["--large", "(window.__goAway = 1, 'x'.repeat(300000))", "--window", "1", "--tab-in-window", "1"]).run() }
+                        }
+                    } catch { failure = error }
+                }
+                let label = "\(point), a tab \(opened ? "opened" : "navigated"): \(String(describing: failure)) \(stderr)"
+                XCTAssertTrue(left.gone, label)
+                XCTAssertEqual(failure == nil, opened, label)
+                XCTAssertEqual(stderr.contains("the code navigated the page (now at https://elsewhere.example/home)"), opened, label)
+            }
+        }
+    }
+
     /// The tab is closed, or moved, while the result is read: another tab is in its place then, and what that one shows
     /// is no navigation of the code. That holds whether the other one matches or not.
     // spectra-scenario: document-targeting / The tab of js --large goes away while its result is read / closed and moved
@@ -556,6 +611,14 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             ("closed, a new tab, and the next one navigated", 2, { $0.close(window: 1, tab: 2); $0.navigate(window: 1, tab: 2, to: new); $0.openTab(window: 1, new) }, nil),
             ("moved to the end", 2, { $0.close(window: 1, tab: 2); $0.openTab(window: 1, "https://w1.example/2") }, nil),
             ("the window is gone", 2, { $0.closeWindow(id: 101) }, nil),
+            ("it navigated, and its code opened a tab at the end", 2, { $0.navigate(window: 1, tab: 2, to: new); $0.openTab(window: 1, "https://opened.example/") }, new),
+            ("it navigated, and its code opened a tab next to it", 2, {
+                $0.navigate(window: 1, tab: 2, to: new)
+                $0.close(window: 1, tab: 3); $0.openTab(window: 1, "https://opened.example/"); $0.openTab(window: 1, "https://w1.example/3")
+            }, new),
+            ("it navigated, and another tab too", 2, { $0.navigate(window: 1, tab: 2, to: new); $0.navigate(window: 1, tab: 3, to: "https://other.example/") }, nil),
+            ("it navigated, and the tab before it too", 2, { $0.navigate(window: 1, tab: 2, to: new); $0.navigate(window: 1, tab: 1, to: "https://other.example/") }, nil),
+            ("it navigated, and another tab was closed", 2, { $0.navigate(window: 1, tab: 2, to: new); $0.close(window: 1, tab: 3) }, nil),
             // Safari has no id for a tab: this one cannot be told from a navigation.
             ("the last one closed, and a new tab in its place", 3, { $0.close(window: 1, tab: 3); $0.openTab(window: 1, new) }, new),
         ]

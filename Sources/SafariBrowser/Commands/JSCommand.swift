@@ -317,8 +317,9 @@ struct JSCommand: AsyncParsableCommand {
     /// #233: what the tab showed before the code of `--large` was sent, to tell afterwards whether that tab navigated.
     ///
     /// Its result is read in several steps, so the tab can be closed or moved in between, and then another tab is in
-    /// its place. Safari has no tab id: only when every other tab of the window shows what it showed is the change
-    /// this tab's own. Otherwise the caller's error stands. The last tab closed and a new one opened looks the same.
+    /// its place. Safari has no tab id: only when every other tab of the window is still there, in its order, is the
+    /// change this tab's own (tabs that were opened meanwhile, by the code for one, do not matter). Otherwise the
+    /// caller's error stands. A tab that was closed, with a new one opened in its place, looks the same.
     struct TabBefore {
         private enum Place { case tab(Int, window: Int, urls: [String]), positional(url: String, read: () async -> String?) }
         private let place: Place
@@ -342,8 +343,13 @@ struct JSCommand: AsyncParsableCommand {
             let before: String, after: String
             switch place {
             case .tab(let tab, let window, let urls):
-                guard let now = try? await SafariBridge.tabURLs(windowID: window), now.count == urls.count,
-                      now.indices.allSatisfy({ $0 == tab - 1 || now[$0] == urls[$0] }) else { return nil }
+                guard let now = try? await SafariBridge.tabURLs(windowID: window), now.count >= urls.count,
+                      now[..<(tab - 1)] == urls[..<(tab - 1)] else { return nil }
+                var right = now[tab...]
+                for url in urls[tab...] {
+                    guard let at = right.firstIndex(of: url) else { return nil }
+                    right = right[(at + 1)...]
+                }
                 (before, after) = (urls[tab - 1], now[tab - 1])
             case .positional(let url, let read):
                 guard let now = await read() else { return nil }
@@ -526,7 +532,7 @@ struct JSCommand: AsyncParsableCommand {
                     return nil
                 }
                 throw SafariBrowserError.appleScriptFailed(
-                    "JavaScript result: the page was replaced while the command ran (the result slot is gone and the address was not seen to change), so it cannot be known whether the code ran. It was not run again.")
+                    "JavaScript result: the page was replaced while the command ran (the result slot is gone, and either the address did not change or other tabs of the window changed as well), so it cannot be known whether the code ran. It was not run again.")
             case .notStarted:
                 continue                                         // nothing ran for this form: try the next
             }

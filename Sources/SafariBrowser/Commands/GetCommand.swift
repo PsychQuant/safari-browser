@@ -86,16 +86,20 @@ struct GetText: AsyncParsableCommand {
             // Check if empty is genuine or truncation
             if result.isEmpty {
                 let lenStr = try await SafariBridge.doJavaScript(
-                    "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.textContent.length) : '0'; })()",
+                    "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.textContent.length) : '\\0NOT_FOUND'; })()",
                     following: &documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
                 )
+                // The tab may be another one by now (#233), and that one may have no such element.
+                if lenStr == "\0NOT_FOUND" { throw SafariBrowserError.elementNotFound(selector) }
                 let len = Int(lenStr.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
                 if len > 0 {
                     // Truncated — use chunked read. The element is looked up again (a read, with no
                     // effect); the chunked read parks the text in a slot of its own (#190).
-                    print(try await SafariBridge.doJavaScriptLarge(
-                        "(function(){ var el = \(selector.resolveRefJS); return el ? el.textContent : ''; })()",
-                        target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter))
+                    let text = try await SafariBridge.doJavaScriptLarge(
+                        "(function(){ var el = \(selector.resolveRefJS); return el ? el.textContent : '\\0NOT_FOUND'; })()",
+                        target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
+                    if text == "\0NOT_FOUND" { throw SafariBrowserError.elementNotFound(selector) }
+                    print(text)
                 }
                 // else genuinely empty — print nothing
             } else {
@@ -155,14 +159,17 @@ struct GetHTML: AsyncParsableCommand {
         if result.isEmpty {
             // May be truncated — check length and use chunked read
             let lenStr = try await SafariBridge.doJavaScript(
-                "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.innerHTML.length) : '0'; })()",
+                "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.innerHTML.length) : '\\0NOT_FOUND'; })()",
                 following: &documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
             )
+            if lenStr == "\0NOT_FOUND" { throw SafariBrowserError.elementNotFound(selector) }
             let len = Int(lenStr.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
             if len > 0 {
-                print(try await SafariBridge.doJavaScriptLarge(
-                    "(function(){ var el = \(selector.resolveRefJS); return el ? el.innerHTML : ''; })()",
-                    target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter))
+                let html = try await SafariBridge.doJavaScriptLarge(
+                    "(function(){ var el = \(selector.resolveRefJS); return el ? el.innerHTML : '\\0NOT_FOUND'; })()",
+                    target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
+                if html == "\0NOT_FOUND" { throw SafariBrowserError.elementNotFound(selector) }
+                print(html)
                 return
             }
         }
