@@ -139,9 +139,13 @@ final class MCPPersistentRunnerTests: XCTestCase, @unchecked Sendable {
             }
             let next = before.failure == nil ? await nextCall(runner, image) : before
             await shutDown(runner)
-            return ((before, late, next), before.failure == nil && next.failure == nil, before.failure ?? next.failure)
+            // Without this the time was over before the second call was sent, and no active work was ended.
+            let active = late.failure?.contains("may already have occurred") == true
+            return ((before, late, next), before.failure == nil && active && next.failure == nil,
+                    before.failure ?? (active ? next.failure : late.failure))
         }
         XCTAssertTrue(late.failure?.contains("timed out") == true)
+        XCTAssertTrue(late.failure?.contains("may already have occurred") == true, late.failure ?? "no failure")
         XCTAssertNotEqual(try trace(next).processID, try trace(before).processID)
 
         let ended = try await interrupt(image) { runner, _ in await shutDown(runner) }

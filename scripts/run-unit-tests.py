@@ -4,8 +4,10 @@
 Also records the machine's state for a slow run (#274); that part is evidence only.
 """
 import codecs
+import io
 import math
 import os
+import queue
 import re
 import signal
 import subprocess
@@ -103,7 +105,8 @@ def refuse(message):
 
 def process_tree(root):
     """The process and everything started below it: SwiftPM may run the tests in a process group of their own."""
-    output = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=30).stdout
+    output = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=30,
+                            check=True).stdout
     children = {}
     for line in output.splitlines():
         pid, parent = map(int, line.split())
@@ -114,82 +117,100 @@ def process_tree(root):
     return tree
 
 
-def lines_of(stream, heard):
-    """The lines of a binary stream. `heard` is told of every piece, with what came after the last whole line."""
-    decoder = codecs.getincrementaldecoder('utf-8')('replace')
-    rest = ''
-    while chunk := stream.read1(65536):
-        *whole, rest = (rest + decoder.decode(chunk)).split('\n')
-        heard(rest)
-        for line in whole:
-            yield line + '\n'
-    rest += decoder.decode(b'', True)
-    if rest:
-        yield rest
+class Output(threading.Thread):
+    """Reads what the run writes, as fast as it comes. How fast the lines are passed on, or whether anybody reads them,
+    says nothing about the run, so it is only here that output is timed."""
 
-
-class Watchdog(threading.Thread):
-    """Ends the run, and reports it as failed, when it has written nothing for `limit` seconds. Once `swift` has ended,
-    its output has GRACE seconds (at most the limit) to end as well: what still writes then is not the run any more."""
-
-    GRACE = 15
-
-    def __init__(self, child, limit, lines):
+    def __init__(self, stream):
         super().__init__(daemon=True)
-        self.child, self.limit, self.lines = child, limit, lines
+        self.stream = stream
+        self.pieces = queue.SimpleQueue()  # None is the end
         self.last_heard = time.monotonic()
-        self.unfinished = ''
-        self.finished = threading.Event()
-        self.expired = False
-
-    def heard(self, unfinished):
-        self.last_heard, self.unfinished = time.monotonic(), unfinished
+        self.ended = False
 
     def run(self):
-        ended = None
-        while not self.finished.wait(min(self.limit / 4, 1)):
-            now = time.monotonic()
-            if ended is None and self.child.poll() is not None:
-                ended = now
-            grace = min(self.GRACE, self.limit)
-            if ended is not None and now - ended >= grace:
-                why = f'swift has ended, but a process it left behind still holds its output after {grace:g} s'
-                break
-            if ended is None and now - self.last_heard >= self.limit:
-                why = (f'no output for {self.limit:g} s; the run is ended. XCTest may hold lines back, so the test '
-                       'that hangs can be a later one than the last lines name')
-                break
-        else:
-            return
-        self.expired = True
-        # First the processes, then the words: writing can fail or block.
-        listed = self.end_processes()
-        last = ''.join(self.lines[-5:]) + self.unfinished or '(nothing at all)'
-        left = '' if listed else ' The processes could not be listed, so some of them may still run.'
+        # A byte that is no UTF-8 is replaced: what a test prints must not decide the run. Line ends are read as a text
+        # file's are.
+        decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder('utf-8')('replace'), translate=True)
         try:
-            sys.stderr.write(f'FAIL: {why}.{left} The last lines:\n{last.rstrip()}\n')
-            sys.stderr.flush()
-        except (OSError, ValueError):
-            pass
-        # Something that is not below the child may still hold the pipe that the main thread reads.
-        if not self.finished.wait(10):
-            os._exit(1)
+            while chunk := os.read(self.stream.fileno(), 65536):
+                self.last_heard = time.monotonic()
+                self.pieces.put(decoder.decode(chunk))
+        finally:
+            self.last_heard = time.monotonic()
+            self.ended = True
+            self.pieces.put(decoder.decode(b'', final=True))
+            self.pieces.put(None)
 
-    def end_processes(self):
-        """False when only `swift` itself could be named."""
-        tree, listed = [self.child.pid], False
-        for _ in range(3):
-            try:
-                tree, listed = process_tree(self.child.pid), True
-                break
-            except (OSError, subprocess.SubprocessError, ValueError):
-                pass
-        for pid in tree:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-        return listed
+
+GRACE = 15  # seconds that the output has to end in once `swift` has ended
+PAUSE = 1   # between two looks at a silent run
+
+
+def follow(child, limit, line):
+    """Hands each line of the run to `line` until `swift` and its output have ended. Returns None then, or why the run
+    has to be ended, with the start of a line that was not finished."""
+    output = Output(child.stdout)
+    output.start()
+    swift_ended, rest = None, ''
+    while True:
+        try:
+            piece = output.pieces.get(timeout=min(limit / 4, PAUSE))
+        except queue.Empty:
+            piece = ''
+            now = time.monotonic()
+            if child.returncode is None and now - output.last_heard >= limit:
+                return (f'no output for {limit:g} s; the run is ended. XCTest may hold lines back, so the test '
+                        'that hangs can be a later one than the last lines name'), rest
+        if piece is None:
+            break
+        *whole, rest = (rest + piece).split('\n')
+        for text in whole:
+            line(text + '\n')
+        if swift_ended is None and child.poll() is not None:
+            swift_ended = time.monotonic()
+        # What still writes once `swift` has ended is not the run any more.
+        grace = min(GRACE, limit)
+        if swift_ended is not None and not output.ended and time.monotonic() - swift_ended >= grace:
+            return f'swift has ended, but a process it left behind still holds its output after {grace:g} s', rest
+    if rest:
+        line(rest)
+    try:
+        child.wait(timeout=max(0, output.last_heard + limit - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        return f'swift closed its output and did not end for {limit:g} s; the run is ended', ''
+    return None
+
+
+def end_processes(child):
+    """False when only `swift` itself could be named."""
+    if child.poll() is not None:
+        return True  # its number may be another process's by now, and nothing is below it any more
+    tree, listed = [child.pid], False
+    for _ in range(3):
+        try:
+            tree, listed = process_tree(child.pid), True
+            break
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    for pid in tree:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return listed
+
+
+def end_run(child, why, lines, rest):
+    # First the processes, then the words: writing can fail or block.
+    left = '' if end_processes(child) else ' The processes could not be listed, so some of them may still run.'
+    last = ''.join(lines[-5:]) + rest or '(nothing at all)'
+    try:
+        sys.stderr.write(f'FAIL: {why}.{left} The last lines:\n{last.rstrip()}\n')
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+    return 1
 
 
 def main():
@@ -205,32 +226,31 @@ def main():
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     lines = []
-    watchdog = Watchdog(child, limit, lines)
-    watchdog.start()
     capture = None
+
+    def passed_on(line):
+        nonlocal capture
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        lines.append(line)
+        if capture is None and 'Command timed out' in line:
+            # On its own thread: the lines after this one must not wait for the capture.
+            capture = threading.Thread(
+                target=capture_machine_state, args=('after the first "Command timed out"',), daemon=True)
+            try:
+                capture.start()
+            except Exception:
+                pass
+
     try:
-        for line in lines_of(child.stdout, watchdog.heard):
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            lines.append(line)
-            if capture is None and 'Command timed out' in line:
-                # On its own thread: reading the child's output must not wait
-                # for the capture, or a full pipe would slow the tests it times.
-                capture = threading.Thread(
-                    target=capture_machine_state, args=('after the first "Command timed out"',), daemon=True)
-                try:
-                    capture.start()
-                except Exception:
-                    pass
-        code = child.wait()
-        watchdog.finished.set()
+        stopped = follow(child, limit, passed_on)
     except KeyboardInterrupt:
         child.terminate()
         child.wait()
         return 130
-    if watchdog.expired:
-        watchdog.join(timeout=10)  # it says why
-        return 1
+    if stopped is not None:
+        return end_run(child, stopped[0], lines, stopped[1])
+    code = child.returncode
     if capture is not None and capture.ident is not None:
         capture.join(timeout=120)
     report_slowest(lines)

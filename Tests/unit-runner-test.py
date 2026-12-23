@@ -196,52 +196,108 @@ class UnitRunnerTests(unittest.TestCase):
         runner=importlib.util.module_from_spec(spec); spec.loader.exec_module(runner)
         return runner
 
-    def end(self, runner, **patches):
-        """What the watchdog does with a `swift` that hangs, in this process: (its exit status, what it wrote)."""
-        child=subprocess.Popen(['/bin/sleep','300'])
-        written=io.StringIO()
+    def end(self, tree=None, stderr=None):
+        """What the runner does with a `swift` that hangs, in this process: (its exit status, what was written)."""
+        runner=self.runner(); written=stderr or io.StringIO()
+        child=subprocess.Popen(['/bin/sleep','300'],stdout=subprocess.PIPE)
         try:
-            dog=runner.Watchdog(child,.1,['one\n','two\n'])
-            threading.Thread(target=lambda:(child.wait(),dog.finished.set()),daemon=True).start()
-            with unittest.mock.patch.object(runner.sys,'stderr',patches.get('stderr',written)):
-                if 'tree' in patches: runner.process_tree=patches['tree']
-                dog.run()
-            return child.wait(timeout=60),written.getvalue()
-        finally: child.kill()
+            why,rest=runner.follow(child,.1,lambda _:None)
+            real=subprocess.run
+            with unittest.mock.patch.object(runner.sys,'stderr',written), \
+                 unittest.mock.patch.object(runner.subprocess,'run',lambda command,**k: real(tree or command,**k)):
+                self.assertEqual(runner.end_run(child,why,['one\n'],rest),1)
+            return child.wait(timeout=60),None if stderr else written.getvalue()
+        finally: child.kill(); child.wait(); child.stdout.close()
 
     def test_the_run_is_ended_when_its_reason_cannot_be_written(self):
         class Closed:
             def write(self,_): raise BrokenPipeError()
             def flush(self): raise BrokenPipeError()
-        code,_=self.end(self.runner(),stderr=Closed())
-        self.assertEqual(code,-signal.SIGKILL)
+        self.assertEqual(self.end(stderr=Closed())[0],-signal.SIGKILL)
 
-    # spectra-scenario: unit-tests / The processes cannot be listed
+    # spectra-scenario: unit-tests / The processes cannot be listed / ps fails
     def test_processes_that_cannot_be_listed_are_mentioned(self):
-        def tree(_): raise subprocess.TimeoutExpired('ps',30)
-        code,text=self.end(self.runner(),tree=tree)
-        self.assertEqual(code,-signal.SIGKILL)
-        self.assertIn('some of them may still run',text)
-        self.assertNotIn('may still run',self.end(self.runner())[1])
+        for tree in (['/usr/bin/false'],['/bin/echo','no list'],['/nonexistent/ps']):
+            with self.subTest(tree=tree):
+                code,text=self.end(tree=tree)
+                self.assertEqual(code,-signal.SIGKILL)
+                self.assertIn('some of them may still run',text)
+        self.assertNotIn('may still run',self.end()[1])
 
-    # spectra-scenario: unit-tests / A long run that keeps writing / dots without a line end
-    def test_output_without_a_line_end_counts(self):
-        runner=self.runner(); pieces=[]
-        stream=io.BufferedReader(io.BytesIO('..é\nab'.encode()))
-        class Slow:
-            data=['.'.encode(),'.é'.encode()[:2],'.é'.encode()[2:]+b'\na',b'b',b'']
-            def read1(self,_): return self.data.pop(0)
-        self.assertEqual(list(runner.lines_of(Slow(),pieces.append)),['..é\n','ab'])
-        self.assertEqual(pieces,['.','..','a','ab'])
-        self.assertEqual(list(runner.lines_of(stream,lambda _:None)),['..é\n','ab'])
+    # spectra-scenario: unit-tests / A test never returns / the time for the output to end
+    def test_the_output_of_an_ended_run_has_15_seconds(self):
+        # A clock that goes 2 s further each time it is read; only the numbers of the runner are left to decide.
+        for limit,expected in ((1800,15),(6,6)):
+            with self.subTest(limit=limit):
+                runner=self.runner(); runner.PAUSE=.01; times=[]
+                read,write=os.pipe()
+                child=subprocess.Popen(['/usr/bin/true']); child.wait(); child.stdout=os.fdopen(read,'rb')
+                def now(): times.append(2*len(times)); return times[-1]
+                try:
+                    with unittest.mock.patch.object(runner.time,'monotonic',now): why,_=runner.follow(child,limit,None)
+                finally:
+                    os.close(write)
+                    for thread in threading.enumerate():
+                        if isinstance(thread,runner.Output): thread.join(10)
+                    child.stdout.close()
+                self.assertIn(f'after {expected} s',why)
+                self.assertGreaterEqual(times[-1],expected); self.assertLess(times[-1],expected+12)
 
-    # spectra-scenario: unit-tests / A long run that keeps writing
+    # spectra-scenario: unit-tests / What is read / other bytes and line ends
+    def test_other_bytes_and_line_ends_do_not_decide(self):
+        for before in (b'\xff\xfe',b'50%\r',b'one\r\n','é'.encode()+b'\r\n'):
+            with self.subTest(before=before), tempfile.TemporaryDirectory() as tmp:
+                fake=Path(tmp)/'swift'
+                code=before+(b'\n' if before==b'\xff\xfe' else b'')+COMPLETE.replace('\n','\r\n' if before.endswith(b'\n') else '\n').encode()
+                fake.write_text(f'#!/usr/bin/env python3\nimport os\nfor byte in {code!r}: os.write(1,bytes([byte]))\n')
+                fake.chmod(0o755)
+                result=subprocess.run(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),capture_output=True)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertNotIn(b'\r',result.stdout)
+                self.assertIn('é\n'.encode() if before.startswith('é'.encode()) else b'Verified',result.stdout)
+
+    # spectra-scenario: unit-tests / A long run that keeps writing / its output is read late
+    def test_a_reader_that_is_late_does_not_fail_the_run(self):
+        # More than a pipe holds, written at once by a `swift` that then ends; nobody reads until long after the limit.
+        for limit in (3, 20, 60):
+            with tempfile.TemporaryDirectory() as tmp:
+                fake,done=Path(tmp)/'swift',Path(tmp)/'done'
+                fake.write_text(f'#!/usr/bin/env python3\nfor _ in range(3000): print("x"*70)\nprint({COMPLETE!r},flush=True)\nopen({str(done)!r},"w").close()\n')
+                fake.chmod(0o755)
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                with open(Path(tmp)/'errors','w+') as errors:
+                    child=subprocess.Popen(['python3',str(RUNNER)],env=env,text=True,stdout=subprocess.PIPE,stderr=errors)
+                    until=time.monotonic()+limit+30
+                    while not done.exists() and child.poll() is None and time.monotonic()<until: time.sleep(.05)
+                    time.sleep(min(limit,15)+2)
+                    some=child.stdout.read(100_000)  # it goes on, learns that `swift` has ended, and is held up again
+                    time.sleep(min(limit,15)+2)
+                    output=some+child.communicate()[0]; errors.seek(0); said=errors.read()
+            if child.returncode==0:
+                self.assertEqual(output.count('x'*70),3000)
+                self.assertIn('Verified XCTest completion: 12 tests.',output)
+                return
+        self.fail(said)
+
+    # spectra-scenario: unit-tests / A test never returns / it closed its output
+    def test_a_swift_that_closes_its_output_and_hangs_is_ended(self):
+        result,_,limit,in_time=self.run_silent(lambda pids,seconds:
+            f'open({pids!r}+".new","w").write(str(os.getpid()))\nos.rename({pids!r}+".new",{pids!r})\nos.close(1); os.close(2); time.sleep({seconds})\n')
+        self.assertTrue(in_time)
+        self.assertEqual(result.returncode,1)
+        self.assertIn(f'did not end for {limit} s',result.stderr)
+
+    # spectra-scenario: unit-tests / A long run that keeps writing / lines, and dots without a line end
     def test_a_run_that_keeps_talking_is_not_ended(self):
+        for piece in ('line\n','.'):
+            with self.subTest(piece=piece): self.keep_talking(piece)
+
+    def keep_talking(self, piece):
         # One pause longer than the limit is possible on a busy machine and would rightly end the run.
         for limit in (3, 20, 60):
             with tempfile.TemporaryDirectory() as tmp:
                 fake=Path(tmp)/'swift'
-                fake.write_text(f'#!/usr/bin/env python3\nimport time\nfor _ in range(15):\n    print("line",flush=True); time.sleep({limit/10})\nprint({COMPLETE!r})\n')
+                fake.write_text(f'#!/usr/bin/env python3\nimport time\nfor _ in range(4):\n    print({piece!r},end="",flush=True); time.sleep({limit/2})\nprint("\\n"+{COMPLETE!r})\n')
                 fake.chmod(0o755)
                 env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
                 result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True)
