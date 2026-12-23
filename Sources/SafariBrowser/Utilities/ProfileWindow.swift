@@ -5,7 +5,7 @@ import Foundation
 /// told by its id: one that was not there before and belongs to the profile.
 enum ProfileWindow {
     enum Failure: Error, Equatable, LocalizedError, CustomStringConvertible {
-        case unread, noMenu, noItem(String), notSeen(String), several(String)
+        case unread, noMenu, noItem(String), notSeen(String), several(String), unreadNew(String), notListed(String)
 
         var errorDescription: String? { description }
         var description: String {
@@ -19,7 +19,11 @@ enum ProfileWindow {
             case .notSeen(let profile):
                 return "The menu item was pressed, but no new window of the profile \"\(profile)\" was seen twice in a row within 5 seconds. A window may have opened; the page was not opened in it."
             case .several(let profile):
-                return "More than one new window of the profile \"\(profile)\" appeared, or one whose id could not be read, so it is not known which one this command opened. The page was not opened."
+                return "More than one new window of the profile \"\(profile)\" appeared, so it is not known which one this command opened. The page was not opened."
+            case .unreadNew(let profile):
+                return "The menu item was pressed, but then the id of a window of the profile \"\(profile)\" could not be read, so the new window could not be told. The page was not opened."
+            case .notListed(let reason):
+                return "The menu item was pressed, but Safari's windows could not be listed after that. A window may have opened; the page was not opened in it. \(reason)"
             }
         }
     }
@@ -57,10 +61,11 @@ enum ProfileWindow {
     static func open(_ url: String, profile: String, warn: (String) -> Void = TargetOptions.stderrWarnWriter) async throws {
         let (now, sleep) = (surroundings.now, surroundings.sleep)
         try surroundings.session.requireAvailable()
-        let listed = try await SafariBridge.listAllWindows()
+        let listed = try await SafariBridge.listAllWindowsRereadingOnChange()
         let before = Set(listed.compactMap(\.windowID))
         // A window whose id could not be read now would look new later.
         guard before.count == listed.count else { throw Failure.unread }
+        try surroundings.session.requireAvailable() // listing takes time
         warn(warning)
         switch try await SafariBridge.runAppleScript(menuScript(profile: profile), timeout: 15) {
         case "PRESSED": break
@@ -72,17 +77,34 @@ enum ProfileWindow {
         while true {
             try await sleep(0.25)
             guard now() < deadline else { throw Failure.notSeen(profile) }
-            let ids = try await SafariBridge.listAllWindows().filter { $0.profile == profile }.map(\.windowID)
+            let windows = try await listing()
             guard now() < deadline else { throw Failure.notSeen(profile) }
+            guard let windows else { candidate = nil; continue }
+            let ids = windows.filter { $0.profile == profile }.map(\.windowID)
             let new = Set(ids.compactMap { $0 }).subtracting(before)
             seen.formUnion(new) // two that were there one after the other are two as well
-            guard seen.count <= 1, !ids.contains(nil) else { throw Failure.several(profile) }
+            guard !ids.contains(nil) else { throw Failure.unreadNew(profile) }
+            guard seen.count <= 1 else { throw Failure.several(profile) }
             // Seen twice: the user may open a window of the same profile at the same moment.
             defer { candidate = new.first }
             if let id = new.first, id == candidate {
-                try await SafariBridge.openURL(url, target: .windowID(id, tabInWindow: nil))
+                // The address is set as `make new document` sets it. Assigned to the location of the page the window
+                // starts with, one without a scheme would be taken as a path on that page's site.
+                _ = try await SafariBridge.runAppleScript("""
+                    tell application "Safari"
+                        set URL of current tab of window id \(id) to "\(url.escapedForAppleScript)"
+                    end tell
+                    """)
                 return
             }
         }
+    }
+
+    /// The windows, after the press; nil when they changed while they were listed, which the new window does itself.
+    private static func listing() async throws -> [SafariBridge.WindowInfo]? {
+        do { return try await SafariBridge.listAllWindows() }
+        catch SafariBrowserError.windowEnumerationCorrupt(_, .windowsChanged) { return nil }
+        catch SafariBrowserError.appleScriptFailed(let message) where SafariBridge.isObjectNotFound(message) { return nil }
+        catch let error as SafariBrowserError { throw Failure.notListed(error.localizedDescription) }
     }
 }

@@ -123,6 +123,28 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// Preparing the place for a large result is no read: the question goes along with the code.
+    func testALargeResultIsAskedAboutWhereTheCodeRuns() async throws {
+        let scripts = Lines(), page = FakePage()
+        try await PageVisibilityWatch.$warn.withValue({ _ in }) {
+            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    if script == SafariBridge.tabAnchorScript(windowID: 71) { return "71\u{1d}3" }
+                    scripts.add(script)
+                    return try page.respond(script)
+                }) {
+                    let out = FDCapture(STDOUT_FILENO); out.start()
+                    defer { _ = out.stop() }
+                    try await JSCommand.parse(["--large", "--window-id", "71", "--tab-in-window", "2", "'__code'"]).run()
+                }
+            }
+        }
+        let asking = scripts.all.filter { $0.contains("visibilityState") }
+        XCTAssertFalse(asking.isEmpty)
+        XCTAssertTrue(try XCTUnwrap(asking.first).contains("'__code'"), asking[0])
+        XCTAssertNotEqual(scripts.all.first, asking.first, "the place is prepared before, without the question")
+    }
+
     func testCommandsThatDoNotReadThePageDoNotAsk() async throws {
         let scripts = Lines()
         let warned = try await warnings(state: "hidden", {
@@ -344,6 +366,24 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(asked.all, [PageVisibility.script([(71, 2), (72, 1), (73, 1)])])
     }
 
+    /// What the text listing prints with a targeting flag, and without one.
+    func testTheTextListingOfDocumentsMarksHiddenTabs() async throws {
+        for (args, marks) in [(["--profile", "Work"], 1), ([], 0)] {
+            var printed = ""
+            try await WindowDialogObservation.$provider.withValue({ FakeClearWindows.observation(ids: [71]) }) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    if script.contains("visibilityState") { return "71:visible," }
+                    return FakeEnumeration.sourceForm([.titledTabs(id: 71, profile: "Work", urls: ["https://a.example/", "https://b.example/"], currentTab: 2)])
+                }) {
+                    let out = FDCapture(STDOUT_FILENO), err = FDCapture(STDERR_FILENO); out.start(); err.start()
+                    defer { _ = err.stop(); printed = out.stop() }
+                    try await DocumentsCommand.parse(args).run()
+                }
+            }
+            XCTAssertEqual(printed.components(separatedBy: " [hidden]\n").count - 1, marks, printed)
+        }
+    }
+
     func testDocumentsRunsNoJavaScriptWithoutJSONAndTarget() async throws {
         for (args, asks) in [([], false), (["--json"], true), (["--url", "w1.example"], true), (["--profile", "個人"], true)] as [([String], Bool)] {
             let scripts = Lines()
@@ -363,13 +403,16 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
 final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
     private final class Clock: @unchecked Sendable { var now: TimeInterval = 0 }
     private let clock = Clock()
+    /// What the last command said on standard error.
+    private let said = Said()
+    private final class Said: @unchecked Sendable { var text = "" }
     private let available = GUISession { [kCGSessionOnConsoleKey as String: true, kCGSessionLoginDoneKey as String: true] }
 
     /// The command itself, in a session that can be used and on this test's clock.
     private func open() async throws {
         let surroundings = ProfileWindow.Surroundings(session: available, now: { [clock] in clock.now }, sleep: { [clock] in clock.now += $0 })
         let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
-        defer { XCTAssertTrue(["", ProfileWindow.warning].contains(err.stop())) }
+        defer { said.text = err.stop() }
         try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
             try await ProfileWindow.$surroundings.withValue(surroundings) {
                 try await OpenCommand.parse(["https://b.example/", "--new-window", "--profile", "Work", "--allow-hid"]).run()
@@ -404,6 +447,45 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         let navigation = scripts.filter { $0.contains("https://b.example/") }
         XCTAssertEqual(navigation.count, 1)
         XCTAssertTrue(navigation.allSatisfy { $0.contains("window id 300") }, "\(navigation)")
+        XCTAssertEqual(said.text, ProfileWindow.warning)
+    }
+
+    // spectra-scenario: page-visibility / The windows change while they are listed / one listing that cannot be used
+    /// The new window can come while the windows are listed; that listing then fails, and the next one shows it.
+    func testAListingThatTheNewWindowDisturbsIsTakenAgain() async throws {
+        for failure in [SafariBrowserError.appleScriptFailed("execution error: Can’t get window 3. Invalid index. (-1719)"),
+                        .windowEnumerationCorrupt(reason: "x", kind: .windowsChanged)] {
+            final class Count: @unchecked Sendable { var afterPress = -1; var opened = 0 }
+            let count = Count()
+            clock.now = 0
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                if script.contains("System Events") { count.afterPress = 0; return "PRESSED" }
+                if script.contains("https://b.example/") { count.opened += 1; XCTAssertTrue(script.contains("window id 300"), script); return "" }
+                guard script.contains("set windowCount to count of windows") else { return "" }
+                guard count.afterPress >= 0 else { return FakeEnumeration.sourceForm([FakeEnumeration.Window]()) }
+                count.afterPress += 1
+                if count.afterPress == 1 { throw failure }
+                return FakeEnumeration.sourceForm([.titledTabs(id: 300, profile: "Work", urls: ["https://a.example/"])])
+            }) {
+                try await open()
+            }
+            XCTAssertEqual(count.opened, 1, "\(failure)")
+        }
+    }
+
+    /// Any other failure ends the command, which then says that the menu was pressed.
+    func testAListingThatFailsAfterThePressSaysSo() async throws {
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ [clock] script in
+                if script.contains("System Events") { return "PRESSED" }
+                if clock.now > 0 { throw SafariBrowserError.processTimedOut(command: "x", seconds: 30) }
+                return FakeEnumeration.sourceForm([FakeEnumeration.Window]())
+            }) { try await open() }
+            XCTFail("no list")
+        } catch {
+            let text = error.localizedDescription
+            XCTAssertTrue(text.contains("The menu item was pressed") && text.contains("timed out after 30 seconds"), text)
+        }
     }
 
     // spectra-scenario: page-visibility / The new window cannot be told / no item, no window, two windows
@@ -509,7 +591,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
                 try await open()
             }
             XCTFail("two windows")
-        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .several("Work")) }
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .unreadNew("Work")) }
     }
 
     func testAnOpenWindowWithoutAnIdStopsBeforeThePress() async throws {
@@ -522,6 +604,25 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
             }
             XCTFail("the window has no id")
         } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .unread) }
+    }
+
+    /// The windows are listed before the press, which takes time: the screen can be locked by then.
+    func testAScreenThatIsLockedWhileTheWindowsAreListedIsNotPressed() async throws {
+        final class Screen: @unchecked Sendable { var locked = false }
+        let screen = Screen()
+        let session = GUISession { screen.locked ? ["CGSSessionScreenIsLocked": true] : [kCGSessionOnConsoleKey as String: true, kCGSessionLoginDoneKey as String: true] }
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                XCTAssertFalse(script.contains("System Events"))
+                screen.locked = true
+                return FakeEnumeration.sourceForm([FakeEnumeration.Window]())
+            }) {
+                try await ProfileWindow.$surroundings.withValue(.init(session: session)) {
+                    try await OpenCommand.parse(["https://b.example/", "--new-window", "--profile", "Work", "--allow-hid"]).run()
+                }
+            }
+            XCTFail("the screen is locked")
+        } catch { XCTAssertEqual("\(error)", "\(SafariBrowserError.guiSessionLocked)") }
     }
 
     func testNothingIsPressedWithoutAGUISession() async {
