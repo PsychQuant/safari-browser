@@ -9,16 +9,25 @@ TBD - created by archiving change 'background-tab-diagnostics'. Update Purpose a
 ### Requirement: Background target hint after failure
 After a typed process timeout or an empty get-text result on a fixed tab target, the system SHALL retain the existing visible-dialog check and MAY emit a background-target hint only after a fresh bounded query confirms the resolved target is not its window's current tab. The hint SHALL NOT assert that a pending dialog exists. The original timeout error and the successful-empty-text behavior SHALL remain unchanged when no visible blocking dialog is confirmed.
 
-After a timeout the hint SHALL also say that the command ran out of time and that its target was a background tab when checked, that Safari may have suspended the tab or be slow to run its scripts, and what to try before the Console.app hint of the error: focusing the target, and the command again if it is safe to repeat, since it may have taken effect. It SHALL NOT assert which reason applies. After an empty get-text result it SHALL NOT speak of a timeout.
+After a timeout the hint SHALL also say that a script of the command ran out of time and that its target was a background tab when checked, that Safari may have suspended the tab or be slow to run its scripts, and what to try before following a Console.app hint: focusing the target, and, if the command failed, the command again if it is safe to repeat, since it may have taken effect. It SHALL NOT assert which reason applies. A command can go on after the script that ran out of time, when that was a step it does not need: the hint SHALL NOT say then that the command ran out of time or failed. After an empty get-text result it SHALL NOT speak of a timeout.
 
 #### Scenario: Background timeout
 - **WHEN** window ID 71 tab 2 times out, no visible dialog is confirmed, and a fresh query reports current tab 1 of 3 with a matching target URL
-- **THEN** stderr says that the command ran out of time and that its target was a background tab when checked, and advises rechecking the target, focusing with the same target flags, trying again if that is safe, and inspecting dialog list; the original timeout is still returned
+- **THEN** stderr says that a script of the command ran out of time and that its target was a background tab when checked, and advises rechecking the target, focusing with the same target flags, trying a failed command again if that is safe, and inspecting dialog list; the original timeout is still returned
 
 ##### Example: a script on tab 2 of 3
 - **GIVEN** a script on tab 2 of window id 71 that times out after 30 seconds, while tab 1 is the current tab, and a dialog check that finds none
 - **WHEN** the command fails
 - **THEN** one warning line is written, and the error reads `Process timed out after 30 seconds: …` followed by its Console.app hint, as before
+
+#### Scenario: A clean-up step times out
+- **WHEN** a command has its result and the script that removes what it left in a background tab times out
+- **THEN** the command succeeds with its result, and the hint does not say that the command ran out of time or failed
+
+##### Example: the slot of a large result
+- **GIVEN** `js --large "1+1"` on tab 2 of window id 71, while tab 1 is the current tab, and a removal of its result slot that times out
+- **WHEN** the command ends
+- **THEN** it prints `2` and exits 0, and stderr is the one warning, which says that a script of the command ran out of time
 
 #### Scenario: Unknown or stale observation
 - **WHEN** the query fails, lacks complete fields, reports invalid tab indices, or the target URL no longer matches its original matcher
