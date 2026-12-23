@@ -1219,6 +1219,17 @@ The id read at command start is not carried to the next command: a second comman
 - **AND** its one note says that the window, or its current tab, could not be found, and does not say that the window is no longer open
 - **AND** no AppleScript is sent after the failed read
 
+#### Scenario: open --replace-tab reads the id of the front window once
+
+- **WHEN** user runs `safari-browser open <url> --replace-tab` with no targeting flag
+- **THEN** the id of the front window is read once, and the page is loaded in the current tab of the window with that id
+
+##### Example: the front window has id 101
+
+- **GIVEN** the front window has id 101
+- **WHEN** user runs `safari-browser open https://n.example/ --replace-tab`
+- **THEN** the id of window 1 is read by one AppleScript, and the script that loads the page addresses `window id 101` and not `window 1`
+
 #### Scenario: Other targeting flags are not resolved
 
 - **WHEN** user runs a listed command with `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--document`, `--tab`, `--window-id`, `--profile` alone, or no targeting flag
