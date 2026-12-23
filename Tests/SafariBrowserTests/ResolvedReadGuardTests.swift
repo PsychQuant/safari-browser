@@ -528,33 +528,36 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
 
     /// As above, but two tabs that match were opened meanwhile, so that the second lookup is ambiguous.
     // spectra-scenario: document-targeting / The code of js navigates its own tab / two more tabs that match
+    // spectra-scenario: document-targeting / The code of js navigates its own tab / two more tabs that match, without --large
     func testANavigationIsReportedAlsoWhenTheSecondLookupIsAmbiguous() async throws {
         final class Tab: @unchecked Sendable { var gone = false }
-        let fake = FakeSafari(), page = FakePage(), tab = Tab(), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
-        [2, 3].forEach { fake.navigate(window: 1, tab: $0, to: "https://other.example/") }
-        var failure: Error?
-        let stderr = try await capturedStderr {
-            do {
-                try await DaemonRequestContext.$current.withValue(context) {
-                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                        let answer = try fake.respond(script)
-                        guard script.contains("do JavaScript") else { return answer }
-                        let reply = try page.respond(script)
-                        if script.contains("__goAway"), !tab.gone {
-                            tab.gone = true
-                            page.replaceDocument()
-                            fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/home")
-                            [8, 9].forEach { fake.openTab(window: 1, "https://w1.example/\($0)") }
-                            return ""
-                        }
-                        return reply
-                    }) { try await JSCommand.parse(["--large", "(window.__goAway = 1)", "--url", "w1.example"]).run() }
-                }
-            } catch { failure = error }
+        for args in [["--large"], []] {
+            let fake = FakeSafari(), page = FakePage(), tab = Tab(), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            page.url = "https://w1.example/1"
+            [2, 3].forEach { fake.navigate(window: 1, tab: $0, to: "https://other.example/") }
+            var failure: Error?
+            let stderr = try await capturedStderr {
+                do {
+                    try await DaemonRequestContext.$current.withValue(context) {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                            let answer = try fake.respond(script)
+                            guard script.contains("do JavaScript") else { return answer }
+                            let reply = try page.respond(script)
+                            if script.contains("__goAway"), !tab.gone {
+                                tab.gone = true
+                                page.replaceDocument()
+                                fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/home")
+                                [8, 9].forEach { fake.openTab(window: 1, "https://w1.example/\($0)") }
+                            }
+                            return reply
+                        }) { try await JSCommand.parse(args + ["(window.__goAway = 1, 'x'.repeat(300000))", "--url", "w1.example"]).run() }
+                    }
+                } catch { failure = error }
+            }
+            XCTAssertTrue(tab.gone)
+            XCTAssertNil(failure, "\(args)")
+            XCTAssertTrue(stderr.contains("the code navigated the page (now at https://elsewhere.example/home)"), "\(args): \(stderr)")
         }
-        XCTAssertTrue(tab.gone)
-        XCTAssertNil(failure)
-        XCTAssertTrue(stderr.contains("the code navigated the page (now at https://elsewhere.example/home)"), stderr)
     }
 
     /// `tab unmark` read the title of tab 1, which leaves before the title is written: tab 2 keeps its own.
@@ -580,6 +583,24 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(second.evaluate("document.title"), title, "\(String(describing: leaves))")
             if leaves == nil { XCTAssertEqual(first.evaluate("document.title"), "first") }
         }
+    }
+
+    /// A script that goes through `osascript` arrives with its characters decomposed; the title in the page is composed
+    /// when a daemon wrote the marker.
+    // spectra-scenario: document-targeting / The first match navigates away before the read / tab unmark, composed characters
+    func testUnmarkFindsATitleWhoseCharactersAreComposed() async throws {
+        let fake = FakeSafari(), page = FakePage()
+        let title = "\u{304c}\u{e9}"   // composed; two code points
+        _ = page.evaluate("var document = { title: '\\u200b\\u304c\\u00e9\\u200b' }")
+        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                guard script.contains("do JavaScript") else { return try fake.respond(script) }
+                return try page.respond(script.decomposedStringWithCanonicalMapping)
+            }) { try await TabUnmarkCommand.parse(["--url", "w1.example/2"]).run() }
+        }
+        let left = try XCTUnwrap(page.evaluate("document.title"))
+        XCTAssertFalse(MarkerConstants.hasMarker(title: left), left.debugDescription)
+        XCTAssertEqual(left, title)   // Swift compares composed and decomposed text as equal
     }
 
     /// The code ran in tab 2, and the page of tab 2 is replaced after the length was read. That tab 1 left, before the
@@ -903,6 +924,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(fake.enumerations, fake.scripts.filter { !$0.contains("get id of window") }.count, "nothing after the lookup: \(fake.scripts)")
         }
         // The two crops need it with and without a target, and say so by their own name.
+        // spectra-scenario: screenshot / --element without Accessibility is rejected / with and without a target
         for flag in ["--element", "--content-only"] {
             for args in [[], ["--url", "w2.example/1"]] {
                 let fake = FakeSafari()
@@ -915,6 +937,19 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
         let message = try XCTUnwrap(SafariBrowserError.accessibilityNotGranted.errorDescription)
         for part in ["--window", "--url", "--profile", "Privacy & Security → Accessibility"] { XCTAssertTrue(message.contains(part), part) }
+    }
+
+    /// The window that the flags name is the one that is looked for.
+    func testTheCaptureLooksForTheWindowThatTheFlagsName() async throws {
+        let desktop = GUISession { [:] }
+        final class Asked: @unchecked Sendable { var windows: [Int?] = [] }
+        let asked = Asked()
+        for args in [["--url", "w2.example/1"], ["--window", "2"], ["--window", "1"], []] {
+            _ = try await drive(FakeSafari()) {
+                try await ScreenshotCommand.parse(args).captureWindow(session: desktop, trusted: true, resolve: { asked.windows.append($0); return ("7", nil) })
+            }
+        }
+        XCTAssertEqual(asked.windows, [2, 2, 1, nil])
     }
 
     // spectra-scenario: screenshot / Page steps read the tab that was captured / ambiguous URL with --first-match

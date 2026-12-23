@@ -426,8 +426,10 @@ enum SafariBrowserError: LocalizedError {
             case "--element":
                 alternative = """
                     Alternative (no permission needed):
-                      Re-run with explicit `--window N` or `--url <pattern>`
-                      to capture the whole window, then crop externally to
+                      Without a flag that names a window or a tab, the front
+                      window is captured; bring the one you want to the front.
+                      Re-run without `--element` as well to capture the whole
+                      window, then crop externally to
                       the element's bounding box using ImageMagick's
                       `convert ... -crop` or `sips --cropOffset` + sizing.
                       You can read the element's bounds via
@@ -437,6 +439,8 @@ enum SafariBrowserError: LocalizedError {
             case "--content-only":
                 alternative = """
                     Alternative (no permission needed):
+                      Without a flag that names a window or a tab, the front
+                      window is captured; bring the one you want to the front.
                       Re-run without `--content-only` to receive a
                       chrome-included screenshot that you can crop with an
                       external tool.
@@ -444,6 +448,8 @@ enum SafariBrowserError: LocalizedError {
             default:
                 alternative = """
                     Alternative (no permission needed):
+                      Without a flag that names a window or a tab, the front
+                      window is captured; bring the one you want to the front.
                       Re-run without `\(flag)` — the resulting screenshot
                       will skip the \(flag)-specific processing but the
                       capture itself still works.

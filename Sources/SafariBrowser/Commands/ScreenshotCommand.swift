@@ -122,7 +122,8 @@ struct ScreenshotCommand: AsyncParsableCommand {
     /// The window that is captured, and the page its later steps go to: the only place that finds either. Nothing is
     /// captured before this returns.
     func captureWindow(
-        session: GUISession = .live, trusted: Bool = AXIsProcessTrusted()
+        session: GUISession = .live, trusted: Bool = AXIsProcessTrusted(),
+        resolve: ((Int?) async throws -> (cgID: String, axWindow: AXUIElement?))? = nil
     ) async throws -> (id: String, axWindow: AXUIElement?, page: SafariBridge.TargetDocument) {
         // #29 / #30: --content-only and --element both hard-fail
         // without Accessibility. Check BEFORE the window is resolved
@@ -142,7 +143,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
         // capture. This eliminates the R6 F42 cross-API mismatch where
         // CG ID came from AX but bounds resize went through AS `window N`
         // (could be a different window).
-        let (id, axWindow) = try await SafariBridge.resolveWindowForCapture(window: index, session: session, trusted: trusted)
+        let (id, axWindow) = try await SafariBridge.resolveWindowForCapture(window: index, session: session, trusted: trusted, resolve: resolve)
         return (id, axWindow, page)
     }
 

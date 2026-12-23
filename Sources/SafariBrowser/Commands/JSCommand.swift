@@ -401,7 +401,10 @@ struct JSCommand: AsyncParsableCommand {
         firstMatch: Bool,
         profile: String?
     ) async throws {
-        guard case .targetTabChanged = error else { throw error }
+        switch error {
+        case .targetTabChanged, .ambiguousWindowMatch: break   // left the pattern, whatever else matches by now
+        default: throw error
+        }
         guard let navURL = try await navigatedAwayURL(
             from: preNavURL, target: target, firstMatch: firstMatch, profile: profile)
         else { throw error }

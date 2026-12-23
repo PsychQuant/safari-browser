@@ -2764,9 +2764,9 @@ enum SafariBridge {
         replacing expected: String? = nil
     ) async throws -> String {
         // #233: with `replacing`, only a tab that still has that title is written to: the target may be another tab
-        // than the one the title was read from.
+        // than the one the title was read from. Normalized, because the arguments of a process are decomposed on the way.
         let write = "document.title = \(newTitle.jsStringLiteral)"
-        let script = expected.map { "document.title === \($0.jsStringLiteral) && (\(write))" } ?? write
+        let script = expected.map { "document.title.normalize() === \($0.jsStringLiteral).normalize() && (\(write))" } ?? write
         // Use JS path because `set name of <docRef>` in AppleScript is
         // unreliable across Safari versions and gets immediately
         // overwritten when the page's own <title> updates. Setting
