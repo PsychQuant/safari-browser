@@ -791,10 +791,11 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             do {
                 try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                        if script.contains("index of current tab of window id _id") { return "101\u{1D}1" }  // the window in front
                         // A target without a URL flag is guarded by the current tab, which this stand-in does not know.
                         let inPage = script.contains("do JavaScript")
-                        let answer = !inPage && script.contains("index of current tab of _w") ? page.url : try fake.respond(script)
+                        let answer: String
+                        if script.contains("index of current tab of window id _id") { answer = "101\u{1D}1" }  // the window in front
+                        else { answer = !inPage && script.contains("index of current tab of _w") ? page.url : try fake.respond(script) }
                         if inThePage, !inPage, sent.count == 0 { return answer }
                         let reply = inPage ? try page.respond(script) : answer
                         sent.count += 1
@@ -821,7 +822,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                     XCTAssertFalse(got.stderr.contains("the code navigated the page"), at)
                     if got.left { moments = leaves } else { ended = true }   // every script of the command was tried
                 }
-                XCTAssertGreaterThanOrEqual(moments, large.isEmpty ? 4 : 8, "\(large + target)")
+                XCTAssertGreaterThanOrEqual(moments, large.isEmpty ? 5 : 9, "\(large + target)")
             }
         }
     }
@@ -1023,6 +1024,21 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             _ = try await capture(["--url-exact", "https://w2.example/2"], on: FakeSafari())
             XCTFail("a background tab is refused")
         } catch SafariBrowserError.backgroundTabNotCapturable {}
+    }
+
+    /// Without the id of the window, the page steps go to the position that was resolved, not to the window in front.
+    // spectra-scenario: screenshot / A listing without window ids / the page steps go to the captured window
+    func testWithoutAWindowIDThePageStepsGoToTheResolvedPosition() async throws {
+        let listing = FakeEnumeration.sourceForm([1, 2].map {
+            .titledTabs(id: nil, profile: "個人", urls: ["https://w\($0).example/1"])
+        })
+        let got = try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in listing }) {
+                try await ScreenshotCommand.parse(["--full", "--url", "w2.example/1"]).resolveCaptureTarget()
+            }
+        }
+        XCTAssertEqual(got.window, 2)
+        XCTAssertEqual(got.page, .windowIndex(2))
     }
 
     /// A flag names a window, and without the permission it cannot be told from another one.

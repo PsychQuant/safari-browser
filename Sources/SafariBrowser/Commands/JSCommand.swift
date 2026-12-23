@@ -269,7 +269,7 @@ struct JSCommand: AsyncParsableCommand {
 
     /// The page went elsewhere, and the code is not known to parse (see `codeRuns`).
     static let unknownRunMessage =
-        "JavaScript: the page went to another address while the command ran. The code parses neither as an expression nor as a function body here, or is too long to be checked, so it is not known whether it ran or took the page there. It was not sent again."
+        "JavaScript: the page went to another address while the command ran. The code parses neither as an expression nor as a function body here, or is too long to be checked, so it is not known whether it ran or took the page there."
 
     /// The code parsed and Safari returned nothing, and the tab's URL did not change.
     static let noReplyMessage =
