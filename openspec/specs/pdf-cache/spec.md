@@ -340,7 +340,7 @@ A row of `pdf-cache list` is not tied to any tab, and its URL has no query, so a
 1. the legend of `list`, for each source, which is written when there is a row;
 2. the caution that `list --json` writes on standard error, for each source;
 3. the help of `get`;
-4. the errors of `get` for no selection, for a `--key` that is too short, for a `--file` that matches nothing, and for a tab without a record.
+4. the errors of `get` for no selection, for a `--key` that is too short or matches nothing, for a `--file` that matches nothing, and for a tab without a record.
 
 The caution and the legend SHALL describe the rows of their source: rows of the cache have an address without its query, and rows of the `WebKitPDFs` folders have a file name, which different PDFs can share. The error for no selection SHALL name `save-pdf` as well. The error for a `--file` that matches nothing SHALL name `pdf-cache list --source webkit-pdfs`. A tab selection that finds no record, or several, SHALL name `save-pdf`, which saves what the tab holds. A key prefix that matches several SHALL ask for a longer prefix. The note about bodies that were not considered SHALL say that `pdf-cache list` does not show them.
 
@@ -381,8 +381,8 @@ The caution and the legend SHALL describe the rows of their source: rows of the 
 
 | `list` with one PDF | Standard error |
 | --- | --- |
-| `--source cache`, with and without `--json` | says `not tied to any tab` |
-| `--source webkit-pdfs`, with and without `--json` | says `not tied to any tab`, and does not speak of a URL |
+| `--source cache`, with and without `--json` | says `not tied to any tab` and `the same URL can be a different PDF` |
+| `--source webkit-pdfs`, with and without `--json` | says `not tied to any tab` and `files with one name can be different PDFs`, and does not speak of a URL |
 
 ##### Example: errors that name the listing
 
@@ -390,6 +390,7 @@ The caution and the legend SHALL describe the rows of their source: rows of the 
 | --- | --- |
 | nothing | says `not tied to any tab`, and names `save-pdf` |
 | `--key abc` | says `not tied to any tab` |
+| `--key AAAAAAAA`, which no PDF has | says `not tied to any tab` |
 | `--source webkit-pdfs --file nope.pdf` | says `not tied to any tab`, and names `pdf-cache list --source webkit-pdfs` |
 
 ---
