@@ -351,10 +351,10 @@ enum SafariBridge {
     }
 
     private static func emitBackgroundTabHint(
-        for target: BackgroundTabDiagnosticTarget?, warnWriter: ((String) -> Void)?
+        for target: BackgroundTabDiagnosticTarget?, after cause: BackgroundTabDiagnostics.Cause, warnWriter: ((String) -> Void)?
     ) async {
         guard let target,
-              let warning = BackgroundTabDiagnostics.warning(for: await BackgroundTabDiagnostics.inspect(target)) else { return }
+              let warning = BackgroundTabDiagnostics.warning(for: await BackgroundTabDiagnostics.inspect(target), after: cause) else { return }
         emitDiagnosticLine(warning, warnWriter: warnWriter)
     }
 
@@ -1021,7 +1021,7 @@ enum SafariBridge {
                         emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
                     }
                 }
-                await emitBackgroundTabHint(for: diagnosticTarget, warnWriter: warnWriter)
+                await emitBackgroundTabHint(for: diagnosticTarget, after: .timeout, warnWriter: warnWriter)
             }
             // Only translate when the error is "document not found" from a
             // non-default target: AppleScript error -1719 (invalid index) or
@@ -2637,7 +2637,7 @@ enum SafariBridge {
         if text.isEmpty {
             BlockingDialogGate.shared.check(scriptTarget.key, forceRefresh: true)
             try BlockingDialogGate.shared.throwIfBlocked(scriptTarget.key)
-            await emitBackgroundTabHint(for: scriptTarget.diagnosticTarget, warnWriter: warnWriter)
+            await emitBackgroundTabHint(for: scriptTarget.diagnosticTarget, after: .emptyText, warnWriter: warnWriter)
         }
         return text
     }
