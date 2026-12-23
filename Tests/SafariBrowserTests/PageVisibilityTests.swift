@@ -399,6 +399,19 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
     }
 }
 
+/// The limits that the specification gives for the question. A page that does not answer cannot be faked here, so the
+/// text of the scripts is looked at.
+final class PageVisibilityLimitTests: XCTestCase {
+    func testTheQuestionStandsInsideItsTimeLimit() throws {
+        for (script, seconds) in [(PageVisibilityWatch.readStatement(in: "document 1"), "2 seconds"), (PageVisibility.script([(window: 101, tab: 1)]), "1 second")] {
+            let start = try XCTUnwrap(script.range(of: "with timeout of \(seconds)\n"), script).upperBound
+            let end = try XCTUnwrap(script.range(of: "end timeout"), script).lowerBound
+            let question = try XCTUnwrap(script.range(of: "do JavaScript"), script).lowerBound
+            XCTAssertTrue(start < question && question < end, script)
+        }
+    }
+}
+
 /// #321: `open --new-window --profile P --allow-hid`.
 final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
     private final class Clock: @unchecked Sendable { var now: TimeInterval = 0 }
@@ -409,19 +422,19 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
     private let available = GUISession { [kCGSessionOnConsoleKey as String: true, kCGSessionLoginDoneKey as String: true] }
 
     /// The command itself, in a session that can be used and on this test's clock.
-    private func open() async throws {
+    private func open(_ url: String = "https://b.example/") async throws {
         let surroundings = ProfileWindow.Surroundings(session: available, now: { [clock] in clock.now }, sleep: { [clock] in clock.now += $0 })
         let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
         defer { said.text = err.stop() }
         try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
             try await ProfileWindow.$surroundings.withValue(surroundings) {
-                try await OpenCommand.parse(["https://b.example/", "--new-window", "--profile", "Work", "--allow-hid"]).run()
+                try await OpenCommand.parse([url, "--new-window", "--profile", "Work", "--allow-hid"]).run()
             }
         }
     }
 
     /// Opens a window of `profile` with the id 300 (and 301 for `count` 2) once the menu is pressed.
-    private func open(_ menu: String, opens: [(id: Int, profile: String)]) async -> (scripts: [String], error: Error?) {
+    private func open(_ menu: String, opens: [(id: Int, profile: String)], url: String = "https://b.example/") async -> (scripts: [String], error: Error?) {
         final class Log: @unchecked Sendable { let lock = NSLock(); var scripts: [String] = [] }
         let log = Log()
         do {
@@ -434,7 +447,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
                 }
                 return ""
             }) {
-                try await open()
+                try await open(url)
             }
             return (log.scripts, nil)
         } catch { return (log.scripts, error) }
@@ -448,6 +461,19 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(navigation.count, 1)
         XCTAssertTrue(navigation.allSatisfy { $0.contains("window id 300") }, "\(navigation)")
         XCTAssertEqual(said.text, ProfileWindow.warning)
+    }
+
+    /// The page a new window starts with would take an address without a scheme as a path of its own site. A window
+    /// that another app covers is hidden, so Safari comes to the front.
+    // spectra-scenario: page-visibility / A new window is opened in a profile / an address without a scheme
+    func testTheAddressIsSetOnTheWindowAndSafariComesToTheFront() async throws {
+        let (scripts, error) = await open("PRESSED", opens: [(id: 300, profile: "Work")], url: "b.example/x")
+        XCTAssertNil(error)
+        let navigation = try XCTUnwrap(scripts.last { $0.contains("b.example/x") })
+        XCTAssertFalse(scripts.contains { $0.contains("do JavaScript") }, "\(scripts)")
+        let set = try XCTUnwrap(navigation.range(of: "set URL of current tab of window id 300 to \"b.example/x\"")).upperBound
+        XCTAssertTrue(navigation[set...].contains("activate"), navigation)
+        XCTAssertFalse(navigation[..<set].contains("activate"), "a window that is gone leaves Safari where it was")
     }
 
     // spectra-scenario: page-visibility / The windows change while they are listed / one listing that cannot be used
@@ -475,17 +501,33 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
 
     /// Any other failure ends the command, which then says that the menu was pressed.
     func testAListingThatFailsAfterThePressSaysSo() async throws {
+        for (failure, reason) in [(SafariBrowserError.processTimedOut(command: "x", seconds: 30) as Error, "timed out after 30 seconds"),
+                                  (DaemonClient.Error.requestOutcomeUnknown("the connection closed"), "the connection closed")] {
+            clock.now = 0
+            do {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ [clock] script in
+                    if script.contains("System Events") { return "PRESSED" }
+                    if clock.now > 0 { throw failure }
+                    return FakeEnumeration.sourceForm([FakeEnumeration.Window]())
+                }) { try await open() }
+                XCTFail("no list")
+            } catch {
+                let text = error.localizedDescription
+                XCTAssertTrue(text.contains("The menu item was pressed") && text.contains(reason), text)
+            }
+        }
+    }
+
+    /// Being cancelled is no failure of the listing.
+    func testACancelledListingStaysCancelled() async throws {
         do {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ [clock] script in
                 if script.contains("System Events") { return "PRESSED" }
-                if clock.now > 0 { throw SafariBrowserError.processTimedOut(command: "x", seconds: 30) }
+                if clock.now > 0 { throw CancellationError() }
                 return FakeEnumeration.sourceForm([FakeEnumeration.Window]())
             }) { try await open() }
-            XCTFail("no list")
-        } catch {
-            let text = error.localizedDescription
-            XCTAssertTrue(text.contains("The menu item was pressed") && text.contains("timed out after 30 seconds"), text)
-        }
+            XCTFail("cancelled")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
     }
 
     // spectra-scenario: page-visibility / The new window cannot be told / no item, no window, two windows

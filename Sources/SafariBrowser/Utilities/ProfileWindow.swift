@@ -89,10 +89,12 @@ enum ProfileWindow {
             defer { candidate = new.first }
             if let id = new.first, id == candidate {
                 // The address is set as `make new document` sets it. Assigned to the location of the page the window
-                // starts with, one without a scheme would be taken as a path on that page's site.
+                // starts with, one without a scheme would be taken as a path on that page's site. `activate`, because
+                // a window that another app covers is hidden; last, so that a window that is gone moves nothing.
                 _ = try await SafariBridge.runAppleScript("""
                     tell application "Safari"
                         set URL of current tab of window id \(id) to "\(url.escapedForAppleScript)"
+                        activate
                     end tell
                     """)
                 return
@@ -105,6 +107,8 @@ enum ProfileWindow {
         do { return try await SafariBridge.listAllWindows() }
         catch SafariBrowserError.windowEnumerationCorrupt(_, .windowsChanged) { return nil }
         catch SafariBrowserError.appleScriptFailed(let message) where SafariBridge.isObjectNotFound(message) { return nil }
-        catch let error as SafariBrowserError { throw Failure.notListed(error.localizedDescription) }
+        catch let error as CancellationError { throw error }
+        // The daemon client has errors of its own.
+        catch { throw Failure.notListed((error as? LocalizedError)?.errorDescription ?? "\(error)") }
     }
 }
