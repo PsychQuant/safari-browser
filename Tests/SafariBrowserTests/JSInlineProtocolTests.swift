@@ -445,7 +445,7 @@ final class JSInlineProtocolTests: XCTestCase {
                       "a tab that cannot answer a URL must not fail the run: \(read)")
         XCTAssertTrue(read.contains("if _u is missing value then set _u to \"\""), "a blank tab has no URL: \(read)")
         XCTAssertTrue(run.hasPrefix("set _r to do JavaScript \"1\" in _t"), run)
-        XCTAssertTrue(run.contains("return _u & (character id 29) & _r"), run)
+        XCTAssertTrue(run.contains("_u & (character id 29) & _r"), run)
     }
 
     /// Run AppleScript that never talks to an application and return its string result, or the

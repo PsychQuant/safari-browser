@@ -31,7 +31,8 @@ enum SafariBrowserError: LocalizedError {
     case fileNotFound(String)
     case invalidTabIndex(Int)
     /// Seconds, not necessarily whole: `wait --timeout` is given in milliseconds (#232).
-    case timeout(seconds: Double)
+    /// `pageHidden`: the page was hidden when it was last asked (#321).
+    case timeout(seconds: Double, pageHidden: Bool = false)
     case processTimedOut(command: String, seconds: Int)
     case invalidTimeout(Double)
     case systemEventsNotResponding(underlying: String)
@@ -184,7 +185,11 @@ enum SafariBrowserError: LocalizedError {
             return "File not found: \(path)"
         case .invalidTabIndex(let index):
             return "Invalid tab index: \(index)"
-        case .timeout(let seconds):
+        case .timeout(let seconds, let pageHidden):
+            if pageHidden {
+                return (Self.timeout(seconds: seconds).errorDescription ?? "")
+                    + "\nThe page was hidden when it was last read, so it may not have been drawn: its tab is not the current one, its window is covered completely, or the display sleeps."
+            }
             // #232: a whole number of seconds reads as it always did. Anything else is shown in
             // milliseconds, the unit `wait --timeout` takes, so that 200 ms is not "0 seconds".
             let milliseconds = (seconds * 1000).rounded()
