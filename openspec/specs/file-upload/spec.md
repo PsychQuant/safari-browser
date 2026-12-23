@@ -139,7 +139,7 @@ The file SHALL be made with the constructors of the frame's own window, assigned
 
 The transferred chunks SHALL be kept apart for each call, so that two uploads in one page do not mix, and the command SHALL ask the page to remove them on an error, except after a timeout, when the page is busy and would be waited for again; then, and when that call fails too, they stay until a later command that keeps something in the page removes them, or the page is left. The field SHALL get the file only in the document in which the checks were made and only if it is still the same element of the same document, and only if all chunks arrived; otherwise the command SHALL fail and no event is sent. A chunk that is missing SHALL be the reason that is given also when the field is gone; when the chunks are gone the error SHALL say that the data is no longer in the page and what may have happened. No later element of the same selector is given the file.
 
-The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit, and the warning above 5 MB, count the file behind a symbolic link, with and without `--frame`; both are checked before the file is read, and the limit once more after. Above the limit, the error with `--frame` SHALL NOT suggest `--native`, which cannot reach a field in a frame, and neither SHALL the warning above 5 MB. The operation is Non-interfering. Without `--frame`, the field lookup and the event sent SHALL stay as they are: the first matching element of the page, and `change`.
+The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit, and the warning above 5 MB, count the file behind a symbolic link, with and without `--frame`; both are checked before the file is read, and the limit once more after. A path that names no file, as the name of a file with a `/` after it does, SHALL be reported as `File not found`, whatever the size of the file without the `/`. Above the limit, the error with `--frame` SHALL NOT suggest `--native`, which cannot reach a field in a frame, and neither SHALL the warning above 5 MB. The operation is Non-interfering. Without `--frame`, the field lookup and the event sent SHALL stay as they are: the first matching element of the page, and `change`.
 
 #### Scenario: A field in a same-origin frame
 
@@ -151,6 +151,23 @@ The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit,
 - **GIVEN** a frame `iframe.picker` with one `input[type=file]`, whose `change` handler takes the file and empties the field
 - **WHEN** `safari-browser upload --js "input[type=file]" "a'b.pdf" --frame iframe.picker` runs with a file of 5 bytes
 - **THEN** the field saw `input` and then `change` while it held `a'b.pdf`, 5 bytes, `application/pdf`, a file of the frame's own, and the command succeeds
+
+##### Example: a window that is not in front
+
+- **GIVEN** a file of 300,000 bytes, which is sent in two chunks
+- **WHEN** it is uploaded into the frame with `--window-id 4711`
+- **THEN** each of the four scripts addresses `window id 4711`
+
+#### Scenario: A path that names no file
+
+- **WHEN** `upload --js` is given the name of a file with a `/` after it, with or without `--frame`
+- **THEN** the command fails with `File not found`, and the 10 MB limit is not mentioned
+
+##### Example: a big file with a slash after its name
+
+- **GIVEN** a file `big.bin` of 11 MB
+- **WHEN** `safari-browser upload --js input big.bin/` runs
+- **THEN** the error is `File not found` for `big.bin/`; without the slash it is the 10 MB limit
 
 #### Scenario: A frame that cannot be used
 
