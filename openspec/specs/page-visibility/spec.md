@@ -69,7 +69,7 @@ Say when Safari does not draw a page, because its tab is in the background, its 
 ---
 ### Requirement: A new window in a profile is told by its id
 
-`open <url> --new-window --profile P --allow-hid` SHALL press File > New Window > New P Window in Safari's menu, and open the URL in the window whose id was not there before and which belongs to P, once two listings in a row show it as the only one and no other was seen before it. When the id of a window that is already open cannot be read, nothing SHALL be pressed. The labels known are the English and the Traditional Chinese ones. When the menu or its item is not found, nothing SHALL be pressed. The windows SHALL NOT be listed again after 5 seconds. A listing that fails because the windows changed meanwhile, which the new window does itself, SHALL count as one that shows nothing, and the windows are listed again. When no new window of P is seen within the 5 seconds, when there is more than one, when the id of a window of P cannot be read, or when the windows cannot be listed for another reason, the URL SHALL NOT be opened anywhere and the error SHALL say which of these it was. When the GUI session is locked or not available the command SHALL fail before it presses anything; it SHALL look once before it lists the windows and once more just before the press. The URL SHALL be given to the window as `open --new-window` gives it, not to the page that the window starts with: one without a scheme is not a path on that page's site. A window of P that the user opens at that moment, while the menu opens none or its window is listed later, cannot be told from the command's own.
+`open <url> --new-window --profile P --allow-hid` SHALL press File > New Window > New P Window in Safari's menu, and open the URL in the window whose id was not there before and which belongs to P, once two listings in a row show it as the only one and no other was seen before it. When the id of a window that is already open cannot be read, nothing SHALL be pressed. The labels known are the English and the Traditional Chinese ones. When the menu or its item is not found, nothing SHALL be pressed. The windows SHALL NOT be listed again after 5 seconds. A listing that fails because the windows changed meanwhile, which the new window does itself, SHALL count as one that shows nothing, and the windows are listed again. When no new window of P is seen within the 5 seconds, when there is more than one, when the id of a window of P cannot be read, or when the windows cannot be listed for another reason, the URL SHALL NOT be opened anywhere and the error SHALL say which of these it was. When the GUI session is locked or not available the command SHALL fail before it presses anything; it SHALL look once before it lists the windows and once more just before the press. The URL SHALL be given to the window as `open --new-window` gives it, not to the page that the window starts with: one without a scheme is not a path on that page's site. After that Safari SHALL be brought to the front, because a window that another app covers is hidden. A window of P that the user opens at that moment, while the menu opens none or its window is listed later, cannot be told from the command's own.
 
 #### Scenario: A new window is opened in a profile
 
@@ -81,6 +81,12 @@ Say when Safari does not draw a page, because its tab is in the background, its 
 - **GIVEN** windows 101 (Work) and 102 (Home)
 - **WHEN** the item is pressed for Work, and the windows 299 (Home) and 300 (Work) appear
 - **THEN** the URL is opened in window 300
+
+##### Example: an address without a scheme
+
+- **GIVEN** a press for Work, after which window 300 (Work) appears
+- **WHEN** the address is `b.example/x`
+- **THEN** it is set on the current tab of window 300, no JavaScript is run in the page the window starts with, and Safari is brought to the front after it
 
 #### Scenario: The windows change while they are listed
 
