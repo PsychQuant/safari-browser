@@ -181,7 +181,11 @@ code:
 
 When `swift` has ended, its output SHALL have 15 seconds, or the silence limit if that is shorter, to end as well. A process that has left the tree of the run SHALL NOT keep the runner waiting for longer, whether it writes or not: the exit status is 1 then.
 
-The limit is on silence, not on the length of the run; every piece of output counts, also without a line end, at the time the run writes it. How fast the output of the runner is read SHALL NOT decide the result. A byte that is no UTF-8 SHALL be replaced and SHALL NOT end the run; CR and CR LF SHALL count as line ends. It SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LIMIT`. A value that is not a number above 0 and at most 86400 SHALL be refused with exit status 2 before the tests start.
+The limit is on silence, not on the length of the run; every piece of output counts, also without a line end, at the time the run writes it. How fast the output of the runner is read SHALL NOT decide the result, and a run that hangs SHALL be ended also while nobody reads; the runner itself then still waits until its output has been read. When its output cannot be written, because the reader has gone, the exit status SHALL be 1.
+
+The output SHALL be passed on as it came, byte by byte and whatever the locale, except that CR and CR LF count as line ends and are written as LF. A byte that is no UTF-8 SHALL NOT end the run.
+
+The limit SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LIMIT`. A value that is not a number above 0 and at most 86400 SHALL be refused with exit status 2 before the tests start.
 
 #### Scenario: A test never returns
 
@@ -190,7 +194,7 @@ The limit is on silence, not on the length of the run; every piece of output cou
 
 ##### Example: a test process in a group of its own
 
-- **GIVEN** a test process that ignores SIGTERM and has a process group of its own
+- **GIVEN** a test process that ignores SIGTERM, has a process group of its own, and was started by a process that `swift` started
 - **WHEN** it has written "Test Case testStuck started." and nothing more for the limit
 - **THEN** it is ended, stderr contains that line, and the exit status is 1
 
@@ -205,6 +209,12 @@ The limit is on silence, not on the length of the run; every piece of output cou
 - **GIVEN** a `swift` that closes its output and does not end
 - **WHEN** the limit has passed
 - **THEN** it is ended, stderr says that it did not end, and the exit status is 1
+
+##### Example: nobody reads the runner
+
+- **GIVEN** a `swift` that writes more than a pipe holds and then hangs, and a runner whose output nobody reads
+- **WHEN** the limit has passed
+- **THEN** `swift` is ended while its output is still unread; whoever reads later gets all of it, and the exit status is 1
 
 ##### Example: the time for the output to end
 
@@ -232,15 +242,22 @@ The limit is on silence, not on the length of the run; every piece of output cou
 
 #### Scenario: What is read
 - **WHEN** a run that passes writes bytes that are no UTF-8, or other line ends than LF
-- **THEN** its summary is found, and the exit status is 0
+- **THEN** its summary is found, and the exit status is 0, unless what it writes cannot be passed on
 
 ##### Example: other bytes and line ends
 
-| Before the summary | Result |
+| Before the summary, in a UTF-8 and in a Latin-1 locale | Result |
 | ------------------ | ------ |
-| the bytes FF FE and LF | passes |
-| `50%` and CR | passes |
+| the bytes FF FE and LF | passes, written as they are |
+| `50%` and CR | passes, written with LF |
 | lines that end with CR LF | passes, written with LF |
+| `é中` | passes, written as it is |
+
+##### Example: the reader has gone
+
+- **GIVEN** a run that passes, and a runner that writes to a pipe whose reader has gone
+- **WHEN** the run ends
+- **THEN** the exit status is 1, and stderr says that the output could not be passed on
 
 #### Scenario: The processes cannot be listed
 
@@ -249,7 +266,7 @@ The limit is on silence, not on the length of the run; every piece of output cou
 
 ##### Example: ps fails
 
-- **GIVEN** a run that says nothing, and a `ps` that ends with status 1, prints no list, or is missing
+- **GIVEN** a run that says nothing, and a `ps` that ends with status 1, prints nothing or no list, or is missing
 - **WHEN** the limit has passed
 - **THEN** `swift` is ended, and stderr says that some processes may still run
 
