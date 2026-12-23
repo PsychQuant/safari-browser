@@ -124,6 +124,7 @@ cleanup() {
   # directory may hold a signed binary, and it must not be found later by accident. (The
   # isolated checkout holds an unsigned one; left behind, it stops the next run.)
   local d
+  trap '' INT QUIT TERM HUP   # a second Ctrl-C must not stop the deletion half way
   for d in "$STAGE" "$ZIPDIR" "$WORK"; do
     [ -n "$d" ] && [ -e "$d" ] || continue
     rm -rf "$d" 2>/dev/null \
@@ -261,6 +262,7 @@ Make it with: swift package resolve
 (git ignores the file; the release is built with exactly the versions it names, and carries a copy)"
 
 if [ "$NOTARIZE" = 1 ]; then
+  echo "→ asking Apple with the keychain profile $NOTARY_PROFILE"
   PROBE="$(xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" 2>&1)" \
     || die "notarytool cannot use the keychain profile '$NOTARY_PROFILE':
 $PROBE
@@ -290,9 +292,13 @@ while case "$DIST_REST" in ../*|./*|/*) true ;; *) false ;; esac; do DIST_REST="
 case "/$DIST_REST" in */../*) die "DIST_DIR must not go up (..) after a folder (got '$DIST_DIR')." ;; esac
 [ ! -L "$DIST_DIR" ] || die "$DIST_DIR is a symlink; the result would be written outside the repository."
 mkdir -p "$DIST_DIR" || die "cannot create $DIST_DIR"
-case "$(cd "$DIST_DIR" && pwd -P)/" in
-  "$(cd "$WORK" && pwd -P)"/*) die "DIST_DIR is inside $WORK, which is deleted at the end of the run." ;;
-esac
+# By identity and not by name: the file system may take other letters for the same folder.
+ABOVE="$(cd "$DIST_DIR" && pwd -P)" && [ -n "$ABOVE" ] || die "cannot enter $DIST_DIR"
+while :; do
+  [ ! "$ABOVE" -ef "$WORK" ] || die "DIST_DIR is inside $WORK, which is deleted at the end of the run."
+  [ "$ABOVE" != / ] || break
+  ABOVE="$(dirname "$ABOVE")"
+done
 # Reserve the output name now. mkdir is atomic, so a second run of the same tag is refused
 # here, and the final move cannot land inside a directory that appeared during the build.
 mkdir "$OUT" 2>/dev/null || die "$OUT already exists (or cannot be created); remove it deliberately if you mean to rebuild."
@@ -368,6 +374,8 @@ check_copy "during the build"
 for PINS in "$WORK/Package.resolved" "$SRC/Package.resolved"; do
   [ "$(sha256_of "$PINS")" = "$RESOLVED_HASH" ] || die "Package.resolved changed during the build ($PINS)."
 done
+# Now, and not at the end: whoever cleans .build while Apple looks at the binary would take it away.
+cp "$WORK/Package.resolved" "$STAGE/Package.resolved" || die "could not keep the Package.resolved to deliver"
 BIN_DIR="$(cd "$SRC" && "${BUILD[@]}" --show-bin-path)" || die "could not locate the build products"
 TOOLCHAIN_AFTER="$(toolchain)" || exit 1
 [ "$TOOLCHAIN_AFTER" = "$TOOLCHAIN" ] || die "the toolchain changed during the build, so which one compiled the binary is not known:
@@ -505,8 +513,7 @@ HASH_LINE="$(shasum -a 256 < "$SHIPPED")" || die "could not compute the checksum
 HASH="${HASH_LINE%% *}"
 [[ "$HASH" =~ ^[0-9a-f]{64}$ ]] || die "shasum did not produce a SHA-256 (got '$HASH_LINE')"
 printf '%s\n' "$HASH" > "$STAGE/$BINARY_NAME.sha256" || die "could not write the checksum"
-printf '%s\nsha256: %s\n' "$PROVENANCE" "$HASH" > "$STAGE/PROVENANCE" \
-  && cp "$WORK/Package.resolved" "$STAGE/Package.resolved" || die "could not write what the binary was built from"
+printf '%s\nsha256: %s\n' "$PROVENANCE" "$HASH" > "$STAGE/PROVENANCE" || die "could not write what the binary was built from"
 [ "$(sha256_of "$STAGE/Package.resolved")" = "$RESOLVED_HASH" ] || die "the Package.resolved to deliver is not the one of the start."
 
 # bash runs a trap only after the foreground command returns, so a signal that arrives
@@ -539,8 +546,9 @@ if [ "$NOTARIZE" = 1 ]; then
   # is used; anything else is left out and said.
   REPO_SLUG=""
   ORIGIN_URL="${ORIGIN_URL%/}"; ORIGIN_URL="${ORIGIN_URL%.git}"
-  ORIGIN_SHAPE='(^|[@/])github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$'
-  [[ "$ORIGIN_URL" =~ $ORIGIN_SHAPE ]] && REPO_SLUG="${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
+  # The host, not a folder of that name in the path: scheme://[user@]github.com/o/r, or [user@]github.com:o/r.
+  ORIGIN_SHAPE='^([a-z+]+://([^/@]+@)?github\.com/|([^/@:]+@)?github\.com:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$'
+  [[ "$ORIGIN_URL" =~ $ORIGIN_SHAPE ]] && REPO_SLUG="${BASH_REMATCH[4]}/${BASH_REMATCH[5]}"
   REPO_FLAG=""
   [ -n "$REPO_SLUG" ] && REPO_FLAG=" --repo $(printf '%q' "$REPO_SLUG")"
   echo

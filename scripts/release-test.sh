@@ -321,7 +321,7 @@ EOF
   cat > "$1/xcrun" <<'EOF'
 #!/bin/bash
 echo "xcrun $*" >> "$FAKE_LOG"
-[ "$*" = "--sdk macosx --show-sdk-version" ] && { echo 27.0; exit 0; }
+[ "$*" = "--sdk macosx --show-sdk-version" ] && { [ -d "$FAKE_BIN_PATH" ] && echo "${FAKE_SDK_AFTER:-27.0}" || echo 27.0; exit 0; }
 [ "$1" = notarytool ] || exit 64
 case "$2" in
   history)
@@ -400,7 +400,16 @@ EOF
 #!/bin/bash
 /bin/mkdir "$@" || exit
 [ -n "${FAKE_MKDIR_SIGNAL:-}" ] && [ "$*" = .build/release-checkout ] && { kill -INT 0; sleep 0.2; }
+[ -n "${FAKE_MKDIR_HOOK:-}" ] && [ "$*" = .build/release-checkout ] && { LIVE="$(dirname "$FAKE_LOG")/repo" /bin/bash -c "$FAKE_MKDIR_HOOK" || exit 1; }
 exit 0
+EOF
+
+  # rm: FAKE_RM_SIGNAL is a second Ctrl-C while the clone is being deleted. TERM, because a
+  # suite that runs in the background starts with INT ignored; both have the same trap.
+  cat > "$1/rm" <<'EOF'
+#!/bin/bash
+[ -n "${FAKE_RM_SIGNAL:-}" ] && [ "${*: -1}" = .build/release-checkout ] && { echo "rm signalled" >> "$FAKE_LOG"; kill -TERM "$PPID" $$; sleep 0.2; }
+exec /bin/rm "$@"
 EOF
 
   # mv: the final move into the reserved output directory. FAKE_MV_SIGNAL sends TERM to
@@ -1375,9 +1384,19 @@ RELEASE="$RELEASE_KEPT"
 
 # ... the stamping script is the clone's, also when the checkout's changes before the build begins
 C="$(new_case live-stamp)"
+( cd "$C/repo" && cp "$RELEASE_KEPT" scripts/release.sh && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m script && "$REAL_GIT" tag -f v1.2.3 >/dev/null )
+RELEASE="$C/repo/scripts/release.sh"   # the one of the checkout, as make runs it
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_TOOLCHAIN_HOOK='printf "#!/bin/sh\nexit 1\n" > "$LIVE/scripts/stamp-version.sh"'
 assert_ok "29a the stamping script of the checkout is not the one that runs" "$RC"
 assert_has "29a it was changed" "exit 1" "$C/repo/scripts/stamp-version.sh"
+RELEASE="$RELEASE_KEPT"
+
+# ... and entitlements that change between the check and the copy stop the run
+C="$(new_case entitlements-early)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_MKDIR_HOOK='echo broken > "$LIVE/Sources/SafariBrowser/Entitlements.plist"'
+assert_refused "29a entitlements that change while the run starts are refused" "$RC"
+assert_has "29a the refusal says so" "changed while this run was starting" "$C/stderr"
+nothing_built "29a (entitlements)" "$C"
 
 # ... the commit is the one HEAD named at the start, and the identifier is that commit's
 C="$(new_case head-moves-early)"
@@ -1394,6 +1413,11 @@ assert_refused "29l a toolchain that changed during the build is refused" "$RC"
 assert_has "29l the refusal shows both" "Apple Swift version 9.9" "$C/stderr"
 assert_has "29l the refusal shows both (after)" "Apple Swift version 10.0" "$C/stderr"
 assert_lacks "29l nothing was signed" "codesign --force" "$C/calls.log"
+
+C="$(new_case sdk-switched)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SDK_AFTER=28.0
+assert_refused "29l another SDK after the build is refused" "$RC"
+assert_has "29l the refusal shows it" "28.0" "$C/stderr"
 
 # 29b. the tag is moved during the build: the binary is no longer what the tag names
 # spectra-scenario: build-and-install / The tag moves while the release is built / a moved tag
@@ -1432,6 +1456,16 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.bu
 assert_refused "29b a DIST_DIR inside the release checkout is refused" "$RC"
 assert_has "29b the refusal names DIST_DIR" "DIST_DIR is inside" "$C/stderr"
 
+# ... also under another spelling, on a file system that takes both for the same
+C="$(new_case dist-in-checkout-case)"
+if [ -e "$C/SHIMS" ]; then
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.build/Release-Checkout/dist
+  assert_refused "29b a DIST_DIR inside the release checkout is refused in other letters" "$RC"
+  assert_has "29b the refusal names DIST_DIR (letters)" "DIST_DIR is inside" "$C/stderr"
+else
+  skip "29b DIST_DIR in other letters (the file system tells them apart)"
+fi
+
 C="$(new_case dist-through-checkout)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.build/release-checkout/../out
 assert_refused "29b a DIST_DIR that leads through the release checkout is refused" "$RC"
@@ -1444,6 +1478,13 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_H
 assert_refused "29c a changed isolated checkout is refused" "$RC"
 assert_has "29c the refusal says so" "changed during the build" "$C/stderr"
 assert_lacks "29c nothing was signed" "codesign --force" "$C/calls.log"
+
+# ... also with a commit, after which git status has nothing to say
+C="$(new_case committed-copy)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
+  FAKE_BUILD_HOOK='echo changed > other.txt && "$GIT" add other.txt && "$GIT" -c user.name=x -c user.email=x@example.com commit -q -m x'
+assert_refused "29c a commit in the isolated checkout is refused" "$RC"
+assert_has "29c the refusal names the commit it should be at" "during the build, not at $("$REAL_GIT" -C "$C/repo" rev-parse HEAD)" "$C/stderr"
 
 # 29d. inputs the live checkout has and the tag does not are not there to be compiled
 C="$(new_case local-inputs)"
@@ -1514,6 +1555,13 @@ post_run_checks "$C"
 assert_eq "29k the run ends with 130" 130 "$RC"
 assert_absent "29k the folder is gone" "$C/repo/.build/release-checkout"
 
+# ... and a second signal while it is being deleted does not keep it
+C="$(new_case interrupted-cleanup)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='false' FAKE_RM_SIGNAL=1
+assert_refused "29k a failed build ends the run" "$RC"
+assert_has "29k the signal came during the cleanup" "rm signalled" "$C/calls.log"
+assert_absent "29k the folder is gone all the same" "$C/repo/.build/release-checkout"
+
 # 29f. the user's git configuration cannot change what is checked out: a clean/smudge pair
 # rewrites the files and git status still reports nothing
 C="$(new_case smudge)"
@@ -1524,6 +1572,13 @@ echo 'other.txt filter=flip' > "$C/attributes"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" GIT_CONFIG_GLOBAL="$C/gitconfig"
 assert_ok "29f a run under such a configuration succeeds" "$RC"
 assert_eq "29f the build saw the file of the tag" "a" "$(cat "$C/products/built-other" 2>/dev/null)"
+
+# ... nor can one that needs no attributes
+C="$(new_case autocrlf)"
+"$REAL_GIT" config -f "$C/gitconfig" core.autocrlf true
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" GIT_CONFIG_GLOBAL="$C/gitconfig"
+assert_ok "29f a run with core.autocrlf succeeds" "$RC"
+assert_eq "29f the build saw the line endings of the tag" "a" "$(cat "$C/products/built-other" 2>/dev/null)"
 
 # ... nor can the attributes file git reads without any configuration, also when the copy is looked at again
 C="$(new_case default-attributes)"
@@ -1550,6 +1605,14 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 \
 assert_refused "29h a tag moved during notarization is refused" "$RC"
 assert_has "29h the refusal names the tag" "v1.2.3 no longer points at" "$C/stderr"
 assert_lacks "29h no push command is printed" "git push" "$C/stdout"
+
+# ... while cleaning .build meanwhile (make clean, swift package clean) costs nothing: the clone is not needed any more
+# spectra-scenario: build-and-install / The build folder is cleaned while Apple looks at the release / make clean
+C="$(new_case cleaned-late)"
+PINS="$(cat "$C/repo/Package.resolved")"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 FAKE_NOTARY_HOOK='/bin/rm -rf "$LIVE/.build"'
+assert_ok "29h .build deleted during notarization does not matter" "$RC"
+assert_eq "29h the output holds the pins" "$PINS" "$(cat "$C/repo/dist/v1.2.3/Package.resolved" 2>/dev/null)"
 
 # ... and one that is moved just before is not sent to Apple at all
 C="$(new_case retag-before-submit)"
@@ -1668,6 +1731,24 @@ C="$(new_case instead-of)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 GIT_CONFIG_GLOBAL="$C/gitconfig"
 assert_ok "32d a run with a rewritten origin succeeds" "$RC"
 assert_has "32d the gh line names the repository git pushes to" "--repo example-owner/example-repo" "$C/stdout"
+
+# ... and a path that only holds the words github.com/o/r is not that repository
+for ORIGIN in /x/ghq/github.com/o/r https://example.com/github.com/o/r github.com/o/r; do
+  C="$(new_case "origin-${#ORIGIN}")"
+  "$REAL_GIT" -C "$C/repo" remote add origin "$ORIGIN"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+  assert_ok "32d a run with origin $ORIGIN succeeds" "$RC"
+  assert_has "32d it asks origin for the tag ($ORIGIN)" "git ls-remote origin 'refs/tags/v1.2.3'" "$C/stdout"
+  assert_lacks "32d and names no repository ($ORIGIN)" "--repo o/r" "$C/stdout"
+done
+N=0
+for ORIGIN in https://github.com/o/r ssh://git@github.com/o/r.git github.com:o/r https://user@github.com/o/r/; do
+  N=$((N + 1)); C="$(new_case "origin-github-$N")"
+  "$REAL_GIT" -C "$C/repo" remote add origin "$ORIGIN"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+  assert_has "32d $ORIGIN is the repository o/r" "--repo o/r" "$C/stdout"
+done
+assert_has "32d the look at the keychain profile, which asks Apple, is said" "keychain profile" "$C/stdout"
 
 # 33. a guard binary older than the policy it is built from (the script run without make)
 C="$(new_case stale-guard)"

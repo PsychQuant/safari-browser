@@ -63,7 +63,7 @@ are marked skip-worktree or assume-unchanged (git status cannot see edits to tho
 
 The build does not run in that checkout. The script clones the tag into
 `.build/release-checkout/src` and builds there (#309), so you and other sessions may edit,
-commit and switch branches meanwhile; the versions, the entitlements and the scripts, `release.sh` itself included, are taken at the start. Choosing another toolchain (`xcode-select`) stops the run after the build. Moving the tag stops the run when it is seen: after the build, and before a submission to Apple. The clone is
+commit and switch branches meanwhile; the versions, the entitlements and the scripts, `release.sh` itself included, are taken at the start. Another toolchain (`xcode-select`) that reports another Swift or SDK version stops the run after the build. Do not clean `.build` (`make clean`, `swift package clean`) during the build; while Apple looks at the binary it does no harm. Moving the tag stops the run when it is seen: after the build, and before a submission to Apple. The clone is
 deleted at the end, also after Ctrl-C. After a `kill -9` or a crash it is still there, and the next run says so.
 
 Dependencies are built at the versions in this checkout's `Package.resolved`, and SwiftPM
@@ -133,8 +133,9 @@ gh release create v2.7.0 --verify-tag [--prerelease] --repo <owner>/<name> dist/
 For an annotated tag, `ls-remote` shows the tag object on the `refs/tags/<tag>` line and the
 commit on the `refs/tags/<tag>^{}` line; for a lightweight tag there is only the first line.
 `shasum` checks, just before the upload, that the file is still the one the run produced.
-`--repo` and the address after `ls-remote` are the repository `git push` sends `origin` to,
-so the push, the check and the release are about the same place; when `origin` is not a github.com remote the line leaves it out and says so. The
+When `git push` sends `origin` to a github.com repository, `--repo` and the address after `ls-remote` name
+that repository, so the push, the check and the release are about the same place. Otherwise `--repo` is left out,
+which the script says, and `ls-remote origin` asks the address `git fetch` uses: look yourself when you push to another. The
 release notes name the signing team ID (see the next section for what that does and does
 not prove).
 
