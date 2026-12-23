@@ -1327,9 +1327,9 @@ When a later read of a long element comes to a tab that has no such element, `ge
 
 ##### Example: tab unmark
 
-- **GIVEN** tab 1 has a marked title and tab 2 has the title `second`, and tab 1 navigates elsewhere after its title was read
+- **GIVEN** tab 1 has a marked title and tab 2 has the title `second`, marked or not, and tab 1 navigates elsewhere after the first lookup
 - **WHEN** `tab unmark --url w1.example --first-match` runs
-- **THEN** the title of tab 2 is still `second`
+- **THEN** the title of tab 2 is `second` without a marker, and no tab gets a title of another
 
 ##### Example: tab unmark, composed characters
 
@@ -1380,8 +1380,14 @@ When a later read of a long element comes to a tab that has no such element, `ge
 ##### Example: a window without an id
 
 - **GIVEN** `js --large` whose target is the front window by its position, because its id could not be read
-- **WHEN** the address at that position is another one afterwards
+- **WHEN** the address at that position is another one after the code ran
 - **THEN** that counts as a navigation, as it does without `--large`
+
+##### Example: code that did not run
+
+- **GIVEN** `js --large 'var ('`, which parses neither as an expression nor as a function body
+- **WHEN** the page goes to another address by itself after the first form was found not to have run
+- **THEN** the command fails, and does not say that the code navigated the page
 
 #### Scenario: The tab of js --large goes away while its result is read
 
