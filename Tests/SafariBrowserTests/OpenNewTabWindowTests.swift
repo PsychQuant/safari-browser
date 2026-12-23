@@ -217,6 +217,10 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
 
     private static let behind = SafariBridge.TabMatch(window: 2, windowID: 202, tabInWindow: 2, isCurrent: false, wouldGetTheNewTab: false)
 
+    // spectra-scenario: non-interference / Layer 3 — cross-window raise emits stderr warning
+    // spectra-scenario: non-interference / Layer 4 — cross-Space target triggers new-tab fallback
+    // spectra-scenario: human-emulation / Cross-window same-Space raise emits warning
+    // spectra-scenario: human-emulation / Cross-Space target falls back to new tab
     /// What is said and sent when a window is raised, and when a page in another Space is left alone.
     func testRaisingAWindowAndLeavingOneAloneAreBothSaid() async throws {
         for (action, line, sends) in [(SafariBridge.FocusAction.sameSpaceRaise, "warning: open --focus-existing raised window 2 to front", true),
