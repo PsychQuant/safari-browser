@@ -181,9 +181,9 @@ code:
 
 When `swift` has ended, its output SHALL have 15 seconds, or the silence limit if that is shorter, to end as well. A process that has left the tree of the run SHALL NOT keep the runner waiting for longer, whether it writes or not: the exit status is 1 then.
 
-The limit is on silence, not on the length of the run; every piece of output counts, also without a line end, at the time the run writes it. How fast the output of the runner is read SHALL NOT decide the result, and a run that hangs SHALL be ended also while nobody reads; the runner itself then still waits until its output has been read. When its output cannot be written, the line that says that the run passed included, the exit status SHALL be 1, whatever the exit status of `swift` was, and stderr SHALL say so.
+The limit is on silence, not on the length of the run; every piece of output counts, also without a line end, at the time the run writes it. How fast the output of the runner is read SHALL NOT decide the result, and a run that hangs SHALL be ended also while nobody reads; the runner itself then still waits until its output has been read. When its output cannot be written, the line that says that the run passed included, the exit status SHALL be 1, whatever the exit status of `swift` was, and stderr SHALL say so if it can still be written. The run and its processes SHALL be ended as soon as this is seen, without waiting for the silence limit: nobody can see how it goes on.
 
-The output SHALL be passed on as it came, byte by byte and whatever the locale, except that CR and CR LF count as line ends and are written as LF. A byte that is no UTF-8 SHALL NOT end the run.
+The output SHALL be passed on as it came, byte by byte and whatever the locale, except that CR and CR LF count as line ends and are written as LF. A byte that is no UTF-8 SHALL NOT end the run. This holds for the last bytes of a run that is ended as well. The line that says that the run passed SHALL be the last one, after the list of the slowest tests.
 
 The limit SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LIMIT`. A value that is not a number above 0 and at most 86400 SHALL be refused with exit status 2 before the tests start.
 
@@ -259,6 +259,32 @@ The limit SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LI
 | --- | --- | --- |
 | before the first line | 0, 1 or 2 | 1, says that the output could not be passed on |
 | after the last line of the run, before the line that says it passed | 0 | 1, says that the output could not be passed on |
+| before the first line, and stderr goes to the same reader | 0 or 2 | 1 |
+
+##### Example: the reader has gone and the run goes on
+
+- **GIVEN** a `swift` that writes a line and then says nothing, a runner whose reader has gone, and a limit of 30 minutes
+- **WHEN** the runner cannot write that line
+- **THEN** `swift` is ended within a minute, the exit status is 1, and stderr says that the output could not be passed on
+
+##### Example: the reader has gone and the run hangs
+
+- **GIVEN** a run that is ended because it said nothing for the limit, and a runner that could not write its last lines
+- **WHEN** the runner ends
+- **THEN** stderr says that there was no output for the limit, and that the output could not be passed on
+
+##### Example: the last bytes of a run that is ended
+
+| The run writes `one` and LF, then this, and nothing more | The runner writes `one` and LF, then |
+| --- | --- |
+| `50%` and CR | `50%` and LF |
+| `HALF` and the bytes E4 B8 | `HALF` and the bytes E4 B8 |
+
+##### Example: the verdict comes last
+
+- **GIVEN** a run that passes and lists a test with its time, and stdout and stderr that go to one place
+- **WHEN** the runner ends
+- **THEN** the list of the slowest tests comes after the output of the run, and "Verified XCTest completion" is the last line
 
 #### Scenario: The processes cannot be listed
 
