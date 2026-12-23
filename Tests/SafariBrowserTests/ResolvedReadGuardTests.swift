@@ -343,6 +343,28 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// Tab 1 leaves before the slot is made, so the code runs in tab 2 and reloads it: the same address before and
+    /// after. The address tab 1 went to is not one the code navigated to.
+    func testAReloadOfTheOtherTabIsNotReportedAsANavigation() async throws {
+        let fake = FakeSafari(), page = FakePage(), left = Once()
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        let stderr = try await capturedStderr {
+            do {
+                try await DaemonRequestContext.$current.withValue(context) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        if script.contains("do JavaScript") { left.run { fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") } }
+                        let reply = try fake.respond(script)
+                        return try script.contains("do JavaScript") ? page.respond(script) : reply
+                    }) { try await JSCommand.parse(["--large", "__reload()", "--url", "w1.example", "--first-match"]).run() }
+                }
+                XCTFail("the page was replaced, and its address did not change")
+            } catch SafariBrowserError.appleScriptFailed(let message) {
+                XCTAssertTrue(message.contains("the page was replaced while the command ran"), message)
+            } catch { XCTFail("\(error)") }
+        }
+        XCTAssertFalse(stderr.contains("the code navigated the page"), stderr)
+    }
+
     /// The same fallback as a step of `exec`, whose flag used to end at the native read.
     func testAnExecStepReadsTheLongTextOfTheOtherTab() async throws {
         let got = try await readInParts({
@@ -448,6 +470,24 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             _ = try await capture(["--url-exact", "https://w2.example/2"], on: FakeSafari())
             XCTFail("a background tab is refused")
         } catch SafariBrowserError.backgroundTabNotCapturable {}
+    }
+
+    /// A flag names a window, and without the permission it cannot be told from another one.
+    // spectra-scenario: screenshot / A targeted screenshot without Accessibility fails
+    func testACaptureOfANamedWindowNeedsAccessibility() async throws {
+        let desktop = GUISession { [:] } // unlocked
+        for args in [["--url-exact", "https://w2.example/1"], ["--profile", "個人"]] {
+            let fake = FakeSafari()
+            let resolved = try await capture(args, on: fake)
+            let window = try XCTUnwrap(resolved.window)
+            do {
+                _ = try await drive(fake) { try await SafariBridge.resolveWindowForCapture(window: window, session: desktop, trusted: false) }
+                XCTFail("\(args): a window was found without the permission")
+            } catch SafariBrowserError.accessibilityNotGranted {}
+            XCTAssertEqual(fake.enumerations, fake.scripts.count, "nothing after the lookup: \(fake.scripts)")
+        }
+        let message = try XCTUnwrap(SafariBrowserError.accessibilityNotGranted.errorDescription)
+        for part in ["--window", "--url", "--profile", "Privacy & Security → Accessibility"] { XCTAssertTrue(message.contains(part), part) }
     }
 
     // spectra-scenario: screenshot / Page steps read the tab that was captured / ambiguous URL with --first-match

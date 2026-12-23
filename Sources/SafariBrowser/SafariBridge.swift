@@ -4069,15 +4069,16 @@ enum SafariBridge {
     static func resolveWindowForCapture(
         window: Int? = nil,
         session: GUISession = .live,
+        trusted: Bool = AXIsProcessTrusted(),
         resolve: ((Int?) async throws -> (cgID: String, axWindow: AXUIElement?))? = nil
     ) async throws -> (cgID: String, axWindow: AXUIElement?) {
         try session.requireAvailable()
         if let resolve { return try await resolve(window) }
         if let window {
-            return try await getWindowIDViaAX(windowIndex: window)
+            return try await getWindowIDViaAX(windowIndex: window, trusted: trusted)
         }
         // Default path (no --window): prefer AX if granted, else legacy.
-        if AXIsProcessTrusted() {
+        if trusted {
             return try getFrontWindowIDViaAX()
         }
         return (try getFrontWindowID(), nil)
@@ -4182,8 +4183,8 @@ enum SafariBridge {
         return try decodeWindowBoundsAndName(text, windowIndex: windowIndex)
     }
 
-    private static func getWindowIDViaAX(windowIndex: Int) async throws -> (cgID: String, axWindow: AXUIElement?) {
-        guard AXIsProcessTrusted() else {
+    private static func getWindowIDViaAX(windowIndex: Int, trusted: Bool) async throws -> (cgID: String, axWindow: AXUIElement?) {
+        guard trusted else {
             throw SafariBrowserError.accessibilityNotGranted
         }
 
