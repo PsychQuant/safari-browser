@@ -314,6 +314,46 @@ struct JSCommand: AsyncParsableCommand {
         return after != before && !after.isEmpty ? after : nil
     }
 
+    /// #233: what the tab showed before the code of `--large` was sent, to tell afterwards whether that tab navigated.
+    ///
+    /// Its result is read in several steps, so the tab can be closed or moved in between, and then another tab is in
+    /// its place. Safari has no tab id; the addresses of all tabs of the window tell the two apart, as they do for
+    /// `wait --for-url` (`WaitURLAnchor`). What they leave open is no navigation: the caller's own error stands.
+    struct TabBefore {
+        private enum Place { case tab(Int, window: Int, urls: [String]), positional(url: String, read: () async -> String?) }
+        private let place: Place
+
+        static func read(_ target: SafariBridge.TargetDocument, firstMatch: Bool, profile: String?) async -> TabBefore? {
+            switch target {
+            case .resolvedTab(let window, let tab, _, _), .anchoredCurrentTab(let window, let tab, _):
+                BlockingDialogGate.shared.check(.id(window))
+                guard let urls = try? await SafariBridge.tabURLs(windowID: window), urls.indices.contains(tab - 1) else { return nil }
+                return TabBefore(place: .tab(tab, window: window, urls: urls))
+            default:
+                // No window id: only the position is left to look at.
+                let read = { try? await SafariBridge.getCurrentURL(target: target, firstMatch: firstMatch, warnWriter: nil, profile: profile) }
+                guard let url = await read() else { return nil }
+                return TabBefore(place: .positional(url: url, read: read))
+            }
+        }
+
+        /// The address the tab went to, or nil when it did not navigate or that cannot be told.
+        func navigatedTo() async -> String? {
+            let before: String, after: String
+            switch place {
+            case .tab(let tab, let window, let urls):
+                guard let now = try? await SafariBridge.tabURLs(windowID: window), var anchor = WaitURLAnchor(following: tab, in: urls),
+                      let url = try? anchor.url(in: now) else { return nil }
+                (before, after) = (urls[tab - 1], url)
+            case .positional(let url, let read):
+                guard let now = await read() else { return nil }
+                (before, after) = (url, now)
+            }
+            func trimmed(_ url: String) -> String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
+            return trimmed(after) != trimmed(before) && !trimmed(after).isEmpty ? trimmed(after) : nil
+        }
+    }
+
     /// #82: read the target's URL **without** the #79 identity guard. Once the
     /// user's code navigates, the guard's matcher by definition no longer
     /// matches, so a guarded read fails with `targetTabChanged` — which is
@@ -408,14 +448,13 @@ struct JSCommand: AsyncParsableCommand {
         }
         // #82: the URL before the code ran, to tell a navigation (the slot went with the old document)
         // from a page that was replaced at the same address.
-        let preNavURL = try? await SafariBridge.getCurrentURL(
-            target: target, firstMatch: firstMatch, warnWriter: nil, profile: profile)
+        let before = await TabBefore.read(target, firstMatch: firstMatch, profile: profile)
         // Where the code ran. Only what became of that tab says whether the code navigated: when it did, `target`
-        // may be another tab that matches. `preNavURL` is the address of `slotTab`.
+        // may be another tab that matches. `before` is of `slotTab`.
         var ranIn: SafariBridge.TargetDocument?
         do {
             let result = try await runLargePath(
-                jsCode, slot: slot, preNavURL: preNavURL, following: &target, ranIn: &ranIn, firstMatch: firstMatch,
+                jsCode, slot: slot, before: before, following: &target, ranIn: &ranIn, firstMatch: firstMatch,
                 warnWriter: warnWriter, profile: profile)
             await SafariBridge.removeResultSlot(slot, target: target, firstMatch: firstMatch)
             return result
@@ -425,8 +464,7 @@ struct JSCommand: AsyncParsableCommand {
             var changed = false
             if case SafariBrowserError.targetTabChanged = error { changed = true }
             if ResultSlot.isIncompleteTransfer(error) || changed, let ranIn, ranIn == slotTab,
-               let navURL = try await Self.navigatedAwayURL(
-                from: preNavURL, target: ranIn, firstMatch: firstMatch, profile: profile) {
+               let navURL = await before?.navigatedTo() {
                 Self.reportNavigation(to: navURL)
                 return nil
             }
@@ -437,7 +475,7 @@ struct JSCommand: AsyncParsableCommand {
     private func runLargePath(
         _ jsCode: String,
         slot: ResultSlot,
-        preNavURL: String?,
+        before: TabBefore?,
         following target: inout SafariBridge.TargetDocument,
         ranIn: inout SafariBridge.TargetDocument?,
         firstMatch: Bool,
@@ -483,8 +521,7 @@ struct JSCommand: AsyncParsableCommand {
                 throw SafariBrowserError.appleScriptFailed(
                     "JavaScript result: the code started but no result was recorded. It ran; it was not run again.")
             case .gone:
-                if let ranIn, ranIn == slotTab, let navURL = try await Self.navigatedAwayURL(
-                    from: preNavURL, target: ranIn, firstMatch: firstMatch, profile: profile) {
+                if let ranIn, ranIn == slotTab, let navURL = await before?.navigatedTo() {
                     Self.reportNavigation(to: navURL)
                     return nil
                 }

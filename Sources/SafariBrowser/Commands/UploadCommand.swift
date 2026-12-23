@@ -490,8 +490,11 @@ struct UploadCommand: AsyncParsableCommand {
         path: String,
         target: SafariBridge.TargetDocument = .frontWindow,
         firstMatch: Bool = false,
-        warnWriter: ((String) -> Void)? = nil
+        warnWriter givenWriter: ((String) -> Void)? = nil
     ) async throws {
+        // #233: each step looks a tab that left the pattern up again, and would name the same one each time.
+        var said = Set<String>()
+        let warnWriter = givenWriter.map { write in { (warning: String) in if said.insert(warning).inserted { write(warning) } } }
         let fileData = try Data(contentsOf: URL(fileURLWithPath: path))
         let base64 = fileData.base64EncodedString()
         let fileName = URL(fileURLWithPath: path).lastPathComponent

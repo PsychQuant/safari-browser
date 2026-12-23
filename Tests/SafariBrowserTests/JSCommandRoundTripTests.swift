@@ -168,7 +168,13 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                         "execution error: Safari got an error: Can’t get window id \(id). (-1728)")
                 }
                 // #366: the read answers with an AppleScript list in source form.
-                let answer = "{" + urls(ofWindow: id - idBase).map(FakeEnumeration.quote).joined(separator: ", ") + "}"
+                var shown = urls(ofWindow: id - idBase)
+                // #233: `js --large` reads the address of tab 53 this way, so it counts as a read of that address.
+                if let navigatedURL, id == idBase + 1, shown.count >= 53 {
+                    plainURLReads += 1
+                    if plainURLReads >= navigatesFromURLRead ?? 1 { shown[52] = navigatedURL }
+                }
+                let answer = "{" + shown.map(FakeEnumeration.quote).joined(separator: ", ") + "}"
                 if windowReads == 1 {
                     if navigateTab53AfterFirstURLRead { tab53Navigated = true }
                     if closeWindow1Tab1AfterFirstWindowRead { window1Tab1Closed = true }

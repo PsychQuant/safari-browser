@@ -419,6 +419,34 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue("\(String(describing: plain.error))".contains("syntax error"), "\(String(describing: plain.error))")
         XCTAssertFalse(plain.stderr.contains("the code navigated the page"), plain.stderr)
         assertNamedOnce(plain, "js")
+        // The first form went to tab 1 and the second to tab 2, whose address is not the one that was read.
+        let between = try await inTwoPages(["js", "var ("], leaves: 2, FakePage(), FakePage())
+        XCTAssertTrue("\(String(describing: between.error))".contains("syntax error"), "\(String(describing: between.error))")
+        XCTAssertFalse(between.stderr.contains("the code navigated the page"), between.stderr)
+    }
+
+    /// Every step of an upload looks the tab up again when it left the pattern; what is found is named once.
+    func testAnUploadNamesTheOtherTabOnce() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(repeating: 7, count: 500_000).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        final class Sent: @unchecked Sendable { var count = 0 }
+        let fake = FakeSafari(), page = FakePage(), sent = Sent()
+        page.url = "https://w1.example/2"
+        page.beforeRun = { _ in fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }   // after the first step
+        let stderr = try await capturedStderr {
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            await DaemonRequestContext.$current.withValue(context) {
+                await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    let answer = try fake.respond(script)
+                    guard script.contains("do JavaScript") else { return answer }
+                    sent.count += 1
+                    return try page.respond(script)
+                }) { try? await UploadCommand.parse(["--js", "input", file.path, "--url", "w1.example", "--first-match"]).run(accessibilityProbe: { false }) }
+            }
+        }
+        XCTAssertGreaterThan(sent.count, 3)
+        XCTAssertEqual(stderr.components(separatedBy: "to window 1 tab 2 (of").count - 1, 1, stderr)
     }
 
     /// The code itself takes tab 1 out of the pattern, while tab 2 still matches (or none does). It ran, so that is a
@@ -455,6 +483,41 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// The tab is closed, or moved, while the result is read: another tab is in its place then, and what that one shows
+    /// is no navigation of the code. That holds whether the other one matches or not.
+    // spectra-scenario: document-targeting / The tab of js --large goes away while its result is read / closed and moved
+    func testATabThatIsClosedWhileItsResultIsReadIsNoNavigation() async throws {
+        for (moved, others) in [(false, true), (false, false), (true, true), (true, false)] {
+            let fake = FakeSafari(), first = FakePage(), second = FakePage()
+            if !others { [2, 3].forEach { fake.navigate(window: 1, tab: $0, to: "https://other.example/\($0)") } }
+            final class State: @unchecked Sendable { var gone = false }
+            let state = State(), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            var failure: Error?
+            let stderr = try await capturedStderr {
+                do {
+                    try await DaemonRequestContext.$current.withValue(context) {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                            let answer = try fake.respond(script)
+                            guard script.contains("do JavaScript") else { return answer }
+                            // Once it is gone, the tab is at the end or nowhere.
+                            let place = state.gone ? (moved ? "tab 3 of" : "nowhere") : "tab 1 of"
+                            let reply = try (script.contains(place) ? first : second).respond(script)
+                            if script.contains("__stored"), !state.gone {
+                                state.gone = true
+                                fake.close(window: 1, tab: 1)
+                                if moved { fake.openTab(window: 1, "https://w1.example/1") }
+                            }
+                            return reply
+                        }) { try await JSCommand.parse(["--large", "(window.__stored = 1, 'x'.repeat(300000))", "--url", "w1.example", "--first-match"]).run() }
+                    }
+                } catch { failure = error }
+            }
+            // A tab that moved is found again when it is the only one that matches.
+            XCTAssertEqual(failure == nil, moved && !others, "moved: \(moved), others: \(others): \(String(describing: failure))")
+            XCTAssertFalse(stderr.contains("the code navigated the page"), "moved: \(moved), others: \(others): \(stderr)")
+        }
+    }
+
     /// A page with one element, `clicks` and `el.value` counting what was done to it. `found` is what an earlier
     /// `find` left there.
     private func pageWithAnElement(found: Bool = false) -> FakePage {
@@ -466,7 +529,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             el.children = []; el.textContent = 'x';
             var label = { textContent: 'x', getAttribute: function() { return null; }, querySelector: function() { return el; } };
             var document = { querySelector: function() { return el; }, querySelectorAll: function(s) { return s === 'label' ? [label] : [el]; }, elementFromPoint: function() { return null; } };
-            \(found ? "window.__sbFound = el;" : "")
+            \(found ? "window.__sbFound = el; window.__sbFoundBy = 'an-earlier-find';" : "")
             """)
         return page
     }
