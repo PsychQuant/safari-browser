@@ -224,19 +224,19 @@ When a command (such as `open <url>` in its default focus-existing mode) needs t
 
 Space membership SHALL be detected via the CGWindow API (`kCGWindowWorkspace` or equivalent). If Space detection fails due to missing permissions, the system SHALL default to the same-Space behavior (layer 3, raise window) rather than introduce unauthorized cross-Space interference, and SHALL emit a stderr note that Space detection was unavailable.
 
-Layer 4 has two exceptions. A match in the window in which the new tab would be made (the front window; with `--profile`, the front window of that profile) is not left alone: when it is in another Space, its tab SHALL be made the current one there, because a new tab would only be a second one next to it, the window and Safari SHALL NOT be raised, and stderr SHALL say so. With `--profile` the new tab of layer 4 is made in the front window of that profile, wherever it is (#360).
+Layer 4 has two exceptions. A match in the window in which the new tab would be made (the front window; with `--profile`, the front window of that profile) is not left alone: when it is in another Space, its tab SHALL be made the current one there, because a new tab would only be a second one next to it, the window and Safari SHALL NOT be raised, and stderr SHALL say so. This comes before layers 1 and 2: they are for a front window that is not known to be in another Space. A tab that is the current one there already needs no script, and stderr says the same. With `--profile` the new tab of layer 4 is made in the front window of that profile, wherever it is (#360).
 
 This gradient SHALL apply uniformly to every command that performs focus-existing, not only `open`.
 
 #### Scenario: Layer 1 — target already focused is a no-op
 
-- **WHEN** user runs `safari-browser open https://example.com/` and the front window's current tab is already at `https://example.com/`
+- **WHEN** user runs `safari-browser open https://example.com/` and the front window, which is not in another Space, has its current tab at `https://example.com/`
 - **THEN** the system SHALL NOT issue any AppleScript navigation or window-activation command
 - **AND** stdout/stderr SHALL contain no interference warnings
 
 #### Scenario: Layer 2 — same-window tab switch is passive and silent
 
-- **WHEN** user runs `safari-browser open https://b.example/` and the front window has two tabs (`a.example` current, `b.example` background)
+- **WHEN** user runs `safari-browser open https://b.example/` and the front window, which is not in another Space, has two tabs (`a.example` current, `b.example` background)
 - **THEN** the system SHALL switch the front window's current tab to the `b.example` tab
 - **AND** SHALL NOT emit a stderr interference warning
 - **AND** the user's typing in other applications SHALL NOT be disrupted

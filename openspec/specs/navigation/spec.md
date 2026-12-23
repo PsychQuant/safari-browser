@@ -109,6 +109,19 @@ This requirement supersedes the earlier default of "navigate the front window's 
 - **THEN** the command fails with a document-not-found error naming window 2 and its window id
 - **AND** no tab of the window now in position 2 is navigated and no window is created
 
+#### Scenario: The front window is in another Space and has the page
+
+- **WHEN** user runs `open` with an address that a tab of the front window shows, and that window is in another Space
+- **THEN** no tab is made and the window is not raised
+- **AND** the tab is the current one of its window, and stderr says in which window the page is and that it is in another Space
+
+##### Example: the current tab and another one
+
+- **GIVEN** window 101 is Safari's front window, its current tab shows `https://own.example/1`, and its second tab shows `https://own.example/2`
+- **WHEN** `open https://own.example/1` runs, and then `open https://own.example/2`
+- **THEN** the first sends no script that changes a tab, the second makes tab 2 the current one, and each prints one note
+- **AND** when window 101 is in this Space, neither prints anything
+
 #### Scenario: Open URL with only a profile keeps the profile's current tab
 
 - **WHEN** user runs `safari-browser open <url> --profile P` with no other targeting flag and without `--replace-tab`
