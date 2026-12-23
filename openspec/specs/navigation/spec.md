@@ -18,7 +18,7 @@ When `--url <substring>` is used with `open` and more than one tab matches, the 
 
 A navigation of a tab SHALL NOT be made while its window is known to have a dialog (`blocking-dialog-probe`, "Native command warnings").
 
-When several tabs match, one that is not known to be in another macOS Space SHALL be focused before one that is; among those, the one in the window that is further in front; and within a window its current tab before an earlier one. When every matching tab is in another Space, one in the window in which the new tab would be made SHALL be focused there, because a new tab would only be a second one next to it. Otherwise the new tab is opened in the current Space's front window; with `--profile` it is opened in that profile's front window, wherever that is, because a window of another profile would be the wrong identity. The Space of a window is asked by the id the listing gave. A matching tab SHALL be made the current one of the window it was found in, by the id that the listing gave for that window, whether that window was in front or behind another one when the tabs were listed. A window that was behind SHALL be raised only after that: raising renumbers the windows, and a switch that fails leaves the windows as they were, with no warning that one was raised. The tab is named by its position in that window: when it closed after the listing and another took its position, that one is focused. When the listing gave no id for the window, its position in the listing is used.
+When several tabs match, one that is not known to be in another macOS Space SHALL be focused before one that is; among those, the one in the window that is further in front; and within a window its current tab before an earlier one. When every matching tab is in another Space, one in the window in which the new tab would be made SHALL be made the current tab there, because a new tab would only be a second one next to it; its window SHALL NOT be raised, and stderr SHALL say that it is in another Space. Otherwise the new tab is opened in the current Space's front window; with `--profile` it is opened in that profile's front window, wherever that is, because a window of another profile would be the wrong identity. The Space of a window is asked by the id the listing gave. A matching tab SHALL be made the current one of the window it was found in, by the id that the listing gave for that window, whether that window was in front or behind another one when the tabs were listed. A window that was behind in the same Space SHALL be raised only after that: raising renumbers the windows, and a switch that fails leaves the windows as they were, with no warning that one was raised. The tab is named by its position in that window: when it closed after the listing and another took its position, that one is focused. When the listing gave no id for the window, its position in the listing is used.
 
 This requirement supersedes the earlier default of "navigate the front window's current tab" when no targeting flag was supplied; that behavior is now opt-in via `--replace-tab`.
 
@@ -148,7 +148,7 @@ This requirement supersedes the earlier default of "navigate the front window's 
 
 - **GIVEN** the same windows, both in another Space, with the page open in both
 - **WHEN** user runs `safari-browser open <page> --profile Work`
-- **THEN** the tab in window 202 is focused, and no tab is made
+- **THEN** the tab is made the current one of window 202, which is not raised, and no tab is made
 
 ---
 ### Requirement: Open URL in new tab
