@@ -9,4 +9,6 @@
 - [x] 2.1 接上 list／dismiss 參數與三次相同範圍，新增 parse／指令測試驗證無效及衝突 ID 被拒絕。
 - [x] 2.2 完成診斷與實機驗收界線（Scoped reporting and handoff），檢查輸出不建議無限重試，文件清楚列出原生驗收缺口。
 - [x] 2.3 執行可用自動測試及規格檢查，記錄結果與未執行項目，提出草稿 PR。
-- [ ] 2.4 在 macOS 執行完整 make test；Safari 27 自有 confirm 實測並取得原生 AX 結構，驗證明確指定按鈕及一次 handler 執行後才完成 #326。
+- [x] 2.4 合併 main（含 #333），在 macOS 執行完整的單元測試。
+
+Safari 27 自有 confirm 的實測（明確指定按鈕、handler 只執行一次）不在這個 change 裡，留在 #326；做完之前不關閉那張 issue。

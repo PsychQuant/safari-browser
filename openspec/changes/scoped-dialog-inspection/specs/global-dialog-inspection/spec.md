@@ -14,3 +14,10 @@ Dismissal SHALL synchronously re-inspect using the complete scanner in the origi
 #### Scenario: Identical content moves to another window
 - **WHEN** the first scan finds window 42 and the second finds only window 99 with identical message and buttons
 - **THEN** no decision or press callback is invoked
+
+##### Example: the same words in window 99
+
+- **GIVEN** a first scan that found "Source Body" in window 42
+- **WHEN** the second scan finds "Source Body" with the same buttons in window 99
+- **THEN** the press is refused and nothing is pressed
+
