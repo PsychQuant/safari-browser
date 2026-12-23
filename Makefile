@@ -9,13 +9,13 @@ BINARY_NAME = safari-browser
 SAFARI_BROWSER_BIN ?= .build/debug/$(BINARY_NAME)
 export SAFARI_BROWSER_BIN
 
-.PHONY: test-repository-tracking test-stamp-version test-release
+.PHONY: test-repository-tracking test-stamp-version test-release test-strict-build
 .PHONY: test-data-interruption test-mutation-gate test-daemon-executor test-daemon-peer-disconnect test-dialog-harness test-install-atomic test-signature-entrypoint
 .PHONY: build build-debug install install-signed release-signed clean \
         verify-developer-id verify-install-signature \
         test test-unit test-smoke test-all test-install-signature \
         test-install-signature-strict \
-        test-e2e test-e2e-profile test-tab-focus test-daemon-parity test-dialog test-exec-script test-mark-tab test-save-pdf test-save-pdf-webkit test-csp test-target-identity test-reference-edges
+        test-e2e test-e2e-profile test-tab-focus test-daemon-parity test-dialog test-exec-script test-mark-tab test-save-pdf test-save-pdf-webkit test-upload-frame-webkit test-csp test-target-identity test-reference-edges
 
 # The release build is wrapped so the binary learns its own version (#278).
 # scripts/stamp-version.sh writes `git describe` into the tracked placeholder
@@ -242,6 +242,14 @@ test:
 test-repository-tracking:
 	python3 Tests/repository-tracking-test.py
 
+# Sources and the tests, compiled with warnings as errors; on failure every warning is
+# listed (#438). Its builds are in .build/strict*, so the usual .build is not rebuilt. A
+# newer toolchain can turn it red with warnings of its own: that is meant to be seen, and
+# the message names the toolchain.
+test-strict-build:
+	bash scripts/strict-build-test.sh
+	bash scripts/strict-build.sh
+
 test-unit:
 	python3 Tests/unit-runner-test.py
 	python3 scripts/run-unit-tests.py
@@ -302,7 +310,8 @@ test-mutation-gate:
 # repo's own verification uses.
 test-all: test-stamp-version test-release test-performance-trace test-repository-tracking test-unit test-smoke test-daemon-executor test-daemon-peer-disconnect test-daemon-socket-dir test-dialog-harness test-signature-entrypoint test-data-interruption test-mcp test-mcp-termination test-command-pacing test-background-dialog-harness test-current-dialog-harness
 	@ALLOW_INCOMPLETE=1 $(MAKE) --no-print-directory test-install-signature
-	@echo "✓ unit + smoke + install-signature green"
+	@$(MAKE) --no-print-directory test-strict-build
+	@echo "✓ unit + smoke + install-signature + strict build green"
 
 # ── Live-Safari tiers (local only — Safari must be running) ──────────
 # Each depends on build-debug + runs against $SAFARI_BROWSER_BIN (the fresh
@@ -348,6 +357,10 @@ test-save-pdf-webkit:
 	sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "$(HOME)/Library/Containers/com.apple.Safari"))' \
 		xcrun xctest -XCTest SafariBrowserTests.SavePDFCommandTests/testTheOutputLineHasNoQuery .build/debug/SafariBrowserTests.xctest 2>&1 \
 		| grep 'Executed 1 test, with 0 failures'
+
+# #396: upload --js --frame on a real WebKit (an off-screen WKWebView), with no Safari and no server.
+test-upload-frame-webkit:
+	UPLOAD_WEBKIT=1 swift test --filter UploadFrameWebKitTests
 
 # #76: js on strict-CSP pages (eval-free wrappers) + interaction commands.
 test-csp: build-debug

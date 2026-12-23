@@ -224,11 +224,13 @@ final class BackgroundTabBridgeTests: XCTestCase, @unchecked Sendable {
     }
 
     /// What a script does and to which object, for each JavaScript and each read of text in it: a script that names
-    /// the right tab and works on another one reads differently here. A script with neither comes back whole.
+    /// the right tab and works on another one reads differently here. A script with neither comes back whole. The
+    /// question whether the page is hidden (#321), which goes along with a read, is left out.
     private static func operation(_ source: String) -> String {
         let javaScript = #"do JavaScript "(?:[^"\\]++|\\.)*+" in "#
         let short = source.replacingOccurrences(of: javaScript, with: "do JavaScript in ", options: .regularExpression)
-        let found = short.split(separator: "\n").compactMap { line in
+            .replacingOccurrences(of: "set _r to text of ", with: "get text of ")
+        let found = short.split(separator: "\n").filter { !$0.contains("set _v to do JavaScript in ") }.compactMap { line in
             line.range(of: #"(do JavaScript in|get text of) .*"#, options: .regularExpression).map { String(line[$0]) }
         }
         return found.isEmpty ? source : found.joined(separator: "+")

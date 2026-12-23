@@ -100,6 +100,7 @@ rule in §3 is correctly vacuous over them.
 | Read / fill / scroll | `doJavaScript` | same | JS-from-Apple-Events | already non-HID |
 | Screenshot | AX bounds + `screencapture` | same | Screen Recording always; Accessibility only for `--element` / `--content-only` / explicit targeting | already non-HID (#23) |
 | Switch tab / close window | AppleScript command | same | — | already non-HID |
+| Open a window in a named profile | `open --new-window --profile P --allow-hid`: File → New Window → New P Window menu item click (#321) | same | Accessibility | already non-HID — English and Traditional Chinese labels; the press itself was not tried; other locales fail explicitly |
 | Upload a file, no flags, AX **not** granted | `doJavaScript` DataTransfer, capped at 10 MB | same | JS-from-Apple-Events | already non-HID |
 | Upload a file, no flags, AX granted | the native dialog — see the *Open a native file dialog* and *Choose a file* rows | — | Accessibility | *(pointer row — status lives on the two rows it names)* |
 | Dismiss a JavaScript dialog | `dialog dismiss --button` — `AXPress` (#103); optional stable `--window-id` scopes native inspection (#326) | same | Accessibility | already non-HID; Safari 27.2 unexposed-card detection remains unverified ([acceptance notes](dialog-inspection-326.md)) |

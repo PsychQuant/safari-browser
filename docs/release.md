@@ -59,8 +59,17 @@ in it since the last release:
 
 Build from a clean checkout of the commit you mean to release: the script refuses a
 tree with any uncommitted or untracked file, and one whose tracked files under `Sources/`
-are marked skip-worktree or assume-unchanged (git status cannot see edits to those). Do not edit, commit or switch branches in
-that checkout while it runs (the build takes minutes; #309 tracks making that safe).
+are marked skip-worktree or assume-unchanged (git status cannot see edits to those).
+
+The build does not run in that checkout. The script clones the tag into
+`.build/release-checkout/src` and builds there (#309), so you and other sessions may edit,
+commit and switch branches meanwhile; the versions, the entitlements and the scripts, `release.sh` itself included, are taken at the start. Another toolchain (`xcode-select`) that reports another Swift or SDK version stops the run after the build. Do not clean `.build` (`make clean`, `swift package clean`) during the build; while Apple looks at the binary it does no harm. Moving the tag stops the run when it is seen: after the build, and before a submission to Apple. The clone is
+deleted once the signature is checked, and when the run stops earlier, also after Ctrl-C. After a `kill -9` or a crash it is still there, and the next run says so.
+
+Dependencies are built at the versions in this checkout's `Package.resolved`, and SwiftPM
+may not pick others, and a tag that tracks a `.swiftpm/configuration` folder (mirrors, registries) is refused; without the file the script refuses (`swift package resolve` makes
+it). git ignores the file, so two checkouts can hold different versions for the same tag.
+The output says which ones went in.
 
 Before tagging, make the commit describe the release: in `README.md`, the install
 section's "none has been published yet" line and the version it names; in `CHANGELOG.md`,
@@ -91,8 +100,8 @@ binary that reports the release tag, so do not upload it. To leave the timestamp
 out too, add `RELEASE_TIMESTAMP=none`; it is refused together with `NOTARIZE=1`. That
 takes Apple's timestamp server and notary service out of the run. Whether macOS checks
 certificates online while signing, or when the signed binary first runs, has not been
-measured, so even that run is not called offline. (A fresh clone also needs the network
-once for SwiftPM to resolve packages.) The
+measured, so even that run is not called offline. (SwiftPM fetches the packages for every
+release build, from its cache in your home folder when they are there.) The
 rehearsal also builds the submission zip, so a `ditto` or `TMPDIR` problem shows up
 before the real run.
 
@@ -102,15 +111,21 @@ before the real run.
 |---|---|
 | `safari-browser` | the signed Universal binary |
 | `safari-browser.sha256` | the SHA-256 and nothing else (one line) |
+| `PROVENANCE` | what it was built from: tag, commit, `swift --version`, SDK, the hash of `Package.resolved`, the cdhash of each slice, the binary's SHA-256 |
+| `Package.resolved` | the dependency versions it was built with |
 | `NOTARIZATION.json` | notarytool's JSON answer: submission id, message and status (no date) |
+
+Before the real run submits anything it compares itself with `dist/<tag>-DRYRUN/PROVENANCE`:
+commit, toolchain, dependencies and cdhashes. A difference is printed as a warning and the
+run goes on, so read it before you publish; without the record of a rehearsal it says there is none.
 
 On success the script prints the commands below, each followed by what it must show.
 Running them is yours: the push and the release are visible to everyone and cannot be
 taken back.
 
 ```bash
-git push origin v2.7.0
-git ls-remote origin 'refs/tags/v2.7.0' 'refs/tags/v2.7.0^{}'
+git push origin refs/tags/v2.7.0
+git ls-remote https://github.com/<owner>/<name>.git 'refs/tags/v2.7.0' 'refs/tags/v2.7.0^{}'
 shasum -a 256 dist/v2.7.0/safari-browser
 gh release create v2.7.0 --verify-tag [--prerelease] --repo <owner>/<name> dist/v2.7.0/safari-browser dist/v2.7.0/safari-browser.sha256 --title v2.7.0 --notes '…team <TEAM_ID>…'
 ```
@@ -118,8 +133,9 @@ gh release create v2.7.0 --verify-tag [--prerelease] --repo <owner>/<name> dist/
 For an annotated tag, `ls-remote` shows the tag object on the `refs/tags/<tag>` line and the
 commit on the `refs/tags/<tag>^{}` line; for a lightweight tag there is only the first line.
 `shasum` checks, just before the upload, that the file is still the one the run produced.
-`--repo` is the repository `origin` points at, so the push and the release go to the same
-place; when `origin` is not a github.com remote the line leaves it out and says so. The
+When `git push` sends `origin` to a github.com repository, `--repo` and the address after `ls-remote` name
+that repository, so the push, the check and the release are about the same place. Otherwise `--repo` is left out,
+which the script says, and `ls-remote origin` asks the address `git fetch` uses: look yourself when you push to another. The
 release notes name the signing team ID (see the next section for what that does and does
 not prove).
 
@@ -233,8 +249,8 @@ Not measured, so not claimed:
   matches (above), which is what the grant is keyed to, but swapping a release binary in
   and watching the grant keep working has not been done.
 
-Known gaps, tracked: the build runs in the live checkout and does not pin or record the
-dependency versions (#309).
+Known gap: a tag alone does not fix the dependency versions, because `Package.resolved` is
+not tracked (see above).
 
 ## What it signs with (#310)
 

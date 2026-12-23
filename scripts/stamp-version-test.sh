@@ -169,6 +169,8 @@ chmod 755 "$R/$(dirname "$FILE")" 2>/dev/null; chmod 644 "$R/$FILE" 2>/dev/null
 case "$ERR" in *"original is kept at"*) ok "restore failure names the kept backup" ;; *) fail "restore failure names the kept backup" "$ERR" ;; esac
 [ "$(ls "$R/tmp" | wc -l | tr -d ' ')" = "1" ] && ok "the backup survives a failed restore" || fail "the backup survives a failed restore"
 
+# spectra-scenario: build-and-install / Two builds at once in one tree take turns
+# (started through the wrapper; case 17 checks that `make build` goes through it)
 # 13. two runs at once in one tree (#281): the second waits until the first has put the
 # placeholder back. Without that, the second described the tree while the first one's stamp
 # was in it (so `-dirty`), backed that stamp up as the original and "restored" it at the end.
@@ -180,7 +182,7 @@ N=0; while [ $N -lt 100 ] && [ ! -f "$M/a-started" ]; do sleep 0.05; N=$((N + 1)
 PID_B=$!
 sleep 1
 [ ! -f "$M/b-saw" ] && ok "a second run in the same tree waits for the first" || fail "a second run in the same tree waits for the first" "$(cat "$M/b-saw")"
-case "$(cat "$M/b-stderr")" in *"waiting for"*) ok "the waiting run says what it waits for" ;; *) fail "the waiting run says what it waits for" "$(cat "$M/b-stderr")" ;; esac
+case "$(cat "$M/b-stderr")" in *"waiting for"*"$PID_A"*) ok "the waiting run says what it waits for" ;; *) fail "the waiting run says what it waits for" "$(cat "$M/b-stderr")" ;; esac
 touch "$M/a-go"
 wait "$PID_A"; CODE_A=$?
 N=0; while [ $N -lt 100 ] && kill -0 "$PID_B" 2>/dev/null; do sleep 0.05; N=$((N + 1)); done
@@ -234,9 +236,11 @@ placeholder_back "$R" && ok "a leftover stamp is replaced by the placeholder" ||
 LEFT="$(ls "$TMPDIR" 2>/dev/null | grep -c '^stamp-version\.')"
 assert_eq "no case left a backup file in the suite's TMPDIR" "0" "$LEFT"
 
-# 17. wiring: the Makefile runs this suite under /bin/bash, the shell stamp-version.sh names
+# 17. wiring: `make build` goes through the wrapper, and the Makefile runs this suite under /bin/bash, the shell stamp-version.sh names
 grep -Eq '^	/bin/bash scripts/stamp-version-test.sh' "$(dirname "$SCRIPT")/../Makefile" \
   && ok "make test-stamp-version runs the suite under /bin/bash" || fail "make test-stamp-version runs the suite under /bin/bash"
+(cd "$(dirname "$SCRIPT")/.." && make -n build) 2>/dev/null | grep -Eq '^scripts/stamp-version.sh [^ ]+ -- swift build ' \
+  && ok "make build goes through the wrapper" || fail "make build goes through the wrapper"
 
 echo
 echo "$PASS passed, $FAIL failed"
