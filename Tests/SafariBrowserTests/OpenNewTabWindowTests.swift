@@ -339,7 +339,9 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
                 let fake = Fake()
                 let printed = try await said { try await SafariBridge.$windowSpace.withValue({ _, _ in space }) { try await open([page], on: fake) } }
                 XCTAssertEqual(tabsMade(fake), 0)
-                XCTAssertEqual(fake.scripts.filter { $0.contains("set current tab of window id 101 to tab 2") }.count, switched ? 1 : 0, "\(fake.scripts)")
+                let sets = fake.scripts.filter { $0.contains("set current tab") }
+                XCTAssertEqual(sets.count, switched ? 1 : 0, "\(sets)")
+                XCTAssertTrue(sets.allSatisfy { $0.contains("set current tab of window id 101 to tab 2") }, "\(sets)")
                 XCTAssertFalse(fake.scripts.contains { $0.contains("set index") || $0.contains("activate") })
                 XCTAssertEqual(printed, space == current ? "" : """
                     note: open --focus-existing found the page in window 1, in a different macOS Space — \
