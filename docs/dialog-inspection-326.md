@@ -12,7 +12,14 @@ Issue #326 also reports a visible Safari 27.2 card with no corresponding System
 Events sheet or named button. That observation does **not** establish where the
 native AXUIElement tree exposes the card, or whether it exposes it at all. This
 change does not claim to fix that second failure. It must remain a draft until
-macOS compilation and native acceptance are completed; do not close #326 yet.
+native acceptance is completed; do not close #326 yet.
+
+A later note on the issue (2026-12-20, macOS 27.4) answers part of this: a direct
+AXUIElement walk found the card's button under
+`AXWindow/AXSplitGroup/AXTabGroup/AXGroup`, and pressing it worked. The entry probe
+of `js` had found the same dialog, while `dialog list` refused because other windows
+were not read within the budget. That refusal is what the scope here avoids. The
+commands of this change have not been run on such a card yet.
 
 PR #200 remains open and changes the entry probe's viewport classification and
 attribute reads. It is not incorporated here. The current global scanner still
@@ -64,6 +71,12 @@ guidance on stderr. A visible but unexposed card requires manual handling; do no
 replay the save/click, repeatedly retry the same scan, guess Return, or click by
 coordinates. No fallback action was added.
 
+## Verification on macOS
+
+The branch was merged with `main` on 2026-12-23, with #333 (a window with a toolbar or
+a tab bar is not a dialog itself, which holds for the selected window too). The full
+unit suite passes on macOS 27. No scoped command was run on a real Safari.
+
 ## Verification performed in Linux
 
 - `python3 Tests/portable-dialog-tests.py` with Swift 6.0.3 and a local
@@ -87,7 +100,7 @@ Other attempted checks, not passes:
   initial subset attempts also encountered SIGILL; the reproducible single-job
   runner subsequently completed. The runtime cause was not established.
 - Direct full-project `swift test -j 1`: compilation fails with `no such module
-  'Darwin'` on Linux. macOS compilation and the full suite remain required.
+  'Darwin'` on Linux.
 - `Tests/dialog-harness-test.py`: 14/16 passed; the two failures were
   `test_known_existing_dialog_remains_environment_skip` and
   `test_locked_session_skips_before_browser_calls`, both blocked by the existing
@@ -98,8 +111,7 @@ Other attempted checks, not passes:
 
 ## Native acceptance still required
 
-1. Build and run `make test` on macOS using the project's normal signed build
-   workflow. Run `Tests/e2e-current-dialog.py` with an unlocked session and the
+1. Use a build of the project's normal signed workflow. Run `Tests/e2e-current-dialog.py` with an unlocked session and the
    new binary; exit 77 is a skip, not acceptance.
 2. Use only owned fixture windows. Record exact Safari/macOS/build versions and
    window IDs. With several windows, verify a foreground and an inactive-window

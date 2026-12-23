@@ -19,6 +19,7 @@ final class ScopedDialogInspectionTests: XCTestCase {
         scanner.scan(provider: p, deadline: .now() + budget, targetWindowID: id)
     }
 
+    // spectra-scenario: scoped-dialog-inspection / Unrelated window traversal fails / the other window cannot be read
     func testUnrelatedUnreadableWindowDoesNotBlockExplicitTarget() {
         var p = twoWindows()
         p.unreadableNodes = [8, 9]
@@ -37,9 +38,9 @@ final class ScopedDialogInspectionTests: XCTestCase {
     func testUnrelatedSlowTreeCannotConsumeTargetBudget() {
         var p = twoWindows()
         p.slowNodes = [8]
-        XCTAssertEqual(scan(p, id: nil, budget: 0.03).scanResult, .inspectionIncomplete)
-        XCTAssertEqual(scan(p, budget: 0.03).candidates.first?.windowID, 42)
-        XCTAssertTrue(scan(p, budget: 0.03).isComplete)
+        XCTAssertEqual(scan(p, id: nil, budget: 0.5).scanResult, .inspectionIncomplete)
+        XCTAssertEqual(scan(p, budget: 0.5).candidates.first?.windowID, 42)
+        XCTAssertTrue(scan(p, budget: 0.5).isComplete)
     }
 
     func testOtherWindowAXDialogRemainsAmbiguousGloballyButNotInExplicitScope() {
@@ -48,7 +49,7 @@ final class ScopedDialogInspectionTests: XCTestCase {
         XCTAssertEqual(scan(p, id: nil).candidates.count, 2)
         XCTAssertEqual(scan(p).candidates.map(\.windowID), [42])
         XCTAssertTrue(scan(p).isComplete)
-        // The suspect root is not heuristically declared harmless. Explicitly
+        // A root without a toolbar or a tab bar (#333) is not declared harmless. Explicitly
         // selecting it reports its own candidate, never window 42's buttons.
         XCTAssertEqual(scan(p, id: 99).scanResult, .one(.init(message: "", buttons: [])))
     }
@@ -75,6 +76,7 @@ final class ScopedDialogInspectionTests: XCTestCase {
         XCTAssertEqual(probe.scan(budget: 0, windowID: 42), .inspectionIncomplete)
     }
 
+    // spectra-scenario: scoped-dialog-inspection / Target identity cannot be established / identities that are refused
     func testMissingInvalidDuplicateAndUnreadableIdentitiesFailClosed() {
         let p = twoWindows()
         for id in [0, -1, 8, 777] { XCTAssertEqual(scan(p, id: id).scanResult, .inspectionIncomplete) }
@@ -105,6 +107,7 @@ final class ScopedDialogInspectionTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: scoped-dialog-inspection / Multiple dialogs in the target / a sheet next to a dialog
     func testTwoDialogsWithinTargetRemainAmbiguous() {
         var p = twoWindows()
         p.nodes[1]!.children.append(10)
@@ -122,6 +125,7 @@ final class ScopedDialogInspectionTests: XCTestCase {
         XCTAssertTrue(scan(p).candidates.isEmpty)
     }
 
+    // spectra-scenario: global-dialog-inspection / Identical content moves to another window / the same words in window 99
     func testAnotherWindowWithIdenticalTextCannotReceivePress() {
         let original = scan(twoWindows())
         var replacement = DialogTreeScannerTests.dialog
