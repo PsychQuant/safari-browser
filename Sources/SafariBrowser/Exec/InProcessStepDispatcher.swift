@@ -368,7 +368,8 @@ struct InProcessStepDispatcher: StepDispatcher {
             let observation = WindowDialogObservation.capture()
             DocumentsCommand.emitDialogWarning(DocumentsCommand.dialogWarnings(commandName: "documents",
                 statuses: documents.map { observation.status(for: $0.windowID) }, includeLegend: false))
-            let array = DocumentsCommand.jsonRows(documents, observation: observation)
+            let array = DocumentsCommand.jsonRows(documents, observation: observation,
+                visibility: await PageVisibility.states(of: documents, observation: observation))
             let data = try JSONSerialization.data(
                 withJSONObject: array,
                 options: [.prettyPrinted, .sortedKeys]

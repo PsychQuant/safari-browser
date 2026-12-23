@@ -116,7 +116,8 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         var windowURLReads: [String] {
             scripts.filter { $0.contains("URL of every tab of window id ") && $0 != SafariBridge.listAllWindowsScript }
         }
-        var javaScripts: [String] { scripts.filter { $0.contains("do JavaScript") } }
+        /// Without the question for the visibility that stands by itself (#321): it is no poll and no read.
+        var javaScripts: [String] { scripts.filter { $0.contains("do JavaScript") && !$0.hasSuffix("return _v") } }
         /// One line per script sent, for assertion messages.
         var transcript: String {
             scripts.enumerated().map { "[\($0.offset)] " + $0.element
@@ -240,7 +241,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                     }
                     let isStatementForm = script.contains("'' + (function(){\n")
                     let reply = (isStatementForm ? statementFormParses : expressionFormParses) ? inlineAnswer : ""
-                    if script.contains("return _u & (character id 29) & _r") { return capturedURL + "\u{1D}" + reply }
+                    if script.contains("_u & (character id 29) & _r") { return capturedURL + "\u{1D}" + reply }
                     return reply
                 }
                 // #257: the large path reads how far the call got from its slot; this fake keeps no page, so it says
@@ -539,7 +540,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(output.stdout, "hello\n", "the retry's `URL GS reply` must be split, not printed raw")
         XCTAssertEqual(fake.javaScripts.count, 2, fake.transcript)
         for script in fake.javaScripts {
-            XCTAssertTrue(script.contains("return _u & (character id 29) & _r"), script)
+            XCTAssertTrue(script.contains("_u & (character id 29) & _r"), script)
         }
     }
 

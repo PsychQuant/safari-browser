@@ -21,6 +21,21 @@ final class DialogTreeScannerTests: XCTestCase {
         var delayedOperation: String?
         var delay: TimeInterval = 0
         var minimumRoleTimeout: Float = 0
+        var failFirstRoleOf: Int?
+        var firstRoleOf: (node: Int, role: String)?
+        var failFirstChildrenOfRoot = false
+        /// What the first read of a subrole answers, nil for a failure.
+        var firstSubroleOf: (node: Int, subrole: String?)?
+        let subroles = CurrentWindowDialogProbeTests.Reads()
+        /// A role that takes all the time it is given.
+        var slowRoleOf: Int?
+        /// The same for a subrole.
+        var slowSubroleOf: Int?
+        /// A role that is answered, but only after this time.
+        var lateRoleOf: (node: Int, after: TimeInterval)?
+        let reads = CurrentWindowDialogProbeTests.Reads()
+        var firstChildrenOfRoot: [Int]?
+        let listings = CurrentWindowDialogProbeTests.Reads()
         func check(_ op: String) throws {
             if delayedOperation == op { Thread.sleep(forTimeInterval: delay) }
             if fail == op { throw DialogProbeReadError.unavailable }
@@ -37,14 +52,31 @@ final class DialogTreeScannerTests: XCTestCase {
         func role(_ node: Int, timeout: Float) throws -> String {
             guard timeout >= minimumRoleTimeout else { throw DialogProbeReadError.unavailable }
             try check("role")
+            if slowRoleOf == node {
+                Thread.sleep(forTimeInterval: TimeInterval(timeout))
+                throw DialogProbeReadError.unavailable
+            }
+            if let late = lateRoleOf, late.node == node { Thread.sleep(forTimeInterval: late.after) }
+            if failFirstRoleOf == node, reads.next() == 1 { throw DialogProbeReadError.unavailable }
+            if let first = firstRoleOf, first.node == node, reads.next() == 1 { return first.role }
             return nodes[node]!.role
         }
         func subrole(_ node: Int, timeout: Float) throws -> String? {
             try check("subrole")
+            if slowSubroleOf == node {
+                Thread.sleep(forTimeInterval: TimeInterval(timeout))
+                throw DialogProbeReadError.unavailable
+            }
+            if let first = firstSubroleOf, first.node == node, subroles.next() == 1 {
+                guard let subrole = first.subrole else { throw DialogProbeReadError.unavailable }
+                return subrole
+            }
             return nodes[node]!.subrole
         }
         func children(_ node: Int, timeout: Float) throws -> [Int] {
             try check("children")
+            if node == 1, failFirstChildrenOfRoot, listings.next() == 1 { throw DialogProbeReadError.unavailable }
+            if node == 1, let firstChildrenOfRoot, listings.next() == 1 { return firstChildrenOfRoot }
             return nodes[node]!.children
         }
         func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? {
@@ -195,6 +227,228 @@ final class DialogTreeScannerTests: XCTestCase {
             ])
             XCTAssertEqual(scan(p).scanResult, .one(.init(message: "App modal", buttons: [])))
         }
+    }
+
+    /// #333: a web page window that reports a dialog subrole, with its toolbar and its tab bar.
+    private func browserWindow(_ subrole: String = "AXDialog", below: [Int: Node] = [:], children: [Int] = []) -> Provider {
+        Provider(nodes: [
+            1: Node(role: "AXWindow", subrole: subrole, children: children + [2, 5], id: 42),
+            2: Node(role: "AXToolbar", children: [3]),
+            3: Node(role: "AXButton", title: "Reload"),
+            5: Node(role: "AXOpaqueProviderGroup", subrole: "AXOpaqueProviderList", children: [6]),
+            6: Node(role: "AXRadioButton", subrole: "AXTabButton", title: "A page"),
+        ].merging(below) { $1 })
+    }
+
+    // spectra-scenario: global-dialog-inspection / A web page window that reports a dialog subrole / its toolbar has buttons
+    func testABrowserWindowIsNotItselfADialog() {
+        for subrole in ["AXDialog", "AXSystemDialog"] {
+            let result = scan(browserWindow(subrole))
+            XCTAssertEqual(result.scanResult, .none)
+            XCTAssertTrue(result.isComplete)
+        }
+        var tabBarOnly = browserWindow()
+        tabBarOnly.nodes[1]!.children = [5]
+        XCTAssertEqual(scan(tabBarOnly).scanResult, .none)
+        tabBarOnly.nodes[1]!.children = [6] // a tab button alone does not make a browser window
+        XCTAssertEqual(scan(tabBarOnly).candidates.count, 1)
+    }
+
+    // spectra-scenario: global-dialog-inspection / A web page window that reports a dialog subrole / with a sheet
+    func testASheetOfSuchAWindowIsFoundAlone() {
+        let result = scan(browserWindow(below: [
+            7: Node(role: "AXSheet", children: [8, 9]),
+            8: Node(role: "AXStaticText", text: "Save as"),
+            9: Node(role: "AXButton", title: "Cancel"),
+        ], children: [7]))
+        XCTAssertEqual(result.scanResult, .one(.init(message: "Save as", buttons: ["Cancel"])))
+    }
+
+    /// Whether it is a browser window is not known: it stays a candidate, and nothing may be pressed on it.
+    func testAWindowWhoseChildrenCannotBeReadStaysAnIncompleteCandidate() {
+        var p = Provider(nodes: [
+            1: Node(role: "AXWindow", subrole: "AXDialog", children: [2], id: 42),
+            2: Node(role: "AXButton", title: "OK"),
+        ])
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["OK"])))
+        p.failFirstRoleOf = 2 // it could be a toolbar, so nothing of it is in the candidate
+        let result = scan(p)
+        XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.candidates.map(\.element), [1])
+        XCTAssertEqual(result.candidates.first?.dialog.buttons, [])
+        XCTAssertEqual(result.scanResult, .inspectionIncomplete)
+        var browser = browserWindow()
+        browser.nodes[1]!.children = [4, 2] // 4 could not be read when the window was judged
+        browser.nodes[4] = Node()
+        browser.failFirstRoleOf = 4
+        XCTAssertEqual(scan(browser).scanResult, .inspectionIncomplete)
+        // The toolbar after it settles what the window is, and only the sheet is left.
+        browser = browserWindow(below: [4: Node(), 7: Node(role: "AXSheet")])
+        browser.nodes[1]!.children = [4, 2, 7]
+        browser.failFirstRoleOf = 4
+        XCTAssertEqual(scan(browser).candidates.map(\.element), [7])
+    }
+
+    /// The list of the children cannot be read at first; what a second read has was not judged.
+    func testAWindowWhoseListOfChildrenCannotBeReadHasNoControls() {
+        var p = browserWindow(below: [7: Node(role: "AXButton", title: "OK")], children: [7])
+        p.failFirstChildrenOfRoot = true
+        let result = scan(p)
+        XCTAssertEqual(result.candidates.map(\.element), [1])
+        XCTAssertEqual(result.candidates.first?.dialog.buttons, [])
+        XCTAssertEqual(result.scanResult, .inspectionIncomplete)
+    }
+
+    /// The child that was a button when the window was judged says toolbar afterwards, and the other way round.
+    func testTheRoleOfAChildIsReadOnce() {
+        for (first, then) in [("AXButton", "AXToolbar"), ("AXToolbar", "AXButton")] {
+            var p = Provider(nodes: [
+                1: Node(role: "AXWindow", subrole: "AXDialog", children: [2], id: 42),
+                2: Node(role: then, title: "OK"),
+            ])
+            p.firstRoleOf = (2, first)
+            let result = scan(p)
+            XCTAssertTrue(result.isComplete)
+            XCTAssertEqual(result.scanResult, first == "AXToolbar" ? .none : .one(.init(message: "", buttons: ["OK"])))
+            XCTAssertEqual(p.reads.next(), 2, "read once")
+        }
+    }
+
+    func testAToolbarThatReportsADialogSubroleIsNotADialog() {
+        var p = browserWindow()
+        p.nodes[2]!.subrole = "AXDialog"
+        XCTAssertEqual(scan(p).scanResult, .none)
+        p.nodes[1]!.children = [5, 2] // the tab bar is found first
+        XCTAssertEqual(scan(p).scanResult, .none)
+    }
+
+    /// Whether the window itself calls itself a dialog makes no difference to its toolbar; a sheet below it is found.
+    func testTheToolbarOfAWindowThatReportsNoDialogIsNotOneEither() {
+        var p = browserWindow()
+        p.nodes[1]!.subrole = nil
+        p.nodes[2]!.subrole = "AXDialog"
+        XCTAssertEqual(scan(p).scanResult, .none)
+        p.nodes[2]!.children = [3, 7]
+        p.nodes[7] = Node(role: "AXSheet", children: [9])
+        p.nodes[9] = Node(role: "AXButton", title: "Cancel")
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["Cancel"])))
+    }
+
+    /// The subrole of a toolbar decides nothing, so a toolbar that does not give it is walked all the same.
+    func testASheetBelowAToolbarWhoseSubroleCannotBeReadIsFound() {
+        var p = browserWindow()
+        p.nodes[1]!.subrole = nil
+        p.firstSubroleOf = (2, nil)
+        p.nodes[2]!.children = [3, 7]
+        p.nodes[7] = Node(role: "AXSheet", children: [9])
+        p.nodes[9] = Node(role: "AXButton", title: "Cancel")
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["Cancel"])))
+    }
+
+    /// A child that two windows list is asked once in a scan: the second window is judged by the same answer.
+    func testAChildOfTwoWindowsIsReadOnce() {
+        var p = browserWindow()
+        p.roots = [1, 8]
+        p.nodes[1]!.children = [5, 2]
+        p.nodes[2] = Node(role: "AXToolbar", title: "OK")
+        p.nodes[8] = Node(role: "AXWindow", subrole: "AXDialog", children: [2], id: 99)
+        p.firstRoleOf = (2, "AXButton")
+        let result = scan(p)
+        XCTAssertEqual(p.reads.next(), 2, "read once")
+        XCTAssertEqual(result.candidates.map(\.element), [8], "a button does not make it a browser window")
+        XCTAssertEqual(result.scanResult, .inspectionIncomplete)
+    }
+
+    /// The tab bar is told by its subrole, which could be another one, or readable, the second time.
+    func testTheSubroleOfAChildIsReadOnce() {
+        var p = browserWindow()
+        p.nodes[1]!.children = [5]
+        p.nodes[5]!.subrole = "AXDialog"
+        p.firstSubroleOf = (5, "AXOpaqueProviderList")
+        XCTAssertEqual(scan(p).scanResult, .none)
+        p = browserWindow()
+        p.nodes[1]!.children = [5]
+        p.nodes[5] = Node(role: "AXOpaqueProviderGroup", children: [3])
+        p.firstSubroleOf = (5, nil)
+        let result = scan(p)
+        XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.candidates.map(\.dialog.buttons), [[]])
+    }
+
+    func testAChildListedTwiceIsReadOnce() {
+        var p = Provider(nodes: [
+            1: Node(role: "AXWindow", subrole: "AXDialog", children: [2, 2], id: 42),
+            2: Node(role: "AXToolbar", title: "OK"),
+        ])
+        p.firstRoleOf = (2, "AXButton")
+        let result = scan(p)
+        XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.candidates.map(\.dialog.buttons), [["OK"]])
+    }
+
+    /// The sheet is found by the role read when the window was judged, and its details go by the same one.
+    func testTheDetailsOfASheetGoByTheRoleItWasFoundBy() {
+        var p = browserWindow(below: [7: Node(role: "AXWebArea", children: [9]), 9: Node(role: "AXButton", title: "Cancel")], children: [7])
+        p.firstRoleOf = (7, "AXSheet")
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["Cancel"])))
+    }
+
+    /// A child that does not answer takes half of the time at most: the sheet before it is still found.
+    func testASlowChildLeavesTimeForTheSheetNextToIt() {
+        for slow in ["role", "subrole"] {
+            var p = browserWindow(below: [
+                4: Node(role: "AXOpaqueProviderGroup"), 7: Node(role: "AXSheet", children: [9]), 9: Node(role: "AXButton", title: "Cancel"),
+            ], children: [7, 4])
+            if slow == "role" { p.slowRoleOf = 4 } else { p.slowSubroleOf = 4 }
+            let result = DialogTreeScanner<Provider>().scan(provider: p, deadline: .now() + 0.8)
+            XCTAssertFalse(result.isComplete, slow)
+            XCTAssertTrue(result.candidates.contains { $0.element == 7 }, "\(slow) \(result.candidates.map(\.element))")
+        }
+    }
+
+    /// A child that answers late, but does: judging the window had ended, so what comes after it was not judged, and
+    /// the candidate must not be pressed even though every read succeeded.
+    func testAWindowThatWasNotJudgedToTheEndIsIncomplete() {
+        let button = Node(role: "AXButton", title: "OK")
+        let tabBar = Node(role: "AXOpaqueProviderGroup", subrole: "AXOpaqueProviderList", children: [6])
+        for (last, buttons) in [(button, ["Cancel", "OK"]), (tabBar, ["Cancel"])] {
+            var p = Provider(nodes: [
+                1: Node(role: "AXWindow", subrole: "AXDialog", children: [2, 5], id: 42),
+                2: Node(role: "AXButton", title: "Cancel"), 5: last, 6: Node(role: "AXButton", title: "New Tab"),
+            ])
+            p.lateRoleOf = (2, 1.6)
+            let result = DialogTreeScanner<Provider>().scan(provider: p, deadline: .now() + 3)
+            XCTAssertEqual(result.scanResult, .inspectionIncomplete)
+            XCTAssertEqual(result.candidates.map(\.dialog.buttons), [buttons])
+        }
+    }
+
+    /// Only the toolbar directly under a listed window is known not to be a dialog.
+    func testAToolbarFurtherDownThatReportsADialogSubroleIsOne() {
+        let p = Provider(nodes: [
+            1: Node(role: "AXWindow", children: [2], id: 42), 2: Node(role: "AXWindow", children: [3]),
+            3: Node(role: "AXToolbar", subrole: "AXDialog", children: [4]), 4: Node(role: "AXButton", title: "OK"),
+        ])
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["OK"])))
+    }
+
+    /// The limit of the walk is not that of the details: a sheet behind it is still there, and a toolbar adds nothing.
+    func testTheChildrenBeyondTheLimitOfTheWalkAreStillLookedAt() {
+        let p = browserWindow(below: [7: Node(role: "AXSheet"), 9: Node(role: "AXButton", title: "OK")], children: [9, 7])
+        var scanner = DialogTreeScanner<Provider>()
+        scanner.maxNodes = 1
+        let result = scanner.scan(provider: p, deadline: .now() + 0.8)
+        XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.candidates.map(\.element), [1, 7])
+        XCTAssertEqual(result.candidates.first?.dialog.buttons, ["OK"])
+    }
+
+    /// The second read of the children would have a toolbar in it.
+    func testTheDetailsAreReadFromTheChildrenTheWindowWasJudgedBy() {
+        var p = browserWindow()
+        p.nodes[7] = Node(role: "AXButton", title: "OK")
+        p.firstChildrenOfRoot = [7]
+        XCTAssertEqual(scan(p).scanResult, .one(.init(message: "", buttons: ["OK"])))
     }
 
     func testRepeatedNodesAndCyclesRemainUnknownWithoutInventingExtraCandidates() {
