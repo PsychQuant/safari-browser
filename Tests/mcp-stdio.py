@@ -490,12 +490,12 @@ class MCPStdioTests(unittest.TestCase):
                 if info is None or info[3].startswith('Z'):
                     break
                 time.sleep(0.01)
-            self.assertTrue(info is None or info[3].startswith('Z'), 'idle worker survived retirement')
+            self.assertTrue(info is None or info[3].startswith('Z'), 'idle worker survived retirement, or the machine was too slow for this test')
             second = self.trace(client.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result'])['processID']
             self.assertNotEqual(first, second)
             client.close()
             info = self.process_info(second)
-            self.assertTrue(info is None or info[3].startswith('Z'), 'idle worker survived host EOF')
+            self.assertTrue(info is None or info[3].startswith('Z'), 'idle worker survived host EOF, or the machine was too slow for this test')
         finally:
             client.close()
 

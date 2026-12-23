@@ -274,34 +274,39 @@ def run(child, limit, passer):
         stopped = f'what the run writes cannot be passed on ({error}); the run is ended', ''
     if stopped is not None:
         return end_run(child, stopped[0], lines, stopped[1], passer)
+    status, words = verdict(child.returncode, ''.join(lines))
+    # The verdict goes the way of all output: it is not lost, and does not fail, for another reason than the lines.
+    if status == 0:
+        passer.lines.put(words + '\n')
     passer.lines.put(None)
     passer.join()
-    code = child.returncode
     if capture is not None and capture.ident is not None:
         capture.join(timeout=120)
     report_slowest(lines)
+    if passer.failure is not None:
+        print(f'FAIL: what the run wrote could not be passed on ({passer.failure}).', file=sys.stderr)
+        return 1
+    if status != 0 and words:
+        print(words, file=sys.stderr)
+    return status
+
+
+def verdict(code, output):
+    """The exit status for a run that has ended, and what to say about it."""
     if code != 0:
-        return code if code > 0 else 1
+        return (code if code > 0 else 1), ''
     # #357: XCTest writes skips between `with` and the failure count
     # ("with 13 tests skipped and 0 failures"). A skip is not a failure, so the
     # clause is optional, and only there; the failure count must still be 0.
     summary = re.search(
         r"^Test Suite '(?:All tests|Selected tests)' passed at [^\n]+\n"
         r"\s*Executed ([1-9][0-9]*) tests?, with (?:([1-9][0-9]*) tests? skipped and )?0 failures \(0 unexpected\)",
-        ''.join(lines), re.MULTILINE,
+        output, re.MULTILINE,
     )
     if summary is None:
-        print('FAIL: XCTest completion summary missing or invalid; exit 0 alone is insufficient.', file=sys.stderr)
-        return 1
-    if passer.failure is not None:
-        print(f'FAIL: what the run wrote could not be passed on ({passer.failure}).', file=sys.stderr)
-        return 1
+        return 1, 'FAIL: XCTest completion summary missing or invalid; exit 0 alone is insufficient.'
     executed, skipped = summary.group(1), summary.group(2)
-    if skipped is None:
-        print(f'Verified XCTest completion: {executed} tests.')
-    else:
-        print(f'Verified XCTest completion: {executed} tests ({skipped} skipped).')
-    return 0
+    return 0, f'Verified XCTest completion: {executed} tests' + (f' ({skipped} skipped).' if skipped else '.')
 
 
 def main():

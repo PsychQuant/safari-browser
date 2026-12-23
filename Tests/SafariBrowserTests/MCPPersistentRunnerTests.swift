@@ -92,7 +92,7 @@ final class MCPPersistentRunnerTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertEqual(pids.count, 1); XCTAssertEqual(ids.count, 5)
         await shutDown(runner)
-        if let pid = pids.first { let gone = await eventuallyExited(Int32(pid)); XCTAssertTrue(gone) }
+        if let pid = pids.first { let gone = await eventuallyExited(Int32(pid)); XCTAssertTrue(gone, "the worker still runs, or the machine was too slow for this test") }
         let after = await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image)
         XCTAssertNotNil(after.failure); XCTAssertNil(after.exitCode)
     }
@@ -102,7 +102,7 @@ final class MCPPersistentRunnerTests: XCTestCase, @unchecked Sendable {
         let first = try trace(await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image))
         let pid = try XCTUnwrap(first.processID)
         let gone = await eventuallyExited(Int32(pid))
-        XCTAssertTrue(gone, "Idle owner must actually retire without another request")
+        XCTAssertTrue(gone, "Idle owner must actually retire without another request, or the machine was too slow for this test")
         let next = try trace(await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image))
         XCTAssertNotEqual(next.processID, pid)
         await shutDown(runner)

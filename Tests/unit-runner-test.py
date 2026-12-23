@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """#141: an exit-zero child without a completed suite is not a green run."""
+import faulthandler
 import importlib.util
 import io
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import tempfile
@@ -16,6 +18,11 @@ RUNNER = Path(__file__).resolve().parents[1] / 'scripts/run-unit-tests.py'
 COMPLETE = "Test Suite 'All tests' passed at 2026-09-12 01:00:00.\n\t Executed 12 tests, with 0 failures (0 unexpected) in 1.000 (1.001) seconds\n"
 
 class UnitRunnerTests(unittest.TestCase):
+    def setUp(self):
+        # A test that waits for ever would hold `make test`; all tries of the longest one take less than 8 minutes.
+        faulthandler.dump_traceback_later(900,exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+
     def run_fake(self, output, code=0, tools=None, environment=None):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / 'swift'
@@ -172,7 +179,7 @@ class UnitRunnerTests(unittest.TestCase):
         # Another process is between it and `swift`.
         def stand_in(pids,seconds):
             stuck=('import os,signal,sys,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n'
-                   'print("Test Case testStuck started.",flush=True)\n'
+                   'print("Test Case testStuck started.\\nHALF",end="",flush=True)\n'
                    'open(sys.argv[1]+".new","w").write(str(os.getpid()))\nos.rename(sys.argv[1]+".new",sys.argv[1])\n'
                    f'time.sleep({seconds})\n')
             between=f'import subprocess,sys\nsubprocess.Popen([sys.executable,"-c",{stuck!r},{pids!r}],start_new_session=True).wait()\n'
@@ -180,7 +187,8 @@ class UnitRunnerTests(unittest.TestCase):
         result,pid,limit,_=self.run_silent(stand_in)
         self.assertEqual(result.returncode,1)
         self.assertIn(f'no output for {limit} s',result.stderr)
-        self.assertIn('testStuck',result.stderr)
+        self.assertIn('Test Case testStuck started.\nHALF',result.stderr)
+        self.assertIn('Test Case testStuck started.\nHALF',result.stdout)
         self.assert_gone(pid)
 
     # spectra-scenario: unit-tests / A test never returns / a process that left the tree holds the output
@@ -198,7 +206,7 @@ class UnitRunnerTests(unittest.TestCase):
         result,pid,_,in_time=self.run_silent(stand_in)
         try: os.kill(pid,signal.SIGKILL)
         except ProcessLookupError: pass
-        self.assertTrue(in_time,'the run ended only with the process that held its output')
+        self.assertTrue(in_time,'the run ended only with the process that held its output, or the machine was too slow for this test')
         self.assertEqual(result.returncode,1)
         self.assertIn('still holds its output',result.stderr)
 
@@ -244,7 +252,9 @@ class UnitRunnerTests(unittest.TestCase):
                 runner=self.runner(); runner.PAUSE=.01; times=[]
                 read,write=os.pipe()
                 child=subprocess.Popen(['/usr/bin/true']); child.wait(); child.stdout=os.fdopen(read,'rb')
-                def now(): times.append(2*len(times)); return times[-1]
+                def now():
+                    if len(times)>500: raise AssertionError('the runner does not end the run')
+                    times.append(2*len(times)); return times[-1]
                 try:
                     with unittest.mock.patch.object(runner.time,'monotonic',now): why,_=runner.follow(child,limit,None)
                 finally:
@@ -297,7 +307,7 @@ class UnitRunnerTests(unittest.TestCase):
     def test_a_swift_that_closes_its_output_and_hangs_is_ended(self):
         result,pid,limit,in_time=self.run_silent(lambda pids,seconds:
             f'open({pids!r}+".new","w").write(str(os.getpid()))\nos.rename({pids!r}+".new",{pids!r})\nos.close(1); os.close(2); time.sleep({seconds})\n')
-        self.assertTrue(in_time)
+        self.assertTrue(in_time,'the run ended only with swift, or the machine was too slow for this test')
         self.assertEqual(result.returncode,1)
         self.assertIn(f'did not end for {limit} s',result.stderr)
         self.assert_gone(pid)
@@ -317,6 +327,7 @@ class UnitRunnerTests(unittest.TestCase):
                 # The run can end before the last line is written on: `swift` that was too slow to start is tried again.
                 if pids.exists():
                     time.sleep(limit); self.assert_gone(int(pids.read_text()))
+                    time.sleep(17)  # longer than the runner waits before it says why
                 output,said=child.communicate()
             if output.count('x'*70)==3000:
                 self.assertEqual(child.returncode,1)
@@ -329,21 +340,34 @@ class UnitRunnerTests(unittest.TestCase):
         passer=self.runner().Passer(write); passer.start()
         for text in ('x'*300_000,None): passer.lines.put(text)
         time.sleep(.5); got=0
-        while got<300_000: got+=len(os.read(read,65536))
+        while got<300_000 and select.select([read],[],[],30)[0]: got+=len(os.read(read,65536))
         passer.join(30); os.close(read); os.close(write)
-        self.assertIsNone(passer.failure)
+        self.assertEqual((got,passer.failure),(300_000,None))
+
+    def test_a_last_line_without_an_end_is_passed_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake=Path(tmp)/'swift'
+            fake.write_text(f'#!/usr/bin/env python3\nprint({COMPLETE!r}+"TAIL",end="")\n'); fake.chmod(0o755)
+            result=subprocess.run(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),text=True,capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('TAIL',result.stdout)
 
     # spectra-scenario: unit-tests / What is read / the reader has gone
     def test_a_run_whose_output_cannot_be_passed_on_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fake=Path(tmp)/'swift'
-            fake.write_text(f'#!/usr/bin/env python3\nprint({COMPLETE!r})\n'); fake.chmod(0o755)
-            read,write=os.pipe(); os.close(read)
-            try: result=subprocess.run(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),text=True,stdout=write,stderr=subprocess.PIPE)
-            finally: os.close(write)
-        self.assertEqual(result.returncode,1)
-        self.assertIn('passed on',result.stderr)
-        self.assertNotIn('Traceback',result.stderr)
+        # The reader goes before the first line, or when only the verdict of the runner is left to write.
+        for code,late in ((0,False),(1,False),(2,False),(0,True)):
+            with self.subTest(code=code,late=late), tempfile.TemporaryDirectory() as tmp:
+                fake,go=Path(tmp)/'swift',Path(tmp)/'go'
+                fake.write_text(f'#!/usr/bin/env python3\nimport os,sys,time\nprint({COMPLETE!r},flush=True)\nuntil=time.monotonic()+60\nwhile not os.path.exists({str(go)!r}) and time.monotonic()<until: time.sleep(.05)\nsys.exit({code})\n')
+                fake.chmod(0o755)
+                child=subprocess.Popen(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                if late: self.assertIn(b'Executed',b''.join(child.stdout.readline() for _ in range(2)))
+                if late: child.stdout.readline()  # the empty line of `print`
+                child.stdout.close(); go.touch()
+                said=child.stderr.read().decode(); child.stderr.close()
+                self.assertEqual(child.wait(60),1,said)
+                self.assertIn('passed on',said)
+                self.assertNotIn('BrokenPipeError',said)
 
     # spectra-scenario: unit-tests / A long run that keeps writing / lines, and dots without a line end
     def test_a_run_that_keeps_talking_is_not_ended(self):

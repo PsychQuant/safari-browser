@@ -26,7 +26,7 @@ final class BoundedAXWorkerTests: XCTestCase {
                 finished?.signal()
                 return "late"
             }, "expired", line: line)
-            XCTAssertLessThan(Date().timeIntervalSince(started), patience / 3, "the caller waited for the operation", line: line)
+            XCTAssertLessThan(Date().timeIntervalSince(started), patience / 3, "the caller waited for the operation, or the machine was too slow for this test", line: line)
             while Date() < deadline {
                 if entered.wait(timeout: .now() + 0.005) == .success { return }
                 if worker.isQuiescent { break }   // skipped: an operation that started does not leave before `release`
