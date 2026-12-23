@@ -113,7 +113,15 @@ check "a warning in a build that passes fails" [ "$RC" = 1 ]
 check "with the warning and its file" grep -q "/stray.txt" "$DIR/log"
 check "and the toolchain" grep -q "with .*unhandled" "$DIR/log"
 PERL5OPT=-MNoSuchModuleOfStrictBuild PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
-check "a perl that does not run is not taken for no warnings" [ "$RC" = 2 ]
+check "a perl that does not run ends the run" [ "$RC" = 2 ]
+# ... also one that fails only at one of the places where the output is read: -pe takes the colours out, -ne lists
+for OPTION in pe ne; do
+  printf '%s\n' '#!/bin/bash' "[ \"\$1\" != -$OPTION ] || exit 1" "exec \"$(PATH="${PATH#"$DIR/bin:"}" command -v perl)\" \"\$@\"" > "$DIR/bin/perl"
+  chmod +x "$DIR/bin/perl"
+  PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
+  check "output that perl -$OPTION could not read is not taken for no warnings" [ "$RC" = 2 ]
+  check "and it is said ($OPTION)" grep -q "could not be read" "$DIR/log"
+done
 rm -r "$DIR/bin"
 package 'let inLibrary = 1' ''
 env SHELLOPTS=errexit bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
@@ -129,7 +137,13 @@ for TIME in first second; do
   check "and is listed the $TIME time" grep -q "ld: warning:.*no/such/directory" "$DIR/log"
 done
 
-# a run that was killed after its build leaves the folder, and a build in it would not warn again
+# a run that was killed after its build leaves the folder, and a build in it would not warn again; the mark of an
+# earlier run without warnings must be gone by then
+perl -pi -e 's|, linkerSettings: \[\.unsafeFlags\(\["-L/no/such/directory"\]\)\]||' "$DIR/Package.swift"
+run
+check "without the linker's warning it passes again" [ "$RC" = 0 ]
+perl -pi -e "$LINKER" "$DIR/Package.swift"
+mkdir "$DIR/.build/strict-listing.killed"
 REAL="$(command -v swift)"
 mkdir "$DIR/bin"
 printf '%s\n' '#!/bin/bash' "\"$REAL\" \"\$@\"; RC=\$?" '[ "$1" != build ] || kill -9 "$(cat "$TOKILL")"' 'exit $RC' > "$DIR/bin/swift"
@@ -140,6 +154,7 @@ check "a killed run leaves its folder" [ -d "$DIR/.build/strict" ]
 run
 check "a warning of the linker is seen after it" [ "$RC" = 1 ]
 check "and is listed" grep -q "ld: warning:.*no/such/directory" "$DIR/log"
+check "and the second build of a killed run is cleared away" [ ! -e "$DIR/.build/strict-listing.killed" ]
 
 # two runs at once
 bash "$DIR/scripts/strict-build.sh" > "$DIR/first" 2>&1 & FIRST=$!

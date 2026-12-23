@@ -28,6 +28,7 @@ perl -e 'use Fcntl ":flock"; open(my $f, "<&=", 9) or exit 1; exit 0 if flock($f
 # one that no run has marked as clean is removed first.
 CLEAN="$STRICT/no-warnings"
 if [ -e "$CLEAN" ]; then rm -f "$CLEAN"; else rm -rf "$STRICT"; fi
+rm -rf .build/strict-listing.* # of a killed run too; nobody else is here
 trap 'rm -rf "$STRICT" ${LISTING:+"$LISTING"}' EXIT
 build() { local folder="$1"; shift; swift build --build-tests --manifest-cache none --scratch-path "$folder" "$@" 2>&1 9<&-; }
 
