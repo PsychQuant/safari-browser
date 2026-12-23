@@ -150,6 +150,30 @@ final class SaveImageCookieSlotTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.keys(withPrefix: "__sbr_"), [])
     }
 
+    /// A page that did not answer in time is not asked again, whoever says that the time was over; any other failure
+    /// still removes the transfer.
+    // spectra-scenario: save-image / A --with-cookies transfer whose page does not answer in time / a daemon and none
+    func testAPageThatDidNotAnswerInTimeIsNotAskedToRemoveTheTransfer() async {
+        let late = DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.ioError(DaemonClient.Error.timedOut).description)
+        for (failure, left) in [(late, 1), (SafariBrowserError.processTimedOut(command: "x", seconds: 1), 1),
+                                (SafariBrowserError.appleScriptFailed("x"), 0)] as [(Error, Int)] {
+            let page = makePage(bodies: [Self.first: (status: 200, bytes: Self.firstBytes)])
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            do {
+                _ = try await DaemonRequestContext.$current.withValue(context) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        let reply = try page.respond(script)
+                        if page.javaScripts.count == 2 { throw failure }
+                        return reply
+                    }) { try await SafariBridge.fetchResourceWithCookies(url: Self.first, sizeHardCapBytes: 10 * 1_048_576, timeoutSeconds: 30) }
+                }
+                XCTFail("\(failure)")
+            } catch { XCTAssertEqual("\(error)", "\(failure)") }
+            XCTAssertEqual(page.javaScripts.count, left == 1 ? 2 : 3, "\(failure): the scripts that were sent")
+            XCTAssertEqual(page.keys(withPrefix: "__sbr_").count, left, "\(failure)")
+        }
+    }
+
     func testAPageReplacedBeforeTheFetchCompletesFailsAtOnce() async {
         // `fetch` never settles for this address, so only the replacement can end the call before the timeout.
         let page = makePage(bodies: [:])

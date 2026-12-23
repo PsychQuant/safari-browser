@@ -26,6 +26,16 @@ enum DaemonClient {
         /// handshake, before any request byte is written, so the stateless path is safe.
         case missingCapability(String)
 
+        /// The reason of the error a transfer ends with when its time is over.
+        static let timedOut = "timeout"
+
+        /// Whether the time was over while the answer was waited for or the request was sent. A connection that was
+        /// lost for another reason has the same case and is none.
+        var isTimeout: Bool {
+            guard case .requestOutcomeUnknown(let reason) = self else { return false }
+            return reason == Self.timedOut || reason.hasSuffix(Self.ioError(Self.timedOut).description)
+        }
+
         var description: String {
             switch self {
             case .missingCapability(let capability):
@@ -315,7 +325,7 @@ enum DaemonClient {
 
         func remainingMilliseconds() throws -> Int32 {
             let now = DispatchTime.now().uptimeNanoseconds
-            guard now < end else { throw Error.ioError("timeout") }
+            guard now < end else { throw Error.ioError(Error.timedOut) }
             // poll rounds upward so sub-millisecond time remains usable.
             return Int32(min((end - now + 999_999) / 1_000_000, UInt64(Int32.max)))
         }

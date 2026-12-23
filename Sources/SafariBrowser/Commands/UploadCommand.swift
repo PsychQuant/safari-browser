@@ -22,6 +22,12 @@ struct UploadCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Allow keyboard/mouse simulation (kept for backward compatibility)")
     var allowHid = false
 
+    @Option(name: .long, help: """
+        CSS selector of a frame in the page; the file input is then looked up inside that frame. Needs --js. \
+        The frame must be of the page's own origin, and both selectors must match exactly one element.
+        """)
+    var frame: String?
+
     @Option(
         name: .long,
         help: """
@@ -163,6 +169,15 @@ struct UploadCommand: AsyncParsableCommand {
         if js {
             try checkJsSizeCap()
         }
+        // #396: the native path clicks a field of the page itself, and a ref names an element of the page itself.
+        if let frame {
+            guard js, !native, !allowHid else { throw ValidationError("--frame works only with --js, and not with --native or --allow-hid") }
+            guard !selector.isRef, !frame.isRef else { throw ValidationError("--frame takes CSS selectors; an @eN ref names an element of the page itself") }
+            let blank = " \t\n\r\u{0C}".unicodeScalars // what CSS skips; any other character can be a name
+            guard ![frame, selector].contains(where: { $0.unicodeScalars.allSatisfy(blank.contains) }) else {
+                throw ValidationError("--frame and the file input need a CSS selector that is not empty")
+            }
+        }
     }
 
     /// Enforce the 10 MB hard cap on the JS DataTransfer path. Called
@@ -171,12 +186,23 @@ struct UploadCommand: AsyncParsableCommand {
     internal func checkJsSizeCap() throws {
         let expandedPath = resolvedPath
         // Missing file is a separate error thrown in run(); don't double-error.
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: expandedPath),
-              let size = attrs[.size] as? Int else {
-            return
-        }
+        // The size of the file that is read, not of a symbolic link to it (#396). `stat` takes the path as the read
+        // does: a file's name with a slash after it names nothing.
+        var info = stat()
+        guard stat(expandedPath, &info) == 0 else { return }
+        if let notice = try jsSizeNotice(size: Int(info.st_size)) { FileHandle.standardError.write(Data(notice.utf8)) }
+    }
+
+    /// What there is to say about the size of the file on the JS path; fails above the cap.
+    func jsSizeNotice(size: Int) throws -> String? {
         if size > UploadCommand.jsHardCapBytes {
             let sizeMB = Double(size) / 1_048_576
+            if frame != nil {
+                throw ValidationError("""
+                    --js mode is capped at 10 MB (file is \(String(format: "%.1f", sizeMB)) MB). \
+                    --native cannot reach a field inside a frame, so choose this file by hand in the page.
+                    """)
+            }
             throw ValidationError("""
                 --js mode is capped at 10 MB (file is \(String(format: "%.1f", sizeMB)) MB).
                 Reason: --js uses JavaScript DataTransfer + base64 chunking which is fundamentally \
@@ -191,12 +217,9 @@ struct UploadCommand: AsyncParsableCommand {
                 (mimics human "choose file" dialog exactly). Small files (<10 MB) can still use --js.
                 """)
         }
-        if size > UploadCommand.jsSoftWarnBytes {
-            let sizeMB = Double(size) / 1_048_576
-            FileHandle.standardError.write(Data(
-                "⚠️  File is \(String(format: "%.1f", sizeMB)) MB — --js is slow for files >5 MB. Consider --native.\n".utf8
-            ))
-        }
+        guard size > UploadCommand.jsSoftWarnBytes else { return nil }
+        // `--native` cannot reach a field inside a frame, so it is no advice there (#396).
+        return "⚠️  File is \(String(format: "%.1f", Double(size) / 1_048_576)) MB — --js is slow for files >5 MB.\(frame != nil ? "" : " Consider --native.")\n"
     }
 
     func run() async throws {
@@ -495,10 +518,23 @@ struct UploadCommand: AsyncParsableCommand {
         // #233: each step looks a tab that left the pattern up again, and would name the same one each time.
         var said = Set<String>()
         let warnWriter = givenWriter.map { write in { (warning: String) in if said.insert(warning).inserted { write(warning) } } }
-        let fileData = try Data(contentsOf: URL(fileURLWithPath: path))
+        // The file may have grown since its size was checked: never more than one byte past the limit is read.
+        let fileData = try UploadFrame.readWhole(path, limit: UploadCommand.jsHardCapBytes)
         let base64 = fileData.base64EncodedString()
         let fileName = URL(fileURLWithPath: path).lastPathComponent
         let mimeType = guessMimeType(for: fileName)
+
+        // #396: a field inside a frame has a transfer of its own, bound to the document it started in.
+        if let frame {
+            let upload = UploadFrame(selector: selector, frame: frame, fileName: fileName, mimeType: mimeType)
+            try await upload.upload(base64) {
+                try await SafariBridge.doJavaScript($0, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            }
+            (warnWriter ?? TargetOptions.stderrWarnWriter)(
+                UploadFrame.oneLine("Gave \(fileName) (\(fileData.count) bytes) to \(selector) in the frame \(frame). ")
+                    + "Look at the page to see what it did with the file.\n")
+            return
+        }
 
         let buffer = UploadBuffer()
         // Record initial URL (strip fragment) to detect page navigation during chunking
@@ -590,7 +626,7 @@ struct UploadCommand: AsyncParsableCommand {
         } catch {
             // #454: a round trip that failed leaves the slot in the page. After a timeout the page is busy, and the
             // removal would wait for the same time again; a later call reclaims the slot then.
-            if case SafariBrowserError.processTimedOut = error { throw error }
+            guard ResultSlot.removalIsWorthTrying(after: error) else { throw error }
             _ = try? await SafariBridge.doJavaScript(buffer.delete, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
             throw error
         }

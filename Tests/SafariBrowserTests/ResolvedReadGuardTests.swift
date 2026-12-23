@@ -87,9 +87,9 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         _ = try await drive(guarded) { try await GetText.parse(["--url", "w1.example/2"]).run() }
         XCTAssertEqual(reads(guarded).count, 1, "no extra round trip:\n\(guarded.scripts.joined(separator: "\n---\n"))")
         let script = try XCTUnwrap(reads(guarded).first)
-        let guardAt = try XCTUnwrap(script.range(of: "SB_TARGET_CHANGED")), readAt = try XCTUnwrap(script.range(of: "get text of _t"))
+        let guardAt = try XCTUnwrap(script.range(of: "SB_TARGET_CHANGED")), readAt = try XCTUnwrap(script.range(of: "text of _t"))
         XCTAssertLessThan(guardAt.lowerBound, readAt.lowerBound)
-        XCTAssertEqual(SafariBridge.textReadScript(docRef: "document of window id 101", target: .windowID(101, tabInWindow: nil)), """
+        XCTAssertEqual(SafariBridge.propertyReadScript("text", docRef: "document of window id 101", checking: .windowID(101, tabInWindow: nil), visibility: false), """
             tell application "Safari"
                 get text of document of window id 101
             end tell
@@ -200,7 +200,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                         try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                             let reply = try fake.respond(script)
                             if fake.enumerations == 1 { fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }
-                            if script.contains("get text of"), script.contains("tab 2 of window id 101") { held.tab2 = true; return "" }
+                            if script.contains("text of"), script.contains("tab 2 of window id 101") { held.tab2 = true; return "" }
                             return reply
                         }) { try await GetText.parse(["--url", "w1.example", "--first-match"]).run() }
                     }

@@ -28,8 +28,8 @@ struct JSCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-        try await BlockingDialogGate.withSingleProbe {
-            try await runCommand()
+        try await PageVisibilityWatch.reading {
+            try await BlockingDialogGate.withSingleProbe { try await runCommand() }
         }
     }
 
@@ -453,7 +453,10 @@ struct JSCommand: AsyncParsableCommand {
         var target = initialTarget
         let slotTab: SafariBridge.TargetDocument
         do {
-            _ = try await SafariBridge.doJavaScript(slot.presetScript, following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
+            // #321: this does not read the page yet; the call that runs the code asks for the visibility.
+            _ = try await PageVisibilityWatch.$current.withValue(nil) {
+                try await SafariBridge.doJavaScript(slot.presetScript, following: &target, firstMatch: firstMatch, warnWriter: warnWriter)
+            }
             slotTab = target
         } catch {
             await SafariBridge.removeResultSlot(slot, target: target, firstMatch: firstMatch, after: error)

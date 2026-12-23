@@ -69,7 +69,9 @@ struct GetText: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
-    func run() async throws {
+    func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
+
+    private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart()
         // #220: `--first-match` used to be dropped here, so an ambiguous target threw although the
@@ -127,7 +129,9 @@ struct GetSource: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
-    func run() async throws {
+    func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
+
+    private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart()
         print(try await SafariBridge.getCurrentSource(target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()))
@@ -145,7 +149,9 @@ struct GetHTML: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
-    func run() async throws {
+    func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
+
+    private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart()
         var documentTarget = try await target.resolveFirstMatchOnce()
@@ -188,7 +194,9 @@ struct GetValue: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
-    func run() async throws {
+    func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
+
+    private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart()
         let result = try await SafariBridge.doJavaScript(
@@ -199,6 +207,8 @@ struct GetValue: AsyncParsableCommand {
             throw SafariBrowserError.elementNotFound(selector)
         }
         print(result)
+        // The value of a `<progress>` or `<li>` is a number, and one of a custom element can be anything.
+        await PageVisibilityWatch.askApart()
     }
 }
 
@@ -216,7 +226,9 @@ struct GetAttr: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
-    func run() async throws {
+    func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
+
+    private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart()
         let result = try await SafariBridge.doJavaScript(
@@ -241,14 +253,18 @@ struct GetCount: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
-    func run() async throws {
+    func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
+
+    private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart()
+        PageVisibilityWatch.current?.asksApartOnly()
         let result = try await SafariBridge.doJavaScript(
             "document.querySelectorAll('\(selector.escapedForJS)').length",
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
         print(result)
+        await PageVisibilityWatch.askApart()
     }
 }
 
@@ -263,7 +279,9 @@ struct GetBox: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
-    func run() async throws {
+    func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
+
+    private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart()
         let result = try await SafariBridge.doJavaScript(
