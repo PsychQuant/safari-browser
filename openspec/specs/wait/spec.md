@@ -36,7 +36,7 @@ The target SHALL be resolved once, before the first poll. Resolution time counts
 2. A URL-pattern target (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) SHALL be followed through its window's URL list. The first poll SHALL compare that list with the one read while resolving; every later poll with the previous poll's. While the tabs to its left are unchanged and its position still shows the URL it showed before, the tab is read in place. When that URL is shown by exactly one tab, and by exactly one tab before, the tab has moved there and SHALL be read at the new position. When its position shows another URL, the tabs to its left and the tab count are unchanged, the tabs to its right did not all move one place left, and the URL it showed is either shown by no tab now or was shown by several tabs before, it navigated: its new URL is read and becomes the URL to follow. Anything else SHALL fail with the target-tab-changed error; in particular a URL that was shown by one tab and is now shown by several tabs is ambiguous and is not followed, and so is a tab that navigates to the URL its right neighbour shows (the observation is the same as the tab closing and a tab opening at the end).
 3. `--document N`, `--window N --tab-in-window M` and `--window-id W --tab-in-window M` SHALL read the tab at that position in its window, and SHALL fail with the target-tab-changed error only when that position no longer exists. With `--window-id W --tab-in-window M`, a window or tab that does not exist at command start SHALL fail with a document-not-found error.
 
-When Safari gives no id for the window of the target, a target with `--profile` or a URL flag SHALL fail before the first poll, with an error that names the target and the way that needs no id, `--window N --tab-in-window M` without those flags: a window number alone says neither which tab a URL meant nor whose window it is once the order of the windows changes. The target SHALL be looked up once within the profile, so that this is seen also when another window of the profile has an id. Without those flags the user named a position, and every poll SHALL read what is at that position then: a tab by its number SHALL NOT become the current tab of its window.
+When Safari gives no id for the window of the target, a target with `--profile`, a URL flag, `--document N` or `--tab-in-window M` SHALL fail before the first poll, with an error that names the target and the way that needs no id, `--window N` alone: a window number says neither which tab was meant nor whose window it is once the order of the windows changes. A target within a profile SHALL be looked up once, so that this is seen also when another window of the profile has an id. The default target and `--window N` SHALL be read as the current tab of that window at each poll, without a check that it is still the same tab.
 
 An empty `--for-url`, or one of white space only, SHALL be refused before anything is read.
 
@@ -119,13 +119,13 @@ A poll that reads a window's tab URLs (forms 2 and 3) SHALL read them as one App
 #### Scenario: a window without an id
 
 - **WHEN** Safari gives no id for the windows and user runs `wait` with a target
-- **THEN** a target with `--profile` or a URL flag is refused, and a position is read
+- **THEN** a target that names a tab or a profile is refused, and the current tab of a window is read
 
 ##### Example: a window of a profile
 
 - **GIVEN** window 1 of another profile and windows 2 and 3 of profile P, none with an id
 - **WHEN** user runs `safari-browser wait` with `--js` or `--for-url` and `--profile P`, alone or with `--window 1`, `--document 1` or `--window 1 --tab-in-window 1`
-- **THEN** the wait fails, the error names `P` and `--window N --tab-in-window M`, and no page was read
+- **THEN** the wait fails, the error names `P` and `--window N`, and no page was read
 
 ##### Example: the other window has one
 
@@ -137,26 +137,26 @@ A poll that reads a window's tab URLs (forms 2 and 3) SHALL read them as one App
 
 - **GIVEN** a window without an id whose tabs show `https://plaud.example/a` and `https://plaud.example/b`
 - **WHEN** user runs `safari-browser wait --js "window.ready" --url "plaud.example/a"`, or `--for-url "/b"`
-- **THEN** the wait fails, the error names `plaud.example/a` and `--window N --tab-in-window M`, and no page was read
+- **THEN** the wait fails, the error names `plaud.example/a` and `--window N`, and no page was read
 
-##### Example: a position
+##### Example: a tab named by its place
 
-- **GIVEN** two windows without an id, and a condition or address that holds in window 2
-- **WHEN** user runs `safari-browser wait` with `--window 2`, `--document 2` or `--window 2 --tab-in-window 1`
+- **GIVEN** a window without an id that has two tabs
+- **WHEN** user runs `safari-browser wait` with `--window 1 --tab-in-window 1`, `--window 1 --tab-in-window 2`, `--document 1` or `--document 2`
+- **THEN** the wait fails, the error names that window and tab or that document, and `--window N`, and no page was read
+
+##### Example: the current tab
+
+- **GIVEN** two windows without an id
+- **WHEN** user runs `safari-browser wait` without a target or with `--window 2`, and the condition or address holds in the current tab of the first or the second window
 - **THEN** the wait ends well
-
-##### Example: the tab at the position stops being the current one
-
-- **GIVEN** a window without an id whose first tab is the current one, and a condition that holds in its second tab
-- **WHEN** user runs `safari-browser wait` with `--window 1 --tab-in-window 1` or `--document 1`, and the second tab becomes the current one after the first poll
-- **THEN** the wait times out
 
 ---
 ### Requirement: Wait for JS condition
 
 The system SHALL poll a JavaScript expression every 500 ms until it evaluates to a truthy value, then exit. The target SHALL be resolved once, before the first poll, and anchored as `js` anchors it: the default target and `--window N` are checked on every poll to still be the window's current tab (while the window's current tab could be read at command start, as the wait for a URL pattern states), a URL-pattern target is followed as the following paragraph says, and `--document N` and `--window N --tab-in-window M` name a position and are not identity-checked. A tab that has vanished SHALL fail with the target-tab-changed error, and SHALL NOT list the tabs of other profiles. Resolution time counts against `--timeout`, and the first poll SHALL always run, even when resolution used up the timeout. `--timeout` bounds when a poll after the first may start, and after an unsatisfied poll the wait SHALL ask to sleep no longer than until the deadline. It does not bound how long the command takes: resolving the target and a poll that has started are not cut short by `--timeout`, so the command can end later than it. The command's help SHALL say that the command can end later than `--timeout`. Each poll SHALL probe for a blocking dialog on the window it reads, as `js` does. `--timeout 0` or a negative value SHALL poll once.
 
-A URL-pattern target SHALL be followed through its window's URL list by the rules that the wait for a URL pattern follows it by (form 2 there), and the wait SHALL fail with the target-tab-changed error when they lose it or when the URL it shows no longer matches the pattern, whether or not another tab matches, with and without `--first-match`. An answer SHALL count only when the tab showed, just before the condition ran, the URL that was read for it; that URL SHALL be read in the same AppleScript, which SHALL also check the pattern before the condition runs (for `--url-regex` it is checked just before the script, since AppleScript has no regular expressions). Otherwise the tab is followed once more in the same poll, and when its URL has changed again the poll says nothing and the next one goes on. The URL of the page SHALL NOT be part of the script, nor of an error about its time limit, except as far as the user gave it. The windows are listed once for the whole wait, also when the tab moves; only a place that is gone between the two reads costs one more listing. What the rules cannot tell apart is not detected here either: a tab that closes while another one that matches opens in its place. What the wait for a URL pattern says about a window without an id holds here as well.
+A URL-pattern target SHALL be followed through its window's URL list by the rules that the wait for a URL pattern follows it by (form 2 there), and the wait SHALL fail with the target-tab-changed error when they lose it or when the URL it shows no longer matches the pattern, whether or not another tab matches, with and without `--first-match`. An answer SHALL count only when the tab showed, just before the condition ran, the URL that was read for it; that URL SHALL be read in the same AppleScript, which SHALL also check the pattern before the condition runs (for `--url-regex` it is checked just before the script, since AppleScript has no regular expressions). Otherwise the tab is followed once more in the same poll, and when its URL has changed again the poll says nothing and the next one goes on. The URL of the page SHALL NOT be part of the script, nor of an error about its time limit, except as far as the user gave it. The windows are listed once for the whole wait, also when the tab moves; only a place that is gone between the two reads costs one more listing. What the rules cannot tell apart is not detected here either: a tab that closes while another one that matches opens in its place, or a tab with the same URL that slides into its place. What the wait for a URL pattern says about a window without an id holds here as well.
 
 A comment at the end of the condition SHALL NOT break it. An empty condition, or one of white space only, SHALL be refused before anything is read. When no poll got an answer from the page, as with a condition that does not parse, the timeout error SHALL say that the condition may not have run and has to be one expression, before it says anything about a hidden page.
 
