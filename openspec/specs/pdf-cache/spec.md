@@ -27,7 +27,7 @@
 
 1. a tab-targeting flag: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window` or `--window-id` (each with or without `--tab-in-window`), `--document`, or `--tab`;
 2. `--key <prefix>`;
-3. `--source webkit-pdfs --file <name>`.
+3. `--source webkit-pdfs` with `--file <name>` or `--file <folder>/<name>`.
 
 When no selection is given, the command SHALL fail before reading the cache and before creating any file. When more than one selection form is given, the command SHALL fail with a usage error. `--first-match` alone is not a selection. `pdf-cache get` SHALL refuse `--profile` with a usage error: it reads the default profile's network cache only, a named profile keeps its own store that is not read, and matching a named profile's tab URL against the default store could copy the default profile's version of the same URL. `pdf-cache list` SHALL say, when it finds nothing, that it read the default profile's network cache. The command SHALL NOT choose the newest, the largest, or the only PDF on the caller's behalf.
 
@@ -36,6 +36,12 @@ When no selection is given, the command SHALL fail before reading the cache and 
 - **WHEN** `safari-browser pdf-cache get out.pdf` runs with no selection flag
 - **THEN** the command fails naming the three selection forms
 - **AND** `out.pdf` does not exist afterwards and the cache was not read
+
+##### Example: what the error names
+
+- **GIVEN** any cache
+- **WHEN** `safari-browser pdf-cache get out.pdf` runs
+- **THEN** the error contains `--key <prefix>`, `--file <folder>/<name>` and a tab flag, and no file was written
 
 #### Scenario: a profile is refused
 
@@ -169,7 +175,7 @@ For a tab-targeting selection, the command SHALL read the target tab's URL throu
 ---
 ### Requirement: URLs are shown without query or fragment
 
-The query and fragment SHALL be located among Unicode scalars, so that a combining mark after `?` or `#` cannot hide them. Every URL the command itself prints — in list rows, JSON, `get` output, and its own error messages — SHALL be shown with its query and fragment removed, and through `URLText.redactURL`, so without credentials or path parameters and with a long address cut. File names inside the `WebKitPDFs-*` folders and filesystem paths are not reduced, only printed with odd characters escaped (they are local file names, and `--file` needs the actual name, or `<folder>/<name>`); they are not URLs. Errors raised by the shared tab resolution when a tab flag matches no tab or several tabs (`documentNotFound`, `ambiguousWindowMatch`) list the URLs of open tabs as they do for every command; they are not produced by this command and are outside this requirement. Matching SHALL use the complete URL as specified in "A tab selection maps to a record by exact URL"; only display is reduced. The JSON field `has_query` SHALL say whether a query was removed.
+The query and fragment SHALL be located among Unicode scalars, so that a combining mark after `?` or `#` cannot hide them. Every URL the command itself prints — in list rows, JSON, `get` output, and its own error messages — SHALL be shown with its query and fragment removed, and through `URLText.redactURL`, so without credentials or path parameters. An address SHALL NOT be cut, because its end is the file name. File names inside the `WebKitPDFs-*` folders and filesystem paths are not reduced: rows and errors escape odd characters in them, and JSON has them as they are (they are local file names, and `--file` needs the actual name, or `<folder>/<name>`); they are not URLs. Errors raised by the shared tab resolution when a tab flag matches no tab or several tabs (`documentNotFound`, `ambiguousWindowMatch`) list the URLs of open tabs as they do for every command; they are not produced by this command and are outside this requirement. Matching SHALL use the complete URL as specified in "A tab selection maps to a record by exact URL"; only display is reduced. The JSON field `has_query` SHALL say whether a query was removed.
 
 #### Scenario: a signed URL is listed
 
@@ -200,6 +206,12 @@ The query and fragment SHALL be located among Unicode scalars, so that a combini
 - **GIVEN** a cached PDF of `https://pub.example/x;jsessionid=AB/main.pdf`
 - **WHEN** the tab shows that address, or the one with `jsessionid=CD`
 - **THEN** the first selects the PDF and the second matches nothing
+
+##### Example: two long addresses
+
+- **GIVEN** two addresses of more than 300 characters that differ only in their last part, `alpha.pdf` and `beta.pdf`
+- **WHEN** they are shown
+- **THEN** each is shown to its end, and they differ
 
 ---
 ### Requirement: The cache layout is validated and unsupported layouts fail closed
@@ -266,7 +278,7 @@ A record that fails class 3 while others parse SHALL be left out of `list` outpu
 #### Scenario: same name in two folders
 
 - **WHEN** `--source webkit-pdfs --file a.pdf` finds `a.pdf` in two folders
-- **THEN** the command fails, lists both folders, and names `--file <folder>/<name>` as the next step, not `--key`, which this form refuses
+- **THEN** the command fails, lists both folders, and names `--file <folder>/<name>` as the next step, not `--key`, which this form refuses; it says that files with one name can be different PDFs, and that a person has to say which
 
 ##### Example: the refusal
 
@@ -323,7 +335,14 @@ When `pdf-cache get` with a tab flag finds no cached record, its error SHALL add
 ---
 ### Requirement: The listing is for a person who identifies a PDF
 
-A row of `pdf-cache list` is not tied to any tab, and its URL has no query, so a row with the URL of a tab can be a different PDF. Text that names the listing SHALL say so and SHALL NOT offer it as the next step of a selection that failed. This holds for the legends, a caution on standard error with `--json`, the help of `get`, and the errors for no selection and for a tab without a record. A tab selection that finds no record, or several, SHALL name `save-pdf`, which saves what the tab holds. A key prefix that matches several SHALL ask for a longer prefix. The note about bodies that were not considered SHALL say that `pdf-cache list` does not show them.
+A row of `pdf-cache list` is not tied to any tab, and its URL has no query, so a row with the URL of a tab can be a different PDF. This closed list of places SHALL say that a row is not tied to any tab and that it is for a PDF a person identifies, and none SHALL offer the listing as the next step of a selection that failed:
+
+1. the legend of `list`, for each source, which is written when there is a row;
+2. the caution that `list --json` writes on standard error, for each source;
+3. the help of `get`;
+4. the errors of `get` for no selection, for a `--key` that is too short, for a `--file` that matches nothing, and for a tab without a record.
+
+The caution and the legend SHALL describe the rows of their source: rows of the cache have an address without its query, and rows of the `WebKitPDFs` folders have a file name, which different PDFs can share. The error for no selection SHALL name `save-pdf` as well. The error for a `--file` that matches nothing SHALL name `pdf-cache list --source webkit-pdfs`. A tab selection that finds no record, or several, SHALL name `save-pdf`, which saves what the tab holds. A key prefix that matches several SHALL ask for a longer prefix. The note about bodies that were not considered SHALL say that `pdf-cache list` does not show them.
 
 #### Scenario: a tab selection that cannot decide
 
@@ -355,11 +374,22 @@ A row of `pdf-cache list` is not tied to any tab, and its URL has no query, so a
 
 #### Scenario: the listing says what a row is for
 
-- **WHEN** `pdf-cache list` runs, with or without `--json`, or `pdf-cache get` gets no selection
-- **THEN** the text says that a row is not tied to any tab and that it is for a PDF a person has identified
+- **WHEN** `pdf-cache list` writes rows, with or without `--json`, or an error of `get` names the listing
+- **THEN** the text says that a row is not tied to any tab and that it is for a PDF a person identifies
 
-##### Example: legend, caution and refusal
+##### Example: what list writes
 
-- **GIVEN** any cache
-- **WHEN** the legend, the caution of `--json`, and the error for no selection are printed
-- **THEN** each contains `not tied to any tab`
+| `list` with one PDF | Standard error |
+| --- | --- |
+| `--source cache`, with and without `--json` | says `not tied to any tab` |
+| `--source webkit-pdfs`, with and without `--json` | says `not tied to any tab`, and does not speak of a URL |
+
+##### Example: errors that name the listing
+
+| `pdf-cache get out.pdf` with | The error |
+| --- | --- |
+| nothing | says `not tied to any tab`, and names `save-pdf` |
+| `--key abc` | says `not tied to any tab` |
+| `--source webkit-pdfs --file nope.pdf` | says `not tied to any tab`, and names `pdf-cache list --source webkit-pdfs` |
+
+---
