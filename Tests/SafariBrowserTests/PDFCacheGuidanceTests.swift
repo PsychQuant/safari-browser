@@ -25,6 +25,7 @@ final class PDFCacheGuidanceTests: XCTestCase {
 
     // MARK: - #340: the listing is for a person, not a next step
 
+    // spectra-scenario: pdf-cache / a tab selection that cannot decide / no record
     func testATabMissDoesNotSendTheCallerToPickFromTheListing() {
         let text = message { try PDFCacheSelection.select(tabURL: "https://e.org/a.pdf", from: []) }
         XCTAssertFalse(text.contains("to see what is cached"), text)
@@ -34,6 +35,7 @@ final class PDFCacheGuidanceTests: XCTestCase {
         XCTAssertTrue(text.contains("safari-browser save-pdf"), text)
     }
 
+    // spectra-scenario: pdf-cache / a tab selection that cannot decide / two records
     func testTwoRecordsForATabDoNotSayPickAKey() {
         let text = message {
             try PDFCacheSelection.select(tabURL: "https://e.org/a.pdf",
@@ -46,9 +48,13 @@ final class PDFCacheGuidanceTests: XCTestCase {
         XCTAssertTrue(text.contains("a person has identified"), text)
     }
 
+    // spectra-scenario: pdf-cache / a key prefix that matches several / two keys with one start
     func testAKeyPrefixMatchingSeveralAsksForALongerOne() {
-        let text = PDFCacheFailure.ambiguous(subject: "key prefix AAAAAAAA", candidates: ["x"]).message
-        XCTAssertTrue(text.contains("longer --key prefix"), text)
+        let scan = WebKitCacheReader.Scan(pdfs: ["1", "2"].map {
+            cached("AAAAAAAA" + $0 + String(repeating: "0", count: 31), "https://e.org/\($0).pdf")
+        }, unreadableKeys: [])
+        let text = message { try PDFCacheSelection.select(keyPrefix: "AAAAAAAA", scan: scan) }
+        XCTAssertTrue(text.contains("Re-run with a longer --key prefix naming one of them."), text)
         XCTAssertFalse(text.contains("save-pdf"), text)
     }
 
@@ -59,6 +65,7 @@ final class PDFCacheGuidanceTests: XCTestCase {
         XCTAssertTrue(note.contains("`pdf-cache list` does not show them"), note)
     }
 
+    // spectra-scenario: pdf-cache / the listing says what a row is for / legend, caution and refusal
     func testTheLegendsSayARowIsForAPersonToIdentify() {
         let cache = PDFCacheFormat.cacheListing([], limit: 1, timeZone: .gmt).legend
         XCTAssertTrue(cache.contains("not tied to any tab"), cache)
@@ -67,10 +74,14 @@ final class PDFCacheGuidanceTests: XCTestCase {
         let files = PDFCacheFormat.temporaryListing([], limit: 1, timeZone: .gmt).legend
         XCTAssertTrue(files.contains("a person has identified"), files)
         XCTAssertTrue(files.contains("<folder>/<name>"), files)
+        for text in [cache, PDFCacheFormat.listingCaution, PDFCacheFailure.selectionRequired.message] {
+            XCTAssertTrue(text.contains("not tied to any tab"), text)
+        }
     }
 
     // MARK: - #337: duplicates in the WebKitPDFs folders can be selected
 
+    // spectra-scenario: pdf-cache / same name in two folders / the refusal
     func testTheSameNameInTwoFoldersIsRefusedWithAWayThatWorks() {
         let pdfs = [temporary("WebKitPDFs-A", "a.pdf"), temporary("WebKitPDFs-B", "a.pdf")]
         let text = message { try PDFCacheSelection.select(fileName: "a.pdf", from: pdfs) }
@@ -79,6 +90,7 @@ final class PDFCacheGuidanceTests: XCTestCase {
         XCTAssertTrue(text.contains("the same name"), text)
     }
 
+    // spectra-scenario: pdf-cache / folder and name select one / which file is selected
     func testFolderAndNameSelectsOne() throws {
         let pdfs = [temporary("WebKitPDFs-A", "a.pdf"), temporary("WebKitPDFs-B", "a.pdf")]
         XCTAssertEqual(try PDFCacheSelection.select(fileName: "WebKitPDFs-B/a.pdf", from: pdfs), pdfs[1])
@@ -86,6 +98,7 @@ final class PDFCacheGuidanceTests: XCTestCase {
 
     /// A candidate line escapes the name, so the way out cannot be "paste what is shown": a name with a dash or
     /// a double space would then match nothing. The folder is shown as it is, and the name is what was typed.
+    // spectra-scenario: pdf-cache / folder and name select one / a name that a row escapes
     func testTheWayOutWorksForANameACandidateLineEscapes() throws {
         let name = "Paper \u{2014}  Final.pdf"
         let pdfs = [temporary("WebKitPDFs-A", name), temporary("WebKitPDFs-B", name)]
@@ -119,6 +132,7 @@ final class PDFCacheGuidanceTests: XCTestCase {
         XCTAssertTrue(help.contains("a person has identified"), help)
     }
 
+    // spectra-scenario: pdf-cache / folder and name select one / what matches nothing
     func testAFolderThatWasNotListedMatchesNothing() {
         let pdfs = [temporary("WebKitPDFs-A", "a.pdf")]
         for wanted in ["WebKitPDFs-B/a.pdf", "../WebKitPDFs-A/a.pdf", "WebKitPDFs-A/../WebKitPDFs-A/a.pdf", "/a.pdf"] {
@@ -147,16 +161,24 @@ final class PDFCacheGuidanceTests: XCTestCase {
         XCTAssertEqual(redacted, .init(display: "https://e.org/a.pdf", hadQuery: true))
     }
 
+    // spectra-scenario: pdf-cache / an address holds a secret outside the query / a session id and a password
     func testListingsAndCandidatesCarryNoPathParameter() throws {
-        let pdf = cached(String(repeating: "A", count: 40), "https://pub.example/x;jsessionid=SECRET/main.pdf?sig=SECRET")
-        let rows = PDFCacheFormat.cacheListing([pdf], limit: 1, timeZone: .gmt).rows.joined()
-        XCTAssertFalse(rows.contains("SECRET"), rows)
-        XCTAssertFalse(PDFCacheFormat.candidateLine(pdf).contains("SECRET"))
-        let json = String(decoding: try PDFCacheFormat.cacheListingJSON([pdf], limit: 1), as: UTF8.self)
-        XCTAssertFalse(json.contains("SECRET"), json)
+        for (url, hasQuery) in [("https://pub.example/x;jsessionid=SECRET/main.pdf?sig=SECRET", true),
+                                ("https://user:SECRET@pub.example/main.pdf", false),
+                                ("https://e.org/a.pdf?sig=SECRET#page=2", true)] {
+            let pdf = cached(String(repeating: "A", count: 40), url)
+            let rows = PDFCacheFormat.cacheListing([pdf], limit: 1, timeZone: .gmt).rows.joined()
+            XCTAssertFalse(rows.contains("SECRET"), rows)
+            XCTAssertFalse(PDFCacheFormat.candidateLine(pdf).contains("SECRET"))
+            let json = String(decoding: try PDFCacheFormat.cacheListingJSON([pdf], limit: 1), as: UTF8.self)
+            XCTAssertFalse(json.contains("SECRET"), json)
+            XCTAssertEqual(PDFCacheURL.redact(url).hadQuery, hasQuery, url)
+        }
+        XCTAssertEqual(PDFCacheURL.redact("https://e.org/a.pdf?sig=SECRET#page=2").display, "https://e.org/a.pdf")
     }
 
     /// Display only: matching stays on the whole string.
+    // spectra-scenario: pdf-cache / an address holds a secret outside the query / matching uses the whole address
     func testATabIsStillMatchedByItsWholeURL() throws {
         let url = "https://pub.example/x;jsessionid=AB/main.pdf"
         let pdf = cached(String(repeating: "A", count: 40), url)
