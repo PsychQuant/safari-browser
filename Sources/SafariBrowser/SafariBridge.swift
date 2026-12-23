@@ -2895,25 +2895,33 @@ enum SafariBridge {
         target: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
-        profile: String? = nil,
-        replacing expected: String? = nil
+        profile: String? = nil
     ) async throws -> String {
-        // #233: with `replacing`, only a tab that still has that title is written to: the target may be another tab
-        // than the one the title was read from. Normalized, because the arguments of a process are decomposed on the way.
-        let write = "document.title = \(newTitle.jsStringLiteral)"
-        let script = expected.map { "document.title.normalize() === \($0.jsStringLiteral).normalize() && (\(write))" } ?? write
         // Use JS path because `set name of <docRef>` in AppleScript is
         // unreliable across Safari versions and gets immediately
         // overwritten when the page's own <title> updates. Setting
         // `document.title` is the canonical web-standard mechanism.
         _ = try await doJavaScript(
-            script,
+            "document.title = \(newTitle.jsStringLiteral)",
             target: target,
             firstMatch: firstMatch,
             warnWriter: warnWriter,
             profile: profile
         )
         return newTitle
+    }
+
+    /// Takes the marker pair off the title, when it has one, in one step in the page (#233): a title that was read
+    /// first could change before it is written, or be written to another tab than the one it was read from.
+    static func removeTitleMarker(
+        target: TargetDocument, firstMatch: Bool, warnWriter: ((String) -> Void)?, profile: String?
+    ) async throws {
+        let (before, after) = (MarkerConstants.prefix.jsStringLiteral, MarkerConstants.suffix.jsStringLiteral)
+        _ = try await doJavaScript(
+            "(function(){ var b = \(before), a = \(after), t = document.title; "
+                + "if (t.length >= b.length + a.length && t.slice(0, b.length) === b && t.slice(-a.length) === a) "
+                + "document.title = t.slice(b.length, t.length - a.length); return ''; })()",
+            target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
     }
 
     /// Read `document.title` via JS so the value is symmetric with

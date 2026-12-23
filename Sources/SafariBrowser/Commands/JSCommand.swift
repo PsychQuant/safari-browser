@@ -547,7 +547,8 @@ struct JSCommand: AsyncParsableCommand {
                 throw SafariBrowserError.appleScriptFailed(
                     "JavaScript result: the page was replaced while the command ran (the result slot is gone, and it cannot be told that the tab navigated: its address did not change, or other tabs of the window changed as well, or it shows the address of the next tab), so it cannot be known whether the code ran. It was not run again.")
             case .notStarted:
-                continue                                         // nothing ran for this form: try the next
+                ranIn = nil                                      // nothing ran for this form: try the next
+                continue
             }
         }
         throw SafariBrowserError.appleScriptFailed(

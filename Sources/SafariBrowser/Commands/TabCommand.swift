@@ -206,23 +206,8 @@ struct TabUnmarkCommand: AsyncParsableCommand {
             let target = try await self.target.pinWindowAtStart()
             let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
             let profile = target.resolveProfile()
-            // Read via document.title to match how setTabTitle wrote it.
-            let title = try await SafariBridge.getDocumentTitle(
-                target: resolvedTarget,
-                firstMatch: firstMatch,
-                warnWriter: warnWriter,
-                profile: profile
-            )
-            if let original = MarkerConstants.unwrap(title: title) {
-                try await SafariBridge.setTabTitle(
-                    original,
-                    target: resolvedTarget,
-                    firstMatch: firstMatch,
-                    warnWriter: warnWriter,
-                    profile: profile,
-                    replacing: title
-                )
-            }
+            try await SafariBridge.removeTitleMarker(
+                target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             // No marker present → nothing to do, exit 0.
         } catch {
             FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))

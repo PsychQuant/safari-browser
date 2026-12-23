@@ -560,28 +560,43 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// `tab unmark` read the title of tab 1, which leaves before the title is written: tab 2 keeps its own.
+    /// Tab 1 leaves before `tab unmark` reaches it: tab 2 loses its marker if it has one, and never gets another title.
     // spectra-scenario: document-targeting / The first match navigates away before the read / tab unmark
-    func testUnmarkWritesOnlyWhereTheTitleIsTheOneItRead() async throws {
-        for (leaves, title) in [(2, "second"), (nil, "second")] as [(Int?, String)] {
+    func testUnmarkNeverGivesATabTheTitleOfAnother() async throws {
+        for (leaves, title, left) in [(true, "second", "second"), (true, "\\u200bsecond\\u200b", "second"), (false, "\\u200bsecond\\u200b", "\u{200B}second\u{200B}")] {
             final class Sent: @unchecked Sendable { var count = 0 }
             let fake = FakeSafari(), first = FakePage(), second = FakePage(), sent = Sent()
             _ = first.evaluate("var document = { title: '\\u200bfirst\\u200b' }"); _ = second.evaluate("var document = { title: '\(title)' }")
             let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
-            _ = try await capturedStderr {
-                try? await DaemonRequestContext.$current.withValue(context) {
+            let stderr = try await capturedStderr {
+                do { try await DaemonRequestContext.$current.withValue(context) {
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                         guard script.contains("do JavaScript") else { return try fake.respond(script) }
                         sent.count += 1
-                        if sent.count == leaves { fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }
+                        if sent.count == 1, leaves { fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }
                         _ = try fake.respond(script)
                         return try (script.contains("tab 2 of window id 101") ? second : first).respond(script)
                     }) { try await TabUnmarkCommand.parse(["--url", "w1.example", "--first-match"]).run() }
+                } } catch { XCTFail("\(error)") }
+            }
+            XCTAssertEqual(sent.count, leaves ? 2 : 1, "the title is read and written in one step")
+            XCTAssertEqual(second.evaluate("document.title"), left)
+            XCTAssertEqual(first.evaluate("document.title"), leaves ? "\u{200B}first\u{200B}" : "first")
+            XCTAssertEqual(stderr.contains("window 1 tab 2 (of 2 matches)"), leaves, stderr)
+        }
+    }
+
+    /// A title that has only one of the two marks, or is one mark, is not a marked one.
+    func testUnmarkLeavesATitleThatIsNotMarked() async throws {
+        for title in ["", "\\u200b", "\\u200bx", "x\\u200b", "x"] {
+            let fake = FakeSafari(), page = FakePage()
+            _ = page.evaluate("var writes = 0, now = '\(title)', document = { get title() { return now; }, set title(t) { writes++; now = t; } }")
+            try await drive(fake) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ try $0.contains("do JavaScript") ? page.respond($0) : fake.respond($0) }) {
+                    try await TabUnmarkCommand.parse(["--url", "w1.example/2"]).run()
                 }
             }
-            XCTAssertGreaterThanOrEqual(sent.count, 2)
-            XCTAssertEqual(second.evaluate("document.title"), title, "\(String(describing: leaves))")
-            if leaves == nil { XCTAssertEqual(first.evaluate("document.title"), "first") }
+            XCTAssertEqual(page.evaluate("'' + writes"), "0", title)
         }
     }
 
@@ -736,22 +751,60 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// Without the id of its window there is only the position to look at.
+    /// `js --large` on the front window, whose id cannot be read: there is only the position to look at. Something else
+    /// is at that position after the code ran, or nothing changed.
     // spectra-scenario: document-targeting / The code of js navigates its own tab / a window without an id
     func testAWindowWithoutAnIDIsJudgedByThePositionAlone() async throws {
-        let new = "https://new.example/"
+        final class Front: @unchecked Sendable { var url = "https://w1.example/1", asked = 0 }
         for navigates in [true, false] {
-            final class Front: @unchecked Sendable { var url = "https://w1.example/1" }
-            let front = Front()
-            let to = try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
-                await DaemonRequestContext.$appleScriptRunner.withValue({ _ in front.url }) {
-                    let before = await JSCommand.TabBefore.read(.frontWindow, firstMatch: false, profile: nil)
-                    if navigates { front.url = new }
-                    return await XCTUnwrapAsync(before)?.navigatedTo()
-                }
+            let front = Front(), page = FakePage()
+            let stderr = try await capturedStderr {
+                do { try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        if script.contains("set _id to id of window 1") {
+                            front.asked += 1
+                            throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2)
+                        }
+                        XCTAssertFalse(script.contains("window id"), script)
+                        guard script.contains("do JavaScript") else { return script.contains("URL of") ? front.url : "ok" }
+                        let reply = try page.respond(script)
+                        guard navigates, script.contains("__goAway") else { return reply }
+                        front.url = "https://new.example/"; page.replaceDocument()
+                        return ""
+                    }) { try await JSCommand.parse(["--large", "(window.__goAway = 1, 'done')"]).run() }
+                } } catch { XCTFail("\(error)") }
             }
-            XCTAssertEqual(to, navigates ? new : nil)
+            XCTAssertEqual(front.asked, 1)
+            XCTAssertEqual(stderr.contains("the code navigated the page (now at https://new.example/)"), navigates, stderr)
         }
+    }
+
+    /// Neither form of the code parses, and the page goes elsewhere by itself between the two: nothing ran.
+    // spectra-scenario: document-targeting / The code of js navigates its own tab / code that did not run
+    func testAPageThatLeavesBeforeAnyCodeRanIsNoNavigationOfTheCode() async throws {
+        final class Left: @unchecked Sendable { var gone = false }
+        let fake = FakeSafari(), page = FakePage(), left = Left()
+        [2, 3].forEach { fake.navigate(window: 1, tab: $0, to: "https://other.example/\($0)") }
+        var failure: Error?
+        let stderr = try await capturedStderr {
+            do {
+                try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        let answer = try fake.respond(script)
+                        guard script.contains("do JavaScript") else { return answer }
+                        let reply = try page.respond(script)
+                        if reply.contains("idle"), !left.gone {
+                            left.gone = true
+                            page.replaceDocument(); fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/home")
+                        }
+                        return reply
+                    }) { try await JSCommand.parse(["--large", "var (", "--url", "w1.example/1"]).run() }
+                }
+            } catch { failure = error }
+        }
+        XCTAssertTrue(left.gone, "the first form was never found not to have run")
+        XCTAssertNotNil(failure)
+        XCTAssertFalse(stderr.contains("the code navigated the page"), stderr)
     }
     private func XCTUnwrapAsync<T>(_ value: T?) async -> T? { XCTAssertNotNil(value); return value }
 
@@ -818,7 +871,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     /// The first answer of `snapshot` is empty here, so it is read in parts, in the tab the first one was asked of.
     func testBothReadsOfSnapshotAreInOneTab() async throws {
         for args in [["snapshot"], ["snapshot", "--page"]] {
-            assertNamedOnce(try await inTwoPages(args, leaves: 1, FakePage(), FakePage()), "\(args)")
+            for leaves in [1, 2] { assertNamedOnce(try await inTwoPages(args, leaves: leaves, FakePage(), FakePage()), "\(args), \(leaves)") }
         }
     }
 
