@@ -60,7 +60,7 @@ final class Issue28RegressionTests: XCTestCase {
         XCTAssertThrowsError(
             try SafariBridge.pickNativeTarget(.urlMatch(.contains("plaud")), in: windows)
         ) { error in
-            guard case SafariBrowserError.ambiguousWindowMatch(_, let matches) = error else {
+            guard case SafariBrowserError.ambiguousWindowMatch(_, let matches, _) = error else {
                 return XCTFail("Expected ambiguousWindowMatch, got \(error)")
             }
             XCTAssertEqual(matches.count, 2,

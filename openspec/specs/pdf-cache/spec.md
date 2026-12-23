@@ -25,7 +25,7 @@
 
 `pdf-cache get` SHALL act only on a selection the caller states. The selection forms are a closed list of three; no other input SHALL be treated as a selection, and none SHALL be inferred from similarity to these:
 
-1. a tab-targeting flag: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window` (with or without `--tab-in-window`), `--document`, or `--tab`;
+1. a tab-targeting flag: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window` or `--window-id` (each with or without `--tab-in-window`), `--document`, or `--tab`;
 2. `--key <prefix>`;
 3. `--source webkit-pdfs --file <name>`.
 
@@ -42,7 +42,7 @@ When no selection is given, the command SHALL fail before reading the cache and 
 - **WHEN** `safari-browser pdf-cache get out.pdf --profile Work` runs, with or without a selection
 - **THEN** the command fails with a usage error that says only the default profile's cache is read, before any read
 
-The flag is the only way the command is told about a profile. A tab chosen with `--url`, `--window`, `--tab` or `--document` can still belong to a named profile; the command does not identify the profile of the tab it resolved, so that tab's URL is looked up in the default profile's cache (#243).
+The flag is the only way the command is told about a profile. A tab chosen with `--url`, `--window`, `--window-id`, `--tab` or `--document` can still belong to a named profile; the command does not identify the profile of the tab it resolved, so that tab's URL is looked up in the default profile's cache (#243).
 
 #### Scenario: two selection forms
 
@@ -169,7 +169,7 @@ For a tab-targeting selection, the command SHALL read the target tab's URL throu
 ---
 ### Requirement: URLs are shown without query or fragment
 
-The query and fragment SHALL be located among Unicode scalars, so that a combining mark after `?` or `#` cannot hide them. Every URL the command itself prints — in list rows, JSON, `get` output, and its own error messages — SHALL be shown with its query and fragment removed, and through `URLText.redactURL` without credentials or path parameters. File names inside the `WebKitPDFs-*` folders and filesystem paths are not reduced, only printed with odd characters escaped (they are local file names, and `--file` needs the actual name, or `<folder>/<name>`); they are not URLs. Errors raised by the shared tab resolution when a tab flag matches no tab or several tabs (`documentNotFound`, `ambiguousWindowMatch`) list the URLs of open tabs as they do for every command; they are not produced by this command and are outside this requirement. Matching SHALL use the complete URL as specified in "A tab selection maps to a record by exact URL"; only display is reduced. The JSON field `has_query` SHALL say whether a query was removed.
+The query and fragment SHALL be located among Unicode scalars, so that a combining mark after `?` or `#` cannot hide them. Every URL the command itself prints — in list rows, JSON, `get` output, and its own error messages — SHALL be shown with its query and fragment removed. File names inside the `WebKitPDFs-*` folders and filesystem paths are printed as they are (they are local file names, and `--file` needs the exact name); they are not URLs. Errors raised by the shared tab resolution when a tab flag matches no tab or several tabs (`documentNotFound`, `ambiguousWindowMatch`) list the URLs of open tabs as they do for every command; they are not produced by this command and are outside this requirement. Matching SHALL use the complete URL as specified in "A tab selection maps to a record by exact URL"; only display is reduced. The JSON field `has_query` SHALL say whether a query was removed.
 
 #### Scenario: a signed URL is listed
 
@@ -188,7 +188,7 @@ The query and fragment SHALL be located among Unicode scalars, so that a combini
 The command SHALL accept only the cache version directory `Version 17`. The failure classes below are a closed list of five; each SHALL fail with a message naming what was seen, and none SHALL be reinterpreted as a missing PDF:
 
 1. the WebKit cache folder does not exist;
-2. no `Version 17` directory exists (the message lists the `Version *` directories that do);
+2. no `Version 17` directory exists (the message lists the `Version *` directories that do, and names `save-pdf` for a PDF a tab is showing; Safari on macOS 27.3 was seen writing `Version 18`, whose record layout is not known, #375);
 3. a record selected for use does not begin with `uint32 version 17`, then the strings partition, `Resource`, and identifier, then the range (`0xFFFFFFFF` for none, otherwise a string) and a 20-byte hash whose hexadecimal form equals the record's file name (case-insensitive) where that name is exactly 40 ASCII hexadecimal characters, each string being `uint32 length`, one byte `is8Bit`, and the characters (UTF-16LE when `is8Bit` is 0), with each string at most 65536 characters and no unpaired surrogate in a 16-bit string, or it is truncated;
 4. PDF bodies exist and none of their records parse under class 3;
 5. the `Version 17` folder has no `Records` folder and is not a store WebKit has never written to (the message lists what it does hold, naming only entries whose names are plain (ASCII letters, digits, space, `.`, `_` and `-`, at most 64 characters) and counting the rest). A store that holds only an empty `Blobs` folder and `salt` has never been written to and is an empty cache, not class 5.
@@ -199,6 +199,7 @@ A record that fails class 3 while others parse SHALL be left out of `list` outpu
 
 - **WHEN** the cache folder contains `Version 18` and no `Version 17`
 - **THEN** the command fails naming `Version 18`
+- **AND** the message names `safari-browser save-pdf <path>` for a PDF a Safari tab is showing
 
 #### Scenario: drifted record layout
 
@@ -246,22 +247,7 @@ A record that fails class 3 while others parse SHALL be left out of `list` outpu
 #### Scenario: same name in two folders
 
 - **WHEN** `--source webkit-pdfs --file a.pdf` finds `a.pdf` in two folders
-- **THEN** the command fails, lists both folders, and names `--file <folder>/<name>` as the next step, not `--key`
-
-#### Scenario: folder and name select one
-
-- **WHEN** `--source webkit-pdfs --file WebKitPDFs-B/a.pdf` runs and that folder and name were listed
-- **THEN** that file is copied; a folder that was not listed, or a path with `..`, matches nothing
-
-#### Scenario: the listing is not offered as a way to choose
-
-- **WHEN** a tab selection finds no cached record, or `pdf-cache list` runs, or `pdf-cache get` is given no selection
-- **THEN** the text says a listing row is not tied to any tab and is for a person to identify a PDF
-
-#### Scenario: a tab selection names save-pdf
-
-- **WHEN** a tab selection finds no cached record, or several
-- **THEN** the text names `save-pdf`, and for several it says nothing shows which one the tab displays
+- **THEN** the command fails and lists both folders
 
 ---
 ### Requirement: Access failures keep their cause

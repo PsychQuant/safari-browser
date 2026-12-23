@@ -57,6 +57,8 @@ enum PDFCacheFailure: Equatable, Sendable {
                 The WebKit cache at \(t(path)) has no 'Version 17' folder (found: \(found)).
                 pdf-cache only understands that layout: the record format is private to WebKit \
                 and changes between versions, so it stops instead of guessing.
+                For a PDF a Safari tab is showing, `safari-browser save-pdf <path>` with a tab flag \
+                saves what the tab holds without reading this cache or requesting the document.
                 """
         case .recordLayoutUnsupported(let detail):
             return """
@@ -67,7 +69,7 @@ enum PDFCacheFailure: Equatable, Sendable {
         case .selectionRequired:
             return """
                 pdf-cache get needs an explicit selection. Give exactly one of:
-                  1. a tab flag: --url, --url-exact, --url-endswith, --url-regex, --window (with optional --tab-in-window), --document, or --tab
+                  1. a tab flag: --url, --url-exact, --url-endswith, --url-regex, --window or --window-id (each with optional --tab-in-window), --document, or --tab
                   2. --key <prefix>            (8 or more characters, for a PDF a person has identified in `safari-browser pdf-cache list`; a row is not tied to any tab)
                   3. --source webkit-pdfs --file <name>
                 It never picks a PDF on its own, not even when only one is cached. To save what a tab displays when it is not cached, use `safari-browser save-pdf`.
@@ -81,7 +83,7 @@ enum PDFCacheFailure: Equatable, Sendable {
         case .noMatch(let subject, let unreadNote, let fromTab, false):
             let unread = unreadNote.map { "\n\(t($0))" } ?? ""
             let tabNote = fromTab
-                ? "\nThe tab may be showing a PDF that never reached the cache (a `no-store` response): `safari-browser save-pdf <path>` with the same tab flag saves what the tab holds, without requesting the document."
+                ? "\nThe tab may be showing a PDF that never reached the cache (a `no-store` response): `safari-browser save-pdf <path>` with the same tab flag saves what the tab holds, without requesting the document (a tab a service worker controls, as the page's own JavaScript reports it, is refused unless --allow-service-worker is given, and with that flag its service worker may receive the read and answer it)."
                 : ""
             return """
                 No cached PDF matches \(t(subject)).\(unread)

@@ -10,8 +10,14 @@ final class MCPToolCatalogTests: XCTestCase {
 
     func testCurrentCatalogCoversEveryPublicLeafAndExpandedOptions() throws {
         let catalog = try current()
-        XCTAssertEqual(catalog.tools.count, 80)
-        XCTAssertEqual(catalog.tools.map(\.name), catalog.tools.map(\.name).sorted())
+        // A new command is added to the list on purpose (#306); Tests/mcp-stdio.py reads the same file.
+        let list = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Fixtures/mcp-tool-names.txt")
+        let expected = try String(contentsOf: list, encoding: .utf8).split(whereSeparator: \.isWhitespace).map(String.init)
+        let names = catalog.tools.map(\.name)
+        XCTAssertEqual(names, Set(names).sorted(), "the catalog is sorted and names each tool once")
+        XCTAssertEqual(Set(names).subtracting(expected).sorted(), [], "tools missing from Tests/Fixtures/mcp-tool-names.txt")
+        XCTAssertEqual(Set(expected).subtracting(names).sorted(), [], "listed tools that no longer exist")
+        XCTAssertEqual(names, expected, "the list is sorted like the catalog and names each tool once")
         XCTAssertTrue(catalog.tools.contains { $0.name == "safari.daemon.start" })
         XCTAssertTrue(catalog.tools.contains { $0.name == "safari.setup" })
         XCTAssertTrue(catalog.tools.contains { $0.name == "safari.help" })
@@ -28,6 +34,20 @@ final class MCPToolCatalogTests: XCTestCase {
         XCTAssertEqual(schema["additionalProperties"], .bool(false))
         XCTAssertEqual(schema["properties"]?["options"]?["properties"]?["window"]?["type"], .string("string"))
         XCTAssertEqual(schema["properties"]?["positionals"]?["required"], .array([.string("url")]))
+    }
+
+    /// #390: save-pdf keeps --allow-service-worker over MCP (decision 2026-12-04), and its description names the cost.
+    /// spec-example: save-pdf / the MCP option
+    func testSavePDFOffersAllowServiceWorkerAndNamesTheCost() throws {
+        let tool = try XCTUnwrap(current().tools.first { $0.name == "safari.save-pdf" })
+        let option = try XCTUnwrap(tool.descriptor["inputSchema"]?["properties"]?["options"]?["properties"]?["allow-service-worker"])
+        XCTAssertEqual(option["type"], .string("boolean"))
+        guard case .string(let description)? = option["description"] else { return XCTFail("no description: \(option)") }
+        XCTAssertTrue(description.contains("the service worker can then see the read"), description)
+        guard case .string(let summary)? = tool.descriptor["description"] else { return XCTFail("no tool description") }
+        XCTAssertTrue(summary.contains("its service worker may answer the read"), summary)
+        // The tool description is the abstract alone, so it carries where the check comes from (#390 verify r3 row 4).
+        XCTAssertTrue(summary.contains("the page's own JavaScript"), summary)
     }
 
     func testLiteralValuesAndStdinStaySeparate() throws {
@@ -163,6 +183,30 @@ extension MCPToolCatalogTests {
         XCTAssertEqual(schema?["enum"], .array([.string("1"), .string("slow")]))
         XCTAssertEqual(try catalog.invocation(toolName: "safari.fixture", input: .object(["options": .object(["mode": .string("1")])])).arguments, ["fixture", "--mode=1"])
         XCTAssertThrowsError(try catalog.invocation(toolName: "safari.fixture", input: .object(["options": .object(["mode": .string("other")])])) )
+    }
+
+    // #281: ArgumentParser adds --version to every command, but it is not an option of the
+    // tool: a client that set it got the build version instead of the command. -h/--help
+    // stays (the stdio test routes every tool through it), and so does the `help` tool.
+    func testBuiltInVersionFlagIsNotAToolOption() throws {
+        let catalog = try current()
+        for tool in catalog.tools {
+            let options = tool.descriptor["inputSchema"]?["properties"]?["options"]?["properties"]?.objectValue ?? [:]
+            XCTAssertNil(options["version"], tool.name)
+        }
+        let open = try XCTUnwrap(catalog.tools.first { $0.name == "safari.open" })
+        XCTAssertNotNil(open.descriptor["inputSchema"]?["properties"]?["options"]?["properties"]?["help"])
+        XCTAssertTrue(catalog.tools.contains { $0.name == "safari.help" })
+        XCTAssertThrowsError(try catalog.invocation(toolName: "safari.open", input: .object([
+            "positionals": .object(["url": .string("https://example.com")]), "options": .object(["version": .bool(true)])
+        ])))
+        // Only that flag is dropped: a flag of another name stays, and so does an option (it
+        // takes a value) that a command might call `version`.
+        let flags = try MCPToolCatalog(metadata: fixture(arguments: [argument("version", kind: "flag"), argument("verbose", kind: "flag")]))
+        let flagOptions = flags.tools[0].descriptor["inputSchema"]?["properties"]?["options"]?["properties"]?.objectValue ?? [:]
+        XCTAssertEqual(Set(flagOptions.keys), ["verbose"])
+        let option = try MCPToolCatalog(metadata: fixture(arguments: [argument("version", kind: "option")]))
+        XCTAssertEqual(try option.invocation(toolName: "safari.fixture", input: .object(["options": .object(["version": .string("2")])])).arguments, ["fixture", "--version=2"])
     }
 
     func testEveryPublicLeafSchemaMapsAndRoutesSafeHelp() throws {

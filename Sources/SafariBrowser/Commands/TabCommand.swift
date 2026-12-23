@@ -30,33 +30,21 @@ struct TabSwitchCommand: AsyncParsableCommand {
     @OptionGroup var documentTarget: TargetOptions
 
     func validate() throws {
-        if documentTarget.url != nil || documentTarget.tab != nil || documentTarget.document != nil {
+        // `tab` names a window (#352: every flag that names a tab is rejected;
+        // the URL flags other than --url and --tab-in-window used to be ignored).
+        let t = documentTarget
+        if t.url != nil || t.urlExact != nil || t.urlEndswith != nil || t.urlRegex != nil
+            || t.tab != nil || t.document != nil || t.tabInWindow != nil {
             throw ValidationError(
-                "`tab` only supports --window for targeting; --url, --tab, and --document are not allowed."
+                "`tab` only supports --window, --window-id, and --profile for targeting; --url, --url-exact, --url-endswith, --url-regex, --tab, --document, and --tab-in-window are not allowed."
             )
         }
     }
 
     func run() async throws {
-        // #52: honor --profile by resolving the profile's window first, then
-        // switching/opening within it.
-        var window = documentTarget.window
-        if let profile = documentTarget.resolveProfile() {
-            let base: SafariBridge.TargetDocument = documentTarget.window.map { .windowIndex($0) } ?? .frontWindow
-            let concrete = try await SafariBridge.resolveToConcreteTarget(
-                base,
-                firstMatch: documentTarget.firstMatch,
-                warnWriter: TargetOptions.stderrWarnWriter,
-                profile: profile
-            )
-            switch concrete {
-            case .windowIndex(let n): window = n
-            case .windowTab(let n, _): window = n
-            default: break
-            }
-        }
+        var window = try await targetWindow()
         if tabArg.lowercased() == "new" {
-            try await SafariBridge.openNewTab(window: window)
+            try await SafariBridge.openNewTab(in: window)
             return
         }
 
@@ -64,11 +52,54 @@ struct TabSwitchCommand: AsyncParsableCommand {
             throw ValidationError("Expected a tab number or 'new', got '\(tabArg)'")
         }
 
+        // #367: with no flag, the front window is addressed by the id read for it now, so a front window that
+        // closes before the switch is reported as closed, not as a bad tab number (and no other window that has
+        // come to the front is switched). Without an id (no window open, or no answer in 1 second) it stays
+        // `front window`, as before.
+        var frontID: Int?
+        if window == .front, let id = await SafariBridge.frontWindowID() {
+            frontID = id
+            window = .id(id, activate: false)
+        }
+
         do {
-            try await SafariBridge.switchToTab(index, window: window)
+            try await SafariBridge.switchToTab(index, in: window)
         } catch {
+            // A window that closed since it was checked is not a bad tab number.
+            if case .id(let id, _) = window {
+                do {
+                    try SafariBridge.checkWindowID(id, profile: documentTarget.resolveProfile(), in: await SafariBridge.listAllWindows())
+                } catch SafariBrowserError.documentNotFound(_, let available) where frontID == id {
+                    throw SafariBrowserError.documentNotFound(
+                        pattern: "window id \(id) (front window), closed during the command", availableDocuments: available)
+                }
+            }
             throw SafariBrowserError.invalidTabIndex(index)
         }
+    }
+
+    /// The window `tab <N>` / `tab new` act on (#52, #352), as `open --new-tab` resolves it:
+    /// - `--window-id W`: checked to exist (and to belong to `--profile`) before anything is sent, then
+    ///   addressed by id; `tab new` does not activate Safari.
+    /// - `--profile P [--window k]`: the id the profile-scoped enumeration read (it used to be a position looked
+    ///   up again in a later Apple event, the #351 class).
+    /// - `--window N`: the position (`tab new` reads its id before `activate`); nothing: the front window (`tab <N>`
+    ///   then reads its id, #367).
+    private func targetWindow() async throws -> SafariBridge.NewTabWindow {
+        let profile = documentTarget.resolveProfile()
+        if let windowID = documentTarget.windowID {
+            try SafariBridge.checkWindowID(windowID, profile: profile, in: await SafariBridge.listAllWindows())
+            return .id(windowID, activate: false)
+        }
+        guard let profile else { return documentTarget.window.map { .index($0) } ?? .front }
+        let base: SafariBridge.TargetDocument = documentTarget.window.map { .windowIndex($0) } ?? .frontWindow
+        let resolved = try await SafariBridge.resolveNativeTarget(
+            from: base,
+            firstMatch: documentTarget.firstMatch,
+            warnWriter: TargetOptions.stderrWarnWriter,
+            profile: profile
+        )
+        return resolved.windowID.map { .id($0) } ?? .index(resolved.windowIndex)
     }
 }
 
@@ -97,8 +128,18 @@ struct TabFocusCommand: AsyncParsableCommand {
         // resolveNativeTarget returns tabIndexInWindow = the tab to switch to,
         // or nil when the target IS already the current tab of its window
         // (idempotent no-op in that case).
+        // #352: by the window id the resolver read, not its position looked up again.
         if let tab = resolved.tabIndexInWindow {
-            try await SafariBridge.switchToTab(tab, window: resolved.windowIndex)
+            do {
+                try await SafariBridge.switchToTab(tab, in: resolved.windowID.map { .id($0) } ?? .index(resolved.windowIndex))
+            } catch {
+                // A window that closed since it was checked is a targeting miss,
+                // whichever code the `set` answers with.
+                if let id = target.windowID {
+                    try SafariBridge.checkWindowID(id, profile: target.resolveProfile(), in: await SafariBridge.listAllWindows())
+                }
+                throw error
+            }
         }
     }
 }
@@ -114,9 +155,13 @@ struct TabIsMarkedCommand: AsyncParsableCommand {
     @OptionGroup var target: TargetOptions
 
     func run() async throws {
-        let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
-        let profile = target.resolveProfile()
         do {
+            // #354: --window N becomes the id of that window, once, before anything reaches Safari. Inside the
+            // `do`: under --profile the pin itself can fail (an enumeration that times out, an id of another
+            // profile), and that is exit 2 like any other error, never exit 1, which means "unmarked".
+            let target = try await self.target.pinWindowAtStart()
+            let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
+            let profile = target.resolveProfile()
             // Read document.title (NOT window title) so the marker
             // detection matches what setTabTitle wrote. Safari's window
             // title prepends the macOS username, which would mask the
@@ -155,9 +200,12 @@ struct TabUnmarkCommand: AsyncParsableCommand {
     @OptionGroup var target: TargetOptions
 
     func run() async throws {
-        let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
-        let profile = target.resolveProfile()
         do {
+            // #354: --window N becomes the id of that window, once, before anything reaches Safari. Inside the
+            // `do`, so a pin that fails under --profile is exit 2 like any other error of this command.
+            let target = try await self.target.pinWindowAtStart()
+            let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
+            let profile = target.resolveProfile()
             // Read via document.title to match how setTabTitle wrote it.
             let title = try await SafariBridge.getDocumentTitle(
                 target: resolvedTarget,

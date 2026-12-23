@@ -57,7 +57,7 @@ struct SetupCommand: AsyncParsableCommand {
 
         print("Current status:")
         print("  " + SetupCommand.statusLine(
-            name: "Accessibility", granted: accessibility,
+            name: SetupCommand.accessibilityPaneName, granted: accessibility,
             usedFor: "window resolution for screenshot/pdf/upload --native, and blocked-dialog detection"))
         print("  " + SetupCommand.statusLine(
             name: "Screen Recording", granted: screenRecording,
@@ -123,7 +123,7 @@ struct SetupCommand: AsyncParsableCommand {
 
         print("Status after requesting:")
         print("  " + SetupCommand.statusLine(
-            name: "Accessibility", granted: accessibility, usedFor: "see above"))
+            name: SetupCommand.accessibilityPaneName, granted: accessibility, usedFor: "see above"))
         print("  " + SetupCommand.statusLine(
             name: "Screen Recording", granted: screenRecording, usedFor: "see above"))
         print("")
@@ -145,6 +145,8 @@ struct SetupCommand: AsyncParsableCommand {
             IDE) rather than the binary above — check System Settings for both names.
           • Screen Recording cannot be granted from a dialog if the app was never listed:
             macOS only offers the prompt once. Use --open-settings and add it with '+'.
+          • On macOS 27 the Accessibility pane has a new name (in Traditional Chinese:
+            覆蓋系統與 App 防護). --open-settings opens it directly, whatever it is called.
         """
 
     /// Literal value of `kAXTrustedCheckOptionPrompt`. Passing an unknown key
@@ -156,9 +158,16 @@ struct SetupCommand: AsyncParsableCommand {
     /// Settings shows the real file and a `~/bin` symlink would send the reader
     /// looking for a name that is not in the list.
     static func resolvedBinaryPath() -> String {
-        let raw = CommandLine.arguments.first ?? "safari-browser"
-        let url = URL(fileURLWithPath: raw).resolvingSymlinksInPath()
-        return url.path
+        resolvedBinaryPath(executableURL: Bundle.main.executableURL, argv0: CommandLine.arguments.first)
+    }
+
+    /// #401: the path comes from the running executable, not from `argv[0]`. Run by its bare name
+    /// through `PATH`, `argv[0]` is just `safari-browser`, and `URL(fileURLWithPath:)` joined it to the
+    /// current directory: a file that does not exist. `argv[0]` is used only when the executable's URL
+    /// is unknown.
+    static func resolvedBinaryPath(executableURL: URL?, argv0: String?) -> String {
+        let url = executableURL ?? URL(fileURLWithPath: argv0 ?? "safari-browser")
+        return url.resolvingSymlinksInPath().path
     }
 
     /// stdin AND stdout both attached to a terminal. Either one alone is
@@ -168,20 +177,41 @@ struct SetupCommand: AsyncParsableCommand {
             && isatty(FileHandle.standardOutput.fileDescriptor) == 1
     }
 
+    /// #401: how the Accessibility pane is named. macOS 27 shows it under a new name (in Traditional
+    /// Chinese, 覆蓋系統與 App 防護, as reported in #400); its English name there is not known here, so
+    /// the old English name stays beside it.
+    static let accessibilityPaneName = "Accessibility / 覆蓋系統與 App 防護"
+
+    /// #401: deep links to the Accessibility pane, tried in order until `open` accepts one. The first is
+    /// the System Settings form, measured to land on the pane on macOS 27 (#400); the second is the
+    /// older form this command used before.
+    static let accessibilityPaneLinks = [
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    ]
+
     static func openSettingsPanes(accessibility: Bool, screenRecording: Bool) {
         if accessibility {
-            openURL("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            openFirst(accessibilityPaneLinks, using: openURL)
         }
         if screenRecording {
-            openURL("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            _ = openURL("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
         }
     }
 
-    private static func openURL(_ string: String) {
+    /// Opens the first link `open` accepts. `open` accepting a link does not prove the pane it shows,
+    /// only that the link was handed over; a link `open` refuses moves on to the next one.
+    static func openFirst(_ links: [String], using open: (String) -> Bool) {
+        for link in links where open(link) { return }
+    }
+
+    @discardableResult
+    private static func openURL(_ string: String) -> Bool {
         let proc = MCPCommandProcess()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         proc.arguments = [string]
-        try? proc.run()
+        do { try proc.run() } catch { return false }
         proc.waitUntilExit()
+        return proc.terminationStatus == 0
     }
 }

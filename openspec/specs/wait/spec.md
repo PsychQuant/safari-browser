@@ -32,16 +32,23 @@ The system SHALL poll the URL of the target tab every 500 ms until it matches th
 
 The target SHALL be resolved once, before the first poll. Resolution time counts against `--timeout`, and the first poll SHALL always run, even when resolution used up the timeout. `--timeout` bounds when a poll after the first may start, and after an unsatisfied poll the wait SHALL ask to sleep no longer than until the deadline. It does not bound how long the command takes: resolving the target and a poll that has started are not cut short by `--timeout`, so the command can end later than it. The calls a poll makes, their own limits and what happens when one fails are not changed by this requirement and are not stated here. The command's help SHALL say that the command can end later than `--timeout`. Which tab is read is decided by the target form, a closed list:
 
-1. The default target and `--window N` SHALL read the window's current tab at command start. Each poll SHALL check, in the same AppleScript as the read, that this tab is still the window's current tab, and SHALL otherwise fail with the target-tab-changed error. When the window's current tab cannot be read at command start (a timeout under load, a window with no tab), the target stays unanchored and every poll resolves it afresh, without that check.
+1. The default target, `--window N` and `--window-id W` SHALL read the window's current tab at command start. Each poll SHALL check, in the same AppleScript as the read, that this tab is still the window's current tab, and SHALL otherwise fail with the target-tab-changed error. When the window's current tab cannot be read at command start (a timeout under load, a window with no tab), the target stays unanchored and every poll resolves it afresh, without that check; with `--window-id W` the command SHALL instead fail with a document-not-found error.
 2. A URL-pattern target (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) SHALL be followed through its window's URL list. The first poll SHALL compare that list with the one read while resolving; every later poll with the previous poll's. While the tabs to its left are unchanged and its position still shows the URL it showed before, the tab is read in place. When that URL is shown by exactly one tab, and by exactly one tab before, the tab has moved there and SHALL be read at the new position. When its position shows another URL, the tabs to its left and the tab count are unchanged, the tabs to its right did not all move one place left, and the URL it showed is either shown by no tab now or was shown by several tabs before, it navigated: its new URL is read and becomes the URL to follow. Anything else SHALL fail with the target-tab-changed error; in particular a URL that was shown by one tab and is now shown by several tabs is ambiguous and is not followed, and so is a tab that navigates to the URL its right neighbour shows (the observation is the same as the tab closing and a tab opening at the end).
-3. `--document N` and `--window N --tab-in-window M` SHALL read the tab at that position in its window, and SHALL fail with the target-tab-changed error only when that position no longer exists.
+3. `--document N`, `--window N --tab-in-window M` and `--window-id W --tab-in-window M` SHALL read the tab at that position in its window, and SHALL fail with the target-tab-changed error only when that position no longer exists. With `--window-id W --tab-in-window M`, a window or tab that does not exist at command start SHALL fail with a document-not-found error.
 
 Every poll SHALL probe for a blocking dialog on the window it reads, as every other URL read does. Waiting with `--timeout 0` or a negative value SHALL poll once.
+
+A poll that reads a window's tab URLs (forms 2 and 3) SHALL read them as one AppleScript list in source form, one entry per tab in tab order, with a tab that has no URL read as an empty entry. No character in a URL SHALL add an entry or move a later tab's URL to another position. An answer that is not a list of texts SHALL fail the wait with an error that names no URL.
 
 #### Scenario: URL matches pattern
 
 - **WHEN** user runs `safari-browser wait --for-url "dashboard"` and the current URL eventually contains "dashboard"
 - **THEN** the CLI exits with zero status once the URL contains "dashboard"
+
+#### Scenario: A URL holding U+001D does not move the tabs after it
+
+- **WHEN** user runs `safari-browser wait --for-url "w1.example/53" --window 1 --tab-in-window 53`, tab 53 of that window shows `https://w1.example/53`, and the URL of tab 1 holds U+001D
+- **THEN** the first poll reads tab 53's own URL and the CLI exits with zero status
 
 #### Scenario: URL timeout
 
@@ -155,10 +162,17 @@ The system SHALL poll a JavaScript expression every 500 ms until it evaluates to
 
 The system SHALL use a default timeout of 30000ms (30 seconds) for `--for-url` and `--js` wait operations when `--timeout` is not specified. The timeout has the meaning stated for the wait operations: it bounds when a poll after the first may start, not how long the command takes.
 
+The timeout error of these wait operations SHALL state the timeout that was given: in seconds when it is a whole number of seconds (`Timeout after 30 seconds`), otherwise in milliseconds (`Timeout after 200 ms`). It SHALL NOT cut the timeout down to whole seconds.
+
 #### Scenario: Default timeout applied
 
 - **WHEN** user runs `safari-browser wait --for-url "never"` without `--timeout`
 - **THEN** the CLI times out after 30 seconds (the requirement above says when it can end later)
+
+#### Scenario: the timeout error states a timeout that is not whole seconds
+
+- **WHEN** user runs `safari-browser wait --js "false" --timeout 200`, or `--timeout 1500`
+- **THEN** the error is `Timeout after 200 ms`, or `Timeout after 1500 ms`, and not `Timeout after 0 seconds` or `Timeout after 1 seconds`
 
 ---
 ### Requirement: Wait for a randomized duration

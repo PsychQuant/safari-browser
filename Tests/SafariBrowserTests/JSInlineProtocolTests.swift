@@ -194,14 +194,14 @@ final class JSInlineProtocolTests: XCTestCase {
         // `new Function(body)` compiles; it must not execute the body. `for(;;){}` is a function
         // body that parses and never returns: if the hint ran it, this call would never come back,
         // which the deadline turns into a failure instead of a hung suite.
-        var forms: [JSSyntaxHint.Form]?
+        let forms = FormsBox()
         let done = expectation(description: "the hint returns")
         DispatchQueue.global().async {
-            forms = JSSyntaxHint.formsToTry(for: "for(;;){}")
+            forms.set(JSSyntaxHint.formsToTry(for: "for(;;){}"))
             done.fulfill()
         }
         wait(for: [done], timeout: 10)
-        XCTAssertEqual(forms, [.statement])
+        XCTAssertEqual(forms.value, [.statement])
     }
 
     func testAHugeInputSkipsTheHintInsteadOfCompilingIt() {
@@ -378,8 +378,11 @@ final class JSInlineProtocolTests: XCTestCase {
     }
 
     /// The behaviours that changed when the code became the argument of a call (#259). Checks 1 and 2 pin item (1) of the
-    /// list in the CHANGELOG entry of #259 (check 2 only that the statement form is accepted, not what it answers), check 3
-    /// pins item (2), and check 4 pins item (3) for reading and assigning `r` only (not `m`, not `delete`). Items (4) (`arguments`) and (5) (`js` and `js --large` differ) are not pinned (#285). Only the inline
+    /// list in the CHANGELOG entry of #259 (check 2 also that the statement form answers the first function's source text),
+    /// check 3 pins item (2), and checks 4 and 5 pin item (3): reading and assigning `r` and `m`, and `delete r` / `delete m`.
+    /// Item (4) (`arguments`) is pinned for all four forms of `js` by
+    /// `ResultSlotShadowingTests.testEachFormOfJsReadsTheWrappersOwnArgumentsNotAPageGlobalOfThatName` (#285). Item (5)
+    /// (`js` and `js --large` differ) is deliberately not part of the requirement and is not pinned. Only the inline
     /// wrappers are run here: the `--large` wrappers are checked for what compiles by
     /// `testTheHintAgreesWithTheLargeWrappersOnWhatCompilesInEachForm`.
     func testWhatChangedWithTheCallArgumentShape() {
@@ -389,16 +392,35 @@ final class JSInlineProtocolTests: XCTestCase {
         XCTAssertEqual(two, "SB1:OK:1:1\u{1E}")
         XCTAssertEqual(page.evaluate("window.ran"), "1", "the second argument was evaluated")
         // 2. the statement form takes `}), (function(){` the same way, and answers with the text of a function
-        XCTAssertEqual(execute(JSWrapper.inlineStatement("return 'A' }), (function(){ return 'B'")).reply?.hasPrefix("SB1:OK:"), true)
+        let firstFunction = "function(){\nreturn 'A' }"
+        XCTAssertEqual(execute(JSWrapper.inlineStatement("return 'A' }), (function(){ return 'B'")).reply,
+                       "SB1:OK:\(firstFunction.utf16.count):\(firstFunction)\u{1E}")
         // 3. this `;` after an early `)` no longer parses (it was spliced into the wrapper's own statement before); an input
         //    made to close the wrapper's call and reopen a `try` still parses, so this is not a barrier
         XCTAssertNil(execute(JSWrapper.inlineExpression("1); foo(2")).reply)
-        // 4. `r`, when the page does not define it, is an error, no longer the wrapper's own hoisted `undefined`; and an
-        //    assignment goes to the page, as it does in the console
+        // 4. `r` and `m` (the two names the inline wrappers used to declare), when the page does not define them, are an
+        //    error, no longer the wrapper's own hoisted `undefined`; and an assignment goes to the page, as it does in the console
         XCTAssertEqual(execute(JSWrapper.inlineExpression("r")).reply, "SB1:ERR:Can't find variable: r")
+        XCTAssertEqual(execute(JSWrapper.inlineExpression("m")).reply, "SB1:ERR:Can't find variable: m")
         let assigned = FakePage()
         _ = assigned.evaluate(JSWrapper.inlineExpression("r = 5"))
+        _ = assigned.evaluate(JSWrapper.inlineExpression("m = 6"))
         XCTAssertEqual(assigned.evaluate("window.r"), "5")
+        XCTAssertEqual(assigned.evaluate("window.m"), "6")
+        // 5. `delete r` / `delete m` act on the page's global, no longer on the wrapper's local (which answered `false`):
+        //    `true` when the page has none, `true` and removed when the page's can be deleted, `false` for a script's `var`
+        for name in ["r", "m"] {
+            let none = FakePage()
+            XCTAssertEqual(none.evaluate(JSWrapper.inlineExpression("delete \(name)")), "SB1:OK:4:true\u{1E}", "no global \(name)")
+            let property = FakePage()
+            _ = property.evaluate("window.\(name) = 'PAGE';")
+            XCTAssertEqual(property.evaluate(JSWrapper.inlineExpression("delete \(name)")), "SB1:OK:4:true\u{1E}", "a deletable \(name)")
+            XCTAssertEqual(property.evaluate("'\(name)' in window"), "false", "the page's \(name) was removed")
+            let declared = FakePage()
+            _ = declared.evaluate("var \(name) = 'PAGE';")
+            XCTAssertEqual(declared.evaluate(JSWrapper.inlineExpression("delete \(name)")), "SB1:OK:5:false\u{1E}", "a var \(name)")
+            XCTAssertEqual(declared.evaluate(name), "PAGE", "the page's var \(name) stays")
+        }
     }
 
     /// The thrown value is turned into text inside the catch, and that must not throw out of the wrapper (a reply
@@ -423,7 +445,7 @@ final class JSInlineProtocolTests: XCTestCase {
                       "a tab that cannot answer a URL must not fail the run: \(read)")
         XCTAssertTrue(read.contains("if _u is missing value then set _u to \"\""), "a blank tab has no URL: \(read)")
         XCTAssertTrue(run.hasPrefix("set _r to do JavaScript \"1\" in _t"), run)
-        XCTAssertTrue(run.contains("return _u & (character id 29) & _r"), run)
+        XCTAssertTrue(run.contains("_u & (character id 29) & _r"), run)
     }
 
     /// Run AppleScript that never talks to an application and return its string result, or the
@@ -512,4 +534,12 @@ final class JSInlineProtocolTests: XCTestCase {
             }
         }
     }
+}
+
+/// What a background queue hands back to the test that waits for it.
+private final class FormsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [JSSyntaxHint.Form]?
+    var value: [JSSyntaxHint.Form]? { lock.withLock { stored } }
+    func set(_ forms: [JSSyntaxHint.Form]) { lock.withLock { stored = forms } }
 }

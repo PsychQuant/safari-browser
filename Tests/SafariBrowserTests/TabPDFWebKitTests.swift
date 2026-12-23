@@ -49,6 +49,11 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
                 changing[0] += 1
                 return self.send("a.pdf" if changing[0] == 1 else "b.pdf")
             if path == "/plain.html": return self.send("plain.html", ctype="text/html")
+            if path == "/sw/index.html": return self.send("sw/index.html", ctype="text/html")
+            if path == "/sw/sw.js": return self.send("sw/sw.js", ctype="application/javascript")
+            if path == "/sw/doc.pdf": return self.send("plain.pdf")
+            if path == "/sw-saw":
+                self.send_response(204); self.send_header("Content-Length", "0"); self.end_headers(); return
             if path == "/text.pdf": return self.send("plain.pdf", ctype="text/pdf")
             if path == "/csp.pdf": return self.send("plain.pdf", extra=[("Content-Security-Policy", "connect-src 'none'; report-uri /report")])
             if path == "/short.pdf":
@@ -94,15 +99,55 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
     s.serve_forever()
     """#
 
+    /// A service worker that answers every fetch from the network and reports each fetch event to the server,
+    /// so its having seen a read shows in the request log (#390).
+    private static let serviceWorkerSource = #"""
+    self.addEventListener("install", function (e) { self.skipWaiting(); });
+    self.addEventListener("activate", function (e) { e.waitUntil(self.clients.claim()); });
+    self.addEventListener("fetch", function (e) {
+      var u = new URL(e.request.url);
+      fetch("/sw-saw?mode=" + e.request.mode + "&cache=" + e.request.cache + "&u=" + encodeURIComponent(u.pathname));
+      e.respondWith(fetch(e.request.url, { cache: "no-store" }));
+    });
+    """#
+
+    private static let registrationPage = """
+    <!doctype html><title>sw</title><p id=s>registering</p><script>navigator.serviceWorker.register('sw.js', { scope: './' })\
+    .then(function () { return navigator.serviceWorker.ready; })\
+    .then(function () { document.getElementById('s').textContent = 'ready'; }, function (e) { document.getElementById('s').textContent = 'failed ' + e; });</script>
+    """
+
     /// One off-screen view. `evaluate` is called from a worker thread and blocks it; the view lives on the main thread.
     final class Tab: @unchecked Sendable {
         let page = FakePage()
         private var view: WKWebView?
 
-        @MainActor func load(_ url: String) {
-            let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        /// `isolated` gives the view a data store of its own that is not kept, so a service worker registered in
+        /// it does not outlive the test.
+        @MainActor func load(_ url: String, isolated: Bool = false) {
+            let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+            let webView: WKWebView
+            if isolated {
+                let configuration = WKWebViewConfiguration()
+                configuration.websiteDataStore = .nonPersistent()
+                webView = WKWebView(frame: frame, configuration: configuration)
+            } else {
+                webView = WKWebView(frame: frame)
+            }
             view = webView
             webView.load(URLRequest(url: URL(string: url)!))
+        }
+
+        /// A page given as text (#396).
+        @MainActor func load(html: String) {
+            let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+            view = webView
+            webView.loadHTMLString(html, baseURL: URL(string: "https://page.example/"))
+        }
+
+        /// The same view goes to another address, keeping its data store and service worker.
+        @MainActor func navigate(_ url: String) {
+            view?.load(URLRequest(url: URL(string: url)!))
         }
 
         @MainActor func close() {
@@ -111,7 +156,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         }
 
         /// As `do JavaScript`: an error answers nothing, a value answers as AppleScript prints it.
-        func evaluate(_ source: String) -> String {
+        func evaluate(_ source: String, timeout: TimeInterval = 40) -> String {
             let done = DispatchSemaphore(value: 0)
             nonisolated(unsafe) var answer = ""
             DispatchQueue.main.async {
@@ -128,7 +173,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
                     done.signal()
                 }
             }
-            if done.wait(timeout: .now() + 40) == .timedOut { return "" }
+            if done.wait(timeout: .now() + timeout) == .timedOut { return "" }
             return answer
         }
     }
@@ -148,6 +193,10 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         try TabPDFFixture.pdf(padding: 300_002).write(to: root.appendingPathComponent("b.pdf"))
         try TabPDFFixture.pdf(padding: 2_000_000).write(to: root.appendingPathComponent("drip.pdf"))
         try Data("<!doctype html><title>plain</title><p>not a pdf".utf8).write(to: root.appendingPathComponent("plain.html"))
+        let workerFolder = root.appendingPathComponent("sw")
+        try FileManager.default.createDirectory(at: workerFolder, withIntermediateDirectories: true)
+        try Data(Self.registrationPage.utf8).write(to: workerFolder.appendingPathComponent("index.html"))
+        try Data(Self.serviceWorkerSource.utf8).write(to: workerFolder.appendingPathComponent("sw.js"))
         let source = root.appendingPathComponent("server.py")
         try Data(Self.serverSource.utf8).write(to: source)
         let process = Process()
@@ -193,35 +242,202 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         return tab
     }
 
-    private func read(_ tab: Tab) async throws -> TabPDFReader.Read {
+    private var sentinels = 0
+
+    /// What the log may gain while nothing is read: the sentinel's two lines, and the browser's own check for an
+    /// updated service worker script, which WebKit can make after any fetch event (#390 fix2: seen once the sentinel
+    /// wait grew), before or after the sentinel. Neither is a read of the document.
+    static func onlySentinel(_ added: [String]) -> Bool {
+        added.allSatisfy { $0.contains("sentinel-") || $0.hasPrefix("GET /sw/sw.js ") }
+    }
+
+    /// An absence in the log means nothing until something that would have arrived after it has arrived. The
+    /// page fetches a sentinel the service worker reports; once both its report and its request are in the log,
+    /// a read that had reached the service worker earlier is very likely there too. It is not a guarantee: the
+    /// server is threaded and an earlier report can travel on another connection, so the helper waits a little
+    /// more before returning. Returns what the log gained since `before`, the sentinel's lines included.
+    private func flushThroughServiceWorker(_ tab: Tab, since before: Int) async throws -> [String] {
+        sentinels += 1
+        let name = "sentinel-\(sentinels)"
+        _ = tab.evaluate("fetch('/sw/\(name)').then(function () {}, function () {}); 1")
+        for _ in 0..<40 {
+            let added = Array(log.dropFirst(before))
+            if added.contains(where: { $0.hasPrefix("GET /sw-saw") && $0.contains(name) }),
+               added.contains(where: { $0.hasPrefix("GET /sw/\(name)") }) {
+                try await Task.sleep(nanoseconds: 300_000_000)
+                return Array(log.dropFirst(before))
+            }
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        XCTFail("the service worker never reported \(name), so the log says nothing: \(Array(log.dropFirst(before)))")
+        return Array(log.dropFirst(before))
+    }
+
+    /// A PDF tab a service worker controls, in an isolated data store. The service worker's report of the
+    /// navigation is the positive control: it shows this worker does see what it handles.
+    private func openControlled() async throws -> Tab {
+        let tab = Tab()
+        tab.page.forced = { [tab] js in tab.evaluate(js) }
+        tabs.append(tab)
+        let registration = base + "/sw/index.html"
+        await MainActor.run { tab.load(registration, isolated: true) }
+        var state = ""
+        for _ in 0..<120 {
+            state = tab.evaluate("(document.getElementById('s') ? document.getElementById('s').textContent : '') + '|' + String(!!(navigator.serviceWorker && navigator.serviceWorker.controller))")
+            if state == "ready|true" { break }
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        XCTAssertEqual(state, "ready|true", "the service worker never took control of its page")
+        let document = base + "/sw/doc.pdf"
+        await MainActor.run { tab.navigate(document) }
+        for _ in 0..<120 {
+            if tab.evaluate("document.contentType") == "application/pdf", tab.evaluate("location.pathname") == "/sw/doc.pdf" { break }
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        XCTAssertEqual(tab.evaluate("String(!!(navigator.serviceWorker && navigator.serviceWorker.controller))"), "true",
+                       "the PDF tab is not controlled, so nothing below means anything")
+        for _ in 0..<20 where !log.contains(where: { $0.hasPrefix("GET /sw-saw") && $0.contains("mode=navigate") }) {
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        XCTAssertTrue(log.contains { $0.hasPrefix("GET /sw-saw") && $0.contains("mode=navigate") },
+                      "the service worker did not report the navigation it handled: \(log)")
+        return tab
+    }
+
+    private func read(_ tab: Tab, allow: Bool = false) async throws -> TabPDFReader.Read {
         let target = SafariBridge.TargetDocument.resolvedTab(windowID: 7, tabInWindow: 1, rematch: nil, profile: nil)
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         return try await DaemonRequestContext.$current.withValue(context) {
             try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.page.respond($0) }) {
-                    try await TabPDFReader.read(target: target)
+                    try await TabPDFReader.read(target: target, allowServiceWorker: allow)
                 }
             }
         }
     }
 
-    private func failure(_ tab: Tab) async -> SavePDFFailure? {
-        do { _ = try await read(tab); return nil }
+    private func failure(_ tab: Tab, allow: Bool = false) async -> SavePDFFailure? {
+        do { _ = try await read(tab, allow: allow); return nil }
         catch SafariBrowserError.savePDF(let failure) { return failure }
         catch { XCTFail("\(error)"); return nil }
     }
 
     private func data(_ name: String) throws -> Data { try Data(contentsOf: root.appendingPathComponent(name)) }
 
+    /// The command's path after the target is resolved: the read, then the verified publish.
+    private func save(_ tab: Tab, allow: Bool = false, as name: String) async throws -> (read: TabPDFReader.Read, path: String) {
+        let read = try await read(tab, allow: allow)
+        let path = root.appendingPathComponent(name).path
+        _ = try TabPDFReader.publish(read, to: path, force: false, stagingRoot: root)
+        return (read, path)
+    }
+
+    /// A save that has to fail, and the file it must not leave.
+    private func saveFailure(_ tab: Tab, allow: Bool = false, as name: String) async -> SavePDFFailure? {
+        let path = root.appendingPathComponent(name).path
+        defer { XCTAssertFalse(FileManager.default.fileExists(atPath: path), "\(name): a failed save left a file") }
+        do { _ = try await save(tab, allow: allow, as: name); return nil }
+        catch SafariBrowserError.savePDF(let failure) { return failure }
+        catch { XCTFail("\(error)"); return nil }
+    }
+
+    /// spec-example: save-pdf / a no-store PDF in a tab no service worker controls
     func testANoStorePDFComesBackExactlyWithNoRequestAndTheQueryStaysInThePage() async throws {
         let tab = try await open("/plain.pdf?X-Amz-Signature=SECRET#page=2")
         let before = documentRequests
         XCTAssertGreaterThanOrEqual(before, 1, "the log recorded nothing, so nothing below means anything")
-        let result = try await read(tab)
-        XCTAssertEqual(result.bytes, try data("plain.pdf"))
-        XCTAssertEqual(result.url, base + "/plain.pdf")
+        let saved = try await save(tab, as: "no-store.pdf")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: saved.path)), try data("plain.pdf"))
+        XCTAssertEqual(saved.read.url, base + "/plain.pdf")
+        XCTAssertEqual(saved.read.serviceWorker, .none)
         XCTAssertEqual(documentRequests, before)
         XCTAssertFalse(tab.page.sent.contains { $0.contains("SECRET") })
+    }
+
+    /// Without the flag a controlled tab is refused before the fetch, so neither the site nor its service worker
+    /// sees a read, whether or not WebKit holds the document (#390 comment 7201248012).
+    /// spec-example: save-pdf / a controlled PDF tab without the flag
+    /// spec-example: non-interference / a controlled PDF tab refused with no request
+    func testAControlledPDFTabWithoutTheFlagIsRefusedAndNothingReachesTheServiceWorker() async throws {
+        let tab = try await openControlled()
+        let states = [("as loaded", ""), ("at an address never loaded", "history.replaceState(null, '', '/sw/never-loaded.pdf'); 1")]
+        for (i, (state, script)) in states.enumerated() {
+            if !script.isEmpty { _ = tab.evaluate(script) }
+            let before = log.count
+            let got = await saveFailure(tab, as: "refused-\(i).pdf")
+            XCTAssertEqual(got, .serviceWorker, state)
+            let added = try await flushThroughServiceWorker(tab, since: before)
+            XCTAssertTrue(Self.onlySentinel(added), "\(state): the log gained more than the sentinel: \(added)")
+        }
+    }
+
+    /// The read the service worker could see but did not: a PDF document fetching its own URL (#390, measured
+    /// on Safari 27.3 and here). With the flag it is read and saved.
+    /// spec-example: save-pdf / a controlled PDF tab whose read the service worker did not handle
+    /// spec-example: non-interference / a controlled PDF tab read with no request
+    func testAControlledPDFTabWhoseReadTheServiceWorkerDidNotHandleIsSaved() async throws {
+        let tab = try await openControlled()
+        let before = log.count
+        let saved = try await save(tab, allow: true, as: "not-seen.pdf")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: saved.path)), try data("plain.pdf"))
+        XCTAssertEqual(saved.read.serviceWorker, .notSeen)
+        let added = try await flushThroughServiceWorker(tab, since: before)
+        XCTAssertTrue(Self.onlySentinel(added), "no request for the document and no fetch event during the read: \(added)")
+    }
+
+    /// When WebKit does not hold the document at the tab's address, a read made with the flag goes to the service
+    /// worker like any fetch of the page (#390 comment 7142919264); without the flag nothing is read.
+    /// spec-example: save-pdf / a controlled PDF tab whose address was never loaded
+    /// spec-example: non-interference / a controlled PDF tab whose document is not held
+    func testAControlledTabWhoseDocumentIsNotHeldReachesTheServiceWorker() async throws {
+        let tab = try await openControlled()
+        _ = tab.evaluate("history.replaceState(null, '', '/sw/never-loaded.pdf'); 1")
+        let before = log.count
+        let refused = await saveFailure(tab, as: "never-loaded-refused.pdf")
+        XCTAssertEqual(refused, .serviceWorker)
+        let quiet = try await flushThroughServiceWorker(tab, since: before)
+        XCTAssertTrue(Self.onlySentinel(quiet), "without the flag the log gained more than the sentinel: \(quiet)")
+        let start = log.count
+        let got = await saveFailure(tab, allow: true, as: "never-loaded.pdf")
+        for _ in 0..<20 {
+            let added = log.dropFirst(start)
+            if added.contains(where: { $0.hasPrefix("GET /sw/never-loaded.pdf") }),
+               added.contains(where: { $0.hasPrefix("GET /sw-saw") && $0.contains("never-loaded.pdf") }) { break }
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        let added = Array(log.dropFirst(start))
+        XCTAssertEqual(got, .badStatus(code: 404, serviceWorker: .verdict(.seen)))
+        XCTAssertTrue(added.contains { $0.hasPrefix("GET /sw-saw") && $0.contains("never-loaded.pdf") }, "\(added)")
+        XCTAssertTrue(added.contains { $0.hasPrefix("GET /sw/never-loaded.pdf") }, "\(added)")
+        XCTAssertTrue(got?.message.contains("service worker: seen") ?? false, got?.message ?? "nil")
+    }
+
+    /// The same tab when the service worker's answer is a PDF: with the flag it is saved and the verdict says the
+    /// service worker handled it (#390 fix0 spectra-verify warning 4); without the flag nothing is read.
+    /// spec-example: save-pdf / a controlled PDF tab whose document is not held and the service worker answers it
+    func testAControlledTabWhoseDocumentIsNotHeldAndIsAnsweredIsSeen() async throws {
+        let tab = try await openControlled()
+        _ = tab.evaluate("history.replaceState(null, '', '/sw/doc.pdf?v=2'); 1")
+        let before = log.count
+        let refused = await saveFailure(tab, as: "answered-refused.pdf")
+        XCTAssertEqual(refused, .serviceWorker)
+        let quiet = try await flushThroughServiceWorker(tab, since: before)
+        XCTAssertTrue(Self.onlySentinel(quiet), "without the flag the log gained more than the sentinel: \(quiet)")
+        let start = log.count
+        let saved = try await save(tab, allow: true, as: "answered.pdf")
+        XCTAssertEqual(saved.read.serviceWorker, .seen)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: saved.path)), try data("plain.pdf"))
+        XCTAssertTrue(log.dropFirst(start).contains { $0.hasPrefix("GET /sw/doc.pdf?v=2") }, "the read did not reach the server: \(Array(log.dropFirst(start)))")
+    }
+
+    /// With no entry for the read, the verdict cannot be confirmed; with the flag the PDF is saved and says so.
+    /// spec-example: save-pdf / a full resource timing buffer
+    func testAFullResourceTimingBufferIsUnconfirmed() async throws {
+        let tab = try await openControlled()
+        _ = tab.evaluate("performance.setResourceTimingBufferSize(0); performance.clearResourceTimings(); 1")
+        let saved = try await save(tab, allow: true, as: "unconfirmed.pdf")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: saved.path)), try data("plain.pdf"))
+        XCTAssertEqual(saved.read.serviceWorker, .unconfirmed)
     }
 
     func testAPDFSentWith404IsSavedLikeAnyOther() async throws {
@@ -418,5 +634,17 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
             print("MEASURED ranged: refused: \(failure)")
         }
         XCTAssertEqual(documentRequests, settled, "no request while reading")
+    }
+}
+
+/// The sentinel filter is a plain function, so it is tested where `make test` runs it, not in the skipped WebKit
+/// class (#390 verify r4 row 9). The update check can reach the log before or after the sentinel's lines: the server
+/// answers each request on its own thread (#390 verify r3 row 14).
+final class TabPDFSentinelFilterTests: XCTestCase {
+    func testOnlySentinelDoesNotDependOnTheOrderOfTheLog() {
+        XCTAssertTrue(TabPDFWebKitTests.onlySentinel(["GET /sw/sw.js  t=1", "GET /sw/sentinel-3  t=2", "GET /sw-saw?u=%2Fsw%2Fsentinel-3  t=3"]))
+        XCTAssertTrue(TabPDFWebKitTests.onlySentinel(["GET /sw/sentinel-3  t=1", "GET /sw/sw.js  t=2"]))
+        XCTAssertFalse(TabPDFWebKitTests.onlySentinel(["GET /sw/sentinel-3  t=1", "GET /sw/doc.pdf  t=2"]))
+        XCTAssertFalse(TabPDFWebKitTests.onlySentinel(["GET /sw/sw.js.pdf  t=1", "GET /sw/sentinel-3  t=2"]))
     }
 }

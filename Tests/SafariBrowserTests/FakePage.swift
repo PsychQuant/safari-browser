@@ -116,7 +116,7 @@ final class FakePage: @unchecked Sendable {
         var answer = forced?(js) ?? lock.withLock { run(js) }
         if let limit = maxAnswerUnits, answer.utf16.count > limit { answer = "" }
         let reply: String
-        if appleScript.contains("return _u & (character id 29) & _r") {
+        if appleScript.contains("_u & (character id 29) & _r") {
             reply = url + "\u{1D}" + answer
         } else {
             reply = answer
@@ -157,7 +157,8 @@ final class FakePage: @unchecked Sendable {
 
     /// The JavaScript of the statement `do JavaScript "<escaped>" in <ref>`.
     static func javaScript(in appleScript: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: #"do JavaScript "((?:[^"\\]|\\.)*)" in "#),
+        // Possessive, so that a literal of 200 KB (an upload chunk, #454) does not exhaust the matcher.
+        guard let regex = try? NSRegularExpression(pattern: #"do JavaScript "(?!document\.visibilityState")((?:[^"\\]++|\\.)*+)" in "#),
               let match = regex.firstMatch(in: appleScript, range: NSRange(appleScript.startIndex..., in: appleScript)),
               let range = Range(match.range(at: 1), in: appleScript) else { return nil }
         var out = ""

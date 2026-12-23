@@ -28,8 +28,8 @@ struct JSCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-        try await BlockingDialogGate.withSingleProbe {
-            try await runCommand()
+        try await PageVisibilityWatch.reading {
+            try await BlockingDialogGate.withSingleProbe { try await runCommand() }
         }
     }
 
@@ -51,7 +51,7 @@ struct JSCommand: AsyncParsableCommand {
         // read-result/delete) reuse the resolved window and tab position.
         // URL-selected targets carry an in-script URL guard and bounded
         // retry (#79); positional targets do not have stable tab identity.
-        // legacy enumeration without window ids degrades to positional
+        // an enumeration record without a window id (`missing value`) degrades to positional
         // `.windowTab` / `.windowIndex`.
         //
         // #180: positional targets (`--window N --tab-in-window M`,
@@ -124,6 +124,11 @@ struct JSCommand: AsyncParsableCommand {
             switch original {
             case .windowIndex(let n):
                 return .anchoredTargetChanged(target: "the current tab of window \(n) (\(anchor))")
+            case .windowID(let id, _, let pinnedFrom):
+                // #354 verify F4: an id an `exec --window N` step received names that N. The anchor already
+                // names the id, so the window is `window N` or `window id W`, not both forms.
+                let window = pinnedFrom.map { "window \($0.window)" } ?? "window id \(id)"
+                return .anchoredTargetChanged(target: "the current tab of \(window) (\(anchor))")
             default:
                 return .anchoredTargetChanged(target: "the front window's current tab (\(anchor))")
             }
@@ -137,6 +142,10 @@ struct JSCommand: AsyncParsableCommand {
                 return .anchoredTargetChanged(target: "window \(w) tab \(t) (window id \(windowID))")
             case .documentIndex(let n):
                 return .anchoredTargetChanged(target: "document \(n) (window id \(windowID) tab \(tab) at command start)")
+            case .windowID(let w, let t?, let pinnedFrom):
+                // #352: `--window-id W --tab-in-window T`, checked at command
+                // start by `resolveToAnchoredTarget`. #354: the N it was pinned from, if any.
+                return .anchoredTargetChanged(target: SafariBridge.windowIDDescription(w, tab: t, pinnedFrom: pinnedFrom))
             default:
                 return error
             }
@@ -418,7 +427,10 @@ struct JSCommand: AsyncParsableCommand {
         // result. The wrapper marks the slot before it evaluates the code, so a slot that is there and unmarked
         // means nothing ran and the other form may be tried; a slot that is gone means the page was replaced
         // (navigation, a reload of the same address) and the code may have run, so it is never run again.
-        _ = try await SafariBridge.doJavaScript(slot.presetScript, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+        // #321: this does not read the page yet; the call that runs the code asks for the visibility.
+        _ = try await PageVisibilityWatch.$current.withValue(nil) {
+            try await SafariBridge.doJavaScript(slot.presetScript, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+        }
         // Only the form that compiles here is sent when one does (`JSSyntaxHint`, as on the plain path): the form that
         // cannot parse is then never what meets a page that was replaced between two of the calls. When neither
         // compiles here, or the code is too long to check, both are tried, expression first; the slot's mark is what

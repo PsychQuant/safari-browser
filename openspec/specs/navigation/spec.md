@@ -10,9 +10,9 @@ TBD - created by archiving change 'phase1-core-cli'. Update Purpose after archiv
 
 The system SHALL open a given URL in Safari. The default behavior SHALL be focus-existing: if any Safari tab's URL exactly matches the requested URL, the command SHALL reveal that existing tab using the spatial interaction gradient defined in the `non-interference` spec (layer 1 no-op / layer 2 tab-switch / layer 3 window raise / layer 4 cross-Space new-tab). Otherwise, the command SHALL open the URL in a new tab within the front window of the current Space.
 
-When the caller supplies `--replace-tab`, the command SHALL instead navigate the front window's current tab to the requested URL via `do JavaScript "window.location.href=..."`, ignoring any matching existing tab. When the caller supplies any of the targeting flags (`--url`, `--window`, `--tab`, `--document`, `--tab-in-window`), the command SHALL navigate the resolved target tab via `do JavaScript "window.location.href=..."` regardless of focus-existing considerations; the targeting flags explicitly select which tab to modify.
+When the caller supplies `--replace-tab`, the command SHALL instead navigate the front window's current tab to the requested URL via `do JavaScript "window.location.href=..."`, ignoring any matching existing tab. When the caller supplies any of the targeting flags (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window`, `--window-id`, `--tab`, `--document`, `--tab-in-window`) or `--profile`, the command SHALL navigate the resolved target tab via `do JavaScript "window.location.href=..."` regardless of focus-existing considerations; the targeting flags explicitly select which tab to modify.
 
-When no Safari window exists, the system SHALL create a new document regardless of any flag configuration.
+When no Safari window exists, the system SHALL create a new document with no target flag, with `--replace-tab`, and with `--window <n>`. With any other target flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window-id`, `--tab`, `--document`, `--window <n> --tab-in-window <m>`) or `--profile`, the command SHALL fail with a document-not-found error and no window SHALL be created. A target named by `--window-id`, resolved to a window id through `--profile`, or `--window <n>` (with or without `--tab-in-window <m>`) resolved to its window id at command start, SHALL be read before navigating, and Safari SHALL be activated only after navigating. `--window <n>` resolves to an id only when window `n` exists when the command starts (see document-targeting, "Window number resolved to its id at command start"); when no Safari window exists then, it keeps its position and the system SHALL create a new document as above. A window that existed at command start and closed before the navigation SHALL make the command fail with a document-not-found error, and no window SHALL be created.
 
 When `--url <substring>` is used with `open` and more than one tab matches, the command SHALL fail-closed with `ambiguousWindowMatch` unless `--first-match` is supplied (per the unified fail-closed policy in `document-targeting`).
 
@@ -71,20 +71,44 @@ This requirement supersedes the earlier default of "navigate the front window's 
 #### Scenario: No Safari window exists
 
 - **WHEN** Safari is running but has zero windows
-- **AND** user runs `safari-browser open https://example.com` (or with any flag)
+- **AND** user runs `safari-browser open https://example.com` (or with `--replace-tab` or `--window <n>`)
 - **THEN** the system SHALL create a new Safari document at `https://example.com`
 
+#### Scenario: A URL flag other than --url navigates the matching tab
 
-<!-- @trace
-source: tab-targeting-v2
-updated: 2026-04-18
-code:
--->
+- **WHEN** user runs `safari-browser open https://new.example/ --url-endswith "/report"` and exactly one tab's URL ends with `/report`
+- **THEN** the system navigates that tab to `https://new.example/`
+- **AND** no new tab is opened
+
+#### Scenario: A URL flag that matches nothing fails
+
+- **WHEN** user runs `safari-browser open https://new.example/ --url-exact https://nope.example/` and no tab has that URL
+- **THEN** the command fails with a document-not-found error
+- **AND** no tab is navigated and no tab or window is created
+
+#### Scenario: Window id with no Safari window open
+
+- **WHEN** user runs `safari-browser open https://new.example/ --window-id 4711` and Safari has no window
+- **THEN** the command fails with a document-not-found error and no window is created
+
+#### Scenario: Window number is read by id before navigating
+
+- **WHEN** user runs `safari-browser open --window 2 https://example.com/b`
+- **AND** window 2 exists when the command starts and has id 4711
+- **THEN** the system reads `window id 4711` before navigating, navigates the current tab of that window, and activates Safari only after navigating
+- **AND** no AppleScript sent after the id was read names `window 2`
+
+#### Scenario: Window number whose window closes before the navigation
+
+- **WHEN** user runs `safari-browser open --window 2 https://example.com/b`
+- **AND** the window that was window 2 at command start closes before the navigation
+- **THEN** the command fails with a document-not-found error naming window 2 and its window id
+- **AND** no tab of the window now in position 2 is navigated and no window is created
 
 ---
 ### Requirement: Open URL in new tab
 
-The system SHALL open a given URL in a new tab of the target window. When no target flag is provided, the system SHALL use the front window. When `--window <n>` is provided, the system SHALL open the new tab in window `n`. Other targeting flags (`--url`, `--tab`, `--document`) SHALL be rejected for `open --new-tab` because "new tab" operates on a window, not on a document.
+The system SHALL open a given URL in a new tab of the target window. When no target flag is provided, the system SHALL use the front window. When `--window <n>` is provided, the system SHALL read the id of window `n` before activating Safari and SHALL create the tab in the window with that id, so that activating Safari cannot redirect the tab to another window. When `--window-id <id>` is provided, the system SHALL create the tab in the window with that id without activating Safari, and the new tab SHALL become that window's current tab. When `--profile <name>` is provided, the system SHALL create the tab in the window resolved within that profile using the window id from the same enumeration, and SHALL fail rather than use the front window when the resolution cannot name one window. A window named by `--window-id` or resolved to an id that no longer exists SHALL make the command fail without opening a tab elsewhere. With no Safari window open, `--window <n>` makes a new document, as `open` does without a flag. When the enumeration reports no window id for the profile's window (Safari answered `missing value` for the id, or the id of a window with no tabs could not be read), the system SHALL use that window's position, read before activating Safari as for `--window <n>`. Other targeting flags (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--tab`, `--document`, `--tab-in-window`) SHALL be rejected for `open --new-tab` because "new tab" operates on a window, not on a document.
 
 #### Scenario: New tab in front window
 
@@ -94,30 +118,55 @@ The system SHALL open a given URL in a new tab of the target window. When no tar
 #### Scenario: New tab in specific window
 
 - **WHEN** user runs `safari-browser open --window 2 https://example.com --new-tab`
-- **THEN** the system opens a new tab in window 2
+- **THEN** the system reads the id of window 2 before activating Safari
+- **AND** opens the new tab in the window with that id
 - **AND** window 1 SHALL remain unchanged
+
+#### Scenario: New tab in a window named by id
+
+- **WHEN** user runs `safari-browser open --window-id 4711 https://example.com --new-tab`
+- **THEN** the system opens the new tab in the window whose id is 4711
+- **AND** Safari is not activated
+- **AND** the new tab becomes the current tab of window 4711
+
+#### Scenario: New tab in a profile's window
+
+- **WHEN** user runs `safari-browser open --profile Work https://example.com --new-tab`
+- **AND** two Safari windows are open, one of profile `Work` and one of another profile
+- **THEN** the system opens the new tab in the `Work` window, named by the id read while resolving the profile
+
+#### Scenario: New tab in a window that no longer exists
+
+- **WHEN** user runs `safari-browser open --window-id 9999 https://example.com --new-tab`
+- **AND** no Safari window has the id 9999
+- **THEN** the command fails and no tab is opened in any window
 
 #### Scenario: New tab rejects document-level targeting
 
 - **WHEN** user runs `safari-browser open --url plaud https://example.com --new-tab`
-- **THEN** the system SHALL reject the invocation with a validation error explaining that `--new-tab` only accepts `--window`
-
-
-<!-- @trace
-source: multi-document-targeting
-updated: 2026-04-13
-code:
--->
+- **THEN** the system SHALL reject the invocation with a validation error explaining that `--new-tab` only accepts `--window`, `--window-id` or `--profile`
 
 ---
 ### Requirement: Open URL in new window
 
-The system SHALL open a URL in a new window when `--new-window` flag is provided.
+The system SHALL open a URL in a new window when `--new-window` flag is provided. Safari's AppleScript command for a new window has no profile selector, so when `--profile` is also given the system SHALL fail with a usage error before sending anything to Safari, open no window, and name the alternative (`open <url> --new-tab --profile <name>`, which opens the page in an existing window of that profile) and the two opt-in flags (#383, #321). With `--allow-hid` the system SHALL open the window in that profile through Safari's menu (capability `page-visibility`), and print a warning on stderr before it presses the menu. `--allow-hid` without both `--new-window` and `--profile`, or together with `--allow-unscoped-window`, SHALL be rejected with a usage error. With `--allow-unscoped-window` the system SHALL open the new window in whichever profile Safari picks and print a note on stderr saying that `--profile` was not applied. `--allow-unscoped-window` without both `--new-window` and `--profile` SHALL be rejected with a usage error.
 
 #### Scenario: New window flag
 
 - **WHEN** user runs `safari-browser open https://example.com --new-window`
 - **THEN** a new Safari window is created with the given URL
+
+#### Scenario: New window with a profile fails closed
+
+- **WHEN** user runs `safari-browser open https://example.com --new-window --profile Work`
+- **THEN** the command exits with non-zero status and no Safari window or tab is opened
+- **AND** the error names `open <url> --new-tab --profile "Work"`, `--allow-hid` and `--allow-unscoped-window`
+
+#### Scenario: New window with a profile, opted in
+
+- **WHEN** user runs `safari-browser open https://example.com --new-window --profile Work --allow-unscoped-window`
+- **THEN** a new Safari window is created with the given URL, in whichever profile Safari picks
+- **AND** stderr contains a note that `--profile` was not applied
 
 ---
 ### Requirement: Navigate back
@@ -158,3 +207,78 @@ The system SHALL close the current tab in Safari.
 
 - **WHEN** user runs `safari-browser close`
 - **THEN** the current tab is closed via AppleScript `close current tab`
+
+---
+### Requirement: Open with a window id names a target
+
+`open` without `--new-tab` SHALL treat `--window-id` as an explicit target: it SHALL navigate the targeted tab and SHALL NOT search for an existing tab with the same URL or open a new tab in the front window.
+
+#### Scenario: Navigate the current tab of a window by id
+
+- **WHEN** user runs `safari-browser open --window-id 4711 https://example.com/b`
+- **THEN** the current tab of window 4711 navigates to `https://example.com/b`
+- **AND** no new tab is opened in any window
+
+---
+### Requirement: Navigation away from a PDF is read back
+
+When `open` navigates an existing tab with `do JavaScript` and the document it leaves reports the content type `application/pdf` or `text/pdf`, the system SHALL mark that document with a property whose name no other call has, and read from the document in that tab, not from the tab's URL property, whether it has the mark, until it does not or 5 seconds have passed. The last read SHALL begin when the 5 seconds have ended, unless an earlier one was still being answered then, and SHALL take the mark away. Each read is given until one second after the 5 seconds to answer, and one that begins later than the 5 seconds (the process was paused) one second of its own; an answer that comes later does not count. A read that was under way when the 5 seconds ended is not made again when it fails. The mark can stay until the document is replaced when the wait is cancelled, when the last read gets no answer (the page may or may not have run it), or when it was not made because an earlier one was still being answered. A navigation that throws SHALL leave no mark. No read SHALL be made when the new address, as the page resolves it, has a fragment and is otherwise the PDF's (another place in the same document; an address that the page does not resolve to text is read back), when the document left is not a PDF, or when the navigation fell back to setting the tab's URL.
+
+A document without the mark SHALL end the wait without output, whatever its address. When the last read still finds the mark, the system SHALL write one warning to stderr that says the tab still runs the PDF, shows the PDF's address without query or fragment, says that the new page may only be slow, and names `--new-tab`. When the last read gives no answer, or the PDF's document does not keep the mark, the system SHALL write a note that it could not be checked, and SHALL NOT say that the PDF stayed. The reads SHALL name the tab that the script navigated by its number and the id of its window, both read in that script when the target does not hold them, so that a tab or a window that comes to the front during the wait is not taken for the new page. When one of them cannot be read, no read is made and the note says so. A tab closed to its left, or a tab moved, during the wait makes the reads look at another tab, which is not detected. What the script answers SHALL hold the PDF's address only up to its `?` or `#`, because a daemon logs it. A wait that is cancelled SHALL end without an error, because the navigation is done. The exit status SHALL be the same in all these cases, and nothing is navigated again.
+
+#### Scenario: A tab that shows a PDF keeps its document
+
+- **WHEN** `open` navigates a tab that shows a PDF and the tab's document still has the mark when the wait ends
+- **THEN** the command succeeds with one warning on stderr
+
+##### Example: the old document answers
+
+- **GIVEN** tab 2 of window id 7 showing `https://conf.example/program.pdf?token=SECRET`, whose document keeps its mark
+- **WHEN** `safari-browser open https://conf.example/news --window-id 7 --tab-in-window 2` navigates that tab
+- **THEN** the warning says that the tab still runs the PDF it showed before, `https://conf.example/program.pdf?…`, and names `--new-tab`
+
+##### Example: another tab is shown meanwhile
+
+- **GIVEN** window id 7, whose current tab 2 shows `https://conf.example/p.pdf` and keeps its document
+- **WHEN** `safari-browser open https://conf.example/news --window-id 7` navigates it and the user goes to tab 3 during the 5 seconds
+- **THEN** every read is of tab 2 of window id 7, and the warning is written
+
+##### Example: each way to name the tab
+
+- **GIVEN** window 1, whose id is 7 and whose current tab 2 shows `https://conf.example/p.pdf` and keeps its document, and an id that Safari tells before the navigation or only in it
+- **WHEN** `open https://conf.example/news` navigates that tab, named by `--url p.pdf`, `--document 2`, `--window 1 --tab-in-window 2`, `--window 1` or `--replace-tab`, and another tab and another window come to the front during the 5 seconds
+- **THEN** every read is of tab 2 of window id 7, and the warning is written
+
+#### Scenario: A tab that shows a PDF goes to the page
+
+- **WHEN** the tab's document has no mark before the wait ends
+- **THEN** the command succeeds and writes nothing
+
+##### Example: a redirect is not a failure
+
+- **GIVEN** a tab showing `https://conf.example/p.pdf`
+- **WHEN** it is navigated to `https://conf.example/news` and the server sends it on to `https://login.example/`
+- **THEN** nothing is written
+
+##### Example: other pages are not read back
+
+- **GIVEN** a tab showing a web page, or a PDF whose new address differs only after `#`
+- **WHEN** it is navigated
+- **THEN** nothing is read back
+
+#### Scenario: A tab that shows a PDF cannot be asked
+
+- **WHEN** no read is answered before the wait ends, the PDF's document does not keep the mark, or the number of the tab or the id of its window cannot be read
+- **THEN** the command succeeds with one note on stderr that does not say that the PDF stayed
+
+##### Example: no answer, no mark
+
+- **GIVEN** a tab showing `https://conf.example/p.pdf`
+- **WHEN** it is navigated and every read fails, or the document already has a fixed property of the mark's name
+- **THEN** the note says that it could not be checked, and which of the two it was
+
+##### Example: its number cannot be read
+
+- **GIVEN** the front window, whose current tab shows a PDF, while Safari does not tell the number of the tab or the id of the window
+- **WHEN** `open https://conf.example/news --replace-tab` navigates it
+- **THEN** the note says that it could not be read which tab it is, and nothing is read back

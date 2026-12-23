@@ -115,6 +115,14 @@ final class MCPStdioTests: XCTestCase, @unchecked Sendable {
         await writer.close()
     }
 
+    /// The detail comes out of a 256-byte buffer `strerror_r` fills (#393): the system's words, and nothing after them.
+    func testASystemCallFailureCarriesTheSystemsWords() {
+        for code in [EPIPE, EBADF, ENOENT] {
+            XCTAssertEqual(MCPStdioError.systemCall("write", code).errorDescription,
+                           "MCP write failed (errno \(code)): \(String(cString: strerror(code))).")
+        }
+    }
+
     func testLargeWriteUsesBackpressureAndReaderReassemblesChunks() async throws {
         let pipe = try Pipe()
         let reader = try MCPStdioReader(fileDescriptor: pipe.readFD)
@@ -168,21 +176,49 @@ final class MCPStdioTests: XCTestCase, @unchecked Sendable {
         catch { XCTAssertEqual(error as? MCPStdioError, .closed) }
     }
 
+    /// How writes ended, in the order they did; nil is a write that went out.
+    private final class Endings: @unchecked Sendable {
+        private let lock = NSLock(); private var values: [MCPStdioError?] = []
+        func add(_ value: MCPStdioError?) { lock.withLock { values.append(value) } }
+        var all: [MCPStdioError?] { lock.withLock { values } }
+    }
+
+    /// Waits for `condition`, for at most a minute from the call. Nothing depends on how long it takes: the
+    /// assertion after it says what is missing.
+    private func wait(until condition: () -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(60)
+        while !condition(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(2)) }
+    }
+
     func testOutputQueueHasBoundedAdmissionEvenWhenPipeIsBlocked() async throws {
         let pipe = try Pipe()
         let size = 512 * 1024
         let writer = try MCPStdioWriter(fileDescriptor: pipe.writeFD, maximumFrameBytes: size)
-        let payload = Data(repeating: 120, count: size)
-        let first = Task { try await writer.write(payload) }
-        let second = Task { try await writer.write(payload) }
-        try await Task.sleep(for: .milliseconds(20))
-        do { try await writer.write(Data("{}".utf8)); XCTFail("unbounded output queue") }
-        catch { XCTAssertEqual(error as? MCPStdioError, .writeQueueFull) }
-        await writer.close()
-        for writing in [first, second] {
-            do { try await writing.value; XCTFail("closed writer completed blocked frame") }
-            catch { XCTAssertEqual(error as? MCPStdioError, .closed) }
+        let payload = Data(repeating: 120, count: size), full = 2 * (size + 1)
+        let ended = Endings()
+        // In tasks of their own: a queue without a bound admits every write, and closing the writer ends them.
+        func start(_ frame: Data) {
+            Task {
+                do { try await writer.write(frame); ended.add(nil) }
+                catch { ended.add(error as? MCPStdioError) }
+            }
         }
+        start(payload)
+        start(payload)
+        try await wait { writer.queuedBytes >= full || !ended.all.isEmpty }
+        XCTAssertEqual(ended.all, [], "two full frames fit")
+        XCTAssertEqual(writer.queuedBytes, full)
+        XCTAssertEqual(writer.reservedBytes, full)
+        for (count, frame) in [(1, payload), (2, Data("{}".utf8))] {
+            start(frame)
+            try await wait { ended.all.count >= count || writer.reservedBytes > full }
+            XCTAssertEqual(ended.all, Array(repeating: .writeQueueFull, count: count), "a frame of \(frame.count) bytes at a full queue")
+        }
+        await writer.close()
+        try await wait { ended.all.count >= 4 }
+        XCTAssertEqual(ended.all, [.writeQueueFull, .writeQueueFull, .closed, .closed], "closing ends the two blocked frames")
+        XCTAssertEqual(writer.reservedBytes, 0, "a write that ended gives its place back")
+        _ = pipe
     }
 
     func testFramingPreservesNonUTF8ForProtocolLayerValidation() async throws {

@@ -12,9 +12,9 @@ by Apple's notary service. `--version` on it prints the tag it was built from (#
 
 | Does | Never does |
 |---|---|
-| Refuses early: `DEVELOPER_ID` not the 40-hex SHA-1 of a valid *Developer ID Application* certificate in the keychain, tree not clean (untracked files count, and so do untracked files under `Sources/` that git ignores, because SwiftPM compiles them), `HEAD` without exactly one tag matching `v[0-9]*` (which must then have the `vX.Y.Z` shape), notary profile not answering | Create or push a tag |
+| Refuses early: `DEVELOPER_ID` not the 40-hex SHA-1 of a valid *Developer ID Application* certificate in the keychain, that certificate not of the team `EXPECTED_TEAM_ID` names (or no `EXPECTED_TEAM_ID` at all), `Entitlements.plist` not exactly the entitlements the script expects, tree not clean (untracked files count, and so do untracked files under `Sources/` that git ignores, because SwiftPM compiles them), `HEAD` without exactly one tag matching `v[0-9]*` (which must then have the `vX.Y.Z` shape), notary profile not answering | Create or push a tag |
 | Builds both architectures from that commit, stamping the tag into the binary | Call `gh`, or publish anything |
-| Signs, then verifies: `codesign --verify`, the install-signature guard (`#119`), and that the binary reports the tag | Submit anything for notarization unless `NOTARIZE=1` (signing still asks Apple's *timestamp* server for a timestamp, see below) |
+| Signs, then verifies: `codesign --verify`, the install-signature guard (`#119`), that each slice carries exactly the expected entitlements, that the signature has `Info.plist`'s identifier and the pinned team (#310), and that the binary reports the tag | Submit anything for notarization unless `NOTARIZE=1` (signing still asks Apple's *timestamp* server for a timestamp, see below) |
 | With `NOTARIZE=1`: submits and waits; only `Accepted` passes, anything else prints the failure (and Apple's log when the answer carried a submission id) and fails. An accepted submission's id is printed at once, so it survives a failure later in the run | Leave a half-built `dist/` behind when it fails or is stopped with Ctrl-C: the output name is reserved first and the result is staged and moved in last. (A SIGKILL or a power cut is the exception: it can leave a `dist/.staging.*` directory, which holds a signed binary, and the reserved, empty output directory; remove both by hand. A directory the cleanup cannot remove is reported.) |
 | Writes `dist/<tag>/` and prints the commands for you to run | |
 
@@ -40,13 +40,36 @@ in it since the last release:
    ```bash
    xcrun notarytool history --keychain-profile che-mcps-notary
    ```
+3. The team a release must be signed by, in a `.env` file at the repository root (git
+   ignores it, so the team ID is not in the repository):
+
+   ```bash
+   EXPECTED_TEAM_ID=<TEAM_ID>
+   ```
+
+   The 10-character code in parentheses in the certificate's name. `release.sh` refuses
+   to build when the certificate `DEVELOPER_ID` names is of another team, and after
+   signing requires the signature itself to be of that team (#310); without the line it
+   refuses and says so. It reads only this line: the file is not run as a shell script,
+   so other tools' settings in it are left alone. The variable may also come from the
+   environment (`EXPECTED_TEAM_ID=… make release-signed`); if both are set and differ,
+   the script refuses rather than pick one.
 
 ## Making a release
 
 Build from a clean checkout of the commit you mean to release: the script refuses a
 tree with any uncommitted or untracked file, and one whose tracked files under `Sources/`
-are marked skip-worktree or assume-unchanged (git status cannot see edits to those). Do not edit, commit or switch branches in
-that checkout while it runs (the build takes minutes; #309 tracks making that safe).
+are marked skip-worktree or assume-unchanged (git status cannot see edits to those).
+
+The build does not run in that checkout. The script clones the tag into
+`.build/release-checkout/src` and builds there (#309), so you and other sessions may edit,
+commit and switch branches meanwhile; the versions, the entitlements and the scripts, `release.sh` itself included, are taken at the start. Another toolchain (`xcode-select`) that reports another Swift or SDK version stops the run after the build. Do not clean `.build` (`make clean`, `swift package clean`) during the build; while Apple looks at the binary it does no harm. Moving the tag stops the run when it is seen: after the build, and before a submission to Apple. The clone is
+deleted once the signature is checked, and when the run stops earlier, also after Ctrl-C. After a `kill -9` or a crash it is still there, and the next run says so.
+
+Dependencies are built at the versions in this checkout's `Package.resolved`, and SwiftPM
+may not pick others, and a tag that tracks a `.swiftpm/configuration` folder (mirrors, registries) is refused; without the file the script refuses (`swift package resolve` makes
+it). git ignores the file, so two checkouts can hold different versions for the same tag.
+The output says which ones went in.
 
 Before tagging, make the commit describe the release: in `README.md`, the install
 section's "none has been published yet" line and the version it names; in `CHANGELOG.md`,
@@ -77,8 +100,8 @@ binary that reports the release tag, so do not upload it. To leave the timestamp
 out too, add `RELEASE_TIMESTAMP=none`; it is refused together with `NOTARIZE=1`. That
 takes Apple's timestamp server and notary service out of the run. Whether macOS checks
 certificates online while signing, or when the signed binary first runs, has not been
-measured, so even that run is not called offline. (A fresh clone also needs the network
-once for SwiftPM to resolve packages.) The
+measured, so even that run is not called offline. (SwiftPM fetches the packages for every
+release build, from its cache in your home folder when they are there.) The
 rehearsal also builds the submission zip, so a `ditto` or `TMPDIR` problem shows up
 before the real run.
 
@@ -88,15 +111,21 @@ before the real run.
 |---|---|
 | `safari-browser` | the signed Universal binary |
 | `safari-browser.sha256` | the SHA-256 and nothing else (one line) |
+| `PROVENANCE` | what it was built from: tag, commit, `swift --version`, SDK, the hash of `Package.resolved`, the cdhash of each slice, the binary's SHA-256 |
+| `Package.resolved` | the dependency versions it was built with |
 | `NOTARIZATION.json` | notarytool's JSON answer: submission id, message and status (no date) |
+
+Before the real run submits anything it compares itself with `dist/<tag>-DRYRUN/PROVENANCE`:
+commit, toolchain, dependencies and cdhashes. A difference is printed as a warning and the
+run goes on, so read it before you publish; without the record of a rehearsal it says there is none.
 
 On success the script prints the commands below, each followed by what it must show.
 Running them is yours: the push and the release are visible to everyone and cannot be
 taken back.
 
 ```bash
-git push origin v2.7.0
-git ls-remote origin 'refs/tags/v2.7.0' 'refs/tags/v2.7.0^{}'
+git push origin refs/tags/v2.7.0
+git ls-remote https://github.com/<owner>/<name>.git 'refs/tags/v2.7.0' 'refs/tags/v2.7.0^{}'
 shasum -a 256 dist/v2.7.0/safari-browser
 gh release create v2.7.0 --verify-tag [--prerelease] --repo <owner>/<name> dist/v2.7.0/safari-browser dist/v2.7.0/safari-browser.sha256 --title v2.7.0 --notes '…team <TEAM_ID>…'
 ```
@@ -104,8 +133,9 @@ gh release create v2.7.0 --verify-tag [--prerelease] --repo <owner>/<name> dist/
 For an annotated tag, `ls-remote` shows the tag object on the `refs/tags/<tag>` line and the
 commit on the `refs/tags/<tag>^{}` line; for a lightweight tag there is only the first line.
 `shasum` checks, just before the upload, that the file is still the one the run produced.
-`--repo` is the repository `origin` points at, so the push and the release go to the same
-place; when `origin` is not a github.com remote the line leaves it out and says so. The
+When `git push` sends `origin` to a github.com repository, `--repo` and the address after `ls-remote` name
+that repository, so the push, the check and the release are about the same place. Otherwise `--repo` is left out,
+which the script says, and `ls-remote origin` asks the address `git fetch` uses: look yourself when you push to another. The
 release notes name the signing team ID (see the next section for what that does and does
 not prove).
 
@@ -219,9 +249,43 @@ Not measured, so not claimed:
   matches (above), which is what the grant is keyed to, but swapping a release binary in
   and watching the grant keep working has not been done.
 
-Known gaps, tracked: the build runs in the live checkout and does not pin or record the
-dependency versions (#309); entitlements are checked for one key rather than for their
-content, and the team is not pinned (#310).
+Known gap: a tag alone does not fix the dependency versions, because `Package.resolved` is
+not tracked (see above).
+
+## What it signs with (#310)
+
+Three things are fixed before and checked after signing:
+
+- **Entitlements, exactly.** The script holds the expected dictionary
+  (`EXPECTED_ENTITLEMENTS_JSON`, today the Apple Events entitlement and nothing else).
+  `Entitlements.plist` must convert to exactly that before the build, and each slice of
+  the signed binary must carry exactly that afterwards (`codesign -d --architecture <a>
+  --entitlements - --xml`, parsed with `plutil`). The install-signature guard only asks
+  whether Apple Events is present, so a file that also turned off library validation
+  used to pass. To change the entitlements, change the file and that line in the same
+  commit.
+- **The team**, `EXPECTED_TEAM_ID` (One-time setup, step 3): compared with the
+  certificate's name before the build and required of the signature after it.
+- **The identifier**, `CFBundleIdentifier` of `Sources/SafariBrowser/Info.plist`, which
+  the linker embeds and codesign uses. A build that lost the embedded `Info.plist` would
+  be signed under the file name instead, which is another designated requirement: an
+  existing Full Disk Access grant and `self-update` would both stop matching.
+
+The team and the identifier are checked as one requirement, the one printed in the
+refusal: `identifier "<id>" and anchor apple generic and certificate
+1[field.1.2.840.113635.100.6.2.6] exists and certificate
+leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "<team>"`.
+
+`ENTITLEMENTS`, `DIST_DIR` and `BINARY_NAME` are private knobs of the script: the tests use
+them and `make release-signed` removes them from the environment. Run directly, the
+script still refuses a `BINARY_NAME` with a `/`, any of them (or `VERIFY_BIN`,
+`NOTARY_PROFILE`) starting with `-`, and a `VERIFY_BIN` without a `/`.
+
+Measured: the rehearsal of v2.10.0 (2026-12-20, `RELEASE_TIMESTAMP=none`, nothing
+submitted) was the first run in which these checks met a real Developer ID signature, and
+it passed all of them. Before that they had run against the test suite's stand-ins for
+`codesign`, with the forms they rely on read from the real `plutil` and `codesign` on a CI
+Mac.
 
 ## Why a zip is built and then thrown away
 

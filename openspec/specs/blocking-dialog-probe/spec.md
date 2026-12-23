@@ -39,7 +39,7 @@ The entry probe SHALL bound each caller wait below 100 ms and SHALL share a tota
 
 ---
 ### Requirement: Window chrome exclusion
-This requirement covers the entry probe only. The global scanner (`dialog list`, `dialog dismiss`, `is dialog`, and the dialog state in `documents`, `tabs` and exec `documents` steps) is unchanged: it keeps its own copy of the same dialog test, walks the whole window including the toolbar, tab bar and tabs, and recognises a dialog subrole on a window root (`global-dialog-inspection`). Changing that is left to #326 (maintainer's scope decision on #328, 2026-11-01). The scanner therefore still sees everything the entry probe leaves out.
+This requirement covers the entry probe only. The global scanner (`dialog list`, `dialog dismiss`, `is dialog`, and the dialog state in `documents`, `tabs` and exec `documents` steps) keeps its own copy of the same dialog test and walks the whole window including the toolbar, tab bar and tabs. It recognises a dialog subrole on a window root only when the window is not a browser window, which it tells by a toolbar or a tab bar directly under the window (`global-dialog-inspection`, #333). The scanner therefore still sees everything the entry probe leaves out, except that neither takes a browser window itself, or the toolbar directly under a listed window, for a dialog. When it could not tell in time whether a window root with a dialog subrole is a browser window, that root stays a candidate, a toolbar or tab bar directly under it is not walked, and the answer is incomplete.
 
 The entry probe SHALL NOT enter window chrome, neither while looking for a dialog nor while reading a found dialog's text and buttons. Window chrome is a closed list of three, matched exactly: role `AXToolbar`, whatever its subrole; role `AXOpaqueProviderGroup` with subrole `AXOpaqueProviderList` (the tab bar); role `AXRadioButton` with subrole `AXTabButton` (a tab). The chrome test SHALL come before the dialog test, so a toolbar is never the matched dialog whatever subrole it reports; a tab bar or tab that reported a dialog subrole instead of its own would not match the list and would be tested as a dialog. The toolbar is decided on its role alone, so a subrole read that fails on it does not make the walk incomplete. While reading a found dialog's text and buttons, a tab bar or tab whose subrole cannot be read is left out. A skipped chrome subtree is an exclusion, not truncation: it SHALL NOT make a walk incomplete, and it MUST NOT turn an otherwise incomplete walk into clear. Dialogs in the tab content and sheets that are children of the window SHALL still be found.
 
@@ -82,6 +82,18 @@ Targeted native operations SHALL invoke the gate after target resolution and bef
 #### Scenario: Window tab listing
 - **WHEN** tabs --window resolves a window that has a blocking dialog
 - **THEN** it emits the warning on stderr and retains its existing stdout format.
+
+---
+### Requirement: Possible dialog after a timeout without Accessibility
+When a call into a targeted tab times out, the check made after the timeout finds no dialog it can name, and the probe could not inspect the window because Accessibility is not granted (that check answered `accessibilityDenied`, or answered unprobed after an earlier check in the same command or request answered `accessibilityDenied`), the command SHALL print one line on stderr, before any background-tab hint, saying that the target did not answer, that a page dialog may be blocking the tab, that this cannot be confirmed without Accessibility, and what to do (look at the Safari window, or grant Accessibility / run `safari-browser setup`). The timeout error itself SHALL be unchanged. The line SHALL NOT be printed when the probe is switched off (`SAFARI_BROWSER_NO_DIALOG_PROBE=1`), when a working probe answered clear, or for a failure that is not a timeout.
+
+#### Scenario: Alert after a form submit, no Accessibility
+- **WHEN** Accessibility is not granted, a page `alert` holds the tab, and `js` against it times out
+- **THEN** stderr carries the line that a page dialog may be blocking the tab, and the command still fails with the timeout error.
+
+#### Scenario: Probe works and sees nothing
+- **WHEN** the probe answers clear and a JavaScript call times out
+- **THEN** no possible-dialog line is printed.
 
 ---
 ### Requirement: Honest probe tests

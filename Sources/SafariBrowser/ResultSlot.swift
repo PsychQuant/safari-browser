@@ -97,13 +97,15 @@ struct ResultSlot: Equatable, Sendable {
     /// surrogate without a word (#255); U+FFFD has the same length and survives. A Safari without
     /// `toWellFormed` keeps the lone surrogate and the chunk read reports the length mismatch.
     ///
+    /// It answers an empty text: only a text answer carries the page's visibility (#321).
+    ///
     /// The user's expression is an ARGUMENT of the function that stores it, so it is evaluated where
     /// `do JavaScript` runs it, not inside a function that declares variables of its own: a `var s` or
     /// `var r` there would shadow a page global named `s` or `r` and the expression would read
     /// `undefined` without a word.
     func storeScript(_ expression: String) -> String {
         """
-        (\(Self.sweepExpression), \(ref) = \(ref) || { u: \(Self.stampExpression) }, (function(r){ if (typeof r.toWellFormed === 'function') { r = r.toWellFormed(); } var s = \(ref); s.text = r; s.len = r.length; \(Self.touchStatement) })('' + (
+        (\(Self.sweepExpression), \(ref) = \(ref) || { u: \(Self.stampExpression) }, (function(r){ if (typeof r.toWellFormed === 'function') { r = r.toWellFormed(); } var s = \(ref); s.text = r; s.len = r.length; \(Self.touchStatement) return ''; })('' + (
         \(expression)
         )))
         """
@@ -203,7 +205,9 @@ struct ResultSlot: Equatable, Sendable {
     }
 
     /// Whether another round trip to remove the slot is worth it after `error`. After a timeout it is not.
+    /// A daemon's client has an error of its own for it (#396).
     static func removalIsWorthTrying(after error: Error) -> Bool {
+        if let error = error as? DaemonClient.Error, error.isTimeout { return false }
         switch error as? SafariBrowserError {
         case .timeout?, .processTimedOut?: return false
         default: return true
