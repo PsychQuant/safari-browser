@@ -1263,7 +1263,7 @@ A window-level target (the front window, or window N) is resolved to a window, n
 ---
 ### Requirement: A tab resolved from a URL pattern is checked again when its content is read
 
-When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its page-text read (`get text` without a selector) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab unmark`, for one) is checked and made again in the same way, warnings included. What `tab unmark` writes comes from the title it read, so it SHALL write only in a tab that still has that title. There are two exceptions: the page steps of `screenshot` (`--full`, `--element`) check the position of the tab, not its URL, as the screenshot specification says, and the click of `upload --native` goes to the current tab of the window by its number (#353).
+When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its page-text read (`get text` without a selector) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab unmark`, for one) is checked and made again in the same way, warnings included. What `tab unmark` writes comes from the title it read, so it SHALL write only in a tab that still has that title, whether its characters are composed or not. There are two exceptions: the page steps of `screenshot` (`--full`, `--element`) check the position of the tab, not its URL, as the screenshot specification says, and the click of `upload --native` goes to the current tab of the window by its number (#353).
 
 When the check fails, or the tab or its window is gone, the pattern SHALL be looked up once more, within the profile the tab was resolved in, and the read SHALL be made again only in a tab of the same window. Otherwise the command SHALL fail and SHALL NOT print the other page's content.
 
@@ -1319,6 +1319,12 @@ When a later read of a long element comes to a tab that has no such element, `ge
 - **WHEN** `tab unmark --url w1.example --first-match` runs
 - **THEN** the title of tab 2 is still `second`
 
+##### Example: tab unmark, composed characters
+
+- **GIVEN** a marked title with `が` and `é` as single characters, and a script that arrives in Safari with them decomposed
+- **WHEN** `tab unmark` runs
+- **THEN** the marker is gone and the title reads as before
+
 ##### Example: js --large, before the code is sent
 
 - **GIVEN** tabs 1 and 2 match, and tab 1 leaves the pattern after `js --large '__reload()'` made the place for its result there
@@ -1351,6 +1357,12 @@ When a later read of a long element comes to a tab that has no such element, `ge
 
 - **GIVEN** `js --large --url w1.example` found tab 1, the only one that matched
 - **WHEN** two tabs that match are opened, and the code takes tab 1 to `https://elsewhere.example/home`
+- **THEN** the note names that address, and the exit code is 0
+
+##### Example: two more tabs that match, without --large
+
+- **GIVEN** the same, and code that gives 300,000 characters
+- **WHEN** `js` runs without `--large`, and the tabs change before the result is read back
 - **THEN** the note names that address, and the exit code is 0
 
 #### Scenario: The tab of js --large goes away while its result is read

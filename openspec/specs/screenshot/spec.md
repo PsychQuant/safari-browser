@@ -335,21 +335,14 @@ The `--element` option SHALL require Accessibility permission (for `getAXWebArea
 - **WHEN** `AXIsProcessTrusted()` returns false
 - **AND** the user runs `safari-browser screenshot /tmp/out.png --element "#target"`
 - **THEN** the system SHALL exit with `accessibilityRequired(flag: "--element")` error
-- **AND** the error's errorDescription SHALL include an alternative suggesting to re-run with `--window N` / `--url <pattern>` and crop externally
+- **AND** the error's errorDescription SHALL include an alternative that needs no permission: re-run without `--element` and without a flag that names a window or a tab, and crop externally
 - **AND** the system SHALL NOT write any file to `/tmp/out.png`
 
+##### Example: with and without a target
 
-<!-- @trace
-source: screenshot-element-crop
-updated: 2026-04-19
-code:
-  - Sources/SafariBrowser/Commands/ScreenshotCommand.swift
-  - Tests/SafariBrowserTests/ElementCropTests.swift
-  - Sources/SafariBrowser/Utilities/Errors.swift
-  - Sources/SafariBrowser/SafariBridge.swift
-  - Tests/SafariBrowserTests/ErrorsTests.swift
-  - Tests/Fixtures/element-crop-test.html
--->
+- **GIVEN** no Accessibility permission
+- **WHEN** `screenshot --element h1` runs, and `screenshot --element h1 --url w2.example/1`
+- **THEN** both fail with `accessibilityRequired(flag: "--element")` before anything is sent to Safari
 
 ---
 ### Requirement: --element fails closed on no match, multi-match, zero-size, outside-viewport, and invalid selector
@@ -534,8 +527,10 @@ code:
 The `SafariBrowserError.accessibilityRequired(flag:)` error case's `errorDescription` SHALL produce a message whose alternative-recovery section adapts to the `flag` parameter:
 
 - When `flag` is `"--content-only"`, the alternative SHALL suggest re-running without `--content-only` to receive a chrome-included screenshot that can be cropped externally.
-- When `flag` is `"--element"`, the alternative SHALL suggest re-running with explicit `--window N` / `--url <pattern>` to capture the whole window, then cropping externally with tools like ImageMagick or `sips` to the element's bounding box.
+- When `flag` is `"--element"`, the alternative SHALL suggest re-running without `--element` to capture the whole window, then cropping externally with tools like ImageMagick or `sips` to the element's bounding box.
 - When `flag` is any other value, the alternative SHALL fall back to a generic "re-run without the flag" suggestion.
+
+Every alternative SHALL say that without a flag that names a window or a tab the front window is captured, and SHALL NOT suggest such a flag: a named window needs the permission as well.
 
 All message variants SHALL include the flag name verbatim, the System Settings path to grant Accessibility permission, and the rationale that JavaScript-based fallback was rejected during design for precision-sensitive operations.
 
@@ -544,7 +539,7 @@ All message variants SHALL include the flag name verbatim, the System Settings p
 - **WHEN** an `accessibilityRequired(flag: "--element")` error is raised
 - **THEN** the `errorDescription` SHALL contain the literal string `"--element"`
 - **AND** SHALL contain the System Settings path to Privacy & Security → Accessibility
-- **AND** SHALL suggest re-running with `--window N` or `--url <pattern>` to capture the whole window
+- **AND** SHALL suggest re-running without it to capture the whole window
 - **AND** SHALL mention an external cropping tool (ImageMagick or `sips`)
 
 #### Scenario: accessibilityRequired for --content-only suggests dropping the flag
@@ -553,14 +548,8 @@ All message variants SHALL include the flag name verbatim, the System Settings p
 - **THEN** the `errorDescription` SHALL contain the literal string `"--content-only"`
 - **AND** SHALL suggest re-running without `--content-only` as the alternative
 
-<!-- @trace
-source: screenshot-element-crop
-updated: 2026-04-19
-code:
-  - Sources/SafariBrowser/Commands/ScreenshotCommand.swift
-  - Tests/SafariBrowserTests/ElementCropTests.swift
-  - Sources/SafariBrowser/Utilities/Errors.swift
-  - Sources/SafariBrowser/SafariBridge.swift
-  - Tests/SafariBrowserTests/ErrorsTests.swift
-  - Tests/Fixtures/element-crop-test.html
--->
+##### Example: no alternative names a target
+
+- **GIVEN** the errors for `--element`, `--content-only` and another flag
+- **WHEN** their descriptions are read
+- **THEN** each says what is captured without a targeting flag, and none contains `--window` or `--url`
