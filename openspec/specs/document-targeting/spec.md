@@ -1269,7 +1269,7 @@ When the check fails, or the tab or its window is gone, the pattern SHALL be loo
 
 With `--first-match`, a command that hands the flag to those reads SHALL apply it to that second lookup as well: when several tabs match by then, the first of them is taken, and when it is in the same window the read is made there. Once that read was answered and an empty text was not found to be a dialog's doing, a second warning on standard error names the tab; when the second lookup ends on a tab that changed again, the command fails and that warning SHALL NOT be printed. When a single tab matches by then, it is used without a warning.
 
-The later reads of one command (a text or HTML too long for one answer, the steps of `find`, the second read of `snapshot`, `js --large`) SHALL go to the tab the read before them was answered by, so that tab is looked up once and named once. What a read in parts stored is in the page of one tab: when that tab changes in the middle, the command fails. The element that `find` found is in the page of one tab as well: when a later step comes to another tab, or the page no longer has the element, the command SHALL fail and SHALL NOT click or fill anything, not an element that an earlier `find` left there either. When `js` sent its code to another tab than the one whose address it had read, that address SHALL NOT be used to tell a navigation. A step of `exec` runs without these warnings on standard error, as it does without the first one. `get text`, `get html`, `get value` and the element read of `save-image` hand the flag on. `save-image --with-cookies` SHALL NOT: with several other matches it fails as ambiguous. A single other match in the same window is still used there, and the cookie download then looks its target up for itself, so the two steps are not guaranteed to run in one tab.
+The later reads of one command (a text or HTML too long for one answer, the steps of `find`, the second read of `snapshot`, `js --large`) SHALL go to the tab the read before them was answered by, so that tab is looked up once and named once. What a read in parts stored is in the page of one tab: when that tab changes in the middle, the command fails. The element that `find` found is in the page of one tab as well: when a later step comes to another tab, or the page no longer has the element, the command SHALL fail and SHALL NOT click or fill anything, not an element that an earlier `find` left there either. When `js` sent its code to another tab than the one whose address it had read, that address SHALL NOT be used to tell a navigation. When the code itself took its tab away from the pattern, `js` SHALL report that navigation, whether another tab still matches or not, and SHALL NOT name another tab: nothing ran there. A step of `exec` that a daemon runs itself prints none of these warnings, as it does not print the first one; a step that `exec` runs as a command of its own prints what that command prints. `get text`, `get html`, `get value` and the element read of `save-image` hand the flag on. `save-image --with-cookies` SHALL NOT: with several other matches it fails as ambiguous. A single other match in the same window is still used there, and the cookie download then looks its target up for itself, so the two steps are not guaranteed to run in one tab.
 
 #### Scenario: A resolved tab that navigates before get text reads it
 
@@ -1329,6 +1329,17 @@ The later reads of one command (a text or HTML too long for one answer, the step
 - **GIVEN** tabs 1, 2 and 3 of one window match `w1.example`, and tab 1 navigates elsewhere right after the first lookup
 - **WHEN** `save-image out --element img --with-cookies --url w1.example --first-match` runs
 - **THEN** it fails with the ambiguous-match error, and standard error names tab 1 only
+
+#### Scenario: The code of js navigates its own tab
+
+- **WHEN** `js` runs code in the tab `--url` found, and the code takes that tab to an address the pattern does not match
+- **THEN** the command reports the navigation and the new address, and the exit code is 0
+
+##### Example: with and without another match
+
+- **GIVEN** `--url w1.example --first-match` found tab 1, and tab 2 matches as well, or no other tab does
+- **WHEN** the code, with and without `--large`, takes tab 1 to `https://elsewhere.example/home`
+- **THEN** the note names that address, and no warning names tab 2
 
 #### Scenario: The tab goes away between two steps of find
 
