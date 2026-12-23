@@ -287,9 +287,10 @@ struct WaitCommand: AsyncParsableCommand {
         }
         let anchored: SafariBridge.TargetDocument
         switch initial {
-        case .windowTab where !(profile ?? "").isEmpty, .documentIndex where !(profile ?? "").isEmpty:
-            // One lookup. `resolveToAnchoredTarget` looks the number it got up once more within the profile (#482),
-            // which can end in another window, also in one with an id.
+        case .documentIndex,
+             .windowTab where !(profile ?? "").isEmpty:
+            // One lookup. `resolveToAnchoredTarget` looks the window number it got up once more, within a profile by
+            // another count (#482), which can end in another window, also in one with an id.
             anchored = try await SafariBridge.resolveToConcreteTarget(
                 initial, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
         default:
@@ -298,14 +299,16 @@ struct WaitCommand: AsyncParsableCommand {
         }
         switch anchored {
         case .windowIndex, .windowTab:
-            if let profile, !profile.isEmpty {
-                throw SafariBrowserError.windowCannotBeFollowed(target: "the target in the profile \"\(profile)\"")
-            }
+            let within = (profile ?? "").isEmpty ? "" : " in the profile \"\(profile ?? "")\""
             switch initial {
             case .windowTab(let window, let tab):
-                throw SafariBrowserError.windowCannotBeFollowed(target: "window \(window) tab \(tab)")
+                throw SafariBrowserError.windowCannotBeFollowed(target: "window \(window) tab \(tab)" + within)
             case .documentIndex(let n):
-                throw SafariBrowserError.windowCannotBeFollowed(target: "document \(n)")
+                throw SafariBrowserError.windowCannotBeFollowed(target: "document \(n)" + within)
+            case .windowIndex(let n) where !within.isEmpty:
+                throw SafariBrowserError.windowCannotBeFollowed(target: "window \(n)" + within)
+            case _ where !within.isEmpty:
+                throw SafariBrowserError.windowCannotBeFollowed(target: "the front window" + within)
             default:
                 return Watched(original: initial, target: initial, profile: nil, matcher: nil, tab: nil)
             }

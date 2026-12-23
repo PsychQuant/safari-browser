@@ -18,6 +18,13 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         private var reads = 0
         /// Changes the windows after the Nth read of a poll: the list of URLs, or the condition.
         var after: [Int: @Sendable (inout [Window]) -> Void] = [:]
+        /// Changes the windows after the Nth list of all windows.
+        var afterList: [Int: @Sendable (inout [Window]) -> Void] = [:]
+        private var _pages: [String] = []
+        /// The URL of each page that was read by itself: its address, the condition, or whether it is hidden.
+        var pages: [String] { lock.withLock { _pages } }
+        /// What each page says about whether it is hidden, with the answer to the condition.
+        var state = "visible"
         /// Every condition runs into the time limit of its script.
         var hangs = false
         /// Whether the condition is one that Safari can run.
@@ -49,12 +56,19 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             let gone = SafariBrowserError.appleScriptFailed("execution error: Invalid index. (-1719)")
             if script == SafariBridge.listAllWindowsScript {
                 _enumerations += 1
+                defer { afterList[_enumerations]?(&_windows) }
                 return FakeEnumeration.sourceForm(_windows.map { .titledTabs(id: $0.id, profile: $0.profile, urls: $0.urls) })
             }
             if let id = number("URL of every tab of window id [0-9]+", in: script) {
                 guard let window = _windows.first(where: { $0.id == id }) else { throw gone }
                 defer { read() }
                 return "{" + window.urls.map(FakeEnumeration.quote).joined(separator: ", ") + "}"
+            }
+            if script.contains("(_id as text)") {  // the id and the current tab, or the number of tabs: no page is read
+                let named = number("id of window [0-9]+", in: script).map { $0 <= _windows.count ? _windows[$0 - 1] : nil }
+                    ?? number("set _id to [0-9]+", in: script).flatMap { id in _windows.first { $0.id == id } }
+                guard let named, let id = named.id else { throw gone }
+                return "\(id)\u{1D}\(script.contains("count of tabs") ? named.urls.count : 1)"
             }
             let window: Window?, tab: Int?
             if let id = number("window id [0-9]+", in: script) {
@@ -66,6 +80,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             }
             guard let window, let tab, tab >= 1, tab <= window.urls.count else { throw gone }
             let url = window.urls[tab - 1]
+            _pages.append(url)
             if script.hasSuffix("return _v") { _askedForVisibility.append(url); return "" }
             if let found = script.range(of: "does not contain \"[^\"]*\"", options: .regularExpression),
                !url.contains(String(script[found].split(separator: "\"")[1])) {
@@ -75,7 +90,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             if hangs { throw SafariBrowserError.processTimedOut(command: "osascript -e " + script, seconds: 30) }
             defer { read() }
             _conditionsRunIn.append(url)
-            let answer = !parses ? "" : url.hasSuffix(holdsIn) ? "true|visible" : "|visible"
+            let answer = !parses ? "" : url.hasSuffix(holdsIn) ? "true|" + state : "|" + state
             return script.contains("set _u to URL of") ? url + "\u{1D}" + answer : answer
         }
     }
@@ -232,16 +247,16 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         guard case .windowCannotBeFollowed(let target) = error else { return XCTFail("\(why): \(String(describing: error))", line: line) }
         XCTAssertTrue(target.contains(name), target, line: line)
         XCTAssertTrue(error?.localizedDescription.contains("--window N alone") ?? false, line: line)
-        XCTAssertEqual(world.conditionsRunIn + world.askedForVisibility, [], why, line: line)
+        XCTAssertEqual(world.pages, [], why, line: line)
     }
 
     // spectra-scenario: wait / a window without an id / a window of a profile
     func testAWindowOfAProfileIsRefusedWithoutAnID() async throws {
-        for target in [["--window", "1"], [], ["--document", "1"], ["--window", "1", "--tab-in-window", "1"]] {
+        for (target, name) in [(["--window", "1"], "window 1"), ([], "the front window"), (["--document", "1"], "document 1"), (["--window", "1", "--tab-in-window", "1"], "window 1 tab 1")] {
             for condition in [["--js", "window.ready"], ["--for-url", "w3.example"]] {
                 let world = World([(nil, "工作", ["https://w1.example/"]), (nil, "P", ["https://w2.example/"]), (nil, "P", ["https://w3.example/"])])
                 let error = try await run(condition + target + ["--profile", "P", "--timeout", "1000"], in: world)
-                assertRefused(error, world, naming: "\"P\"", "\(condition) \(target)")
+                assertRefused(error, world, naming: name + " in the profile \"P\"", "\(condition) \(target)")
             }
         }
     }
@@ -288,6 +303,17 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: wait / a window without an id / a document while the order of the windows changes
+    func testADocumentIsLookedUpOnce() async throws {
+        for condition in [["--js", "window.ready"], ["--for-url", "/b"]] {
+            let world = World([(nil, "P", [a, z]), (102, "P", [y, b])])
+            world.afterList[1] = { $0.swapAt(0, 1) }
+            let error = try await run(condition + ["--document", "2", "--timeout", "1000"], in: world)
+            assertRefused(error, world, naming: "document 2", "\(condition)")
+            XCTAssertEqual(world.enumerations, 1, "\(condition)")
+        }
+    }
+
     // spectra-scenario: wait / a window without an id / the current tab
     func testTheCurrentTabOfAWindowIsReadWithoutAnID() async throws {
         for (target, page) in [([], "w1.example"), (["--window", "2"], "w2.example")] {
@@ -306,6 +332,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             world.after[1] = { $0.swapAt(0, 1) }
             let error = try await run(condition + ["--window", "2", "--timeout", "2000"], in: world)
             XCTAssertNil(error, "\(condition)")
+            XCTAssertEqual(world.pages, ["https://w2.example/", "https://w1.example/"], "\(condition): the change came after the first poll")
         }
     }
 
@@ -317,6 +344,15 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         world.after[1] = { $0[0].urls.removeFirst() }
         assertTimeout(try await run(watched, in: world), "never answered")
         XCTAssertEqual(world.askedForVisibility, [a])
+    }
+
+    /// An answer that does not count says nothing about whether the watched page is hidden either.
+    func testAnAnswerThatDoesNotCountDoesNotSayThatThePageIsHidden() async throws {
+        let world = World([(101, "P", [a, y])]); world.state = "hidden"
+        for n in 1...9 { world.after[n] = { $0[0].urls[0] = "https://plaud.example/a#\(n)" } }
+        guard case .timeout(_, let hidden, _) = try await run(["--js", "window.ready", "--url", "plaud", "--timeout", "500"], in: world) else { return XCTFail() }
+        XCTAssertFalse(hidden)
+        XCTAssertEqual(world.askedForVisibility.count, 1, "the page is asked once more, since no answer counted")
     }
 
     /// The note about a condition that was never answered: one answer that did not count does not take it away, and a
