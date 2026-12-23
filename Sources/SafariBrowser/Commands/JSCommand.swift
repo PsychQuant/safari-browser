@@ -485,7 +485,7 @@ struct JSCommand: AsyncParsableCommand {
         do {
             let result = try await runLargePath(
                 jsCode, slot: slot, before: before, following: &target, ranIn: &ranIn, firstMatch: firstMatch,
-                warnWriter: warnWriter, profile: profile, resultIsThere: { codeRuns = true })
+                warnWriter: warnWriter, profile: profile, codeRuns: &codeRuns)
             await SafariBridge.removeResultSlot(slot, target: target, firstMatch: firstMatch)
             return result
         } catch {
@@ -514,7 +514,7 @@ struct JSCommand: AsyncParsableCommand {
         firstMatch: Bool,
         warnWriter: ((String) -> Void)?,
         profile: String?,
-        resultIsThere: () -> Void
+        codeRuns: inout Bool
     ) async throws -> String? {
         let slotTab = target
         // #82 / #257 B2: whether the user's code ran is read from the slot, not inferred from there being no
@@ -532,7 +532,7 @@ struct JSCommand: AsyncParsableCommand {
         for wrapper in attempts {
             let result = try await SafariBridge.doJavaScriptLarge(
                 wrapper, following: &target, ranIn: &ranIn, firstMatch: firstMatch, warnWriter: warnWriter, slot: slot,
-                resultIsThere: resultIsThere)
+                resultIsThere: { codeRuns = true })
             if !result.isEmpty { return result }
             // Empty: an error recorded in-band, a legitimately empty result, or a wrapper that never ran.
             // Read the error FIRST: a throw leaves the wrapper's `''` as the stored result, so the length is 0 and
@@ -557,12 +557,16 @@ struct JSCommand: AsyncParsableCommand {
                 throw SafariBrowserError.appleScriptFailed(
                     "JavaScript result: the code started but no result was recorded. It ran; it was not run again.")
             case .gone:
-                if forms.count == 1, let ranIn, ranIn == slotTab, let navURL = await before?.navigatedTo() {
+                guard codeRuns else {
+                    throw SafariBrowserError.appleScriptFailed(
+                        "JavaScript result: the page was replaced while the command ran (the result slot is gone). The code parses neither as an expression nor as a function body here, or is too long to be checked, so it cannot be known whether the code ran or replaced the page. It was not run again.")
+                }
+                if let ranIn, ranIn == slotTab, let navURL = await before?.navigatedTo() {
                     Self.reportNavigation(to: navURL)
                     return nil
                 }
                 throw SafariBrowserError.appleScriptFailed(
-                    "JavaScript result: the page was replaced while the command ran (the result slot is gone, and it cannot be told that the tab navigated: its address did not change, or other tabs of the window changed as well, or it shows the address of the next tab), so it cannot be known whether the code ran. It was not run again.")
+                    "JavaScript result: the page was replaced while the command ran (the result slot is gone, and it cannot be told that the tab navigated: its address did not change, or other tabs of the window changed as well, or it shows the address of the next tab), so it cannot be known whether the code ran to its end. It was not run again.")
             case .notStarted:
                 ranIn = nil                                      // nothing ran for this form: try the next
                 continue

@@ -2641,7 +2641,9 @@ enum SafariBridge {
             // back as "" and the slot is NOT removed here — JSCommand.runLargePath reads the slot's progress
             // afterward to tell "the code ran and its result is empty" from "the wrapper never started", and
             // removes the slot itself.
-            guard let totalLen = ResultSlot.parseLength(lenStr), totalLen > 0 else {
+            let length = ResultSlot.parseLength(lenStr)
+            if length != nil { resultIsThere() }   // also 0: an empty result, or one of code that threw
+            guard let totalLen = length, totalLen > 0 else {
                 // #272: a slot of this call's own whose length is unset is either there with nothing stored (the
                 // expression threw: an empty result, as before) or gone (the page was replaced between the store
                 // and this read, or the slot was reclaimed after a stall). Only this branch reads the progress, one
@@ -2657,7 +2659,6 @@ enum SafariBridge {
                 if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
                 return ""
             }
-            resultIsThere()
             let result = try await readResultSlot(slot, length: totalLen, target: target, firstMatch: firstMatch)
             if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
             return result

@@ -780,8 +780,8 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     }
 
     /// `js` with `code`, on tab 1 of window 1, whose page goes to `address` by itself after the `leaves`th script, counted from the
-    /// first that runs in the page.
-    private func leavingByItself(_ args: [String], _ code: String, leaves: Int, to address: String) async throws -> (error: Error?, stderr: String, left: Bool) {
+    /// first one, or from the first that runs in the page.
+    private func leavingByItself(_ args: [String], _ code: String, leaves: Int, inThePage: Bool = false, to address: String) async throws -> (error: Error?, stderr: String, left: Bool) {
         final class Sent: @unchecked Sendable { var count = 0 }
         let fake = FakeSafari(), page = FakePage(), sent = Sent()
         page.url = "https://w1.example/1"
@@ -795,7 +795,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                         // A target without a URL flag is guarded by the current tab, which this stand-in does not know.
                         let inPage = script.contains("do JavaScript")
                         let answer = !inPage && script.contains("index of current tab of _w") ? page.url : try fake.respond(script)
-                        if !inPage, sent.count == 0 { return answer }
+                        if inThePage, !inPage, sent.count == 0 { return answer }
                         let reply = inPage ? try page.respond(script) : answer
                         sent.count += 1
                         if sent.count == leaves { page.replaceDocument(); page.url = address; fake.navigate(window: 1, tab: 1, to: address) }
@@ -812,13 +812,14 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     func testAPageThatLeavesIsNeverANavigationOfCodeThatCannotRun() async throws {
         for large in [[], ["--large"]] as [[String]] {
             for target in [[], ["--window", "1"], ["--url", "w1.example"], ["--url", "w1.example/1"]] as [[String]] {
-                var moments = 0
-                for leaves in 1...14 {
+                var moments = 0, ended = false
+                while !ended {
+                    let leaves = moments + 1
                     let got = try await leavingByItself(large + target, "var (", leaves: leaves, to: "https://w1.example/new")
                     let at = "\(large + target), after script \(leaves): \(String(describing: got.error))"
                     XCTAssertNotNil(got.error, at)
                     XCTAssertFalse(got.stderr.contains("the code navigated the page"), at)
-                    if got.left { moments += 1 }
+                    if got.left { moments = leaves } else { ended = true }   // every script of the command was tried
                 }
                 XCTAssertGreaterThanOrEqual(moments, large.isEmpty ? 4 : 8, "\(large + target)")
             }
@@ -828,17 +829,21 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     /// Code too long to be checked is not known to run either, until a part of its result is there.
     // spectra-scenario: document-targeting / Code that is not known to run / code that is too long to be checked
     func testLongCodeIsKnownToRunOnceItsResultIsThere() async throws {
-        let code = "'x'.repeat(300000) /*" + String(repeating: "-", count: JSSyntaxHint.maxHintedLength) + "*/"
-        for (args, sent, result) in [([], 0, 1), (["--large"], 3, 4)] as [([String], Int, Int)] {
+        // An empty result and one newline have a length too: once it was read, the code is known to have run.
+        for (args, sent, result, value) in [([], 0, 1, "'x'.repeat(300000)"), (["--large"], 3, 4, "'x'.repeat(300000)"),
+                                            (["--large"], 3, 4, "''"), (["--large"], 3, 4, "'\\n'")] as [([String], Int, Int, String)] {
+            let code = value + " /*" + String(repeating: "-", count: JSSyntaxHint.maxHintedLength) + "*/"
             let target = args + ["--url", "w1.example/1"]
             if sent > 0 {
-                let early = try await leavingByItself(target, code, leaves: sent, to: "https://elsewhere.example/home")
+                let early = try await leavingByItself(target, code, leaves: sent, inThePage: true, to: "https://elsewhere.example/home")
                 XCTAssertNotNil(early.error)
                 XCTAssertFalse(early.stderr.contains("the code navigated the page"), early.stderr)
+                let near = try await leavingByItself(target, code, leaves: sent, inThePage: true, to: "https://w1.example/1/new")
+                XCTAssertTrue("\(near.error.map(String.init(describing:)) ?? "none")".contains("too long to be checked"), "\(value): \(String(describing: near.error))")
             }
             for address in ["https://elsewhere.example/home", "https://w1.example/1/new"] {
-                let late = try await leavingByItself(target, code, leaves: result, to: address)
-                XCTAssertNil(late.error, "\(args) \(address)")
+                let late = try await leavingByItself(target, code, leaves: result, inThePage: true, to: address)
+                XCTAssertNil(late.error, "\(args) \(value) \(address)")
                 XCTAssertTrue(late.stderr.contains("the code navigated the page (now at \(address))"), late.stderr)
             }
         }
