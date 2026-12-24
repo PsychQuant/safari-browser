@@ -111,9 +111,30 @@ final class BoundedDialogProbeTests: XCTestCase {
         }
     }
 
+    /// What the probe says when it had its time. That is 95 ms, a limit of the product: a busy machine can run the worker
+    /// later, and the answer is `.unprobed` then, as it has to be (#478). Such a try is made again, with calls of its own.
+    /// An `.unprobed` that came sooner has another reason and is the answer.
+    private func verdict(
+        roots: [Int] = [1], nodes: [Int: Node] = dialogTree, maxDepth: Int = 5, maxNodes: Int = 128,
+        failed: Operation? = nil, denied: Bool = false, for key: BlockingDialogGate.WindowKey = .id(42)
+    ) -> (state: BlockingDialogState, calls: Calls) {
+        for attempt in 1... {
+            let calls = Calls(failed: failed)
+            let probe = BoundedDialogProbe(maxDepth: maxDepth, maxNodes: maxNodes) {
+                _ = calls.factory()
+                return Provider(nodes: nodes, roots: roots, calls: calls, denied: denied)
+            }
+            let started = DispatchTime.now().uptimeNanoseconds
+            let state = probe.check(windowKey: key)
+            let late = state == .unprobed && DispatchTime.now().uptimeNanoseconds - started >= 95_000_000
+            if !late || attempt == 200 { return (state, calls) }
+            Thread.sleep(forTimeInterval: min(0.002 * Double(attempt), 0.05))
+        }
+        fatalError("the loop returns")
+    }
+
     func testRecognizesDepthThreeDialogAndCollectsTextAndButtons() {
-        let probe = makeProbe()
-        XCTAssertEqual(probe.check(windowKey: .id(42)), .present(.init(message: "這是訊息", buttons: ["確定"])))
+        XCTAssertEqual(verdict().state, .present(.init(message: "這是訊息", buttons: ["確定"])))
     }
 
     func testReadsSafariAlertBodyInsideScrollAreaWithoutPromptInputOrDuplicateGroupValue() {
@@ -123,8 +144,8 @@ final class BoundedDialogProbeTests: XCTestCase {
         nodes[8] = Node(role: "AXScrollArea", children: [9])
         nodes[9] = Node(role: "AXTextArea", text: "actual body")
         nodes[10] = Node(role: "AXTextField", text: "private prompt answer")
-        let calls = Calls()
-        XCTAssertEqual(makeProbe(calls: calls, nodes: nodes).check(windowKey: .id(42)),
+        let (state, calls) = verdict(nodes: nodes)
+        XCTAssertEqual(state,
                        .present(.init(message: "JavaScript actual body", buttons: ["確定"])))
         XCTAssertEqual(calls.nodesRead, [5, 9], "prompt and mirrored group values must not be read")
     }
@@ -134,8 +155,8 @@ final class BoundedDialogProbeTests: XCTestCase {
             var nodes = Self.dialogTree
             nodes[4] = Node(subrole: "AXDialog", children: [5, 6, 8])
             nodes[8] = Node(role: "AXTextArea", text: "private multiline answer", valueSettable: editable)
-            let calls = Calls()
-            XCTAssertEqual(makeProbe(calls: calls, nodes: nodes).check(windowKey: .id(42)),
+            let (state, calls) = verdict(nodes: nodes)
+            XCTAssertEqual(state,
                            .present(.init(message: "這是訊息", buttons: ["確定"])))
             XCTAssertEqual(calls.nodesRead, [5], "excluded input must not receive a value read")
         }
@@ -145,8 +166,8 @@ final class BoundedDialogProbeTests: XCTestCase {
         var nodes = Self.dialogTree
         nodes[4] = Node(subrole: "AXDialog", children: [5, 6, 8])
         nodes[8] = Node(role: "AXTextArea", text: "unverified value")
-        let calls = Calls(failed: .valueSettable)
-        XCTAssertEqual(makeProbe(calls: calls, nodes: nodes).check(windowKey: .id(42)),
+        let (state, calls) = verdict(nodes: nodes, failed: .valueSettable)
+        XCTAssertEqual(state,
                        .present(.init(message: "這是訊息", buttons: ["確定"])))
         XCTAssertEqual(calls.nodesRead, [5])
     }
@@ -156,8 +177,8 @@ final class BoundedDialogProbeTests: XCTestCase {
         nodes[4] = Node(subrole: "AXDialog", children: [5, 6, 8])
         nodes[8] = Node(role: "AXWebArea", children: [9])
         nodes[9] = Node(role: "AXTextArea", text: "page content")
-        let calls = Calls()
-        XCTAssertEqual(makeProbe(calls: calls, nodes: nodes).check(windowKey: .id(42)),
+        let (state, calls) = verdict(nodes: nodes)
+        XCTAssertEqual(state,
                        .present(.init(message: "這是訊息", buttons: ["確定"])))
         XCTAssertEqual(calls.nodesRead, [5])
     }
@@ -167,8 +188,7 @@ final class BoundedDialogProbeTests: XCTestCase {
         nodes[1] = Node(role: "AXWindow", children: [2, 8], windowID: 42)
         nodes[8] = Node(role: "AXOpaqueProviderGroup", children: Array(100..<150))
         for id in 100..<150 { nodes[id] = Node(role: "AXRadioButton", roleDelay: 0.001) }
-        let probe = makeProbe(nodes: nodes)
-        guard case .present = probe.check(windowKey: .id(42)) else {
+        guard case .present = verdict(nodes: nodes).state else {
             return XCTFail("the modal path precedes a 50-tab strip and must be inspected before it")
         }
     }
@@ -202,7 +222,7 @@ final class BoundedDialogProbeTests: XCTestCase {
                              2: chrome, 3: dialogLike,
                              4: Node(role: "AXStaticText", text: "Safari Browser Test Page"),
                              5: Node(role: "AXButton", title: "重新載入此網頁")]
-                XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)), .clear,
+                XCTAssertEqual(verdict(nodes: nodes).state, .clear,
                                "\(candidate.role)/\(candidate.subrole ?? "-") inside the \(name)")
             }
         }
@@ -224,7 +244,7 @@ final class BoundedDialogProbeTests: XCTestCase {
             5: Node(role: "AXStaticText", text: "這是訊息"),
             6: Node(role: "AXButton", title: "確定"),
         ]
-        XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)),
+        XCTAssertEqual(verdict(nodes: nodes).state,
                        .present(.init(message: "這是訊息", buttons: ["確定"])))
     }
 
@@ -237,7 +257,7 @@ final class BoundedDialogProbeTests: XCTestCase {
             31: Node(role: "AXStaticText", text: "Save changes?"),
             32: Node(role: "AXButton", title: "Don't Save"),
         ]
-        XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)),
+        XCTAssertEqual(verdict(nodes: nodes).state,
                        .present(.init(message: "Save changes?", buttons: ["Don't Save"])))
     }
 
@@ -251,7 +271,7 @@ final class BoundedDialogProbeTests: XCTestCase {
                 21: Node(role: "AXButton"),
                 2: Node(children: [3]), 3: Node(children: [4]), 4: Node(children: [5]), 5: Node(),
             ]
-            XCTAssertEqual(makeProbe(nodes: nodes, maxDepth: 2).check(windowKey: .id(42)), .unprobed, "\(order)")
+            XCTAssertEqual(verdict(nodes: nodes, maxDepth: 2).state, .unprobed, "\(order)")
         }
     }
 
@@ -264,7 +284,7 @@ final class BoundedDialogProbeTests: XCTestCase {
             21: Node(role: "AXButton"),
             2: Node(),
         ]
-        XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)), .clear)
+        XCTAssertEqual(verdict(nodes: nodes).state, .clear)
     }
 
     /// #326 saw an unrelated web page window report subrole AXDialog. The target of the
@@ -284,7 +304,7 @@ final class BoundedDialogProbeTests: XCTestCase {
                 2: Node(role: "AXSplitGroup", children: [3]),
                 3: Node(role: "AXTabGroup"),
             ]
-            XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)), .clear, subrole)
+            XCTAssertEqual(verdict(nodes: nodes).state, .clear, subrole)
         }
     }
 
@@ -299,7 +319,7 @@ final class BoundedDialogProbeTests: XCTestCase {
             5: Node(role: "AXStaticText", text: "這是訊息"),
             6: Node(role: "AXButton", title: "確定"),
         ]
-        XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)),
+        XCTAssertEqual(verdict(nodes: nodes).state,
                        .present(.init(message: "這是訊息", buttons: ["確定"])))
     }
 
@@ -319,7 +339,7 @@ final class BoundedDialogProbeTests: XCTestCase {
                 34: Node(role: "AXStaticText", text: "Safari Browser Test Page"),
                 35: Node(role: "AXButton", title: "重新載入此網頁"),
             ]
-            XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)),
+            XCTAssertEqual(verdict(nodes: nodes).state,
                            .present(.init(message: "Save changes?", buttons: ["Save"])), chrome.role)
         }
     }
@@ -337,7 +357,7 @@ final class BoundedDialogProbeTests: XCTestCase {
                 34: Node(role: "AXStaticText", text: "Safari Browser Test Page"),
                 35: Node(role: "AXButton", title: "重新載入此網頁"),
             ]
-            XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)),
+            XCTAssertEqual(verdict(nodes: nodes).state,
                            .present(.init(message: "Save changes?", buttons: ["Save"])), role)
         }
     }
@@ -353,7 +373,7 @@ final class BoundedDialogProbeTests: XCTestCase {
             34: Node(role: "AXStaticText", text: "Keep both"),
             32: Node(role: "AXButton", title: "OK"),
         ]
-        XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)),
+        XCTAssertEqual(verdict(nodes: nodes).state,
                        .present(.init(message: "Choose one Keep both", buttons: ["OK"])))
     }
 
@@ -369,7 +389,7 @@ final class BoundedDialogProbeTests: XCTestCase {
             20: Node(role: "AXToolbar", children: [21]),
             21: Node(role: "AXButton", title: "重新載入此網頁"),
         ]
-        guard case .present(let dialog) = makeProbe(nodes: nodes).check(windowKey: .id(42)) else {
+        guard case .present(let dialog) = verdict(nodes: nodes).state else {
             return XCTFail("the spanning container is reported (known limit)")
         }
         XCTAssertEqual(dialog, .init(message: "", buttons: []))
@@ -379,7 +399,7 @@ final class BoundedDialogProbeTests: XCTestCase {
     func testEmptySubroleIsNotWrittenIntoThePath() {
         var nodes = Self.dialogTree
         nodes[2] = Node(subrole: "", children: [3])
-        guard case .present(let dialog) = makeProbe(nodes: nodes).check(windowKey: .id(42)) else {
+        guard case .present(let dialog) = verdict(nodes: nodes).state else {
             return XCTFail("the dialog must be found")
         }
         XCTAssertEqual(dialog.path, ["AXWindow", "AXGroup", "AXGroup", "AXGroup/AXDialog"])
@@ -401,11 +421,11 @@ final class BoundedDialogProbeTests: XCTestCase {
             10: Node(role: "AXButton"),
         ]
         for id in 100..<240 { nodes[id] = Node(role: "AXRadioButton", subrole: "AXTabButton") }
-        XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)), .clear)
+        XCTAssertEqual(verdict(nodes: nodes).state, .clear)
     }
 
     func testPresentDialogCarriesARoleOnlyPathForDebugging() {
-        guard case .present(let dialog) = makeProbe().check(windowKey: .id(42)) else {
+        guard case .present(let dialog) = verdict().state else {
             return XCTFail("the depth-three dialog must be found")
         }
         XCTAssertEqual(dialog.path, ["AXWindow", "AXGroup", "AXGroup", "AXGroup/AXDialog"])
@@ -425,7 +445,7 @@ final class BoundedDialogProbeTests: XCTestCase {
                      2: Node(role: "AXWebArea", children: [3]),
                      3: Node(subrole: "AXDialog", children: [4]),
                      4: Node(role: "AXButton", title: "web button")]
-        XCTAssertEqual(makeProbe(nodes: nodes).check(windowKey: .id(42)), .clear)
+        XCTAssertEqual(verdict(nodes: nodes).state, .clear)
     }
 
     func testCallerRemainingBudgetIsPassedToTheWorker() {
@@ -437,72 +457,61 @@ final class BoundedDialogProbeTests: XCTestCase {
     }
 
     func testStableIDIgnoresWindowOrderAndUnrelatedWindows() {
-        let probe = makeProbe(roots: [7, 1])
-        XCTAssertEqual(probe.check(windowKey: .id(99)), .clear)
-        guard case .present = probe.check(windowKey: .id(42)) else {
+        XCTAssertEqual(verdict(roots: [7, 1], for: .id(99)).state, .clear)
+        guard case .present = verdict(roots: [7, 1]).state else {
             return XCTFail("window ID 42 must select the dialog window despite reversed ordering")
         }
     }
 
     func testInvalidOrPositionalKeysNeverSelectAnotherWindow() {
-        let calls = Calls()
-        let probe = makeProbe(calls: calls)
         for key: BlockingDialogGate.WindowKey in [.front, .index(1), .id(0), .id(-1)] {
-            XCTAssertEqual(probe.check(windowKey: key), .unprobed)
+            let (state, calls) = verdict(for: key)
+            XCTAssertEqual(state, .unprobed)
+            XCTAssertEqual(calls.operations, [.windows], "invalid identity only permits application/window-list inspection")
         }
-        XCTAssertEqual(calls.count, 4, "invalid identity only permits application/window-list inspection")
-        XCTAssertEqual(probe.check(windowKey: .id(404)), .unprobed)
+        XCTAssertEqual(verdict(for: .id(404)).state, .unprobed)
     }
 
     func testMissingTargetIdentityStillDistinguishesNoWindowsAndDeniedPermission() {
-        XCTAssertEqual(makeProbe(roots: []).check(windowKey: .front), .clear)
-        let calls = Calls()
-        let denied = BoundedDialogProbe { Provider(nodes: [:], roots: [], calls: calls, denied: true) }
-        XCTAssertEqual(denied.check(windowKey: .index(1)), .accessibilityDenied)
+        XCTAssertEqual(verdict(roots: [], for: .front).state, .clear)
+        XCTAssertEqual(verdict(roots: [], nodes: [:], denied: true, for: .index(1)).state, .accessibilityDenied)
     }
 
     func testDialogRoleWithoutSubroleIsRecognized() {
-        let probe = makeProbe(nodes: [1: Node(role: "AXWindow", children: [2], windowID: 42),
-                                     2: Node(role: "AXDialog")])
-        guard case .present = probe.check(windowKey: .id(42)) else { return XCTFail("dialog role was missed") }
+        let nodes = [1: Node(role: "AXWindow", children: [2], windowID: 42), 2: Node(role: "AXDialog")]
+        guard case .present = verdict(nodes: nodes).state else { return XCTFail("dialog role was missed") }
     }
 
     func testEmptyWindowListIsClearButReadFailureIsUnknown() {
-        XCTAssertEqual(makeProbe(roots: []).check(windowKey: .front), .clear)
-        XCTAssertEqual(makeProbe(roots: []).check(windowKey: .id(42)), .unprobed,
+        XCTAssertEqual(verdict(roots: [], for: .front).state, .clear)
+        XCTAssertEqual(verdict(roots: []).state, .unprobed,
                        "an empty AX list did not inspect the already-resolved window")
-        XCTAssertEqual(makeProbe(calls: Calls(failed: .windows)).check(windowKey: .id(42)), .unprobed)
+        XCTAssertEqual(verdict(failed: .windows).state, .unprobed)
     }
 
     func testDeniedPermissionIsReportedDistinctly() {
-        let calls = Calls()
-        let probe = BoundedDialogProbe {
-            Provider(nodes: [:], roots: [], calls: calls, denied: true)
-        }
-        XCTAssertEqual(probe.check(windowKey: .id(42)), .accessibilityDenied)
+        XCTAssertEqual(verdict(roots: [], nodes: [:], denied: true).state, .accessibilityDenied)
     }
 
     func testFailedIdentificationAndTraversalReadsNeverBecomeClear() {
         for operation in [Operation.windowID, .role, .subrole, .children] {
-            let probe = makeProbe(calls: Calls(failed: operation))
-            XCTAssertEqual(probe.check(windowKey: .id(42)), .unprobed, operation.rawValue)
+            XCTAssertEqual(verdict(failed: operation).state, .unprobed, operation.rawValue)
         }
     }
 
     func testLockedSessionApplicationPlaceholdersAreUnknown() {
         let nodes = [1: Node(role: "AXApplication", windowID: 0)]
-        XCTAssertEqual(makeProbe(roots: [1, 1, 1, 1], nodes: nodes).check(windowKey: .id(42)), .unprobed)
+        XCTAssertEqual(verdict(roots: [1, 1, 1, 1], nodes: nodes).state, .unprobed)
     }
 
     func testDepthAndNodeTruncationAreUnknownRatherThanClear() {
-        XCTAssertEqual(makeProbe(maxDepth: 2).check(windowKey: .id(42)), .unprobed)
-        XCTAssertEqual(makeProbe(maxNodes: 2).check(windowKey: .id(42)), .unprobed)
+        XCTAssertEqual(verdict(maxDepth: 2).state, .unprobed)
+        XCTAssertEqual(verdict(maxNodes: 2).state, .unprobed)
     }
 
     func testUnreadableDialogDetailsDoNotHideKnownDialog() {
         for operation in [Operation.text, .buttonTitle] {
-            let probe = makeProbe(calls: Calls(failed: operation))
-            guard case .present = probe.check(windowKey: .id(42)) else {
+            guard case .present = verdict(failed: operation).state else {
                 XCTFail("failed \(operation) must preserve the confirmed dialog"); continue
             }
         }
@@ -558,10 +567,9 @@ final class BoundedDialogProbeTests: XCTestCase {
     }
 
     func testEachProviderCallReceivesRemainingBudget() {
-        let calls = Calls()
         var nodes = Self.dialogTree
         nodes[5] = Node(role: "AXTextArea", text: "body")
-        _ = makeProbe(calls: calls, nodes: nodes).check(windowKey: .id(42))
+        let calls = verdict(nodes: nodes).calls
         XCTAssertTrue(calls.operations.contains(.valueSettable))
         let timeouts = calls.timeouts
         XCTAssertGreaterThan(timeouts.count, 8)
