@@ -618,7 +618,7 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .unsupportedURLScheme(let url, let scheme):
             return """
-                URL scheme "\(scheme):" is not supported: \(url)
+                URL scheme "\(scheme):" is not supported: \(url)\(url.shownInFullBy)
                 `save-image` supports:
                   - `https://` / `http://` — downloaded via URLSession
                     (http:// emits a stderr warning about cleartext)

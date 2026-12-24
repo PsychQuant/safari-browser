@@ -782,7 +782,7 @@ final class PDFCacheTests: XCTestCase {
                 Range($0.range(at: 1), in: code).map { String(code[$0]) }
             })
             if file == "Commands/PDFCacheCommand.swift" {
-                XCTAssertEqual(bridgeCalls, ["getCurrentURL", "windowNameHasProfilePrefix"], "\(file): \(bridgeCalls)")
+                XCTAssertEqual(bridgeCalls, ["getCurrentURLAndProfilePrefix"], "\(file): \(bridgeCalls)")
             } else {
                 XCTAssertEqual(bridgeCalls, [], "\(file): \(bridgeCalls)")
             }

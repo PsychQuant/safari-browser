@@ -76,12 +76,24 @@ struct SaveImageCommand: AsyncParsableCommand {
             try writeSVG(outerHTML, to: path)
 
         case .url(let urlString, let page):
-            do {
-                try await downloadURL(urlString, docTarget: docTarget, page: page)
-            } catch {
-                if showURL, let line = Self.wholeAddressLine(urlString) { FileHandle.standardError.write(Data(line.utf8)) }
-                throw error
+            // Only the download is inside: a file that cannot be written is no failure of the address.
+            let bytes = try await Self.sayingTheAddress(urlString, onFailure: showURL) {
+                try await resourceBytes(urlString, docTarget: docTarget, page: page)
             }
+            try writeBytes(bytes, to: path)
+        }
+    }
+
+    /// Runs a download; when it fails and the person asked for it, the whole address goes to `note` (#229).
+    static func sayingTheAddress<T>(
+        _ urlString: String, onFailure asked: Bool, note: (String) -> Void = LocalDataOutput.writeStderr,
+        _ download: () async throws -> T
+    ) async throws -> T {
+        do {
+            return try await download()
+        } catch {
+            if asked, let line = wholeAddressLine(urlString) { note(line) }
+            throw error
         }
     }
 
@@ -111,14 +123,12 @@ struct SaveImageCommand: AsyncParsableCommand {
     ///   - https:  → URLSession
     ///   - --with-cookies → JS fetch bridge (overrides scheme choice for http/https)
     ///   - other   → unsupportedURLScheme fail-closed
-    private func downloadURL(_ urlString: String, docTarget: SafariBridge.TargetDocument, page: SafariBridge.SourcePage) async throws {
+    private func resourceBytes(_ urlString: String, docTarget: SafariBridge.TargetDocument, page: SafariBridge.SourcePage) async throws -> Data {
         let scheme = extractScheme(urlString)
 
         // data: URLs bypass URLSession regardless of --with-cookies
         if scheme == "data" {
-            let bytes = try decodeDataURL(urlString)
-            try writeBytes(bytes, to: path)
-            return
+            return try decodeDataURL(urlString)
         }
 
         // Supported network schemes: http, https
@@ -133,15 +143,10 @@ struct SaveImageCommand: AsyncParsableCommand {
             ))
         }
 
-        let bytes: Data
         if withCookies {
-            bytes = try await SafariBridge.fetchResourceWithCookies(
-                url: urlString, target: docTarget
-            )
-        } else {
-            bytes = try await Self.fetchViaURLSession(urlString, page: page)
+            return try await SafariBridge.fetchResourceWithCookies(url: urlString, target: docTarget)
         }
-        try writeBytes(bytes, to: path)
+        return try await Self.fetchViaURLSession(urlString, page: page)
     }
 
     /// URLSession fetch with Safari-equivalent Referer + User-Agent.
@@ -166,11 +171,14 @@ struct SaveImageCommand: AsyncParsableCommand {
         let data: Data, response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
-        } catch let error as URLError where error.code != .cancelled {
-            // A `URLError` prints the whole address, which it keeps in its details (#229).
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            // An error of the network layer can keep the whole address in its details, and prints it (#229). Most are a
+            // `URLError`, but not all.
+            let name = (error as? URLError).map { "URLError \($0.code.rawValue)" } ?? "\((error as NSError).domain) \((error as NSError).code)"
             throw SafariBrowserError.downloadFailed(
                 url: RedactedURL(urlString), statusCode: nil,
-                reason: "\(error.localizedDescription) (URLError \(error.code.rawValue))"
+                reason: "\(error.localizedDescription.replacingOccurrences(of: urlString, with: RedactedURL(urlString).text)) (\(name))"
             )
         }
         guard let httpResponse = response as? HTTPURLResponse else {

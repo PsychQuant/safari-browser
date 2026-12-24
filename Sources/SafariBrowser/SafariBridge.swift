@@ -525,13 +525,35 @@ enum SafariBridge {
         return .windowIndex(resolved.windowIndex)
     }
 
-    /// Whether the name of the target's window begins as the name of a window of a named profile does (#243). A page
-    /// title can look the same, and the default profile can have a prefix too, so this can carry a warning and
-    /// nothing more. False when the windows cannot be read.
-    static func windowNameHasProfilePrefix(of target: TargetDocument, firstMatch: Bool) async -> Bool {
-        guard let windows = try? await listAllWindows(),
-              let resolved = try? resolveNativeTargetInWindows(target, windows: windows, firstMatch: firstMatch) else { return false }
-        return windows.first { $0.windowIndex == resolved.windowIndex }?.profile != nil
+    /// The URL of the target tab, and whether the name of its window begins as the name of a window of a named profile
+    /// does (#243). One script reads both, so the name is that of the window the URL came from, whatever becomes of the
+    /// order of the windows. A page title can look the same, and the default profile can have a prefix too, so the
+    /// second part can carry a warning and nothing more. It is false when the name cannot be read.
+    static func getCurrentURLAndProfilePrefix(
+        target: TargetDocument, firstMatch: Bool, warnWriter: ((String) -> Void)?
+    ) async throws -> (url: String, profilePrefix: Bool) {
+        let script = try await resolveScriptTarget(target, firstMatch: firstMatch, warnWriter: warnWriter)
+        let window: String
+        switch script.key {
+        case .id(let id): window = "window id \(id)"
+        case .index(let index): window = "window \(index)"
+        case .front: window = "window 1"
+        }
+        let answer = try await runTargetedAppleScript("""
+            tell application "Safari"
+                set _url to URL of \(script.reference)
+                if _url is missing value then set _url to ""
+                set _name to ""
+                try
+                    set _name to name of \(window)
+                    if _name is missing value then set _name to ""
+                end try
+                return _url & linefeed & _name
+            end tell
+            """, target: target)
+        // A URL holds no line feed: the parser takes it out.
+        let parts = answer.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        return (parts[0], parts.count == 2 && UrlMatcher.parseProfile(fromWindowName: parts[1]).profile != nil)
     }
 
     // MARK: - Positional target anchoring (#180)
@@ -2222,6 +2244,11 @@ enum SafariBridge {
             dataURL = try await readResultSlot(slot, length: dataURLLen, target: target)
         } catch {
             await removeResultSlot(slot, target: target, after: error)
+            // The error of a script that ran out of time holds the script, and the first one has the address (#229).
+            if case SafariBrowserError.processTimedOut(_, let seconds) = error {
+                throw SafariBrowserError.downloadFailed(
+                    url: RedactedURL(url), statusCode: nil, reason: "Safari did not answer within \(seconds) seconds")
+            }
             throw error
         }
         await removeResultSlot(slot, target: target)

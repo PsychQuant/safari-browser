@@ -145,9 +145,8 @@ struct PDFCacheGet: AsyncParsableCommand {
 
     /// `--profile` is refused at parse time, so the read is never scoped to one.
     static let liveTabURL: TabURLReader = { target, firstMatch in
-        let url = try await SafariBridge.getCurrentURL(
-            target: target, firstMatch: firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: nil)
-        return (url, await SafariBridge.windowNameHasProfilePrefix(of: target, firstMatch: firstMatch))
+        try await SafariBridge.getCurrentURLAndProfilePrefix(
+            target: target, firstMatch: firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
     }
 
     /// #243: only the default profile's cache is read, and a tab of a named profile has another one. The window's name

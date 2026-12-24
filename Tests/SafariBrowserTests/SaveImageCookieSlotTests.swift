@@ -152,6 +152,24 @@ final class SaveImageCookieSlotTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: save-image / the address of a resource in an error / Safari does not answer in time
+    func testAScriptThatRunsOutOfTimeDoesNotBringTheAddressIntoTheError() async {
+        let address = "https://cdn.example/x.jpg?sig=MARKER"
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        do {
+            _ = try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    guard script.contains("MARKER") else { return "1" }   // the id of the window
+                    throw SafariBrowserError.processTimedOut(command: "osascript -e \(script)", seconds: 30)
+                }) { try await SafariBridge.fetchResourceWithCookies(url: address) }
+            }
+            XCTFail("it runs out of time")
+        } catch {
+            XCTAssertFalse("\(error) \(error.localizedDescription)".contains("MARKER"), "\(error)")
+            XCTAssertTrue(error.localizedDescription.contains("within 30 seconds") && error.localizedDescription.contains("x.jpg?…"), "\(error)")
+        }
+    }
+
     func testOverTheCapFailsClosedWithTheSizeThePageReported() async {
         let page = makePage(bodies: [Self.first: (status: 200, bytes: Data(repeating: 0x43, count: 100))])
         do {
@@ -182,6 +200,8 @@ final class SaveImageCookieSlotTests: XCTestCase, @unchecked Sendable {
                     }) { try await SafariBridge.fetchResourceWithCookies(url: Self.first, sizeHardCapBytes: 10 * 1_048_576, timeoutSeconds: 30) }
                 }
                 XCTFail("\(failure)")
+            } catch SafariBrowserError.downloadFailed(_, nil, let reason) where "\(failure)".hasPrefix("processTimedOut") {
+                XCTAssertTrue(reason.contains("did not answer within 1 seconds"), reason)   // #229: the other one holds the script
             } catch { XCTAssertEqual("\(error)", "\(failure)") }
             XCTAssertEqual(page.javaScripts.count, left == 1 ? 2 : 3, "\(failure): the scripts that were sent")
             XCTAssertEqual(page.keys(withPrefix: "__sbr_").count, left, "\(failure)")

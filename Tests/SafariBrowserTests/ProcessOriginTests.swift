@@ -23,10 +23,24 @@ final class ProcessOriginTests: XCTestCase {
     // spectra-scenario: blocking-dialog-probe / setup --check says which process it checked / a process that cannot be read
     func testAChainThatEndsEarlySaysSoAndALoopEnds() {
         let cut = ProcessOrigin.chain(from: 40) { $0 == 40 ? .init(id: 40, name: "a", parent: 30) : nil }
-        XCTAssertTrue(ProcessOrigin.report(signature: nil, chain: cut).contains("macOS does not tell the rest"))
-        XCTAssertTrue(ProcessOrigin.report(signature: nil, chain: cut).contains("none that could be read"))
+        let report = ProcessOrigin.report(signature: nil, chain: cut)
+        XCTAssertTrue(report.contains("  a (40) — this process\n  … macOS does not tell the rest"), report)
+        XCTAssertTrue(report.contains("none that could be read"), report)
         XCTAssertEqual(ProcessOrigin.chain(from: 2) { .init(id: $0, name: "a", parent: $0 == 2 ? 3 : 2) }.count, 2)
         XCTAssertEqual(ProcessOrigin.chain(from: 100) { .init(id: $0, name: "a", parent: $0 + 1) }.count, 32)
+    }
+
+    /// `setup --check` reads two permissions and asks for none, so the command itself can run here.
+    func testTheCommandPrintsTheReport() throws {
+        let process = Process(), output = Pipe()
+        process.executableURL = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser")
+        process.arguments = ["setup", "--check"]
+        process.standardOutput = output
+        try process.run()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        XCTAssertTrue(text.contains("Signature of this binary:") && text.contains("safari-browser (\(process.processIdentifier)) — this process"), text)
+        XCTAssertTrue(text.contains("(\(getpid()))"), "this test started it: \(text)")
     }
 
     func testThisProcessAndTheOneThatStartedItAreRead() throws {
