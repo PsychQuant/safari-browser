@@ -1039,8 +1039,8 @@ safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, 
 - Up to 256 MiB; 50 MB took about 30 s on Safari, moved in chunks. The file goes through the same checks as `pdf-cache get` (`%PDF-`, readable pages, an existing
   destination kept unless `--force`). The scripts it writes contain no address, and only the protocol, host and
   path come back, printed without path parameters, so a signed query does not reach its output or errors. Finding
-  the tab is separate: `--url` reads the tabs' URLs as every command does, and with a live daemon its log keeps up
-  to 256 characters of those replies (#230). Prefer `--url` with part of the path: `--url-exact` needs the whole
+  the tab is separate: `--url` reads the tabs' URLs as every command does, and with a live daemon its log keeps the
+  start of those replies, with the addresses shortened to scheme, host and path (#230). Prefer `--url` with part of the path: `--url-exact` needs the whole
   address, query included, and the target check added to each step then carries it.
 
 ### Permissions
@@ -1558,6 +1558,11 @@ export SAFARI_BROWSER_DAEMON=1
 SAFARI_BROWSER_NAME=alpha safari-browser daemon start
 SAFARI_BROWSER_NAME=beta  safari-browser daemon start
 ```
+
+The log stays on disk. Of each result it keeps the first 256 bytes, without the code that was run. Addresses lose
+their query, fragment and credentials there (`https://h.example/p?…`), because those can sign someone in. A secret
+that is part of a path or of the text of a page can still be in it, so look at it before you give it to someone.
+`SAFARI_BROWSER_DAEMON_LOG_FULL=1` logs everything.
 
 **Phase 1 command coverage** (routed through daemon when enabled):
 `snapshot`, `click`, `fill`, `type`, `press`, `js`, `documents`, `get url`, `get title`, `wait`, `storage`.

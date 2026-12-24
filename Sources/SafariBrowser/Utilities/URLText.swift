@@ -69,6 +69,34 @@ enum URLText {
         return current
     }
 
+    /// `redactURL` for each address inside a text (#230). An address starts at a scheme that is followed by two slashes,
+    /// or at `data:` or `javascript:` with something behind it, and runs to the next white space, control character,
+    /// quote or angle bracket. An address without a scheme (`/p?token=…`) is not told from other text and stays.
+    static func redactingURLs(in text: String) -> String {
+        func ends(_ s: Unicode.Scalar) -> Bool { s.value <= 0x20 || s.value == 0x7F || s == "\"" || s == "<" || s == ">" || s.properties.isWhitespace }
+        func inScheme(_ s: Unicode.Scalar) -> Bool { s.isASCII && (s.properties.isAlphabetic || ("0"..."9").contains(s) || s == "+" || s == "-" || s == ".") }
+        let scalars = Array(text.unicodeScalars)
+        var output = String.UnicodeScalarView(), copied = 0, index = 0
+        while index < scalars.count {
+            defer { index += 1 }
+            guard scalars[index] == ":", index + 1 < scalars.count, !ends(scalars[index + 1]) else { continue }
+            var start = index
+            while start > copied, inScheme(scalars[start - 1]) { start -= 1 }
+            while start < index, !scalars[start].properties.isAlphabetic { start += 1 }
+            guard start < index else { continue }
+            let scheme = String(String.UnicodeScalarView(scalars[start..<index])).lowercased()
+            let slashes = index + 2 < scalars.count && isSlash(scalars[index + 1]) && isSlash(scalars[index + 2])
+            guard slashes || payloadSchemes.contains(scheme) else { continue }
+            let end = scalars[index...].firstIndex(where: ends) ?? scalars.count
+            output.append(contentsOf: scalars[copied..<start])
+            output.append(contentsOf: redactURL(String(String.UnicodeScalarView(scalars[start..<end]))).unicodeScalars)
+            copied = end
+            index = end - 1
+        }
+        output.append(contentsOf: scalars[copied...])
+        return String(output)
+    }
+
     private static func redactOnce(_ url: String, limit: Int) -> String {
         var scalars = Array(url.unicodeScalars.filter { $0 != "\t" && $0 != "\n" && $0 != "\r" })
         if let scheme = scheme(of: scalars), payloadSchemes.contains(scheme.lowercased()) {

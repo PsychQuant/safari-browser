@@ -1,0 +1,71 @@
+import Foundation
+import XCTest
+@testable import SafariBrowser
+
+/// #230: the log of the daemon stays on disk and is what people attach to a report. An address keeps its scheme, host
+/// and path there, and nothing of what can be a credential.
+final class DaemonLogAddressTests: XCTestCase {
+
+    private func logged(_ result: String, full: Bool = false) throws -> String {
+        let data = DaemonLog.truncateResult(resultJSON: try JSONSerialization.data(withJSONObject: ["output": result]), logFull: full, method: "applescript.execute")
+        return try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Any])?["output"] as? String)
+    }
+
+    // spectra-scenario: persistent-daemon / An address in the log has no query / what the result of a request keeps
+    func testAnAddressInAResultLosesWhatCanBeACredential() throws {
+        for (result, expected) in [
+            ("https://h.example/p?sig=SECRET", "https://h.example/p?…"),
+            ("https://h.example/p#token=SECRET", "https://h.example/p#…"),
+            ("https://me:SECRET@h.example/p", "https://…@h.example/p"),
+            ("https://h.example/a;jsessionid=SECRET/b", "https://h.example/a;…/b"),
+            ("data:text/html,SECRET", "data:…"),
+            (#"{{1, 7, "w", 1, {"https://a.example/x?k=SECRET", "https://b.example/"}, {"A", "B"}}}"#, #"{{1, 7, "w", 1, {"https://a.example/x?…", "https://b.example/"}, {"A", "B"}}}"#),
+            (#"{"next":"https:\/\/h.example\/p?sig=SECRET","n":1}"#, #"{"next":"https:\/\/h.example\/p?…","n":1}"#),
+            ("see https://h.example/p?a=SECRET and http://i.example/?b=SECRET\nend", "see https://h.example/p?… and http://i.example/?…\nend"),
+            ("https://h.example/p?a=SECRET\u{1D}hello", "https://h.example/p?…\\x1Dhello"),
+            ("plain text, 3:4, data: none, C:\\x", "plain text, 3:4, data: none, C:\\x"),
+            ("https://h.example/p", "https://h.example/p"),
+        ] { XCTAssertEqual(try logged(result), expected, result) }
+        XCTAssertEqual(try logged("https://h.example/p?sig=SECRET", full: true), "https://h.example/p?sig=SECRET")
+    }
+
+    /// The limit of 256 bytes comes last: a credential that it would cut in two is not known for one any more.
+    // spectra-scenario: persistent-daemon / An address in the log has no query / an address at the limit
+    func testTheAddressIsShortenedBeforeTheResultIsCut() throws {
+        let line = String(repeating: "x", count: 230) + " https://me:SECRET" + String(repeating: "S", count: 60) + "@h.example/p"
+        let text = try logged(line)
+        XCTAssertFalse(text.contains("SECRET"), text)
+        XCTAssertTrue(text.contains("https://…@"), text)
+        let long = try logged("https://h.example/p?a=" + String(repeating: "SECRET", count: 200_000))
+        XCTAssertTrue(long.hasPrefix("https://h.example/p?…") && long.hasSuffix("…(truncated)"), long)
+    }
+
+    // spectra-scenario: persistent-daemon / An address in the log has no query / the target of a request
+    func testAnAddressInTheTargetOfAnExecRequestIsShortened() throws {
+        let params = Data(#"{"steps":[],"targetArgs":["--url-exact","https://h.example/p?sig=SECRET"]}"#.utf8)
+        let shown = String(decoding: DaemonLog.redactParams(method: "exec.runScript", paramsJSON: params, logFull: false), as: UTF8.self)
+        XCTAssertFalse(shown.contains("SECRET"), shown)
+        XCTAssertTrue(shown.contains("--url-exact") && shown.contains("h.example"), shown)
+    }
+
+    // spectra-scenario: persistent-daemon / An address in the log has no query / a request through the socket
+    func testTheLineThatTheDaemonWritesHasNoQuery() async throws {
+        final class Lines: @unchecked Sendable { let lock = NSLock(); var text = "" }
+        let lines = Lines(), folder = "/tmp/sb-\(UUID().uuidString.prefix(8))"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let server = DaemonServer.Instance()
+        await server.setLogWriter({ line in lines.lock.withLock { lines.text += line } }, logFull: false)
+        await server.register("applescript.execute") { _ in try JSONSerialization.data(withJSONObject: ["output": "https://h.example/p?sig=SECRET"]) }
+        try await server.start(socketPath: folder + "/s")
+        let fd = try TestUnixSocket.connect(path: folder + "/s")
+        try TestUnixSocket.writeLine(fd: fd, line: #"{"method":"applescript.execute","params":{"source":"x"},"requestId":1}"#)
+        let answer = try TestUnixSocket.readLine(fd: fd)
+        close(fd)
+        await server.stop()
+        let log = lines.lock.withLock { lines.text }
+        XCTAssertTrue(answer.contains("SECRET"), "the caller gets the whole address")
+        XCTAssertTrue(log.contains("request_response_prepared") && log.contains("h.example"), log)
+        XCTAssertFalse(log.contains("SECRET"), log)
+    }
+}
