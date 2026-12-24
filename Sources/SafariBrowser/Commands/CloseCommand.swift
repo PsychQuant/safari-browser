@@ -17,6 +17,8 @@ struct CloseCommand: AsyncParsableCommand {
         try await BackgroundTabs.check(target, for: .changes)
         let profile = target.resolveProfile()
         let resolved = try await SafariBridge.resolveNativeTarget(from: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
-        try await SafariBridge.closeTab(resolved.tabIndexInWindow, window: resolved.windowIndex, profile: profile)
+        if let place = try await SafariBridge.closeTab(resolved.tabIndexInWindow, window: resolved.windowIndex, profile: profile) {
+            BackgroundTabs.closed(place)
+        }
     }
 }

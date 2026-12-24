@@ -124,13 +124,17 @@ final class InterferenceWarningTests: XCTestCase {
 
     // spectra-scenario: non-interference / HID warning before keyboard control
     func testInterpreterWarnsBeforeItInterferes() async throws {
-        let r = Recorder()
-        try await UploadCommand.runNativeUploadEffects(
-            effects(),
-            jsTarget: .frontWindow,
-            warn: { _ in r.log("warn") },
-            runJS: { _, _ in r.log("open-chooser"); return "OK" },
-            runScript: { _ in r.log("keystrokes") })
+        let r = Recorder(), err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
+        err.start()
+        do {
+            defer { XCTAssertTrue(err.stop().contains(UploadCommand.keyboardControlWarning), "it is on stderr") }
+            try await UploadCommand.runNativeUploadEffects(
+                effects(),
+                jsTarget: .frontWindow,
+                warn: { UploadCommand.warnOnStderr($0); r.log("warn") },
+                runJS: { _, _ in r.log("open-chooser"); return "OK" },
+                runScript: { _ in r.log("keystrokes") })
+        }
         XCTAssertEqual(r.events, ["warn", "open-chooser", "keystrokes"],
                        "the warning must precede BOTH interfering effects, not just the keystrokes")
     }

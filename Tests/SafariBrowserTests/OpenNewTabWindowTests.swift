@@ -195,7 +195,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(tabsMade(fake), 0)
         let focus = fake.scripts.filter { $0.contains("set current tab of") }
         XCTAssertEqual(focus.count, 1)
-        XCTAssertTrue(focus.allSatisfy { $0.contains("set current tab of window id 101 to tab 2 of window id 101") && !$0.contains("set index") }, "\(focus)")
+        XCTAssertTrue(focus.allSatisfy { $0.contains("set current tab of window id 101 to tab 2 of window id 101") && $0.contains("set index of window id 101 to 1") && $0.contains("activate") }, "\(focus)")
     }
 
     // spectra-scenario: human-emulation / Open URL that is already open
@@ -231,16 +231,16 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         for (action, line, sends) in [(SafariBridge.FocusAction.sameSpaceRaise, "warning: open --focus-existing raised window 2 to front", true),
                                       (.crossSpaceNewTab, "note: open --focus-existing found a match in a different macOS Space", true),
                                       (.crossSpaceTabSwitch, "note: open --focus-existing found the page in window 2, in a different macOS Space", true),
-                                      (.sameWindowTabSwitch, "", true), (.noop, "", false)] {
+                                      (.sameWindowTabSwitch, "", true), (.noop, "", true)] {
             let fake = Fake(), said = ExecSubprocessOutputTests.Output()
             try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) {
                 try await SafariBridge.focusExistingTab(Self.behind, action: action, url: "https://work.example/2", warnWriter: { said.append($0) })
             }
             XCTAssertTrue(line.isEmpty ? said.text.isEmpty : said.text.hasPrefix(line), said.text)
             XCTAssertEqual(!fake.scripts.isEmpty, sends)
-            XCTAssertEqual(fake.scripts.contains { $0.contains("set index of window id 202 to 1") && $0.contains("activate") }, action == .sameSpaceRaise, "\(fake.scripts)")
+            XCTAssertEqual(fake.scripts.contains { $0.contains("set index of window id 202 to 1") && $0.contains("activate") }, [.sameSpaceRaise, .sameWindowTabSwitch, .noop].contains(action), "\(fake.scripts)")
             XCTAssertEqual(fake.scripts.contains { $0.contains("set current tab of window id 202 to tab 2 of window id 202") },
-                           ![.crossSpaceNewTab, .noop].contains(action), "\(fake.scripts)")
+                           action != .crossSpaceNewTab, "\(fake.scripts)")
         }
     }
 
@@ -349,9 +349,9 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
                 let printed = try await said { try await SafariBridge.$windowSpace.withValue({ _, _ in space }) { try await open([page, "--foreground"], on: fake) } }
                 XCTAssertEqual(tabsMade(fake), 0)
                 let sets = fake.scripts.filter { $0.contains("set current tab") }
-                XCTAssertEqual(sets.count, switched ? 1 : 0, "\(sets)")
-                XCTAssertTrue(sets.allSatisfy { $0.contains("set current tab of window id 101 to tab 2") }, "\(sets)")
-                XCTAssertFalse(fake.scripts.contains { $0.contains("set index") || $0.contains("activate") })
+                XCTAssertEqual(sets.count, switched || space == current ? 1 : 0, "\(sets)")
+                XCTAssertTrue(sets.allSatisfy { $0.contains("set current tab of window id 101 to tab \(switched ? 2 : 1)") }, "\(sets)")
+                XCTAssertEqual(fake.scripts.contains { $0.contains("set index") && $0.contains("activate") }, space == current, "only what is in this Space comes forward")
                 XCTAssertEqual(printed, space == current ? "" : """
                     note: open --focus-existing found the page in window 1, in a different macOS Space — \
                     its tab is the current one there, and the window was not raised.\n

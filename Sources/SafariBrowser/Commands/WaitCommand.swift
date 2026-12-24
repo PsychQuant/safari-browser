@@ -248,7 +248,7 @@ struct WaitCommand: AsyncParsableCommand {
             try await BackgroundTabs.check(target, for: .reads)
             try await waitForURL(pattern: forUrl, sleep: sleep, now: now)
         } else if let js {
-            try await BackgroundTabs.check(target, for: .reads)
+            try await BackgroundTabs.check(target, for: .changes) // it runs the caller's code, as `js` does
             try await PageVisibilityWatch.reading { try await waitForJS(expression: js, sleep: sleep, now: now) }
         } else if let milliseconds {
             let duration = try Self.nanoseconds(forMilliseconds: milliseconds)

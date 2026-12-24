@@ -397,7 +397,6 @@ final class WindowIndexResolverTests: XCTestCase {
 
     // MARK: - performTabSwitchIfNeeded no-op path
 
-    // spectra-scenario: document-targeting / Target URL already in current tab
     func testPerformTabSwitchIfNeededWithNilTabIsNoOp() async {
         // When `tab` is nil, the helper must return immediately without
         // running any AppleScript. We prove this by passing a window

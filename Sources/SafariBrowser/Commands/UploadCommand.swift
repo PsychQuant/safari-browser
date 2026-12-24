@@ -137,6 +137,10 @@ struct UploadCommand: AsyncParsableCommand {
         // runtime and performs tab-switch + raise before keystroke dispatch.
         // The previous #23 R5 reject was removed here; see proposal #26.
 
+        guard !js || !(native || allowHid) else {
+            throw ValidationError("--js puts the file in through JavaScript, and --native (or --allow-hid) uses Safari's file dialog: give one of them.")
+        }
+
         // #24: the JavaScript path ends at 10 MB. An explicit --js is refused
         // here, as a usage error; an upload without --js, --native and
         // --allow-hid takes the same path (#494) and is checked in run().
@@ -316,7 +320,7 @@ struct UploadCommand: AsyncParsableCommand {
             // `.forWindow` enforces `--window N` → `.windowIndex(N)`, never
             // `.documentIndex(N)` (#23 verify R1→R2).
             jsTarget: SafariBridge.TargetDocument.forWindow(window),
-            warn: { FileHandle.standardError.write(Data($0.utf8)) },
+            warn: Self.warnOnStderr,
             runJS: { js, target in try await SafariBridge.doJavaScript(js, target: target) },
             // Subprocess-level timeout (#19) bounds the whole invocation in case
             // System Events or Safari's Apple Event dispatcher is blocked and
@@ -325,6 +329,8 @@ struct UploadCommand: AsyncParsableCommand {
                 try await SafariBridge.runFileDialogScript(script, timeout: timeout)
             })
     }
+
+    static let warnOnStderr: @Sendable (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
 
     /// Executes the native path's effects in order.
     ///

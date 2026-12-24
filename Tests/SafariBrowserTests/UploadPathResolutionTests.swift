@@ -105,10 +105,10 @@ final class UploadPathResolutionTests: XCTestCase {
     func testRunChecksTheResolvedPath() async throws {
         let (dir, name) = try sparseFile(bytes: 11 * 1_048_576)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let command = try UploadCommand.parse(["input[type=file]", name])
+        let command = try UploadCommand.parse(["input[type=file]", name, "--url", "plaud"])
         do {
             try await UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
-                try await command.run()
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ XCTFail("sent to Safari: \($0)"); return "" }) { try await command.run() }
             }
             XCTFail("expected the size cap")
         } catch {

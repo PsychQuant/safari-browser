@@ -676,7 +676,7 @@ safari-browser upload --native <sel> <file>  # native file dialog, any size; bri
 safari-browser upload --js "input[type=file]" file.pdf --frame "iframe[src*=picker]"  # a field inside a same-origin frame
 ```
 
-`upload` puts the file into the page through JavaScript, whatever permissions it has, so it takes neither the front nor the keyboard (#494). That way ends at 10 MB. `--native` (or `--allow-hid`) uses Safari's file dialog for a file of any size: it needs the Accessibility permission, brings Safari to the front and takes the keyboard, so an agent should ask the person first. `--js` is still accepted and names the default.
+`upload` puts the file into the page through JavaScript, whatever permissions it has, so it takes neither the front nor the keyboard (#494). That way ends at 10 MB. `--native` (or `--allow-hid`) uses Safari's file dialog for a file of any size: it needs the Accessibility permission, brings Safari to the front and takes the keyboard, so an agent should ask the person first. `--js` is still accepted and names the default; together with `--native` or `--allow-hid` it is an error.
 
 `--frame <css>` (only with `--js`) looks the file input up inside a frame of the page, for a picker that keeps its field in an iframe. The frame must be of the page's own origin, and each selector must match exactly one element; anything else is an error that names what was found, before the file is sent. One level only: a frame inside a frame is not reached. The file is made by the frame's own constructors, and `input` and `change` are sent; a page that takes the file and empties the field is not a failure. A line on stderr says which file was given to the field; look at the page to see what it did with it. The 10 MB limit of `--js` holds.
 
@@ -1720,7 +1720,7 @@ Marker is hardcoded zero-width characters (no caller-supplied content — securi
 | Before | Now | Migration |
 |---|---|---|
 | `open <url>` and `tab new` made the new tab the current one and brought Safari to the front. | They make it behind the current tab, and print `--window-id <id> --tab-in-window <n>`. | `TAB=($(safari-browser open "<url>"))`, then `"${TAB[@]}"` on every command for that page, or `--url`. |
-| `open <url>`, then `click`, `fill`, `js` … without a target acted on the new page. | Those that change a page fail and name the flags; those that read say which tab they read. | As above. For the tab in front: `--window 1`. |
+| `open <url>`, then `click`, `fill`, `js` … without a target acted on the new page. | Those that change a page fail and name the flags, `open --replace-tab` and `wait --js` included; those that read say which tab they read. | As above. For the tab in front: `--window 1`. |
 | A script read nothing from the stdout of `open`. | It has one line, the flags. | `>/dev/null` where the line is in the way. |
 | The page had to be seen, by a person or for a screenshot of the window. | It is a hidden page behind another tab. | `--foreground`, after the person agreed. |
 | `upload` took the file dialog when Accessibility was granted. | It goes through JavaScript, up to 10 MB. | `--native` for a larger file, after the person agreed. |

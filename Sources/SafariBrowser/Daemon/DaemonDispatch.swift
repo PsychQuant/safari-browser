@@ -235,6 +235,8 @@ enum DaemonDispatch {
                 // body runs directly, so the daemon path stays zero-overhead
                 // when no marker is requested.
                 let results: [StepResult] = try await DaemonRequestContext.$current.withValue(context) {
+                    // #494: the marker writes into the title of the tab before any step runs.
+                    if marked { try await BackgroundTabs.check(target, for: .changes) }
                     let runTarget = marked ? try await target.pinWindowAtStart(for: .stepsDecide) : target
                     let interpreter = ScriptInterpreter(
                         maxSteps: maxSteps,

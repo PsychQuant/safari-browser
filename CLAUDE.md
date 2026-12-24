@@ -90,7 +90,7 @@ Key decision: **`browser-harness` is cited by URL, not bundled locally** (#36). 
 
 **到前景一律要旗標**（#494）：`--foreground`（`open`、`tab`）、`--native`／`--allow-hid`（`upload`、`pdf`、`open --new-window --profile`）。旗標可能是程式給的，不等於在螢幕前的人同意，所以 `--foreground` 與 `--native` 的 help 都寫著 agent 要先問人；系統設定裡給過的 Accessibility 授權不算這種旗標。`ForegroundTests` 有一份原始碼允許清單（哪個檔案、幾處會 `activate`／`set index`／`set current tab`），多一處就紅，加進清單要寫理由。
 
-`open`／`tab new` 開在背景的分頁：stdout 印一行 `--window-id W --tab-in-window T`（`OpenedTab.report`），並在 `$TMPDIR/safari-browser-background-tabs.json` 留一筆視窗 id、分頁序號與時間（`BackgroundTabs`，30 分鐘內有效）。之後沒指定分頁的指令（只有 `--profile` 也算沒指定），若前面的目前分頁不是記下的那些：會改動頁面的失敗，只讀的在 stderr 說明。**每個指令以 `target.pinWindowAtStart(for: .changes / .reads / .stepsDecide)` 宣告自己是哪一種**，參數沒有預設值；不釘的指令（`js`、`wait`、`close`、`screenshot`、`pdf`、native `upload`）自己呼叫 `BackgroundTabs.check(target, for:)`；daemon 裡的 `exec` 每一步由 `InProcessStepDispatcher.changesThePage` 判斷。會改動頁面的指令是 `non-interference` 規格裡的封閉列舉。XCTest 裡 `BackgroundTabs.file` 是 nil，測試不會讀到使用者自己的紀錄。
+`open`／`tab new` 開在背景的分頁：stdout 印一行 `--window-id W --tab-in-window T`（`OpenedTab.report`），並在 `$TMPDIR/safari-browser-background-tabs.json` 留一筆視窗 id、分頁序號與時間（`BackgroundTabs`，30 分鐘內有效，每個視窗只留最後一筆）。之後沒指定分頁的指令（只有 `--profile` 也算沒指定），除非 Safari 說前面的目前分頁就是**最後開的那一頁**：會改動頁面的失敗，只讀的在 stderr 說明。Safari 沒回答也算不是；不問那個分頁還在不在（不在的話前面那一頁更是人的）。`close` 之後那個視窗的紀錄跟著移位或標成已關閉。以前的版本記 20 筆、任一筆在前面就放行，會打在人原本就開著、又被 `open` 用過的頁面上。**每個指令以 `target.pinWindowAtStart(for: .changes / .reads / .stepsDecide)` 宣告自己是哪一種**，參數沒有預設值；不釘的指令（`js`、`wait`（`--js` 算改動）、`close`、`screenshot`、`pdf`、native `upload`）自己呼叫 `BackgroundTabs.check(target, for:)`；daemon 裡的 `exec` 每一步由 `InProcessStepDispatcher.changesThePage` 判斷，有分頁標記時在寫標記之前先檢查一次。會改動頁面的指令是 `non-interference` 規格裡的封閉列舉。XCTest 裡 `BackgroundTabs.file` 是 nil，測試不會讀到使用者自己的紀錄。
 
 新增指令前須分類 interference level（Non-interfering / Passively interfering / Actively interfering）。
 完整規範：`openspec/specs/non-interference/spec.md`
@@ -108,8 +108,8 @@ safari-browser 預設行為應貼近人類用 Safari 的心智模型。**與 Non
 
   | Layer | 目標位置 | 行為 | Interference |
   |---|---|---|---|
-  | 1 | Front tab of front window | noop | Non-interfering |
-  | 2 | Background tab of front window | `set current tab` | Passively (no warning) |
+  | 1 | Front tab of front window | Safari 到前景 | `--foreground` 要求的 (no warning) |
+  | 2 | Background tab of front window | `set current tab`，Safari 到前景 | `--foreground` 要求的 (no warning) |
   | 3 | Different window, same Space | tab-switch，之後才把視窗移到最前（抬升會重新編號視窗）| Passively (stderr warning) |
   | 4 | Different macOS Space | 不跨 Space raise，改開 new tab 在當前 Space；帶 `--profile` 時開在該 profile 最前面的視窗。該視窗本來就有這一頁時只切分頁、不抬升 | Non-interfering；只切分頁時為 Passively (stderr note) |
 

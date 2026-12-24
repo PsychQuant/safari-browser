@@ -16,7 +16,7 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import { unlinkSync, existsSync } from "fs";
 
 // --- Configuration ---
@@ -63,6 +63,9 @@ const mcp = new Server(
       '  safari_action({ command: "click", args: ["button.submit"] })',
       '  safari_action({ command: "fill", args: ["input#email", "user@example.com"] })',
       '  safari_action({ command: "get", args: ["url"] })',
+      "",
+      "`open` puts a page in the background and prints flags such as `--window-id 101 --tab-in-window 3`.",
+      "Add them to the args of the commands that follow; without them a command means the tab the person is looking at.",
       "",
       "The observe → decide → act loop:",
       "1. You receive a page_change event describing what you see",
@@ -216,12 +219,18 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     }
 
     try {
-      const result = execFileSync(SAFARI_BROWSER, [command, ...args], {
+      // stderr too: it says when a command that names no tab used the one in front (#494).
+      const run = spawnSync(SAFARI_BROWSER, [command, ...args], {
         timeout: 30000,
         encoding: "utf-8",
       });
+      if (run.error) throw Object.assign(run.error, { stderr: run.stderr });
+      if (run.status !== 0) {
+        throw { stderr: run.stderr, message: `exit ${run.status ?? run.signal}` };
+      }
+      const text = [run.stdout.trim(), run.stderr.trim()].filter(Boolean).join("\n\n[stderr]\n");
       return {
-        content: [{ type: "text" as const, text: result.trim() || "(no output)" }],
+        content: [{ type: "text" as const, text: text || "(no output)" }],
       };
     } catch (e: any) {
       return {

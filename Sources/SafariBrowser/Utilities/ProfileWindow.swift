@@ -58,7 +58,9 @@ enum ProfileWindow {
     }
     @TaskLocal static var surroundings = Surroundings()
 
-    static func open(_ url: String, profile: String, warn: (String) -> Void = TargetOptions.stderrWarnWriter) async throws {
+    /// Answers the id of the window.
+    @discardableResult
+    static func open(_ url: String, profile: String, warn: (String) -> Void = TargetOptions.stderrWarnWriter) async throws -> Int {
         let (now, sleep) = (surroundings.now, surroundings.sleep)
         try surroundings.session.requireAvailable()
         let listed = try await SafariBridge.listAllWindowsRereadingOnChange()
@@ -97,7 +99,7 @@ enum ProfileWindow {
                         activate
                     end tell
                     """)
-                return
+                return id
             }
         }
     }

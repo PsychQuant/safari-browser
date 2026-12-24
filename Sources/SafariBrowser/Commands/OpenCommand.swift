@@ -107,8 +107,8 @@ struct OpenCommand: AsyncParsableCommand {
     func run() async throws {
         let profile = target.resolveProfile()
         if newWindow, allowHid, let profile {
-            try await ProfileWindow.open(url, profile: profile)
-            return
+            let window = try await ProfileWindow.open(url, profile: profile)
+            return OpenedTab.report(.init(window: window, tab: 1), foreground: true)
         }
         if newWindow {
             // #51: Safari's new-window API has no profile selector, so
@@ -133,7 +133,7 @@ struct OpenCommand: AsyncParsableCommand {
             // document via `do JavaScript window.location.href`.
             // #354: --window N becomes the id of that window, once; `openURL` then reads the reference,
             // and navigates, as for --window-id. `--new-tab` reads the id in its own script.
-            let scoped = try await target.pinWindowAtStart(for: .stepsDecide).resolveProfileScoped()
+            let scoped = try await target.pinWindowAtStart(for: .changes).resolveProfileScoped()
             try await SafariBridge.openURL(url, target: scoped, firstMatch: target.firstMatch, foreground: foreground, warnWriter: TargetOptions.stderrWarnWriter)
             if foreground { BackgroundTabs.forget() }
             return
@@ -167,7 +167,7 @@ struct OpenCommand: AsyncParsableCommand {
             return report(match.windowID.map { .init(window: $0, tab: match.tabInWindow) }, isNew: false)
         }
         if let found = try await SafariBridge.findExactMatchingTab(url: url, profile: profile) {
-            try await SafariBridge.focusExistingTab(
+            let place = try await SafariBridge.focusExistingTab(
                 found.match,
                 action: found.action,
                 url: url,
@@ -177,7 +177,8 @@ struct OpenCommand: AsyncParsableCommand {
                     FileHandle.standardError.write(Data(msg.utf8))
                 }
             )
-            return BackgroundTabs.forget()
+            // A page in another Space became the current one there, and is not what the person sees.
+            return OpenedTab.report(place, foreground: found.action != .crossSpaceTabSwitch, isNew: false)
         }
 
         // No existing tab matches — open a new tab in the front window (of the profile).

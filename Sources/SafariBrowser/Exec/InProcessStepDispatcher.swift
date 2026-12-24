@@ -148,9 +148,10 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// here: a script that has one still runs as one child process per step.
     /// #494: whether a step of this path changes the page, or runs the caller's code in it.
     static func changesThePage(cmd: String, args: [String]) -> Bool {
-        switch cmd.split(separator: " ").first ?? "" {
+        let words = cmd.split(separator: " ").map(String.init) + args // `storage local` can have its verb in `args`
+        return switch words[0] {
         case "js", "click", "fill", "type", "press": true
-        case "storage": !cmd.contains(" get") && !args.contains("get")
+        case "storage": words.count < 3 || words[2] != "get"
         default: false
         }
     }

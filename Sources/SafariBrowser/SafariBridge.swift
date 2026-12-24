@@ -1049,8 +1049,8 @@ enum SafariBridge {
     /// Focus an existing tab by executing the action that
     /// `findExactMatchingTab` chose from the spatial-interference
     /// gradient (Layers 1–4):
-    /// - `.noop`: return immediately.
-    /// - `.sameWindowTabSwitch`: switch to the tab, by the window's id when there is one.
+    /// - `.noop`: the tab is shown already; bring Safari forward, which another app can cover.
+    /// - `.sameWindowTabSwitch`: switch to the tab, by the window's id when there is one, and bring Safari forward.
     /// - `.sameSpaceRaise`: switch to the tab, then raise its window (raising
     ///   renumbers the windows); emits a stderr warning via `warnWriter`.
     /// - `.crossSpaceTabSwitch`: switch to the tab where it is, unless it is the
@@ -1060,10 +1060,13 @@ enum SafariBridge {
     ///   gives: the front window, or the front one of the profile when
     ///   `--profile` was given; emits a stderr note.
     ///
+    /// Answers which tab it was, when its window has an id.
+    ///
     /// The `url` parameter is used only by the `.crossSpaceNewTab`
     /// branch to open a new tab with the requested URL. For the other
     /// three branches it can be the empty string but callers typically
     /// pass the match URL for consistency.
+    @discardableResult
     static func focusExistingTab(
         _ match: TabMatch,
         action: FocusAction,
@@ -1071,12 +1074,10 @@ enum SafariBridge {
         profile: String? = nil,
         newTabWindow: () async throws -> NewTabWindow = { .front },
         warnWriter: ((String) -> Void)? = nil
-    ) async throws {
+    ) async throws -> TabPlace? {
         switch action {
-        case .noop:
-            return
-        case .sameWindowTabSwitch:
-            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
+        case .noop, .sameWindowTabSwitch:
+            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: true))
         case .sameSpaceRaise:
             try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: true))
             warnWriter?("warning: open --focus-existing raised window \(match.window) to front (the matching tab lives in a background window).\n")
@@ -1087,8 +1088,9 @@ enum SafariBridge {
             warnWriter?("note: open --focus-existing found the page in window \(match.window), in a different macOS Space — its tab is the current one there, and the window was not raised.\n")
         case .crossSpaceNewTab:
             warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in \(profile == nil ? "the current Space" : "the front window of the profile").\n")
-            try await openURLInNewTab(url, window: newTabWindow(), foreground: true)
+            return try await openURLInNewTab(url, window: newTabWindow(), foreground: true)
         }
+        return match.windowID.map { .init(window: $0, tab: match.tabInWindow) }
     }
 
     /// Run an AppleScript against a target document, translating "not found"
@@ -1670,14 +1672,17 @@ enum SafariBridge {
             if (count of tabs of \(windowRef)) = 0 then
                 error "\(windowRef) has no tabs — nothing to close"
             end if
+            set _place to (id of \(windowRef) as text) & "," & \(tab.map(String.init) ?? "(index of current tab of \(windowRef))")
             close \(tab.map { "tab \($0)" } ?? "current tab") of \(windowRef)
+            return _place
         end tell
         """
     }
 
     /// `profile` is the `--profile` the window was resolved within, so a miss lists that profile's tabs (#362).
-    /// Without a `tab` the current one is closed.
-    static func closeTab(_ tab: Int? = nil, window: Int? = nil, profile: String? = nil) async throws {
+    /// Without a `tab` the current one is closed. Answers where the closed tab was.
+    @discardableResult
+    static func closeTab(_ tab: Int? = nil, window: Int? = nil, profile: String? = nil) async throws -> TabPlace? {
         let windowRef = window.map { "window \($0)" } ?? "front window"
         // #93: guard the tab count first. `close current tab of window N` on a
         // 0-tab window raises -1728, which runTargetedAppleScript translates to
@@ -1687,10 +1692,9 @@ enum SafariBridge {
         // Without `--window` the same call surfaces the raw -1728 instead.
         let script = closeTabScript(tab, windowRef: windowRef)
         if let window {
-            _ = try await runTargetedAppleScript(script, target: .windowIndex(window), profile: profile)
-        } else {
-            try await runAppleScript(script)
+            return TabPlace(answer: try await runTargetedAppleScript(script, target: .windowIndex(window), profile: profile))
         }
+        return TabPlace(answer: try await runAppleScript(script))
     }
 
     // MARK: - DOM element bounds (#30)

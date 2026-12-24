@@ -67,7 +67,7 @@ struct TabSwitchCommand: AsyncParsableCommand {
 
         do {
             try await SafariBridge.switchToTab(index, in: window, foreground: foreground)
-            if foreground || !documentTarget.hasExplicitTarget { BackgroundTabs.forget() }
+            if foreground || (!documentTarget.hasExplicitTarget && documentTarget.resolveProfile() == nil) { BackgroundTabs.forget() }
         } catch {
             // A window that closed since it was checked is not a bad tab number.
             if case .id(let id) = window {
