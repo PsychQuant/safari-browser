@@ -30,12 +30,12 @@ final class DialogScopeTests: XCTestCase {
 
     /// The command against those windows. Everything but Safari's answers and the press itself is the product.
     private func run(_ command: String, _ args: [String], _ provider: Provider? = nil, listed: [FakeEnumeration.Window]? = nil,
-                     session: [String: Bool] = [:], after: Provider? = nil) async -> (out: String, error: String?, pressed: [Int]) {
+                     session: [String: Bool] = [:], beforePress: Provider? = nil, after: Provider? = nil) async -> (out: String, error: String?, pressed: [Int]) {
         let provider = provider ?? windows(), listed = listed ?? self.listed, pressed = Pressed()
         var out = "", failure: String?
         await GUISession.$live.withValue(GUISession { session }) {
             await GlobalDialogProbe.$shared.withValue(GlobalDialogProbe { pressed.all.isEmpty ? provider : after ?? provider }) {
-                await DialogPressBoundary.$current.withValue(.init(provider: { _ in provider }, press: { node, _, _ in pressed.add(node); return .pressed })) {
+                await DialogPressBoundary.$current.withValue(.init(provider: { _ in beforePress ?? provider }, press: { node, _, _ in pressed.add(node); return .pressed })) {
                     await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                         if script.contains("set windowCount to count of windows") { return FakeEnumeration.sourceForm(listed) }
                         throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2) // the small query of one window
@@ -75,7 +75,7 @@ final class DialogScopeTests: XCTestCase {
 
     // spectra-scenario: scoped-dialog-inspection / A profile or a numbered window / nothing to look at
     func testAScopeWithoutAWindowIsAnErrorAndNotAnEmptyAnswer() async {
-        for (args, says) in [(["--profile", "Play"], "No open Safari window is of profile \"Play\""), (["--window", "9"], "is window 9,"),
+        for (args, says) in [(["--profile", "Play"], "No open Safari window is of profile \"Play\""), (["--window", "9"], "is window 9,"), (["--profile", "Work "], "is of profile \"Work \","),
                              (["--window", "3", "--profile", "Work"], "is window 3 of profile \"Work\""), (["--window-id", "99", "--profile", "Work"], "is window id 99 of profile \"Work\"")] {
             for command in ["list", "dismiss"] {
                 let (out, error, pressed) = await run(command, args)
@@ -109,13 +109,32 @@ final class DialogScopeTests: XCTestCase {
         XCTAssertTrue(nothing.error?.hasPrefix("no blocking dialog found in the windows of profile \"Work\".") == true, "\(nothing)")
         var two = windows()
         two.nodes[20]!.children = [21]
-        two.nodes[21] = .init(role: "AXSheet")
+        two.nodes[21] = .init(role: "AXSheet", children: [22])
+        two.nodes[22] = .init(role: "AXStaticText", text: "Second question")
         for command in ["list", "dismiss"] {
             let several = await run(command, ["--profile", "Work"], two)
             XCTAssertTrue(several.error?.contains("2 native dialog candidates were found in the windows of profile \"Work\"") == true, "\(several)")
-            XCTAssertTrue(several.error?.contains("Source Body") == true, "\(several)")
+            XCTAssertTrue(several.error?.contains("  [1] \"Source Body\"\n  [2] \"Second question\"\n") == true, "\(several)")
             XCTAssertEqual(several.pressed, [])
         }
+    }
+
+    /// A second dialog that opened between the look and the press: the same two messages, with and without a scope.
+    // spectra-scenario: scoped-dialog-inspection / Two dialogs in the scope / a second one before the press
+    func testASecondDialogBeforeThePressIsSaidWithTheScope() async throws {
+        var two = windows()
+        two.unreadableNodes = []
+        two.nodes[20]!.children = [21]
+        two.nodes[21] = .init(role: "AXSheet", children: [22])
+        two.nodes[22] = .init(role: "AXStaticText", text: "Second question")
+        var one = windows()
+        one.unreadableNodes = []
+        let scoped = await run("dismiss", ["--profile", "Work"], one, beforePress: two), all = await run("dismiss", [], one, beforePress: two)
+        XCTAssertTrue(scoped.error?.contains("2 native dialog candidates were found in the windows of profile \"Work\"") == true, "\(scoped)")
+        XCTAssertTrue(scoped.error?.contains("  [1] \"Source Body\"\n  [2] \"Second question\"\n") == true, "\(scoped)")
+        XCTAssertTrue(all.error?.contains("2 native dialog candidates were found; refusing") == true, "\(all)")
+        XCTAssertFalse(all.error?.contains("Second question") == true, "\(all)")
+        XCTAssertEqual(scoped.pressed + all.pressed, [])
     }
 
     /// Behind a locked screen a window that Safari does not give is not missing.

@@ -201,14 +201,15 @@ final class ScopedDialogCommandTests: XCTestCase {
                     .init(message: "Source Body", buttons: ["Cancel", "Continue"])) + "\n")
                 XCTAssertTrue(listing.contains("  safari-browser dialog dismiss --button "), listing)
                 XCTAssertFalse(listing.contains("window"), listing)
+                var dismissal = ""
+                let pressed = try await pressing(DialogTreeScannerTests.dialog) {
+                    dismissal = try await self.captured { try await DialogDismissCommand.parse(["--button", "Continue"]).run() }
+                }
+                XCTAssertEqual(pressed, [7])
+                XCTAssertFalse(dismissal.contains("window id"), dismissal)
+                XCTAssertTrue(dismissal.hasSuffix("pressed; a dialog is still present: \"Source Body\"\n"), dismissal)
             }
         }
-        let dismissal = try await captured {
-            try DialogDismissCommand.parse(["--button", "Continue"]).execute(
-                in: nil, inspect: { _ in self.observation() }, press: { _, _, _ in .pressed })
-        }
-        XCTAssertFalse(dismissal.contains("window id"), dismissal)
-        XCTAssertTrue(dismissal.hasSuffix("pressed; a dialog is still present: \"Source Body\"\n"), dismissal)
     }
 
     // spectra-scenario: scoped-dialog-inspection / After the press / what is said

@@ -42,7 +42,8 @@ struct DialogScopeOptions: ParsableArguments {
         let scope: DialogScope?
         // Safari is asked for the windows only below. Behind a locked screen a window it does not give is not missing.
         if window != nil || profile != nil { try GUISession.live.requireAvailable() }
-        let named = profile.map { "of profile \(TerminalText.quotedDialogField($0))" }
+        // Spaces are kept: `"Work "` is not the profile `Work`, and the message has to show it.
+        let named = profile.map { "of profile \"\(TerminalText.escaped($0, limit: 254))\"" }
         if profile == nil, let windowID {
             scope = .window(windowID)
         } else if windowID != nil || window != nil {
