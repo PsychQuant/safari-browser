@@ -245,8 +245,10 @@ struct WaitCommand: AsyncParsableCommand {
             let drawn = try drawJitterMilliseconds(from: distribution)
             try await sleep(range.nanoseconds(for: drawn))
         } else if let forUrl {
+            try await BackgroundTabs.check(target, for: .reads)
             try await waitForURL(pattern: forUrl, sleep: sleep, now: now)
         } else if let js {
+            try await BackgroundTabs.check(target, for: .reads)
             try await PageVisibilityWatch.reading { try await waitForJS(expression: js, sleep: sleep, now: now) }
         } else if let milliseconds {
             let duration = try Self.nanoseconds(forMilliseconds: milliseconds)

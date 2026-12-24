@@ -27,6 +27,9 @@ struct TabSwitchCommand: AsyncParsableCommand {
     @Argument(help: "Tab index (number) or 'new' to open a new tab")
     var tabArg: String
 
+    @Flag(name: .long, help: "Bring the tab to the front: its window is raised and Safari comes forward. An agent should ask the person first (#494).")
+    var foreground = false
+
     @OptionGroup var documentTarget: TargetOptions
 
     func validate() throws {
@@ -44,7 +47,7 @@ struct TabSwitchCommand: AsyncParsableCommand {
     func run() async throws {
         var window = try await targetWindow()
         if tabArg.lowercased() == "new" {
-            try await SafariBridge.openNewTab(in: window)
+            OpenedTab.report(try await SafariBridge.openNewTab(in: window, foreground: foreground), foreground: foreground)
             return
         }
 
@@ -59,14 +62,15 @@ struct TabSwitchCommand: AsyncParsableCommand {
         var frontID: Int?
         if window == .front, let id = await SafariBridge.frontWindowID() {
             frontID = id
-            window = .id(id, activate: false)
+            window = .id(id)
         }
 
         do {
-            try await SafariBridge.switchToTab(index, in: window)
+            try await SafariBridge.switchToTab(index, in: window, foreground: foreground)
+            if foreground || !documentTarget.hasExplicitTarget { BackgroundTabs.forget() }
         } catch {
             // A window that closed since it was checked is not a bad tab number.
-            if case .id(let id, _) = window {
+            if case .id(let id) = window {
                 do {
                     try SafariBridge.checkWindowID(id, profile: documentTarget.resolveProfile(), in: await SafariBridge.listAllWindows())
                 } catch SafariBrowserError.documentNotFound(_, let available) where frontID == id {
@@ -80,16 +84,16 @@ struct TabSwitchCommand: AsyncParsableCommand {
 
     /// The window `tab <N>` / `tab new` act on (#52, #352), as `open --new-tab` resolves it:
     /// - `--window-id W`: checked to exist (and to belong to `--profile`) before anything is sent, then
-    ///   addressed by id; `tab new` does not activate Safari.
+    ///   addressed by id.
     /// - `--profile P [--window k]`: the id the profile-scoped enumeration read (it used to be a position looked
     ///   up again in a later Apple event, the #351 class).
-    /// - `--window N`: the position (`tab new` reads its id before `activate`); nothing: the front window (`tab <N>`
+    /// - `--window N`: the position (`tab new` reads its id first); nothing: the front window (`tab <N>`
     ///   then reads its id, #367).
     private func targetWindow() async throws -> SafariBridge.NewTabWindow {
         let profile = documentTarget.resolveProfile()
         if let windowID = documentTarget.windowID {
             try SafariBridge.checkWindowID(windowID, profile: profile, in: await SafariBridge.listAllWindows())
-            return .id(windowID, activate: false)
+            return .id(windowID)
         }
         guard let profile else { return documentTarget.window.map { .index($0) } ?? .front }
         let base: SafariBridge.TargetDocument = documentTarget.window.map { .windowIndex($0) } ?? .frontWindow
@@ -113,8 +117,11 @@ struct TabSwitchCommand: AsyncParsableCommand {
 struct TabFocusCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "focus",
-        abstract: "Bring an existing tab to the front by --url / --window / --tab-in-window (no navigation; preserves tab state)"
+        abstract: "Make an existing tab the current one of its window, by --url / --window / --tab-in-window (no navigation; preserves tab state)"
     )
+
+    @Flag(name: .long, help: "Also raise the window and bring Safari forward. An agent should ask the person first (#494).")
+    var foreground = false
 
     @OptionGroup var target: TargetOptions
 
@@ -129,9 +136,11 @@ struct TabFocusCommand: AsyncParsableCommand {
         // or nil when the target IS already the current tab of its window
         // (idempotent no-op in that case).
         // #352: by the window id the resolver read, not its position looked up again.
-        if let tab = resolved.tabIndexInWindow {
+        if resolved.tabIndexInWindow != nil || foreground {
             do {
-                try await SafariBridge.switchToTab(tab, in: resolved.windowID.map { .id($0) } ?? .index(resolved.windowIndex))
+                try await SafariBridge.switchToTab(resolved.tabIndexInWindow, in: resolved.windowID.map { .id($0) } ?? .index(resolved.windowIndex),
+                                                   foreground: foreground)
+                if foreground { BackgroundTabs.forget() }
             } catch {
                 // A window that closed since it was checked is a targeting miss,
                 // whichever code the `set` answers with.
@@ -159,7 +168,7 @@ struct TabIsMarkedCommand: AsyncParsableCommand {
             // #354: --window N becomes the id of that window, once, before anything reaches Safari. Inside the
             // `do`: under --profile the pin itself can fail (an enumeration that times out, an id of another
             // profile), and that is exit 2 like any other error, never exit 1, which means "unmarked".
-            let target = try await self.target.pinWindowAtStart()
+            let target = try await self.target.pinWindowAtStart(for: .reads)
             let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
             let profile = target.resolveProfile()
             // Read document.title (NOT window title) so the marker
@@ -203,7 +212,7 @@ struct TabUnmarkCommand: AsyncParsableCommand {
         do {
             // #354: --window N becomes the id of that window, once, before anything reaches Safari. Inside the
             // `do`, so a pin that fails under --profile is exit 2 like any other error of this command.
-            let target = try await self.target.pinWindowAtStart()
+            let target = try await self.target.pinWindowAtStart(for: .changes)
             let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
             let profile = target.resolveProfile()
             try await SafariBridge.removeTitleMarker(

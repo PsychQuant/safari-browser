@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **BREAKING: Safari stays in the background** (#494, #350). Without a flag no command brings Safari or a window to the front, or puts another tab in place of the one the front window shows. `tab <n>`, `tab focus` and `close` still change what the front window shows when that is what they are told to do.
+  - `open <url>` and `tab new` make the new tab behind the current one, and `open --new-window` puts the window that was in front back in front. A page that a tab of another window has becomes the current tab there, and the window stays where it is. In the front window nothing is switched.
+  - Both print the flags that name the tab, `--window-id <id> --tab-in-window <n>`, as one line on stdout. Keep them: `TAB=($(safari-browser open "<url>"))`, then `safari-browser click "#go" "${TAB[@]}"`.
+  - A command that would change a page and names no tab fails for 30 minutes after that, unless the tab in front is one that was opened so. Before, it acted on the new page; now it would act on the page the person is using. A command that only reads says on stderr which tab it reads. `--window 1` means the tab in front. `--profile` alone does not name a tab.
+  - `--foreground` (`open`, `tab`) shows the page as before. An agent should ask the person first.
+  - `upload` goes through JavaScript (up to 10 MB) also when Accessibility is granted. The file dialog, which takes the front and the keyboard, needs `--native` or `--allow-hid`.
+  - `close` with a flag that names a tab behind the current one closes it where it is.
 - **BREAKING: a captured value in the code of an `exec` step is a string, not code** (#286). It is about `js` steps and the condition of `wait --js`. `exec` used to insert the text of `$name` into the code as it was, so a page title with a quote and some code in it ran as code, also in a tab of another site. Now `$name` in code is a JSON string literal, quotes included: write `'Title: ' + $title`, or `` `Title: ${$title}` ``.
   - A `$name` inside a string, a template, a regular expression or a comment is an error (`referenceIsNotAValue`), and that step is not sent. Scripts of the old form (`'Title: $title'`) stop there instead of giving another result.
   - A captured number is a string as well. `$n * 2` still works, `$n + 1` joins two texts: write `Number($n) + 1`. A captured `false` is a string and counts as true: write `$ok === 'true'`.

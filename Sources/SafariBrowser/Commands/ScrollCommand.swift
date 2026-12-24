@@ -34,7 +34,7 @@ struct ScrollCommand: AsyncParsableCommand {
 
         // #354: --window N becomes the id of that window, once — after the arguments are checked (verify F12),
         // before anything reaches Safari.
-        let target = try await self.target.pinWindowAtStart()
+        let target = try await self.target.pinWindowAtStart(for: .changes)
 
         guard let selector else {
             // Page-level path unchanged.

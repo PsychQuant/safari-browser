@@ -449,9 +449,13 @@ struct TargetOptions: ParsableArguments {
     /// - Any other flag set: `self` unchanged, nothing sent.
     ///
     /// Call it in `run()` after the command's own argument checks and before anything else reaches Safari
-    /// (including the `--mark-tab` wrap): `let target = try await self.target.pinWindowAtStart()`. `close`,
+    /// (including the `--mark-tab` wrap): `let target = try await self.target.pinWindowAtStart(for: .reads)`. `close`,
     /// `screenshot`, `pdf` and the native upload paths are to use the same line (#353).
-    func pinWindowAtStart(note: ((String) -> Void)? = nil) async throws -> TargetOptions {
+    ///
+    /// `use` says what the command does with the page. It decides what happens to a command that names no tab after a
+    /// page was opened in the background (#494, `BackgroundTabs.check`).
+    func pinWindowAtStart(for use: PageUse, note: ((String) -> Void)? = nil) async throws -> TargetOptions {
+        try await BackgroundTabs.check(self, for: use)
         if awaitsProfileCheckAtStart, let profile, let windowID {
             // The enumeration refuses an id of another profile. Only after it does the copy carry the proof.
             _ = try await SafariBridge.resolveNativeTarget(

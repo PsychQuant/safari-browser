@@ -55,7 +55,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         try Data(repeating: 7, count: 5).write(to: file)
         let command = try UploadCommand.parse(["--js", selector, file.path] + (frame.map { ["--frame", $0] } ?? []))
         try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
-            try await command.run(accessibilityProbe: { XCTFail("--js asks for no permission"); return false })
+            try await command.run()
         }
     }
 
@@ -205,7 +205,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         let page = page(), err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
         do {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
-                try await UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker"]).run(accessibilityProbe: { false })
+                try await UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker"]).run()
             }
         } catch { _ = err.stop(); throw error }
         let said = err.stop()
@@ -252,11 +252,12 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
     /// 5 to 10 MB is slow and more is refused, and `--native` is no way out inside a frame.
     func testTheAdviceAboutABigFileFitsTheFrame() throws {
         let inFrame = try UploadCommand.parse(["input", "/no/such/file", "--js", "--frame", "iframe"])
-        let inPage = try UploadCommand.parse(["input", "/no/such/file", "--js"])
+        let inPage = try UploadCommand.parse(["input", "/no/such/file"])
         XCTAssertNil(try inFrame.jsSizeNotice(size: 5 * 1_048_576))
         let slow = try XCTUnwrap(inFrame.jsSizeNotice(size: 6 * 1_048_576))
         XCTAssertTrue(slow.contains("6.0 MB") && !slow.contains("--native"), slow)
-        XCTAssertTrue(try XCTUnwrap(inPage.jsSizeNotice(size: 6 * 1_048_576)).hasSuffix("Consider --native.\n"))
+        // Nor is a file dialog advised where the file still goes through JavaScript: it takes the person's screen (#494).
+        XCTAssertEqual(try inPage.jsSizeNotice(size: 6 * 1_048_576), slow)
         XCTAssertThrowsError(try inFrame.jsSizeNotice(size: 11 * 1_048_576)) {
             XCTAssertTrue("\($0)".contains("--native cannot reach a field inside a frame") && !"\($0)".contains("safari-browser upload --native"), "\($0)")
         }
@@ -279,7 +280,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
                 let command = try UploadCommand.parse(["--js", frame.isEmpty ? "#top" : "input[type=file]", path] + frame)
                 do {
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
-                        try await command.run(accessibilityProbe: { false })
+                        try await command.run()
                     }
                     XCTFail("\(path) was sent")
                 } catch {
@@ -377,7 +378,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data([1, 2, 3]).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        try await UploadCommand.parse(["--js", frame == nil ? "#top" : "input[type=file]", file.path] + (frame.map { ["--frame", $0] } ?? [])).run(accessibilityProbe: { false })
+        try await UploadCommand.parse(["--js", frame == nil ? "#top" : "input[type=file]", file.path] + (frame.map { ["--frame", $0] } ?? [])).run()
     }
 
     /// A file that grew after its size was checked is refused, not cut; one that just fits is read whole.
@@ -401,7 +402,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
         let page = page()
         try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
-            try await UploadCommand.parse(["--js", "#top", link.path]).run(accessibilityProbe: { false })
+            try await UploadCommand.parse(["--js", "#top", link.path]).run()
         }
         XCTAssertEqual(page.evaluate("log.join(' ')"), "change:top/link.pdf/5/application/pdf")
     }
@@ -437,7 +438,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try UploadCommand.parse(["--js", "input", big.path])) { XCTAssertTrue("\($0)".contains("capped at 10 MB"), "\($0)") }
         for frame in [["--frame", "iframe.picker"], []] {
             do {
-                try await UploadCommand.parse(["--js", "input", big.path + "/"] + frame).run(accessibilityProbe: { false })
+                try await UploadCommand.parse(["--js", "input", big.path + "/"] + frame).run()
                 XCTFail("sent")
             } catch SafariBrowserError.fileNotFound(let path) { XCTAssertEqual(path, big.path + "/") }
         }
@@ -453,7 +454,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         try Data(count: 300_000).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let command = try UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker", "--window-id", "4711"])
-        try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) { try await command.run(accessibilityProbe: { false }) }
+        try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) { try await command.run() }
         XCTAssertEqual(sent.scripts.count, 4)   // the look-up, two chunks, the file
         for script in sent.scripts { XCTAssertTrue(script.contains("window id 4711"), String(script.suffix(200))) }
     }

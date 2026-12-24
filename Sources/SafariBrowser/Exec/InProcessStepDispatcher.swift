@@ -70,7 +70,7 @@ struct InProcessStepDispatcher: StepDispatcher {
             let key = Self.key(args)
             if let hit = lock.withLock({ cached.flatMap { $0.key == key ? $0.options : nil } }) { return hit }
             guard target.window != nil || target.awaitsProfileCheckAtStart else { return target }
-            let result = try await target.pinWindowAtStart()
+            let result = try await target.pinWindowAtStart(for: .stepsDecide)
             lock.withLock { cached = (key, result) }
             return result
         }
@@ -146,6 +146,15 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// (`perform` / `StorageScripts`): `click`, `fill`, `type`, `press` and the `storage` subcommands.
     /// `wait` (a polling loop with its own timeout) and `snapshot` (chunked reads and options) are not
     /// here: a script that has one still runs as one child process per step.
+    /// #494: whether a step of this path changes the page, or runs the caller's code in it.
+    static func changesThePage(cmd: String, args: [String]) -> Bool {
+        switch cmd.split(separator: " ").first ?? "" {
+        case "js", "click", "fill", "type", "press": true
+        case "storage": !cmd.contains(" get") && !args.contains("get")
+        default: false
+        }
+    }
+
     static let supportedCommands: Set<String> = [
         "js",
         "documents",
@@ -276,8 +285,13 @@ struct InProcessStepDispatcher: StepDispatcher {
                 options.resolve(), firstMatch: options.firstMatch,
                 warnWriter: nil, profile: options.resolveProfile())
         }
+        // #494: a step that names no tab, in a run that names none either. A subprocess step asks for itself.
+        if cmd != "documents" {
+            try await BackgroundTabs.check(target, for: Self.changesThePage(cmd: cmd, args: cmdArgs) ? .changes : .reads,
+                                           warn: { DaemonRequestContext.current?.emit($0) })
+        }
         let resolved = cmd == "documents" ? target.resolve()
-            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart()).target
+            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart(for: .stepsDecide)).target
             : try await sharedResolution.resolve(args: effectiveTargetArgs, firstMatchNote: target.firstMatch ? { DaemonRequestContext.current?.emit($0) } : nil, {
                 try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target))
             })

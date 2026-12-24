@@ -8,21 +8,15 @@ struct CloseCommand: AsyncParsableCommand {
 
     /// #26: close now accepts the full TargetOptions (`--url`, `--tab`,
     /// `--document`, `--window`). The native-path resolver maps each
-    /// targeting flag to a physical window + tab-in-window, switches to
-    /// the target tab if needed, then closes that window's (now-current)
-    /// tab. The previous `WindowOnlyTargetOptions` restriction was
-    /// removed because the AppleScript `close current tab of window N`
-    /// primitive is fully compatible with document-level targeting
-    /// once tab switching resolves the ambiguity.
+    /// targeting flag to a physical window + tab-in-window, and that tab
+    /// is closed where it is: a tab behind the current one does not become
+    /// the current one first (#494).
     @OptionGroup var target: TargetOptions
 
     func run() async throws {
+        try await BackgroundTabs.check(target, for: .changes)
         let profile = target.resolveProfile()
         let resolved = try await SafariBridge.resolveNativeTarget(from: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
-        try await SafariBridge.performTabSwitchIfNeeded(
-            window: resolved.windowIndex,
-            tab: resolved.tabIndexInWindow
-        )
-        try await SafariBridge.closeCurrentTab(window: resolved.windowIndex, profile: profile)
+        try await SafariBridge.closeTab(resolved.tabIndexInWindow, window: resolved.windowIndex, profile: profile)
     }
 }

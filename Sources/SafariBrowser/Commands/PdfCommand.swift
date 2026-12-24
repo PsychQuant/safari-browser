@@ -41,6 +41,7 @@ struct PdfCommand: AsyncParsableCommand {
         }
 
         let destination = try Self.effectiveDestination(path, overwrite: overwrite)
+        try await BackgroundTabs.check(target, for: .reads)
         let published = try await PDFExportTransaction.run(destination: destination, overwrite: overwrite) { staging, deadline in
             if let nativeExporter = Self.nativeExporter {
                 try await nativeExporter(staging.path)

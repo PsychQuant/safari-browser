@@ -107,7 +107,7 @@ final class UploadPathResolutionTests: XCTestCase {
         let command = try UploadCommand.parse(["input[type=file]", name])
         do {
             try await UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
-                try await command.run(accessibilityProbe: { false })
+                try await command.run()
             }
             XCTFail("expected the size cap")
         } catch {
@@ -117,7 +117,7 @@ final class UploadPathResolutionTests: XCTestCase {
         let missing = try UploadCommand.parse(["input[type=file]", "absent-\(UUID().uuidString).bin"])
         do {
             try await UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
-                try await missing.run(accessibilityProbe: { false })
+                try await missing.run()
             }
             XCTFail("expected File not found")
         } catch SafariBrowserError.fileNotFound {

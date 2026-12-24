@@ -98,7 +98,7 @@ final class WindowPinCommandTests: XCTestCase {
     func testThePinItselfDoesNotProbeForDialogs() async throws {
         let fake = PinFakeSafari()
         let options = try TargetOptions.parse(["--window", "1", "--profile", "Work"])
-        _ = try await fake.drive { try await options.pinWindowAtStart() }
+        _ = try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
         XCTAssertEqual(fake.probes, 0)
     }
 
@@ -128,7 +128,7 @@ final class WindowPinCommandTests: XCTestCase {
     func testOpenWithAWindowNumberReadsTheReferenceByIDAndActivatesLast() async {
         let fake = PinFakeSafari()
         fake.raiseAfterScripts = 1
-        await fake.run(OpenCommand.self, ["https://example.com/b", "--window", "2"])
+        await fake.run(OpenCommand.self, ["https://example.com/b", "--window", "2", "--foreground"])
         let after = fake.scripts(afterFirst: PinFakeSafari.isIndexAnchor)
         guard let navigate = after.first(where: { $0.contains("window.location.href") }) else {
             return XCTFail("no navigation:\n\(fake.transcript)")
@@ -174,7 +174,7 @@ final class WindowPinCommandTests: XCTestCase {
 
     func testOpenNewTabWithAWindowNumberKeepsItsOwnReadBeforeActivate() async {
         let fake = PinFakeSafari()
-        await fake.run(OpenCommand.self, ["https://example.com/b", "--new-tab", "--window", "2"])
+        await fake.run(OpenCommand.self, ["https://example.com/b", "--new-tab", "--window", "2", "--foreground"])
         XCTAssertFalse(fake.scripts.contains(where: PinFakeSafari.isIndexAnchor),
                        "--new-tab is not pinned at command start:\n\(fake.transcript)")
         XCTAssertTrue(fake.scripts.contains { $0.contains("id of window 2") && $0.contains("activate") }, fake.transcript)

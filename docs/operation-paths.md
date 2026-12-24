@@ -145,9 +145,11 @@ Three prerequisites appear in the column, and one deliberately does not:
 Rows marked `—` need none of the three.
 
 The one place the privilege axis and the HID axis genuinely diverge is `upload`,
-and it runs **opposite** to intuition: with Accessibility granted it takes the
-keystroke path, and without it, it falls to the fully non-HID JS DataTransfer
-route. See §3's note on why the deletion rule does not fire there.
+and since #494 a flag decides it, not the permission: `--native` (or
+`--allow-hid`) takes the keystroke path and needs Accessibility, and without
+either flag `upload` takes the fully non-HID JS DataTransfer route, whatever is
+granted. Until then a granted Accessibility was enough to take the keyboard. See
+§3's note on why the deletion rule does not fire there.
 
 ### How this was measured
 
@@ -267,10 +269,8 @@ alone:
   keystroke minutes later. Announcing the substitution is the mitigation, which is
   why this bullet argues against *silence* rather than against every second path.
   This repo does some of each, and **nobody has inventoried which is which** — so
-  take these as examples, not as a tally. Announced: `upload` swapping the JS
-  route for the native one (`ℹ️ Using JS DataTransfer` — an explicit `--js` prints
-  nothing and needs to print nothing, since no substitution occurred), and the
-  daemon's `[daemon fallback: <reason>]`. Initial file-dialog confirmation is recorded through the bounded trace after
+  take these as examples, not as a tally. `upload` no longer swaps one route for
+  the other: a flag names the native one (#494). Announced: the daemon's `[daemon fallback: <reason>]`. Initial file-dialog confirmation is recorded through the bounded trace after
   subprocess completion; lookup and click errors have no Return fallback. `screenshot` choosing between the AX and the
   legacy window resolver (§5) remains an example without that route diagnostic.
   The pre-GUI keyboard warning and the later mechanism trace serve different purposes.
@@ -283,29 +283,27 @@ alone:
 - **`--allow-hid` is a false choice when a proven alternative exists.** Where the
   flag is a real gate it offers "dangerous" or "unavailable", and when a third
   option exists, making the user pick between the first two is a design failure
-  rather than a safety feature. Note it is only a gate on `pdf`, which hard-fails
-  without it. On `upload` the flag gates nothing — with Accessibility granted the
-  keystroke path is already the default and no flag is involved, which is the
-  inversion §2 records.
+  rather than a safety feature. On `pdf` it is a gate: the command fails without
+  it. On `upload` it, or `--native`, is the gate for the file dialog (#494).
 
 ### The one live case: why `upload` keeps both paths
 
-`upload` ships two paths side by side and picks between them at runtime on
-`AXIsProcessTrusted()`. Read against the bullet above, that looks like exactly
-the arrangement this section condemns — so it is worth saying why the rule does
-not fire, rather than leaving the document's clearest counter-example unmentioned.
+`upload` ships two paths side by side: JavaScript by default, the file dialog with
+`--native`. Read against the bullet above, that looks like the arrangement this
+section condemns — so it is worth saying why the rule does not fire, rather than
+leaving the document's clearest counter-example unmentioned.
 
 The rule fires when a non-HID path **achieves the same result**. The JS
 DataTransfer route does not: it is hard-capped at 10 MB
 (`UploadCommand.swift`, `jsHardCapBytes`), so for an 11 MB file it is not a
 worse way to do the job, it is unable to do the job. Two paths with different
 domains are not a path and its fallback; they are two operations that share a
-command name. The rule has nothing to delete here, and the honest description is
-the one the code already prints to stderr when it takes the JS route.
+command name. The rule has nothing to delete here.
 
-This is also why the substitution must stay loud. A user whose 11 MB upload
-silently became a 10 MB refusal, or whose fast native path silently became the
-slow one, has been told something false about what happened.
+This is also why neither replaces the other by itself. A file over the limit is
+refused before anything is sent to Safari, and the error names `--native` and says
+that it brings Safari to the front and takes the keyboard. Going there without
+being asked would take both from the person who is using them (#494).
 
 ### Where the rule does not reach
 

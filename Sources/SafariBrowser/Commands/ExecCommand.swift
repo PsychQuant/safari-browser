@@ -79,7 +79,7 @@ struct ExecCommand: AsyncParsableCommand {
         // thing twice). It is written below, once, when the script runs step by step (verify round 2).
         var pinNotes: [String] = []
         if Self.usesExecLevelTarget(steps, marked: target.markTabResolved(env: environment) != .off) {
-            pinned.target = try await target.pinWindowAtStart(note: { pinNotes.append($0) })
+            pinned.target = try await target.pinWindowAtStart(for: .stepsDecide, note: { pinNotes.append($0) })
         }
         let command = pinned
         let target = command.target

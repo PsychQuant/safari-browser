@@ -235,7 +235,7 @@ enum DaemonDispatch {
                 // body runs directly, so the daemon path stays zero-overhead
                 // when no marker is requested.
                 let results: [StepResult] = try await DaemonRequestContext.$current.withValue(context) {
-                    let runTarget = marked ? try await target.pinWindowAtStart() : target
+                    let runTarget = marked ? try await target.pinWindowAtStart(for: .stepsDecide) : target
                     let interpreter = ScriptInterpreter(
                         maxSteps: maxSteps,
                         dispatcher: InProcessStepDispatcher(sharedTarget: marked ? runTarget : nil)
