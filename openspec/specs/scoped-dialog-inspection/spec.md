@@ -193,6 +193,8 @@ Listing and post-press reporting SHALL identify an explicitly selected scope. Wh
 | two dialogs | profile Work | "pressed; more than one dialog is now present in the windows of profile "Work"; inspect Safari before another action" |
 | none | profile Work | "inspection scope: the windows of profile "Work"", and "pressed; no dialog remains" |
 | an incomplete answer | none | "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press." |
+| an incomplete answer | window 42, or profile Work | the scope, and the same line |
+| a locked or missing session, or no Accessibility any more | profile Work | the scope, and "pressed; could not re-check" with the reason |
 
 Without a dialog, and after an incomplete answer, standard error says that Safari does not expose every dialog.
 
@@ -201,6 +203,7 @@ Without a dialog, and after an incomplete answer, standard error says that Safar
 - **GIVEN** windows 42 and 43 of the profile Work, a confirm in 42, and a sheet with the text `Second question` that is in 43 after the press
 - **WHEN** `dialog dismiss --button Continue --profile Work` runs
 - **THEN** standard output begins with `Safari window id 42` and ends with `pressed; a dialog is still present in Safari window id 43: "Second question"`
+- **AND** when the same confirm is in window 43 and no more in 42 before the press, nothing is pressed, and the error says that it is in another window
 
 #### Scenario: Nothing is found
 - **WHEN** a complete scan finds no dialog
