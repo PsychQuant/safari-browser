@@ -43,6 +43,7 @@ enum DaemonDispatch {
         cache: PreCompiledScripts.CompileCache
     ) async {
         await registerDemoHandlers(on: server, cache: cache)
+        await server.setPreCompiledCount(cache.count)
         await server.register("applescript.execute") { [cache] params in
             try await Handlers.appleScriptExecute(paramsData: params, cache: cache)
         }

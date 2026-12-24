@@ -186,6 +186,29 @@ final class ResultSlotRetentionTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(page.has(old))
     }
 
+    // spectra-scenario: js-execution / A page whose clock cannot be read / the clock comes back
+    func testASlotMadeWithoutAClockIsStampedByTheFirstReadAfterTheClockIsBack() throws {
+        let page = page()
+        _ = page.evaluate("Date.now = function(){ return Infinity; }")
+        let read = ResultSlot.make(), unread = ResultSlot.make()
+        for slot in [read, unread] { _ = page.evaluate(slot.storeScript("'stored'")) }
+        _ = page.evaluate("Date.now = function(){ return __clock; }")
+        XCTAssertEqual(page.evaluate(read.lengthScript), "6")
+        setClock(page, 1_000_000 + retention + 1)
+        let next = try makeSlot(page, by: .inline)
+        XCTAssertEqual(Set(slots(page)), [unread.key, next])
+    }
+
+    // spectra-scenario: js-execution / Slots and properties that are not abandoned slots of this version / an infinite stamp
+    func testAStampOfMinusInfinityIsANumberThatIsOld() throws {
+        let page = page()
+        _ = page.evaluate("window.__sbr_minus0001 = { u: -Infinity }; window.__sbr_plus00001 = { u: Infinity }; window.__sbr_nan000001 = { u: NaN };")
+        _ = try makeSlot(page, by: .inline)
+        XCTAssertFalse(page.has("__sbr_minus0001"))
+        XCTAssertTrue(page.has("__sbr_plus00001"))
+        XCTAssertTrue(page.has("__sbr_nan000001"))
+    }
+
     /// The stated limit, pinned: a clock that jumps forward by more than the retention makes a slot in use look
     /// old, and the next call that makes a slot removes it. The call that was reading it fails closed.
     func testAClockThatJumpsForwardRemovesASlotThatIsInUse() throws {
