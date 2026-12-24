@@ -76,9 +76,11 @@ When a step declares `"var": "<name>"`, the command SHALL store the step's resul
 
 Two things are code, a closed list: each argument of a `js` step that is neither an option nor the value of an option (the value of `--url`, `--file` or `--output`, for example, is not code), and the value of `--js` of a `wait` step, also written `--js=…`. The command is read as it is dispatched, by the words of `cmd`: `js --large` and `js` with a space after it are `js`. A page decides what its title and its address say, so in code a captured value SHALL never become code by itself: `$name` SHALL be replaced by the value as a JSON string literal, quotes included. A captured number is a string there as well (`Number($n) + 1`).
 
-A `$name` in code SHALL stand where a value can stand. When it is inside a string, a template, a regular expression or a comment, or when the code does not parse with the value in its place (a missing `+`, as in `'a' $x`), the step SHALL fail with error code `referenceIsNotAValue` and SHALL NOT be dispatched, on both paths; the message SHALL say how to write it and SHALL NOT contain the captured text. In a template, `${$name}` is a place for a value.
+A `$name` in code SHALL stand where a value can stand, and the condition of `wait --js` SHALL be an expression, because `wait` asks whether its value is true: a condition with `return`, with a `;` at its end or with two lines that are not one expression SHALL fail in the same way (#500). When it is inside a string, a template, a regular expression or a comment, or when the code does not parse with the value in its place (a missing `+`, as in `'a' $x`), the step SHALL fail with error code `referenceIsNotAValue` and SHALL NOT be dispatched, on both paths; the message SHALL say how to write it and SHALL NOT contain the captured text. In a template, `${$name}` is a place for a value.
 
 `${raw:name}` in code SHALL insert the captured text as it is, for a script that builds code on purpose. Text that comes from a page then runs as code. An unbound name is `undefinedVariable`, as for `$name`. In any other argument `${raw:name}` is plain text.
+
+A step runs as a command, and its parser reads an argument that begins with `-` as an option. So the words of a page SHALL NOT become an option (#492): when an argument that does not begin with `-` as it is written begins with `-` once its values are in it, the step SHALL fail with error code `valueReadAsOption` and SHALL NOT be dispatched. The message SHALL name the argument as it is written and SHALL NOT contain the captured text. Three things are not such a case, a closed list: `-` alone, which is a value for the parser; an argument after `--`, where everything is text; and code in which the value is a string literal, which begins with a quote. The exec-level target flags of a step with `--` SHALL be put in front of it.
 
 #### Scenario: capture and reuse
 
@@ -144,6 +146,13 @@ A `$name` in code SHALL stand where a value can stand. When it is inside a strin
 - **WHEN** the step runs, whatever the title is
 - **THEN** it fails with `referenceIsNotAValue`, and the message says to write `'Title: ' + $title`
 
+##### Example: a condition that is not an expression
+
+- **GIVEN** the conditions `return document.title !== $t`, `document.title === $t;`, `var a = $t`, and `document.title` with `$t` on the next line
+- **WHEN** each is the value of `--js` of a `wait` step
+- **THEN** the step fails with `referenceIsNotAValue` and is not sent
+- **AND** `document.title !== $t // changed` is sent
+
 #### Scenario: text inserted into the code as it is
 
 - **WHEN** the code of a `js` step has `${raw:name}`
@@ -154,6 +163,29 @@ A `$name` in code SHALL stand where a value can stand. When it is inside a strin
 - **GIVEN** `op` captured as `+` and `n` as `2`
 - **WHEN** a step has the code `return 1 ${raw:op} ${raw:n}`
 - **THEN** the code sent is `return 1 + 2`
+
+#### Scenario: a captured value that begins with a minus sign
+
+- **WHEN** a captured text begins with `-` and stands at the start of an argument
+- **THEN** the step is not run, or gets the text as a value; the text never chooses an option
+
+##### Example: a page that names an option
+
+- **GIVEN** a captured text `--js=ran = 1`, `--url=https://other.example/`, `-5` or `--`
+- **WHEN** a step has it as `$v` in `wait $v`, `fill "#field" $v`, `get text --url $v` or `click $none$v` with `none` empty, or as `${raw:v}` at the start of the code of a `js` step
+- **THEN** the step fails with `valueReadAsOption`, and nothing of it is sent
+
+##### Example: after two dashes, and where it is no option
+
+- **GIVEN** the captured text `-5`
+- **WHEN** a script has `{"cmd":"fill","args":["--","#field","$v"]}`, `{"cmd":"js","args":["$v * 2"]}` and `{"cmd":"get text","args":["--url=$v"]}`
+- **THEN** all three are dispatched with the text in its place
+
+##### Example: two dashes with a target of the script
+
+- **GIVEN** `exec --window-id 7` and a step `fill` with `--`, `#field` and `-5`
+- **WHEN** it runs as a command
+- **THEN** the command is `fill --window-id 7 -- #field -5`
 
 ---
 ### Requirement: Conditional step execution via `if:` expressions
@@ -445,7 +477,7 @@ code:
 ---
 ### Requirement: Daemon-routed execution when available
 
-When command pacing is disabled and a daemon is detected per the standard daemon opt-in rules (see `persistent-daemon` capability), the `exec` command SHALL open one daemon connection, send a single `exec.runScript` request containing the full step array plus the exec-level target arguments, and receive the result array. When the daemon is unavailable, its handshake does not announce the `sourceForm` capability (requirement "Client requires a capability before sending a request that needs it" of `persistent-daemon`: a daemon that predates the structured window enumeration would run the steps with its old one), the code of a `js` step has a `$name` or `${raw:name}` and the handshake does not announce `valuesInCode` (an older daemon would insert the text of a page as code), or a step cannot run in-process, the command SHALL execute through the subprocess path: every step runs as its own command, which resolves the exec-level target itself and rides the daemon when the daemon opt-in is active.
+When command pacing is disabled and a daemon is detected per the standard daemon opt-in rules (see `persistent-daemon` capability), the `exec` command SHALL open one daemon connection, send a single `exec.runScript` request containing the full step array plus the exec-level target arguments, and receive the result array. When the daemon is unavailable, its handshake does not announce the `sourceForm` capability (requirement "Client requires a capability before sending a request that needs it" of `persistent-daemon`: a daemon that predates the structured window enumeration would run the steps with its old one), the code of a `js` step has a `$name` or `${raw:name}` and the handshake does not announce `valuesInCode` (an older daemon would insert the text of a page as code; every daemon that announces it announces `sourceForm` as well, so the client asks for it alone), or a step cannot run in-process, the command SHALL execute through the subprocess path: every step runs as its own command, which resolves the exec-level target itself and rides the daemon when the daemon opt-in is active.
 
 A step can run in-process only when its command is in the in-process set and, once its target flags are removed, its arguments have one of the following shapes (a closed list of shapes; no other shape is run in-process on the ground that it resembles one): for `js`, exactly one argument, the code, which does not start with `-`; for `documents`, no argument or only `--json`; for `get url`, `get title`, `get text` and `get source`, no argument; for `click`, `storage local get`, `storage local remove`, `storage session get` and `storage session remove`, exactly one argument that does not start with `-`; for `press`, the same, and the key SHALL have a name, that is some character of it is not `+` (an empty key or one made only of `+` is reported by the CLI command's own error, so a child process runs it); for `fill`, `type`, `storage local set` and `storage session set`, exactly two arguments, neither starting with `-`; for `storage local clear` and `storage session clear`, no argument. `wait` and `snapshot` are never run in-process, whatever their arguments: a script that has one runs as one child process per step. A target flag needs a value that does not start with `-`: a child's parser reads `--url --first-match` as a flag with no value, while the in-process dispatcher would take `--first-match` for the value. A step with a step-level `--first-match` and no target flag of its own is not run in-process either, because the in-process dispatcher would drop it. The client SHALL send a script to the daemon only when every step can run in-process, judged on the arguments as written in the script: a step with an argument that begins with a variable reference (`$name`) has no shape until it runs (`$code` may become `-1`, `$flag` may become `--first-match`), so it is not sent to the daemon; `${raw:name}` at the start of the code of a `js` step counts as such a reference; a reference after the first character of an argument cannot change its shape and does not count, except in the key of a `press`, whose shape (whether it has a name) depends on every character: a `press` step with a reference anywhere in its key is not sent to the daemon either (`+$k` becomes nameless when `$k` is empty). The in-process dispatcher SHALL refuse a step whose command it supports but whose arguments are not one of these shapes — a `js` step with no code included — with `unsupportedArguments`, before it resolves anything; a step whose command is outside the in-process set keeps `unsupportedInExec`. A `js` step whose code starts with `-` is run by a child, where the CLI parser reads it as an option (`safari-browser js -1` fails as an unknown option; other text that is a real option is taken as that option); in-process it used to run. A `documents` step run by a child process SHALL be run with `--json`, so that it returns the same JSON rows (`[]` when there are none) as in-process. An in-process `get text` SHALL read the page's `innerText`, in chunks for a large page, when the native text is empty, as the CLI command does.
 
