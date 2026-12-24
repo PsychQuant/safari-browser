@@ -5232,11 +5232,12 @@ enum SafariBridge {
     /// On timeout: SIGTERM → 1s grace → SIGKILL → throws `.processTimedOut`.
     /// Prevents `process.waitUntilExit()` from hanging forever when the child
     /// (osascript, /bin/sh) is blocked on Safari / System Events (see #19).
-    private static func runProcessWithTimeout(
+    static func runProcessWithTimeout(
         _ executable: String,
         _ arguments: [String],
         timeout: TimeInterval,
-        stderrWriter: (@Sendable (String) -> Void)? = nil
+        stderrWriter: (@Sendable (String) -> Void)? = nil,
+        input: Data? = nil
     ) async throws -> String {
         // #19 F1 + R2-F1' + R2-F1'': reject any timeout that can't survive the
         // UInt64(timeout * 1e9) conversion or that rounds to 0 nanoseconds.
@@ -5258,8 +5259,16 @@ enum SafariBridge {
         let stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
+        // #493: a script that must not be in an argument. It is written on a thread of its own, because a child that
+        // does not read would stop the writer before the watchdog below exists.
+        let stdin = input.map { _ in Pipe() }
+        if let stdin { process.standardInput = stdin }
 
         try PerformanceTrace.span(.processSpawn) { try process.run() }
+        if let input, let writer = stdin?.fileHandleForWriting {
+            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+            DispatchQueue.global().async { try? writer.write(contentsOf: input); try? writer.close() }
+        }
 
         // Watchdog: terminate subprocess if timeout expires.
         // Killing the process causes its stdout/stderr pipes to close, which unblocks

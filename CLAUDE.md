@@ -372,8 +372,18 @@ V1 dispatch 透過 subprocess 跑同個 binary（不是 design 原本的 daemon-
 
 `screenshot` / `pdf` / `upload` 觸發 `unsupportedInExec`（keystroke / CG / AX path 不適合 exec script）。
 
+### 具名腳本（`script`，#493）
+
+`script run|list|show|save`：同一個步驟格式，外面可加 `description` 與 `params`。位置是封閉列舉：專案（git 頂層的 `.safari-browser/scripts/`）、個人（`~/.config/safari-browser/scripts/`），`--dir` 指定後只找那一個。
+
+- 參數在碰到頁面之前全部檢查完（`NamedScript.values`），以 `ScriptInterpreter(values:)` 綁進 `VariableStore`，所以在 `js` 裡是字串常值；`${raw:參數}` 在讀腳本時就拒絕。
+- **機密值不可成為任何行程的參數**：`SecretStepDispatcher` 讓用到它的步驟在本行程執行（`InProcessStepDispatcher`），AppleScript 由 `SafariBridge.runOnStandardInput` 從標準輸入交給 `osascript`，也不送 daemon（它把請求寫進 log）。新增會另開行程的步驟種類時，要確認它走 `runsInProcess` 的檢查。
+- `script run` 不把整份腳本送 daemon（每一步仍可用 daemon）；`before`／`after` 是步驟的鍵，`exec` 也有，帶著它的腳本不送 daemon（舊版不認得）。檢查不過就結束，不受 `onError: continue` 影響。
+- 還沒做：腳本裡按原生確認框（驗收第 5 點，等 #387 的目標旗標合併）。
+
 ### 相關 specs
 
+- `openspec/specs/script-library/spec.md`
 - `openspec/specs/script-exec/spec.md`（archive 後生成）
 - `openspec/changes/script-exec-command/`（while in-flight）
 

@@ -8,13 +8,19 @@ struct ScriptInterpreter {
 
     let maxSteps: Int
     let dispatcher: any StepDispatcher
+    /// #493: names that have a value before the first step, the parameters of a script.
+    let values: [String: String]
+    /// The errors of a check. They end a run whatever `onError` says.
+    static let checkCodes: Set = ["checkFailed", "readBackFailed"]
 
     init(
         maxSteps: Int = ScriptInterpreter.defaultMaxSteps,
-        dispatcher: any StepDispatcher = SubprocessStepDispatcher()
+        dispatcher: any StepDispatcher = SubprocessStepDispatcher(),
+        values: [String: String] = [:]
     ) {
         self.maxSteps = maxSteps
         self.dispatcher = dispatcher
+        self.values = values
     }
 
     /// Parses and executes a script document. Returns the result array
@@ -32,6 +38,7 @@ struct ScriptInterpreter {
     func runSteps(_ steps: [ScriptStep], target: TargetOptions) async throws -> [StepResult] {
         let sharedTargetArgs = Self.encodeTargetArgs(target)
         let store = VariableStore()
+        for (name, value) in values { await store.bind(name: name, value: value) }
 
         var results: [StepResult] = []
         results.reserveCapacity(steps.count)
@@ -78,6 +85,11 @@ struct ScriptInterpreter {
 
             // Dispatch and bind the result.
             do {
+                if let check = step.before,
+                   let fault = try await fault(of: check, for: step, args: substitutedArgs, sharedTargetArgs: sharedTargetArgs, store: store) {
+                    results.append(.error(step: index, code: "checkFailed", message: "the step was not run: \(fault)"))
+                    break
+                }
                 let value = try await dispatcher.dispatch(
                     cmd: step.cmd,
                     args: substitutedArgs,
@@ -85,6 +97,11 @@ struct ScriptInterpreter {
                 )
                 if let varName = step.varName {
                     await store.bind(name: varName, value: value)
+                }
+                if let check = step.after,
+                   let fault = try await fault(of: check, for: step, args: substitutedArgs, sharedTargetArgs: sharedTargetArgs, store: store) {
+                    results.append(.error(step: index, code: "readBackFailed", message: "the step ran, but after \(check.within) ms \(fault)"))
+                    break
                 }
                 results.append(.ok(step: index, value: value, varName: step.varName))
             } catch let err as ScriptDispatchError {

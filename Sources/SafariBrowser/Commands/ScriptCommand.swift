@@ -1,0 +1,109 @@
+import ArgumentParser
+import Foundation
+
+struct ScriptCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "script",
+        abstract: "Run, list, show and save scripts that have a name",
+        discussion: """
+        A script is the JSON of `exec`, with a description and parameters if it has some:
+
+          {"description": "…", "params": {"id": {"pattern": "[0-9]{6}"}},
+           "steps": [{"cmd": "fill", "args": ["#id", "$id"]}]}
+
+        A name is looked for in .safari-browser/scripts at the top of the repository, then in
+        ~/.config/safari-browser/scripts. --dir names one folder, and then only that is used.
+        """,
+        subcommands: [Run.self, List.self, Show.self, Save.self])
+
+    struct Folder: ParsableArguments {
+        @Option(name: .long, help: "Look only in this folder, for example the scripts of a plugin")
+        var dir: String?
+        var library: ScriptLibrary { ScriptLibrary(directory: dir) }
+    }
+
+    struct Run: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Run a script by its name",
+            discussion: "Prints the results of the steps as `exec` does. The exit code is 1 when a step ended the run.")
+
+        @Argument(help: "Name of the script") var name: String
+        @Option(name: .long, help: "Value of a parameter, as name=value (repeatable)") var arg: [String] = []
+        @Option(name: .long, help: "Value of a parameter from an environment variable, as name=VARIABLE (repeatable); it stays out of the output and of the arguments of every process")
+        var argEnv: [String] = []
+        @Option(name: .long, help: "Maximum number of steps allowed in one invocation") var maxSteps: Int = ScriptInterpreter.defaultMaxSteps
+        @OptionGroup var folder: Folder
+        @OptionGroup var target: TargetOptions
+
+        func validate() throws {
+            // `exec` puts the marker around a whole run only when the daemon runs it, which never happens here.
+            guard target.markTabResolved(env: [:]) == .off else {
+                throw ValidationError("--mark-tab and --mark-tab-persist are not applied to a script.")
+            }
+        }
+
+        func run() async throws {
+            let entry = try folder.library.find(name)
+            if !entry.alsoAt.isEmpty {
+                let others = entry.alsoAt.map(\.rawValue).joined(separator: ", ")
+                FileHandle.standardError.write(Data("note: running the \(entry.location.rawValue) script \(entry.url.path); there is one with this name in: \(others).\n".utf8))
+            }
+            let script = try NamedScript(Data(contentsOf: entry.url), maxSteps: maxSteps)
+            let given = try script.values(arguments: arg, fromEnvironment: argEnv, environment: ProcessInfo.processInfo.environment)
+            let secrets = ScriptSecrets(given.secrets)
+            let target = ExecCommand.usesExecLevelTarget(script.steps, marked: false) ? try await self.target.pinWindowAtStart() : self.target
+            let dispatcher: any StepDispatcher = given.secrets.isEmpty ? SubprocessStepDispatcher() : SecretStepDispatcher(secrets: secrets)
+            let results = try await ScriptInterpreter(maxSteps: maxSteps, dispatcher: dispatcher, values: given.values).runSteps(script.steps, target: target)
+            print(StepResult.encodeArray(secrets.redacted(results)))
+            if Self.stopped(script.steps, results) { throw ExitCode.failure }
+        }
+
+        /// Whether a step ended the run: its error with `onError: abort`, or a check of it that failed.
+        static func stopped(_ steps: [ScriptStep], _ results: [StepResult]) -> Bool {
+            guard let last = results.last, last.status == .error, steps.indices.contains(last.step) else { return false }
+            return steps[last.step].onError == .abort || ScriptInterpreter.checkCodes.contains(last.errorCode ?? "")
+        }
+    }
+
+    struct List: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "List the scripts: name, place, description, parameters")
+        @Flag(name: .long, help: "Print JSON, with the path and the rules of each parameter") var json = false
+        @OptionGroup var folder: Folder
+
+        func run() async throws {
+            let entries = folder.library.list()
+            if json { print(ScriptLibrary.json(entries)) } else { entries.forEach { print($0.line) } }
+        }
+    }
+
+    struct Show: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Print a script without running it")
+        @Argument(help: "Name of the script") var name: String
+        @OptionGroup var folder: Folder
+
+        func run() async throws {
+            let entry = try folder.library.find(name)
+            FileHandle.standardError.write(Data("\(entry.location.rawValue): \(entry.url.path)\n".utf8))
+            print(String(decoding: try Data(contentsOf: entry.url), as: UTF8.self).trimmingCharacters(in: .newlines))
+        }
+    }
+
+    struct Save: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Check a script and save it under a name")
+        @Argument(help: "Name of the script") var name: String
+        @Option(name: .long, help: "Path of the JSON file") var script: String
+        @Option(name: .long, help: "Where to save it: project (the repository) or global (every project of yours)",
+                transform: { text in
+                    guard let place = ScriptLibrary.Location(rawValue: text), place != .directory else { throw ValidationError("--to takes project or global.") }
+                    return place
+                })
+        var to: ScriptLibrary.Location
+        @Flag(name: .long, help: "Replace a script that has this name") var force = false
+
+        func run() async throws {
+            let path = (script as NSString).expandingTildeInPath
+            guard FileManager.default.fileExists(atPath: path) else { throw SafariBrowserError.fileNotFound(script) }
+            print(try ScriptLibrary().save(Data(contentsOf: URL(fileURLWithPath: path)), as: name, to: to, force: force).path)
+        }
+    }
+}

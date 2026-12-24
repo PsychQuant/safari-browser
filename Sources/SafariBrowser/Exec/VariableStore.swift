@@ -103,6 +103,19 @@ actor VariableStore {
         return false
     }
 
+    /// The names of the `$name` and `${raw:name}` references of a text (#493).
+    static func references(in input: String) -> [String] {
+        let chars = Array(input)
+        var names: [String] = [], i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "$" { i += 2; continue }
+            guard let (name, end) = reference(in: chars, at: i) ?? ScriptCode.rawReference(in: chars, at: i) else { i += 1; continue }
+            names.append(name)
+            i = end
+        }
+        return names
+    }
+
     private static func isIdentStart(_ c: Character) -> Bool {
         c.isLetter || c == "_"
     }
@@ -123,6 +136,8 @@ enum ScriptDispatchError: Error, Equatable {
     case unsupportedArguments(String)
     /// #286: a `$name` in the code of a `js` step that stands where no value can stand.
     case referenceIsNotAValue(String)
+    /// #493: a secret in a step that has to run in a process of its own.
+    case secretInAnArgument(String)
 
     var code: String {
         switch self {
@@ -131,6 +146,7 @@ enum ScriptDispatchError: Error, Equatable {
         case .unsupportedInExec: return "unsupportedInExec"
         case .unsupportedArguments: return "unsupportedArguments"
         case .referenceIsNotAValue: return "referenceIsNotAValue"
+        case .secretInAnArgument: return "secretInAnArgument"
         }
     }
 
@@ -143,6 +159,8 @@ enum ScriptDispatchError: Error, Equatable {
         case .unsupportedArguments(let cmd):
             return "step '\(cmd)' is not one the in-process dispatcher runs exactly as the CLI command would (its arguments are not a shape it honours); "
                 + "run the script without the daemon (the same script then runs each step as its own command)"
+        case .secretInAnArgument(let cmd):
+            return "the step `\(cmd)` was not run: it has a secret in its arguments and would run in a process of its own, where every process can read them"
         case .referenceIsNotAValue(let name):
             return "$\(name) is a string in code (a `js` step, `wait --js`), quotes included, and here it is inside a string, a template, a regular expression or a comment, "
                 + "or the code does not parse. Write 'Title: ' + $\(name) instead of 'Title: $\(name)'. ${raw:\(name)} inserts the text as it is; "

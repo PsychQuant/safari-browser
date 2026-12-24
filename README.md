@@ -1658,6 +1658,44 @@ ignores the new options.
 
 Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it and reused while the tab shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
 
+A step can say what has to be true before it runs and after it ran, and the run ends when it is not (#493):
+
+```json
+{"cmd": "click", "args": ["#save"],
+ "before": {"js": "document.querySelector('#id').value", "equals": "123456"},
+ "after": {"js": "document.querySelector('.status').textContent", "equals": "Saved", "within": 10000}}
+```
+
+The CLI asks for `after` again and again until its time, in milliseconds, is over. A timer inside of the page would run slowly in a tab that nobody sees.
+
+### Scripts with a name (`script`)
+
+A script that you need a second time can have a name, a place and parameters (#493).
+
+```bash
+safari-browser script save change-date --script /tmp/steps.json --to project   # or --to global
+safari-browser script list                                                     # name, place, description, parameters
+safari-browser script show change-date
+safari-browser script run change-date --arg id=123456 --arg-env password=FORM_PASSWORD --url forms.example
+```
+
+| Place | Folder | For |
+|---|---|---|
+| project | `.safari-browser/scripts/` at the top of the repository | this project; looked at first |
+| global | `~/.config/safari-browser/scripts/` | every project of yours |
+| a plugin | `--dir "<plugin>/safari-scripts"` | the scripts that a plugin brings; with `--dir` only that folder is used |
+
+The file is what `exec` takes, or an object with a description and parameters around it:
+
+```json
+{"description": "Changes the date of a form",
+ "params": {"id": {"pattern": "[0-9]{6}", "description": "number of the form"},
+            "note": {"required": false}, "password": {"secret": true}},
+ "steps": [{"cmd": "fill", "args": ["#id", "$id"]}, {"cmd": "fill", "args": ["#pw", "$password"]}]}
+```
+
+Parameters are checked before anything touches the page, and a value is never code. `--arg-env` takes a value from an environment variable and keeps it secret: it is in no argument of a process, the daemon does not get it, and the output has `(secret)` in its place. Only the steps that `exec` can run in one process take a secret (`fill`, `type`, `js`, `press`, `click`, `storage`, `get`), so not `wait` or `snapshot`. The exit code is 1 when a step ended the run. A script does not press native dialogs.
+
 ### Tab ownership marker (opt-in)
 
 `--mark-tab` wraps the target tab's title with an invisible zero-width marker so sibling `safari-browser` invocations can detect "I'm working here" via `tab is-marked`. **Advisory, not a lock.**

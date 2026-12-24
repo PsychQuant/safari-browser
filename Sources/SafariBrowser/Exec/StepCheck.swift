@@ -1,0 +1,61 @@
+import Foundation
+
+/// What a step wants to be true before it runs (`before`) or after it ran (`after`) (#493). `js` runs in the tab of the
+/// step, and what the `js` command would print for it has to be exactly `equals`.
+struct StepCheck: Equatable {
+    static let defaultWithin = 5000, longestWithin = 600_000
+    static let interval: UInt64 = 250_000_000
+
+    let js: String
+    let equals: String
+    /// How long, in milliseconds, `after` waits for the page to get there. The CLI asks again and again: a timer in the
+    /// page runs slowly in a tab that nobody sees. A step does not wait for its `before`.
+    let within: Int
+
+    init(_ raw: AnyCodable, key: String) throws {
+        func refuse(_ text: String) -> ScriptParseError { .invalidStepSchema("'\(key)' \(text)") }
+        guard let object = raw.raw as? [String: AnyCodable] else { throw refuse("must be an object with 'js' and 'equals'") }
+        let allowed: Set = key == "after" ? ["js", "equals", "within"] : ["js", "equals"]
+        if let unknown = object.keys.filter({ !allowed.contains($0) }).min() { throw refuse("has no key '\(unknown)'") }
+        guard let js = object["js"]?.stringValue, let equals = object["equals"]?.stringValue else {
+            throw refuse("needs 'js' and 'equals', both text")
+        }
+        self.js = js
+        self.equals = equals
+        guard let within = object["within"] else { within = key == "after" ? Self.defaultWithin : 0; return }
+        guard let number = within.raw as? Int, (0...Self.longestWithin).contains(number) else {
+            throw refuse("takes a whole number of milliseconds from 0 to \(Self.longestWithin) as 'within'")
+        }
+        self.within = number
+    }
+
+    func dictionary(isAfter: Bool) -> [String: Any] {
+        isAfter ? ["js": js, "equals": equals, "within": within] : ["js": js, "equals": equals]
+    }
+}
+
+extension ScriptInterpreter {
+    /// Nil when the page gives what the check expects, or else what it gave.
+    func fault(of check: StepCheck, for step: ScriptStep, args: [String], sharedTargetArgs: [String], store: VariableStore) async throws -> String? {
+        let code = try await store.substitute(inCode: check.js), expected = try await store.substitute(check.equals)
+        let own = InProcessStepDispatcher.extractTargetArgs(args)
+        let deadline = ContinuousClock.now + .milliseconds(check.within)
+        while true {
+            try DaemonRequestContext.checkStillWanted()
+            let seen: String
+            do {
+                let value = try await dispatcher.dispatch(cmd: "js", args: [code] + own, sharedTargetArgs: own.isEmpty ? sharedTargetArgs : [])
+                if value == expected { return nil }
+                seen = "gave \(Self.quoted(value))"
+            } catch let error as CancellationError {
+                throw error
+            } catch {   // the page can be on its way to another one
+                seen = "failed: \(Self.quoted((error as? LocalizedError)?.errorDescription ?? "\(error)"))"
+            }
+            if ContinuousClock.now >= deadline { return "`\(check.js)` \(seen), and not \(Self.quoted(expected))" }
+            try await Task.sleep(nanoseconds: StepCheck.interval)
+        }
+    }
+
+    private static func quoted(_ text: String) -> String { "\"" + TerminalText.escaped(text, limit: 200) + "\"" }
+}
