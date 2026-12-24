@@ -260,7 +260,7 @@ struct GetCount: AsyncParsableCommand {
         let target = try await self.target.pinWindowAtStart()
         PageVisibilityWatch.current?.asksApartOnly()
         let result = try await SafariBridge.doJavaScript(
-            "(function(){ var n = document.querySelectorAll('\(selector.escapedForJS)').length; \(PageVisibilityWatch.leaveMark) return n; })()",
+            "(function(){ try { return document.querySelectorAll('\(selector.escapedForJS)').length; } finally { \(PageVisibilityWatch.leaveMark) } })()",
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
         print(result)

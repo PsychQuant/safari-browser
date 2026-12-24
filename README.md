@@ -746,8 +746,10 @@ covered completely, or whose display sleeps: `document.visibilityState` is
 `hidden`. A site that loads its content as it draws then stops, and a read gives
 an old or empty page. `js`, `snapshot`, `wait --js` and the `get` commands that
 read the page (`text`, `source`, `html`, `value`, `attr`, `count`, `box`) say so
-once on stderr; stdout and the exit status stay as they are, except that a read which
-needs nearly all of its 30 seconds (15 through the daemon) can now run out of time. When a `wait` times out
+once on stderr; stdout and the exit status stay as they are. Nothing is said when the
+state cannot be tied to the page that was read: the address changed meanwhile (also by
+the code of `js`), the page has none, or the read of a text took more than 8 seconds.
+When a `wait` times out
 on a hidden page its error names that too. `documents --json` has `visibility`
 (`visible`, `hidden`, `unknown`) on every row, and with a targeting flag the text
 listing marks the rows `[hidden]`. The current tab of a window is asked only when the

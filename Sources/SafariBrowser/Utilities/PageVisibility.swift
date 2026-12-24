@@ -165,19 +165,21 @@ extension PageVisibility {
             guard let id = doc.windowID else { return .unknown }
             guard doc.isCurrent else { return hasCurrent.contains(doc.window) ? .hidden : .unknown }
             // Another tab can have that number by now: the state is that of the listed tab only at its address (#467).
-            guard let answer = answers[id], answer.url == doc.url else { return .unknown }
+            // Of a tab without an address it cannot be told.
+            guard let answer = answers[id], !doc.url.isEmpty, answer.url == doc.url else { return .unknown }
             return answer.state
         }
     }
 
-    /// One AppleScript for all windows, at most one second for each Apple event. From 6 seconds on, or when the clock
-    /// was put back, no other window is asked, so that the answers there are come back. A window whose current tab is another by now is left out.
+    /// One AppleScript for all windows, at most one second for each Apple event. From 5 seconds on, or when the clock
+    /// was put back, no other window is asked: the four events of the last window end before the 10 seconds of the script do,
+    /// and the answers there are come back. A window whose current tab is another by now is left out.
     /// Each answer is `<window>:<state> GS <address> RS`; an address has no control characters.
     static func script(_ tabs: [(window: Int, tab: Int)]) -> String {
         """
         set _out to ""
         set _last to current date
-        set _end to _last + 6
+        set _end to _last + 5
         tell application "Safari"
             repeat with _p in {\(tabs.map { "{\($0.window), \($0.tab)}" }.joined(separator: ", "))}
                 set _now to current date

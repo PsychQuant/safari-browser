@@ -389,7 +389,7 @@ struct WaitCommand: AsyncParsableCommand {
                 let url = try await SafariBridge.getCurrentURL(
                     target: watched.target, warnWriter: nil, profile: watched.profile)
                 watched.wasRead = true
-                watched.address = url
+                watched.address = url == "missing value" ? "" : url // what `osascript` prints for a tab without an address
                 return url.contains(pattern)
             } catch let error as SafariBrowserError {
                 throw watched.failure(error)
