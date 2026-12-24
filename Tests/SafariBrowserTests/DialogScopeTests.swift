@@ -30,7 +30,8 @@ final class DialogScopeTests: XCTestCase {
 
     /// The command against those windows. Everything but Safari's answers and the press itself is the product.
     private func run(_ command: String, _ args: [String], _ provider: Provider? = nil, listed: [FakeEnumeration.Window]? = nil,
-                     session: [String: Bool] = [:], beforePress: Provider? = nil, after: Provider? = nil) async -> (out: String, error: String?, pressed: [Int]) {
+                     session: [String: Bool] = [:], beforePress: Provider? = nil, after: Provider? = nil,
+                     smallQueryAnswers: Bool = true) async -> (out: String, error: String?, pressed: [Int]) {
         let provider = provider ?? windows(), listed = listed ?? self.listed, pressed = Pressed()
         var out = "", failure: String?
         await GUISession.$live.withValue(GUISession { session }) {
@@ -38,7 +39,12 @@ final class DialogScopeTests: XCTestCase {
                 await DialogPressBoundary.$current.withValue(.init(provider: { _ in beforePress ?? provider }, press: { node, _, _ in pressed.add(node); return .pressed })) {
                     await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                         if script.contains("set windowCount to count of windows") { return FakeEnumeration.sourceForm(listed) }
-                        throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2) // the small query of one window
+                        // The small query of one window. Safari counts the windows of all profiles.
+                        guard smallQueryAnswers else { throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2) }
+                        for (i, window) in listed.enumerated() where script.contains("set _id to id of window \(i + 1)\n") {
+                            if let id = window.id { return "\(id)\u{1D}1" }
+                        }
+                        throw SafariBrowserError.appleScriptFailed("execution error: (-1719)")
                     }) {
                         let capture = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO); capture.start()
                         do {
@@ -64,6 +70,16 @@ final class DialogScopeTests: XCTestCase {
             XCTAssertNil(dismiss.error, "\(args)")
             XCTAssertEqual(dismiss.pressed, [7], "\(args)")
         }
+        // Window 1 of all is Home's, and it is not looked at, also when it could be read and had the dialog.
+        var both = windows()
+        both.unreadableNodes = []
+        both.nodes[8]!.children = [30]
+        both.nodes[30] = .init(role: "AXSheet", children: [31])
+        both.nodes[31] = .init(role: "AXButton", text: "Continue")
+        let work = await run("dismiss", ["--window", "1", "--profile", "Work"], both)
+        XCTAssertEqual(work.pressed, [7], "\(work)")
+        let slow = await run("dismiss", ["--window", "2"], smallQueryAnswers: false)
+        XCTAssertEqual(slow.pressed, [7], "\(slow)")
         for args in [[], ["--window", "1"], ["--profile", "Home"]] {
             for command in ["list", "dismiss"] {
                 let all = await run(command, args)
@@ -133,7 +149,7 @@ final class DialogScopeTests: XCTestCase {
         XCTAssertTrue(scoped.error?.contains("2 native dialog candidates were found in the windows of profile \"Work\"") == true, "\(scoped)")
         XCTAssertTrue(scoped.error?.contains("  [1] \"Source Body\"\n  [2] \"Second question\"\n") == true, "\(scoped)")
         XCTAssertTrue(all.error?.contains("2 native dialog candidates were found; refusing") == true, "\(all)")
-        XCTAssertFalse(all.error?.contains("Second question") == true, "\(all)")
+        for text in ["Source Body", "Second question"] { XCTAssertFalse(all.error?.contains(text) == true, "\(all)") }
         XCTAssertEqual(scoped.pressed + all.pressed, [])
     }
 

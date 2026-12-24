@@ -49,6 +49,7 @@ struct DialogScopeOptions: ParsableArguments {
         } else if windowID != nil || window != nil {
             let target: SafariBridge.TargetDocument = windowID.map { .windowID($0, tabInWindow: nil) } ?? .windowIndex(window!)
             let id: Int?
+            // Only without a profile: Safari counts the windows of all of them.
             if profile == nil, let anchor = await SafariBridge.readWindowAnchor(index: window!) {
                 id = anchor.windowID
             } else {

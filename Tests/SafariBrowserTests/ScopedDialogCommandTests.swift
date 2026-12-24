@@ -26,6 +26,7 @@ final class ScopedDialogCommandTests: XCTestCase {
         XCTAssertFalse(message.contains("dialog list again"))
         XCTAssertTrue(message.contains("--window-id"))
         XCTAssertTrue(message.contains("manually"))
+        XCTAssertTrue(message.contains("with the same `--profile` in both commands if one was given"))
     }
 
     private func observation(_ provider: DialogTreeScannerTests.Provider = DialogTreeScannerTests.dialog) -> WindowDialogObservation {

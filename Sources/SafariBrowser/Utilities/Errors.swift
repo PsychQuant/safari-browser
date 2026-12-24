@@ -355,7 +355,7 @@ enum SafariBrowserError: LocalizedError {
         case .dialogInspectionIncomplete:
             return "Dialog inspection could not inspect its scope completely or establish a unique stable window identity within its budget. "
                 + "No button was authorized by this inspection. When all windows or those of a profile were looked at, use `safari-browser dialog list --window-id <stable-id>` "
-                + "with the intended blocking_dialog.window_id from `safari-browser documents --json` (not a window index; null is not a usable ID). "
+                + "with the intended blocking_dialog.window_id from `safari-browser documents --json` (not a window index; null is not a usable ID), and with the same `--profile` in both commands if one was given. "
                 + "If targeted inspection also fails, stop retrying and inspect Safari manually. "
                 + "Safari does not expose every dialog that is visible to other programs. "
                 + "Do not repeat the page action or guess a button."
