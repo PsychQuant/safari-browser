@@ -74,12 +74,10 @@ struct ExecCommand: AsyncParsableCommand {
     ) async throws {
         let steps = try ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)
         var pinned = self
-        // The note of a read that failed is held back: on the daemon path the daemon makes one more attempt and
-        // speaks for itself (the note of a read that then succeeds would be untrue, and two notes would say one
-        // thing twice). It is written below, once, when the script runs step by step (verify round 2).
-        var pinNotes: [String] = []
+        // No note about a read that failed: the daemon makes one more attempt, and step by step each command makes its
+        // own. Whoever cannot read the id then says so; a note from here could be untrue by then (#377).
         if Self.usesExecLevelTarget(steps, marked: target.markTabResolved(env: environment) != .off) {
-            pinned.target = try await target.pinWindowAtStart(note: { pinNotes.append($0) })
+            pinned.target = try await target.pinWindowAtStart(note: { _ in })
         }
         let command = pinned
         let target = command.target
@@ -89,7 +87,6 @@ struct ExecCommand: AsyncParsableCommand {
             print(results)
             return
         }
-        pinNotes.forEach(note)
 
         // Only the daemon wraps a whole run in the tab-ownership marker. A script that runs step by
         // step gets none around the run (the flags are not forwarded to a step's command; the
@@ -99,7 +96,7 @@ struct ExecCommand: AsyncParsableCommand {
         // never runs.
         if target.markTabResolved(env: environment) != .off,
            (try? ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)) != nil {
-            note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `safari-browser daemon stop` and then `safari-browser daemon start`), so no marker is applied around the run.\n")
+            note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `\(ProgramName.running) daemon stop` and then `\(ProgramName.running) daemon start`), so no marker is applied around the run.\n")
         }
         let interpreter = ScriptInterpreter(maxSteps: maxSteps, dispatcher: stepDispatcher)
         let results = try await interpreter.run(source: source, target: target)

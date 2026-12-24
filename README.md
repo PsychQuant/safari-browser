@@ -1576,7 +1576,8 @@ against replacement afterward.
 Ordinary daemon requests share one 15-second deadline across connection, handshake,
 transmission, and the complete response; `exec` has an explicit 60-second deadline.
 Partial bytes do not restart the clock. A connection failure, incompatible handshake,
-or unknown method before execution falls back with `[daemon fallback: <reason>]`.
+or unknown method before execution falls back with `[daemon fallback: <reason>]`, and so
+does a socket that belongs to another user.
 A daemon of another build is an incompatible handshake (#304): the CLI sends nothing and
 runs stateless. Restart the daemon with `daemon stop` and `daemon start`. From a CLI that
 includes #304, `daemon stop` and `daemon status` reach a daemon of any build whose handshake

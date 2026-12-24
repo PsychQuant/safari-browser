@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **What a script and the daemon say when something fails** (#377, #379):
+  - The `message` of a failed `exec` step starts with its error. Notes and `[daemon fallback: …]` lines that the step wrote first are on stderr only.
+  - `exec --window N` no longer writes a note when it could not read the window; the step or the daemon that reads it again says so if it cannot either.
+  - An error in the daemon has the same text as without it, advice included. It was the inside of the program (`documentNotFound(pattern: …)`).
+  - The advice to restart an old daemon names the program that is running, not just `safari-browser`, which can be another build on the PATH.
+  - The CLI does not talk to a daemon socket of another user. Without `TMPDIR` it looks in `/tmp`, where anyone can put one.
 - **BREAKING: a captured value in the code of an `exec` step is a string, not code** (#286). It is about `js` steps and the condition of `wait --js`. `exec` used to insert the text of `$name` into the code as it was, so a page title with a quote and some code in it ran as code, also in a tab of another site. Now `$name` in code is a JSON string literal, quotes included: write `'Title: ' + $title`, or `` `Title: ${$title}` ``.
   - A `$name` inside a string, a template, a regular expression or a comment is an error (`referenceIsNotAValue`), and that step is not sent. Scripts of the old form (`'Title: $title'`) stop there instead of giving another result.
   - A captured number is a string as well. `$n * 2` still works, `$n + 1` joins two texts: write `Number($n) + 1`. A captured `false` is a string and counts as true: write `$ok === 'true'`.
