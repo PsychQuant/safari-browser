@@ -211,7 +211,7 @@ struct ResultSlot: Equatable, Sendable {
     static func removalIsWorthTrying(after error: Error) -> Bool {
         if let error = error as? DaemonClient.Error, error.isTimeout { return false }
         switch error as? SafariBrowserError {
-        case .timeout?, .processTimedOut?: return false
+        case .timeout?, .processTimedOut?, .noTabInFront?: return false
         default: return true
         }
     }

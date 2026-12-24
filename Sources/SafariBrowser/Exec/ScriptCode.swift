@@ -58,8 +58,8 @@ struct ScriptCode {
         return (name, close + 1)
     }
 
-    /// The code to send.
-    func rendered() throws -> String {
+    /// The code to send. The condition of `wait` is put into parentheses, so only an expression counts there.
+    func rendered(expressionOnly: Bool = false) throws -> String {
         let names = parts.enumerated().compactMap { index, part -> (index: Int, name: String)? in
             if case .literal(let name, _) = part { return (index, name) }
             return nil
@@ -70,11 +70,14 @@ struct ScriptCode {
         // The CLI sends the code as an expression when it is one, and as a function body otherwise; the daemon always
         // as a function body. A reference has to be a value in every form that parses.
         let ordinary = text { _, _ in Self.ordinaryValue }
-        let forms = [("(function(){return (\n", "\n)})"), ("(function(){\n", "\n})")].filter {
+        let forms = [("(function(){return (\n", "\n)})"), ("(function(){\n", "\n})")].prefix(expressionOnly ? 1 : 2).filter {
             Self.parses($0.0 + ordinary + $0.1, in: context)
         }
         for (index, name) in names {
-            let probes = Self.notCode.map { character in text { at, _ in at == index ? character : Self.ordinaryValue } }
+            // The `]` of the ordinary value can close a class of a regular expression that a string leaves open.
+            let probes = Self.notCode.flatMap { character in
+                [Self.ordinaryValue, "\"\""].map { other in text { at, _ in at == index ? character : other } }
+            }
             guard !forms.isEmpty, !forms.contains(where: { form in probes.contains { Self.parses(form.0 + $0 + form.1, in: context) } }) else {
                 throw ScriptDispatchError.referenceIsNotAValue(name)
             }
