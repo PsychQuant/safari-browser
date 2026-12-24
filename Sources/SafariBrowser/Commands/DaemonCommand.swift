@@ -193,7 +193,7 @@ struct DaemonStopCommand: AsyncParsableCommand {
 struct DaemonStatusCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "status",
-        abstract: "Print daemon pid / uptime / request count / pre-compiled script count / last activity"
+        abstract: "Print daemon pid / uptime / request count / pre-compiled script count / last request"
     )
 
     @OptionGroup var nameFlag: DaemonNameFlag
@@ -232,10 +232,21 @@ struct DaemonStatusCommand: AsyncParsableCommand {
         print("  uptime:             \(Int(uptime))s")
         print("  requests served:    \(requestCount)")
         print("  pre-compiled scripts: \(preCompiledCount)")
+        print("  last request:       \(Self.lastRequest(in: obj))")
     }
 }
 
 extension DaemonStatusCommand {
+    /// The time of the last request, that for a status not counted (#495). A daemon from before that does not send it;
+    /// its `lastActivityEpoch` is the time of the status itself.
+    static func lastRequest(in reply: [String: Any], timeZone: TimeZone = .current) -> String {
+        guard let value = reply["lastRequestEpoch"] else { return "not known (the daemon is of an older version)" }
+        guard let epoch = value as? Double else { return "none" }
+        let format = ISO8601DateFormatter()
+        format.timeZone = timeZone
+        return format.string(from: Date(timeIntervalSince1970: epoch))
+    }
+
     /// stdout keeps its fixed shape (the benchmark matches it whole); a build
     /// mismatch is said on stderr (#304). Separate from `run()` so the wiring
     /// is testable without a live daemon.

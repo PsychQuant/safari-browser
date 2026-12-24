@@ -287,6 +287,7 @@ struct UploadCommand: AsyncParsableCommand {
     /// workaround and restoring AI-agent autonomy in multi-window
     /// Safari sessions.
     private func runNativeWithResolver(expandedPath: String) async throws {
+        try await SafariBridge.requireTabInFront(named: target.hasExplicitTarget || target.resolveProfile() != nil)
         let scoped = try await target.resolveProfileScoped()
         let resolved = try await SafariBridge.resolveNativeTarget(from: scoped, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
 
