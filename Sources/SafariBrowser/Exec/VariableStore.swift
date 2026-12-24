@@ -62,11 +62,11 @@ actor VariableStore {
     }
 
     /// The code of a step, with every captured value as a string of JavaScript (`ScriptCode`, #286).
-    func substitute(inCode code: String) throws -> String {
+    func substitute(inCode code: String, expressionOnly: Bool = false) throws -> String {
         try ScriptCode(code) { name in
             guard let value = values[name] else { throw ScriptDispatchError.undefinedVariable(name) }
             return value
-        }.rendered()
+        }.rendered(expressionOnly: expressionOnly)
     }
 
     /// The `$name` reference that starts at `index`, if there is one: its name and the index
@@ -104,13 +104,19 @@ actor VariableStore {
     }
 
     /// The names of the `$name` and `${raw:name}` references of a text (#493).
-    static func references(in input: String) -> [String] {
+    static func references(in input: String) -> [String] { scan(input).map(\.name) }
+
+    /// The names of the `${raw:name}` references alone.
+    static func rawReferences(in input: String) -> [String] { scan(input).filter(\.isRaw).map(\.name) }
+
+    private static func scan(_ input: String) -> [(name: String, isRaw: Bool)] {
         let chars = Array(input)
-        var names: [String] = [], i = 0
+        var names: [(name: String, isRaw: Bool)] = [], i = 0
         while i < chars.count {
             if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "$" { i += 2; continue }
-            guard let (name, end) = reference(in: chars, at: i) ?? ScriptCode.rawReference(in: chars, at: i) else { i += 1; continue }
-            names.append(name)
+            let plain = reference(in: chars, at: i)
+            guard let (name, end) = plain ?? ScriptCode.rawReference(in: chars, at: i) else { i += 1; continue }
+            names.append((name, plain == nil))
             i = end
         }
         return names
@@ -138,6 +144,8 @@ enum ScriptDispatchError: Error, Equatable {
     case referenceIsNotAValue(String)
     /// #493: a secret in a step that has to run in a process of its own.
     case secretInAnArgument(String)
+    /// #492: a captured value that begins with `-`, where the step's command would read it as an option.
+    case valueReadAsOption(String)
 
     var code: String {
         switch self {
@@ -147,6 +155,7 @@ enum ScriptDispatchError: Error, Equatable {
         case .unsupportedArguments: return "unsupportedArguments"
         case .referenceIsNotAValue: return "referenceIsNotAValue"
         case .secretInAnArgument: return "secretInAnArgument"
+        case .valueReadAsOption: return "valueReadAsOption"
         }
     }
 
@@ -164,7 +173,11 @@ enum ScriptDispatchError: Error, Equatable {
         case .referenceIsNotAValue(let name):
             return "$\(name) is a string in code (a `js` step, `wait --js`), quotes included, and here it is inside a string, a template, a regular expression or a comment, "
                 + "or the code does not parse. Write 'Title: ' + $\(name) instead of 'Title: $\(name)'. ${raw:\(name)} inserts the text as it is; "
-                + "text that comes from a page then runs as code"
+                + "text that comes from a page then runs as code. The condition of `wait` has to be an expression, not a statement such as `return …` or `…;`"
+        case .valueReadAsOption(let argument):
+            return "the argument \(argument) begins with `-` once its value is in it, so the command would read it as an option; the step was not run. "
+                + "If it may begin with `-`, put \"--\" in front of the arguments that are no options, and options in front of that: "
+                + "{\"cmd\":\"fill\",\"args\":[\"--\",\"#field\",\"$v\"]}"
         }
     }
 }
