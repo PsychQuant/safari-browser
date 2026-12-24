@@ -2838,6 +2838,29 @@ enum SafariBridge {
         return try decodeTabURLs(text, windowID: windowID)
     }
 
+    /// #475: runs code once in a tab that the caller follows through its window's URLs. `counts` is false when the tab
+    /// showed another address than `url`, the one it had in the list the caller just read: the answer is that of
+    /// another page then.
+    /// The address is read in the same AppleScript, just before the code runs. It comes back with the answer and is not
+    /// sent along, since a script can be seen in the list of processes and in the error of a timeout.
+    ///
+    /// Unlike `doJavaScript(_:target:)` this never looks the pattern up again. `matcher` is checked in the script as
+    /// well (a regular expression just before it, since AppleScript has none), and `isTargetDangleError` is true for
+    /// that error.
+    static func doJavaScript(
+        _ code: String, inTab tab: Int, ofWindowID windowID: Int, whileItShows url: String, matcher: UrlMatcher
+    ) async throws -> (answer: String, counts: Bool) {
+        let target = TargetDocument.resolvedTab(windowID: windowID, tabInWindow: tab, rematch: matcher, profile: nil)
+        let place = try await resolveScriptTarget(target)
+        try BlockingDialogGate.shared.throwIfBlocked(place.key)
+        let reply = try await dispatchJS(
+            code, docRef: place.reference, target: target,
+            dialogKey: place.key, diagnosticTarget: place.diagnosticTarget, warnWriter: nil, captureURL: true)
+        let front = url + "\u{1D}"  // as `doJavaScriptStatement` writes it
+        if reply.hasPrefix(front) { return (String(reply.dropFirst(front.count)), true) }
+        return (JSWrapper.splitCapturedURL(reply).output, false)
+    }
+
     /// The script `tabURLs(windowID:)` runs. The list is evaluated into a variable first, as the
     /// enumeration does: handing out the element reference itself fails with -1700 on Safari when
     /// it is iterated (live check, #168).
