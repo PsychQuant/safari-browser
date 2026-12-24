@@ -1113,6 +1113,7 @@ enum SafariBridge {
         target: TargetDocument,
         timeout: TimeInterval = SafariBridge.defaultProcessTimeout,
         dialogKey: BlockingDialogGate.WindowKey? = nil,
+        dialogReplacesTimeout: Bool = true,
         diagnosticTarget: BackgroundTabDiagnosticTarget? = nil,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
@@ -1137,7 +1138,7 @@ enum SafariBridge {
             throw error
         } catch let error as SafariBrowserError {
             if case .processTimedOut = error {
-                try explainTimeout(refusing: true)
+                try explainTimeout(refusing: dialogReplacesTimeout)
                 await emitBackgroundTabHint(for: diagnosticTarget, after: .timeout, warnWriter: warnWriter)
             }
             // Only translate when the error is "document not found" from a
@@ -1350,6 +1351,7 @@ enum SafariBridge {
         // listed, matching the read-only getter behavior.
         let mark = "__sbLeftPDF_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let navigate = navigationScript(url: url, docRef: docRef, mark: mark)
+        // A timeout stays one, whatever dialog is found then (#489): the navigation may have been sent.
         let answer: String
         if windowID != nil {
             // The reference is read first: `get` on a missing object raises
@@ -1365,7 +1367,7 @@ enum SafariBridge {
                     activate
                     return _left
                 end tell
-                """, target: target)
+                """, target: target, dialogKey: resolved.key, dialogReplacesTimeout: false)
         } else {
             answer = try await runTargetedAppleScript("""
                 tell application "Safari"
@@ -1378,7 +1380,7 @@ enum SafariBridge {
                         return _left
                     end if
                 end tell
-                """, target: target)
+                """, target: target, dialogKey: resolved.key, dialogReplacesTimeout: false)
         }
         if answer.hasPrefix(leftPDFMark) {
             let left = pdfThatWasLeft(answer, docRef: docRef)

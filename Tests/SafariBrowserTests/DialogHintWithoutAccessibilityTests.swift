@@ -27,6 +27,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         calls: Int = 1,
         windows: WindowDialogObservation? = nil,
         looks: Counter = Counter(),
+        call: @escaping @Sendable (SafariBridge.TargetDocument) async throws -> String = { try await SafariBridge.doJavaScript("1+1", target: $0) },
         file: StaticString = #filePath, line: UInt = #line
     ) async -> String {
         let context = DaemonRequestContext(probe: probe, environment: environment)
@@ -48,7 +49,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
                             try await SafariBridge.doJavaScript("1+1", target: target)
                         }
                     }
-                    return try await SafariBridge.doJavaScript("1+1", target: target)
+                    return try await call(target)
                 }
               }
             }
@@ -162,11 +163,34 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         let checks = Counter() // the dialog opens after the check at the start
         printed = await failedCall(probe: { _ in checks.next(); return checks.count == 1 ? .clear : .present(.init(message: "Sure?", buttons: ["OK"])) }, daemon: true, windows: windows(withDialog: [202]))
         XCTAssertFalse(printed.contains("window id 202"), "the one in its own window explains it: \(printed)")
+        XCTAssertTrue(printed.contains("BLOCKING DIALOG in window id 71") && printed.contains("Sure?"), "said as the check at the start says it: \(printed)")
+    }
+
+    /// `get text` runs no JavaScript, and `open` runs its own script.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / the text of a page, and a navigation
+    func testReadingTheTextAndOpeningAPageNameTheWindowAsWell() async {
+        let calls: [(String, @Sendable (SafariBridge.TargetDocument) async throws -> String)] = [
+            ("get text", { try await SafariBridge.getCurrentText(target: $0) }),
+            ("open", { try await SafariBridge.openURL("https://n.example/", target: $0); return "" }),
+        ]
+        for (name, call) in calls {
+            for daemon in [false, true] {
+                let printed = await failedCall(probe: { _ in .clear }, daemon: daemon, windows: windows(withDialog: [202]), call: call)
+                XCTAssertTrue(printed.contains("a dialog is open in window id 202"), "\(name): \(printed)")
+            }
+        }
+        // The navigation may have been sent, so the error stays the timeout also when the dialog is in the window itself.
+        let checks = Counter()
+        let printed = await failedCall(probe: { _ in checks.next(); return checks.count == 1 ? .clear : .present(.init(message: "Sure?", buttons: ["OK"])) },
+                                       windows: windows(withDialog: [71]), call: calls[1].1)
+        XCTAssertTrue(printed.contains("BLOCKING DIALOG in window id 71"), printed)
     }
 
     /// Windows of a dialog each, and one whose reads use all the time they are given.
     private struct Desktop: DialogProbeProvider {
         var windows: [Int], withDialog: Set<Int>, stuck: Int?
+        /// The window whose list of children takes this many seconds, and is not read in less.
+        var slow: (window: Int, seconds: Double)?
         // A node is a window, or its sheet: the negative number.
         func windows(timeout: Float) throws -> [Int] { windows }
         func windowID(_ node: Int, timeout: Float) throws -> Int { node }
@@ -175,7 +199,13 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             return node < 0 ? "AXSheet" : "AXWindow"
         }
         func subrole(_ node: Int, timeout: Float) throws -> String? { nil }
-        func children(_ node: Int, timeout: Float) throws -> [Int] { withDialog.contains(node) ? [-node] : [] }
+        func children(_ node: Int, timeout: Float) throws -> [Int] {
+            if let slow, slow.window == node {
+                Thread.sleep(forTimeInterval: min(slow.seconds, Double(timeout)))
+                if Double(timeout) < slow.seconds { throw DialogProbeReadError.unavailable }
+            }
+            return withDialog.contains(node) ? [-node] : []
+        }
         func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { false }
         func text(_ node: Int, timeout: Float) throws -> String? { nil }
         func buttonTitle(_ node: Int, timeout: Float) throws -> String? { nil }
@@ -202,6 +232,20 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         }
         XCTAssertTrue(line([71, 202], stuck: nil, busyFor: 0.1)?.contains("a dialog is open in window id 202") == true)
         XCTAssertNil(line([71], stuck: nil))
+    }
+
+    /// With twenty windows the share of each is 0.225 s here. One that needs more is looked at again with what is left.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / many windows, and a slow one
+    func testTheTimeThatIsLeftGoesToTheWindowsThatWereNotRead() {
+        for place in [0, 19] {
+            var ids = Array(1...19); ids.insert(202, at: place)
+            for (seconds, complete) in [(0.5, true), (60, false)] {
+                let desktop = Desktop(windows: ids, withDialog: [202, 7], stuck: nil, slow: (202, seconds))
+                let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs(budget: 5)
+                XCTAssertEqual(seen.windowIDsWithDialog.sorted(), complete ? [7, 202] : [7], "\(place) \(seconds)")
+                XCTAssertEqual(!seen.isIncomplete, complete, "\(place) \(seconds)")
+            }
+        }
     }
 
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / when nothing is looked at
