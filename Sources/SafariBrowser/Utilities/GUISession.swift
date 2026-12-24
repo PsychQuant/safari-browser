@@ -10,7 +10,8 @@ struct GUISession: Sendable {
         case unavailable
     }
 
-    static let live = GUISession {
+    /// Bound only by tests.
+    @TaskLocal static var live = GUISession {
         CGSessionCopyCurrentDictionary() as? [String: Any]
     }
 

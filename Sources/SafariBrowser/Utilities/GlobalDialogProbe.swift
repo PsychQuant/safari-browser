@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 
 extension DialogTreeSnapshot {
@@ -10,27 +11,67 @@ extension DialogTreeSnapshot {
 }
 
 final class GlobalDialogProbe: @unchecked Sendable {
-    static let shared = GlobalDialogProbe(worker: .shared) { AXDialogProbeProvider() }
+    /// Bound only by tests.
+    @TaskLocal static var shared = GlobalDialogProbe(worker: .shared) { AXDialogProbeProvider() }
     private let worker: BoundedAXWorker
-    private let inspect: @Sendable (DispatchTime) -> WindowDialogObservation
+    private let inspect: @Sendable (DispatchTime, Int?) -> WindowDialogObservation
 
     init<P: DialogProbeProvider>(
         worker: BoundedAXWorker = BoundedAXWorker(),
         provider: @escaping @Sendable () -> P
     ) {
         self.worker = worker
-        inspect = { deadline in
-            WindowDialogObservation(snapshot: DialogTreeScanner<P>().scan(provider: provider(), deadline: deadline))
+        inspect = { deadline, windowID in
+            WindowDialogObservation(snapshot: DialogTreeScanner<P>().scan(
+                provider: provider(), deadline: deadline, targetWindowID: windowID))
         }
     }
 
-    func observe(budget: TimeInterval = 0.8) -> WindowDialogObservation {
-        worker.run(budget: budget, fallback: .unavailable(reason: "incomplete"), operation: inspect)
+    func observe(budget: TimeInterval = 0.8, windowID: Int? = nil) -> WindowDialogObservation {
+        worker.run(budget: budget, fallback: .unavailable(reason: "incomplete")) { [inspect] deadline in
+            inspect(deadline, windowID)
+        }
     }
 
-    func scan(budget: TimeInterval = 0.8) -> SafariBridge.DialogScan {
-        observe(budget: budget).scanResult
+    func scan(budget: TimeInterval = 0.8, windowID: Int? = nil) -> SafariBridge.DialogScan {
+        observe(budget: budget, windowID: windowID).scanResult
     }
+}
+
+/// The read just before a press, and the press: one place, so that nothing can come between what was read and what is
+/// pressed. Only what reads a window and what presses a button can be replaced by a test.
+struct DialogPressBoundary: Sendable {
+    typealias Outcome = SafariBridge.DialogPressOutcome
+    /// The window the dialog has to be in, the window the read is confined to, the session, and which button.
+    let perform: @Sendable (Int?, Int?, GUISession, (SafariBridge.BlockingDialog) -> Int?) -> Outcome
+
+    init<P: DialogProbeProvider>(
+        provider: @escaping @Sendable (GUISession) -> P,
+        press: @escaping @Sendable (P.Node, Float, DispatchTime) -> Outcome
+    ) {
+        perform = { expectedWindowID, windowID, session, decide in
+            let deadline = DispatchTime.now() + 0.8
+            let snapshot = DialogTreeScanner<P>().scan(
+                provider: provider(session), deadline: deadline, targetWindowID: windowID)
+            return DialogPressExecutor.perform(
+                snapshot: snapshot, deadline: deadline, session: session, expectedWindowID: expectedWindowID,
+                decide: decide, press: { press($0, $1, deadline) })
+        }
+    }
+
+    /// Bound only by tests.
+    @TaskLocal static var current = DialogPressBoundary(
+        provider: { AXDialogProbeProvider(session: $0) },
+        press: { element, timeout, deadline in
+            guard AXUIElementSetMessagingTimeout(element, timeout) == .success,
+                  DispatchTime.now().uptimeNanoseconds < deadline.uptimeNanoseconds else { return .inspectionIncomplete }
+            let err = AXUIElementPerformAction(element, kAXPressAction as CFString)
+            if err == .success { return .pressed }
+            // CannotComplete also means the application has not responded;
+            // it must not tell a caller that retrying is certainly safe.
+            let provesNoOp = (err == .actionUnsupported || err == .invalidUIElement)
+            return .pressUnconfirmed(axError: err.rawValue, certainlyNotDelivered: provesNoOp)
+        })
 }
 
 /// This operation stays synchronous: an abandoned read worker must never
