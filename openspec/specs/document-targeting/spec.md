@@ -1494,7 +1494,7 @@ When a later read of a long element comes to a tab that has no such element, `ge
 ---
 ### Requirement: No tab in front
 
-When a command without a targeting flag and without `--profile` asks Safari for the page in front and Safari answers that it could not find it (the error numbers -1719 and -1728, and -10006 for `open --replace-tab`, which sets the page), the system SHALL ask how many windows there are and how many tabs the front window has. `pdf` and the file dialog of `upload` SHALL ask this before they announce or do anything. Once it is known that nothing is there, it SHALL NOT be asked again, also not to put back the title of a tab that `--mark-tab` had marked. When there is no window, the error SHALL say so and name `safari-browser open <url>`. When the front window has no tab, the error SHALL say so and name the ways on: opening a page, or naming a tab. When a tab is there, or Safari does not answer that question within 2 seconds, the error SHALL be the one Safari gave. The time is not limited for a step that runs inside the daemon's `exec` request, where no script has a limit of its own. The command SHALL NOT run in another window, and SHALL NOT read or list the tabs of another window. Commands that treat this state in their own way are not part of this requirement, only these: `open` makes a new document when there is no window, `tabs` lists none, `close` says that there is nothing to close, and `tab <N>` says that there is no such tab. With `--profile` the window is one of that profile, about which the front window says nothing: the error SHALL NOT be this one, but the one that the command gave before, the one of Safari or that the target was not found.
+When a command without a targeting flag and without `--profile` asks Safari for the page in front and Safari answers that it could not find it (the error numbers -1719 and -1728, and -10006 for `open --replace-tab`, which sets the page), the system SHALL ask how many windows there are and how many tabs the front window has. `pdf` and the file dialog of `upload` SHALL ask this before they announce or do anything. The file dialog of `upload` without a target is for the page in front, at the look before it as well as for the click. Once a command knows that nothing is there, it SHALL NOT ask again, also not to put back the title of a tab that `--mark-tab` had marked. `exec --mark-tab` in the daemon is several commands in this sense: each step, and the title that is put back at the end, can ask once. When there is no window, the error SHALL say so and name `safari-browser open <url>`. When the front window has no tab, the error SHALL say so and name the ways on: opening a page, or naming a tab. When a tab is there, or Safari does not answer that question within 2 seconds, the error SHALL be the one Safari gave. The time is not limited for a step that runs inside the daemon's `exec` request, where no script has a limit of its own. The command SHALL NOT run in another window, and SHALL NOT read or list the tabs of another window. Commands that treat this state in their own way are not part of this requirement, only these: `open` makes a new document when there is no window, `tabs` lists none, `close` says that there is nothing to close, and `tab <N>` says that there is no such tab. With `--profile` the window is one of that profile, about which the front window says nothing: the error SHALL NOT be this one, but the one that the command gave before, the one of Safari or that the target was not found.
 
 #### Scenario: No tab in front
 
@@ -1528,8 +1528,21 @@ When a command without a targeting flag and without `--profile` asks Safari for 
 ##### Example: a target that is named
 
 - **GIVEN** a front window without a tab, and no tab whose address holds `nowhere`
-- **WHEN** user runs `pdf --allow-hid out.pdf` or `upload --native "input" file` with `--url nowhere`, with or without `--profile Work`
+- **WHEN** user runs `pdf --allow-hid out.pdf` or `upload --native "input" file` with `--url nowhere`, with or without `--profile Work`, or with `--profile Play`, which no window is of
 - **THEN** the front window is not asked about, and the error says that the target was not found
+
+##### Example: which page the file dialog is for
+
+- **GIVEN** a front window with a page, and no window 99
+- **WHEN** user runs `upload --native "input" file --window 99`
+- **THEN** the error says that the target was not found, before anything is said about the keyboard or clicked
+- **AND** without a targeting flag both the look before the dialog and the click are for the page in front, and with one they are for the window that was found
+
+##### Example: a window that has an id
+
+- **GIVEN** a front window whose id is 71 and which has no tab
+- **WHEN** user runs `get url`
+- **THEN** its page is asked for by that id, the question about its tabs has a limit of 2 seconds, and the error says that the front window has no tab
 
 ##### Example: a marked tab that goes away
 
