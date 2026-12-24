@@ -34,9 +34,8 @@ final class ExecMarkTabEnvelopeTests: XCTestCase {
                     try await DaemonDispatch.Handlers.execRunScript(paramsData: data)
                 }
             }
-            let calls = await titles.counts()
-            XCTAssertEqual(calls.reads, value == "off" ? 0 : value == "ephemeral" ? 2 : 1)
-            XCTAssertEqual(calls.writes, value == "off" ? 0 : value == "ephemeral" ? 2 : 1)
+            let title = "owned marker fixture", marked = MarkerConstants.wrap(title: title), after = await titles.after()
+            XCTAssertEqual(after, value == "off" ? [] : value == "ephemeral" ? [marked, title] : [marked])
             // Empty steps yields {"results":"[]"}.
             let parsed = try JSONSerialization.jsonObject(with: result, options: []) as? [String: Any]
             XCTAssertEqual(parsed?["results"] as? String, "[]")
@@ -125,22 +124,15 @@ final class ExecMarkTabEnvelopeTests: XCTestCase {
 /// Decode through the real daemon handler and marker lifecycle, replacing only
 /// the existing AppleScript boundary. No path can fall through to Safari.
 private actor FixtureTitles {
-    var reads = 0
-    var writes = 0
-    let original = "owned marker fixture"
-    var current = "owned marker fixture"
-    func counts() -> (reads: Int, writes: Int) { (reads, writes) }
+    private let page = { let page = FakePage(); _ = page.evaluate("var document = { title: 'owned marker fixture' };"); return page }()
+    private var titles: [String?] = []
+    /// The title after each script that ran in the page.
+    func after() -> [String?] { titles }
     func run(_ source: String) throws -> String {
-        if source.contains("document.title =") {
-            writes += 1
-            let expected = writes == 1 ? MarkerConstants.wrap(title: original) : original
-            XCTAssertTrue(source.contains(expected.jsStringLiteral.escapedForAppleScript))
-            current = expected
-            return expected
-        }
         if source.contains("document.title") {
-            reads += 1
-            return current
+            let answer = try page.respond(source)
+            titles.append(page.evaluate("document.title"))
+            return answer
         }
         // The native identity resolver is also inside the injected boundary.
         guard source.contains("id of") else {
