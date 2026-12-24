@@ -60,7 +60,7 @@ Dialog list and dismiss SHALL accept a positive `--window-id`, `--window` and `-
 | `--window 0`, `--window=-1` | `--window must be a positive number` |
 | `--window-id 0` | `--window-id must be a positive` … |
 | `--window 1 --window-id 42` | that the two exclude each other |
-| `--profile ""`, `--profile " "`, a name with an escape character | `--profile needs the name of a profile` … |
+| `--profile ""`, `--profile " "`, a name with a control character (U+001B, U+007F or U+009B, for example) | `--profile needs the name of a profile` … |
 | `--url a` | that there is no such option |
 
 #### Scenario: A profile or a numbered window
@@ -188,9 +188,9 @@ Without a dialog, and after an incomplete answer, standard error says that Safar
 
 ##### Example: another window of the profile
 
-- **GIVEN** windows 42 and 43 of the profile Work, a confirm in 42, and a sheet that is in 43 after the press
+- **GIVEN** windows 42 and 43 of the profile Work, a confirm in 42, and a sheet with the text `Second question` that is in 43 after the press
 - **WHEN** `dialog dismiss --button Continue --profile Work` runs
-- **THEN** standard output begins with `Safari window id 42` and ends with `pressed; a dialog is still present in Safari window id 43: ` and its message
+- **THEN** standard output begins with `Safari window id 42` and ends with `pressed; a dialog is still present in Safari window id 43: "Second question"`
 
 #### Scenario: Nothing is found
 - **WHEN** a complete scan finds no dialog
