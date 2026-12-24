@@ -399,7 +399,7 @@ final class PDFCacheSafetyTests: XCTestCase {
         }
         // By tab: a miss says that part of the cache was not considered.
         XCTAssertThrowsError(try PDFCacheSelection.select(tabURL: "https://e.org/b.pdf", scan: scan)) {
-            guard case SafariBrowserError.pdfCache(.noMatch(_, let note, _)) = $0 else { return XCTFail("\($0)") }
+            guard case SafariBrowserError.pdfCache(.noMatch(_, let note, _, _)) = $0 else { return XCTFail("\($0)") }
             XCTAssertTrue(note?.contains("not considered") == true, "\(String(describing: note))")
             XCTAssertTrue("\($0)".contains("pdf-cache list") || ($0 as? SafariBrowserError)?.errorDescription?.contains("pdf-cache list") == true)
         }
@@ -621,6 +621,27 @@ final class PDFCacheSafetyTests: XCTestCase {
     private func listing(_ args: [String], paths: PDFCachePaths) throws -> (out: String, err: String) {
         let command = try PDFCacheList.parse(args)
         return try captured { try command.run(paths: paths, timeZone: TimeZone(identifier: "UTC")!) }
+    }
+
+    // spectra-scenario: pdf-cache / the listing says what a row is for / what list writes
+    func testListSaysWhatARowIsForWithAndWithoutJSON() throws {
+        let c = try cache()
+        let folder = c.paths.temporaryRoot.appendingPathComponent("WebKitPDFs-A")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try WebKitCacheReaderTests.pdfBody.write(to: folder.appendingPathComponent("Paper \u{2014}.pdf"))
+        for source in ["cache", "webkit-pdfs"] {
+            for json in [[], ["--json"]] as [[String]] {
+                let got = try listing(["--source", source] + json, paths: c.paths)
+                XCTAssertFalse(got.out.isEmpty)
+                XCTAssertTrue(got.err.contains("not tied to any tab"), "\(source) \(json): \(got.err)")
+                XCTAssertTrue(got.err.contains("a person has identified"), "\(source) \(json): \(got.err)")
+                XCTAssertFalse(got.out.contains("not tied"), "the caution is not a row")
+                let different = source == "cache" ? "the same URL can be a different PDF" : "files with one name can be different PDFs"
+                XCTAssertTrue(got.err.contains(different), "\(source) \(json): \(got.err)")
+                if source == "webkit-pdfs" { XCTAssertFalse(got.err.contains("URL"), "these rows have none: \(got.err)") }
+                if source == "webkit-pdfs", !json.isEmpty { XCTAssertTrue(got.out.contains("Paper \u{2014}.pdf"), got.out) }
+            }
+        }
     }
 
     func testListDefaultsToFiftyRowsAndTakesALimitAndJSON() throws {
