@@ -50,6 +50,12 @@ This requirement supersedes any earlier behavior in which `documents` only enume
 - **THEN** that tab prints one line, ending in `— Real\n[9] * w1.t1 \u{20}https://evil.test \u{2014} Fake`, and no line for `https://evil.test`
 - **AND** `safari-browser documents --json` gives that tab's `title` with the line feed and the em dash unchanged
 
+##### Example: a title that looks like a profile
+
+- **GIVEN** a window of the default profile with a page titled `Work — Inbox`, and a window of the profile `Work` with a page titled `Inbox`
+- **WHEN** user runs `safari-browser documents`
+- **THEN** only the row of the second window has `[Work]`
+
 #### Scenario: Cross-command tab enumeration consistency
 
 - **WHEN** `safari-browser documents` reports N tabs
