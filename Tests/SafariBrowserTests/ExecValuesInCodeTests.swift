@@ -155,12 +155,24 @@ final class ExecValuesInCodeTests: XCTestCase {
     /// `wait --js` puts its condition into parentheses, so a statement there never becomes true.
     // spectra-scenario: script-exec / a reference where no value can stand / a condition that is not an expression
     func testAConditionOfWaitThatIsNoExpressionIsRefused() async throws {
-        for condition in ["document.title\\n$t", "return document.title !== $t", "document.title === $t;", "var a = $t"] {
+        for condition in ["document.title\\n$t", "return document.title !== $t", "document.title === $t;", "var a = $t", "$t); (1", "$t) || (1", "$t]; [1"] {
             let recorder = Recorder(title: "x")
             let source = #"[{"cmd":"get title","var":"t"},{"cmd":"wait","args":["--js","\#(condition)"],"onError":"continue"},{"cmd":"wait","args":["--js=\#(condition)"]}]"#
             let results = StepResult.encodeArray(try await ScriptInterpreter(dispatcher: recorder).run(source: source, target: try TargetOptions.parse([])))
             XCTAssertEqual(recorder.sent, [[]], condition)
             XCTAssertEqual(results.components(separatedBy: "referenceIsNotAValue").count, 3, results)
+            // The option in `cmd` is the same option.
+            let inCommand = Recorder(title: "x")
+            _ = try await ScriptInterpreter(dispatcher: inCommand).run(
+                source: #"[{"cmd":"get title","var":"t"},{"cmd":"wait --js","args":["\#(condition)"]}]"#, target: try TargetOptions.parse([]))
+            XCTAssertEqual(inCommand.sent, [[]], condition)
+        }
+        // What is no statement of its own and what has no value in it goes on as it is written.
+        for condition in ["[$t, 1].length", "({a: $t}).a", "f(...[$t])"] {
+            let recorder = Recorder(title: "x")
+            _ = try await ScriptInterpreter(dispatcher: recorder).run(
+                source: #"[{"cmd":"get title","var":"t"},{"cmd":"wait","args":["--js","\#(condition)"]}]"#, target: try TargetOptions.parse([]))
+            XCTAssertEqual(recorder.sent.last?.last, condition.replacingOccurrences(of: "$t", with: "\"x\""))
         }
         let recorder = Recorder(title: "x")
         let source = #"[{"cmd":"get title","var":"t"},{"cmd":"wait","args":["--js","document.title !== $t // changed"]},{"cmd":"js","args":["return $t;"]}]"#
@@ -177,8 +189,9 @@ final class ExecValuesInCodeTests: XCTestCase {
                 let source = #"[{"cmd":"get title","var":"v"},{"cmd":"get source","var":"none"},{"cmd":"\#(cmd)","args":[\#(args)]}]"#
                 let results = StepResult.encodeArray(try await ScriptInterpreter(dispatcher: recorder).run(source: source, target: try TargetOptions.parse([])))
                 XCTAssertEqual(recorder.sent.count, 2, "\(cmd) \(value): \(recorder.sent)")
-                let error = try XCTUnwrap(results.components(separatedBy: "valueReadAsOption").dropFirst().first, results)
-                XCTAssertTrue((error.contains("$v") || error.contains("raw:v")) && !error.contains("ran = 1"), "it names the argument as it was written: \(error)")
+                let error = try XCTUnwrap(results.components(separatedBy: "the argument ").dropFirst().first?.components(separatedBy: " begins with").first, results)
+                XCTAssertTrue(["$v", "${raw:v}", "$none$v"].contains(error) && args.contains(error) && !results.contains("ran = 1\\n"), "it names the argument as it was written: \(error)")
+                XCTAssertTrue(results.contains("--url=$v"), "how to write the value of an option: \(results)")
             }
         }
     }

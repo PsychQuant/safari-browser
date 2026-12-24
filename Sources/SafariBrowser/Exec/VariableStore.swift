@@ -153,7 +153,7 @@ enum ScriptDispatchError: Error, Equatable {
         case .valueReadAsOption(let argument):
             return "the argument \(argument) begins with `-` once its value is in it, so the command would read it as an option; the step was not run. "
                 + "If it may begin with `-`, put \"--\" in front of the arguments that are no options, and options in front of that: "
-                + "{\"cmd\":\"fill\",\"args\":[\"--\",\"#field\",\"$v\"]}"
+                + "{\"cmd\":\"fill\",\"args\":[\"--\",\"#field\",\"$v\"]}. For the value of an option write it in one piece: --url=$v"
         }
     }
 }
