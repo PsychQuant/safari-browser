@@ -264,6 +264,20 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         }
         guard case SafariBrowserError.documentNotFound? = thrown as? SafariBrowserError else { return XCTFail(String(describing: thrown)) }
         XCTAssertFalse(sent.contains { $0.contains("System Events") || $0.contains("do JavaScript") }, "\(sent)")
+        // The page goes away between the look and the click, and the question about it has no answer.
+        for (target, lists) in [([], false), (["--window", "1"], true)] {
+            let (sent, thrown) = try await dialogCommand("upload", target) { script in
+                if script == SafariBridge.frontTabCountScript { throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2) }
+                if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://w.example/"])]) }
+                if script.contains("do JavaScript") { throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)") }
+                return script.contains("get id of window") ? "7" : "https://w.example/"
+            }
+            let clicks = sent.indices.filter { sent[$0].contains(".click()") }
+            XCTAssertEqual(clicks.count, 1, "\(target): \(sent)")
+            XCTAssertEqual(thrown?.localizedDescription.contains("(-1728)"), !lists, "\(target): \(String(describing: thrown))")
+            // What comes after the click can list the windows only for a target that was named.
+            XCTAssertEqual(sent[(clicks.first ?? 0)...].contains(SafariBridge.listAllWindowsScript), lists, "\(target)")
+        }
     }
 
     /// The window has an id, so its page is asked for by that. The question has 2 seconds.
@@ -271,15 +285,17 @@ final class ZeroTabWindowGuardTests: XCTestCase {
     func testAWindowWithAnIDAndWithoutATabIsAskedAboutWithinTwoSeconds() async throws {
         let sent = Sent()
         do {
-            _ = try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                sent.add(script)
-                if script == SafariBridge.frontTabCountScript {
-                    XCTAssertEqual(SafariBridge.scriptTimeLimit, 2)
-                    return "1 0"
-                }
-                if script.contains("get id of window 1") { return "71" }
-                throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)")
-            }) { try await SafariBridge.getCurrentURL(target: .frontWindow) }
+            _ = try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    sent.add(script)
+                    if script == SafariBridge.frontTabCountScript {
+                        XCTAssertEqual(SafariBridge.scriptTimeLimit, 2)
+                        return "1 0"
+                    }
+                    if script.contains("get id of window 1") { return "71" }
+                    throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)")
+                }) { try await SafariBridge.getCurrentURL(target: .frontWindow) }
+            }
             XCTFail("there is no page")
         } catch {
             guard case SafariBrowserError.noTabInFront(windowIsOpen: true) = error else { return XCTFail("\(error)") }
@@ -297,8 +313,10 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         do {
             try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ script in sent.add(script); return try answer(script) }) {
-                    if command == "pdf" { try await PdfCommand.parse(["--allow-hid", "x.pdf"] + target).exportNative(to: file.path, deadline: .init(timeout: 5)) }
-                    else { try await UploadCommand.parse(["--native", "input", file.path] + target).run(accessibilityProbe: { true }) }
+                    try await SafariBridge.$systemEventsAnswer.withValue({}) {
+                        if command == "pdf" { try await PdfCommand.parse(["--allow-hid", "x.pdf"] + target).exportNative(to: file.path, deadline: .init(timeout: 5)) }
+                        else { try await UploadCommand.parse(["--native", "input", file.path] + target).run(accessibilityProbe: { true }) }
+                    }
                 }
             }
             return (sent.all, nil)

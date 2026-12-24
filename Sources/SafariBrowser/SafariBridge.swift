@@ -5384,6 +5384,7 @@ enum SafariBridge {
     /// callers get one actionable error type regardless of the underlying
     /// failure mode.
     static func probeSystemEvents(timeout: TimeInterval = 2.0) async throws {
+        if let systemEventsAnswer { return try await systemEventsAnswer() }
         // The canonical liveness check: ask System Events for its own name.
         // If System Events is up, this returns instantly with "System Events".
         try await probeSystemEvents(
@@ -5391,6 +5392,9 @@ enum SafariBridge {
             timeout: timeout
         )
     }
+
+    /// Answers for System Events in a test of what comes after the look at it.
+    @TaskLocal static var systemEventsAnswer: (@Sendable () async throws -> Void)?
 
     /// Internal seam for tests: run an arbitrary AppleScript under the probe's
     /// error-wrapping semantics so tests can exercise timeout, failure, and
