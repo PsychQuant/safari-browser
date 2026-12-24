@@ -330,8 +330,20 @@ struct WaitCommand: AsyncParsableCommand {
         let matcher: SafariBridge.UrlMatcher?
         /// A tab of a window with an id: followed by its URL when it was named by one, else read at its position.
         var tab: (windowID: Int, anchor: WaitURLAnchor)?
+        /// Whether a poll read the target.
+        var wasRead = false
 
         var changed: SafariBrowserError { .anchoredTargetChanged(target: WaitCommand.describe(original, target)) }
+
+        /// The error for a poll that failed. A window that is read by its number, without an id, and is gone after it
+        /// was read is a lost target: the general error would list the tabs of every profile.
+        func failure(_ error: SafariBrowserError) -> SafariBrowserError {
+            if wasRead, case .windowIndex = target {
+                if case .documentNotFound = error { return changed }
+                if SafariBridge.isTargetDangleError(error) { return changed }
+            }
+            return JSCommand.anchoredFailure(error, original: original, anchored: target)
+        }
 
         /// Where the page is, for the question whether it is hidden.
         var place: SafariBridge.TargetDocument {
@@ -371,10 +383,12 @@ struct WaitCommand: AsyncParsableCommand {
                 // check and the dialog probe are `getCurrentURL`'s anchored-tab
                 // branch, pinned by `testWaitForURLOnTheDefaultTargetFailsClosed…`
                 // and `testURLWaitsKeepProbingForABlockingDialog`.
-                return try await SafariBridge.getCurrentURL(
-                    target: watched.target, warnWriter: nil, profile: watched.profile).contains(pattern)
+                let url = try await SafariBridge.getCurrentURL(
+                    target: watched.target, warnWriter: nil, profile: watched.profile)
+                watched.wasRead = true
+                return url.contains(pattern)
             } catch let error as SafariBrowserError {
-                throw JSCommand.anchoredFailure(error, original: watched.original, anchored: watched.target)
+                throw watched.failure(error)
             }
         }
     }
@@ -440,6 +454,7 @@ struct WaitCommand: AsyncParsableCommand {
         case .urlMatch(let matcher): return "the tab matching \(matcher.description) (\(position))"
         case .documentIndex(let n): return "document \(n) (\(position))"
         case .windowTab(let w, let t): return "window \(w) tab \(t) (\(position))"
+        case .windowIndex(let n): return "the current tab of window \(n)"
         case .windowID(let id, let t, let pinnedFrom):
             // #354 verify F4: an id an `exec --window N` step received names that N.
             let window = SafariBridge.windowIDDescription(id, tab: t, pinnedFrom: pinnedFrom)
@@ -486,10 +501,12 @@ struct WaitCommand: AsyncParsableCommand {
     private static func poll(_ script: String, in watched: inout Watched) async throws -> (answer: String, counts: Bool) {
         guard let matcher = watched.matcher else {
             do {
-                return (try await SafariBridge.doJavaScript(
-                    script, target: watched.target, warnWriter: nil, profile: watched.profile), true)
+                let answer = try await SafariBridge.doJavaScript(
+                    script, target: watched.target, warnWriter: nil, profile: watched.profile)
+                watched.wasRead = true
+                return (answer, true)
             } catch let error as SafariBrowserError {
-                throw JSCommand.anchoredFailure(error, original: watched.original, anchored: watched.target)
+                throw watched.failure(error)
             }
         }
         // The tab can move or navigate between the two reads; it is followed once more then. A page that changes its

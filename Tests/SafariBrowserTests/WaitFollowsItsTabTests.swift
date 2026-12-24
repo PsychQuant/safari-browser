@@ -70,6 +70,10 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
                 guard let named, let id = named.id else { throw gone }
                 return "\(id)\u{1D}\(script.contains("count of tabs") ? named.urls.count : 1)"
             }
+            if let n = number("to get id of window [0-9]+", in: script) {  // no page is read here either
+                guard n <= _windows.count, let id = _windows[n - 1].id else { throw gone }
+                return String(id)
+            }
             let window: Window?, tab: Int?
             if let id = number("window id [0-9]+", in: script) {
                 window = _windows.first { $0.id == id }; tab = number("tab [0-9]+ of", in: script)
@@ -333,7 +337,23 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             let error = try await run(condition + ["--window", "2", "--timeout", "2000"], in: world)
             XCTAssertNil(error, "\(condition)")
             XCTAssertEqual(world.pages, ["https://w2.example/", "https://w1.example/"], "\(condition): the change came after the first poll")
+            if condition[0] == "--js" { XCTAssertEqual(world.conditionsRunIn, world.pages, "the condition ran in both") }
         }
+    }
+
+    // spectra-scenario: wait / a window without an id / the window closes
+    func testAWindowNumberThatIsGoneListsNoTabs() async throws {
+        for condition in [["--js", "window.ready"], ["--for-url", "never"]] {
+            let world = World([(nil, "工作", ["https://w1.example/secret"]), (nil, "P", ["https://w2.example/"])]); world.holdsIn = "never"
+            world.after[1] = { $0.removeLast() }
+            let error = try await run(condition + ["--window", "2", "--timeout", "2000"], in: world)
+            guard case .anchoredTargetChanged(let target) = error else { XCTFail("\(condition): \(String(describing: error))"); continue }
+            XCTAssertEqual(target, "the current tab of window 2")
+            XCTAssertFalse(error?.localizedDescription.contains("w1.example") ?? true)
+        }
+        // Nothing was read yet: the number is wrong, and the list helps to correct it.
+        let never = try await run(["--js", "window.ready", "--window", "5", "--timeout", "1000"], in: World([(nil, "P", [a])]))
+        guard case .documentNotFound = never else { return XCTFail(String(describing: never)) }
     }
 
     // MARK: - #481: a condition that cannot run
