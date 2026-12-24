@@ -9,19 +9,6 @@ final class PreCompiledScriptsTests: XCTestCase {
 
     // MARK: - Compile cache
 
-    // spectra-scenario: persistent-daemon / Repeated commands do not re-compile AppleScript / the same source again
-    func testTheCacheIsEmptyUntilASourceArrivesAndHoldsItOnce() async throws {
-        let cache = PreCompiledScripts.CompileCache()
-        let before = await cache.cacheCount
-        XCTAssertEqual(before, 0)
-        for _ in 1...2 {
-            let answer = try await cache.execute(source: "return 6 * 7").int32Value
-            XCTAssertEqual(answer, 42)
-        }
-        let after = await cache.cacheCount
-        XCTAssertEqual(after, 1)
-    }
-
     func testCompileCache_reusesCompiledEntry() async throws {
         let cache = PreCompiledScripts.CompileCache()
         let source = "return 1 + 1"

@@ -98,7 +98,7 @@ rule in §3 is correctly vacuous over them.
 |---|---|---|---|---|
 | Click a page element | `doJavaScript` `el.click()` | same | JS-from-Apple-Events | already non-HID |
 | Read / fill / scroll | `doJavaScript` | same | JS-from-Apple-Events | already non-HID |
-| Screenshot | the window number from AX + `screencapture -l` | same | Screen Recording always; Accessibility only for `--element` / `--content-only` / explicit targeting | already non-HID (#23) |
+| Screenshot | the window number (from AX; without a targeting flag and without Accessibility, from the Core Graphics name of the front window) + `screencapture -l` | same | Screen Recording always; Accessibility only for `--element` / `--content-only` / explicit targeting | already non-HID (#23) |
 | Switch tab / close window | AppleScript command | same | — | already non-HID |
 | Open a window in a named profile | `open --new-window --profile P --allow-hid`: File → New Window → New P Window menu item click (#321) | same | Accessibility | already non-HID — English and Traditional Chinese labels; the press itself was not tried; other locales fail explicitly |
 | Upload a file, no flags, AX **not** granted | `doJavaScript` DataTransfer, capped at 10 MB | same | JS-from-Apple-Events | already non-HID |

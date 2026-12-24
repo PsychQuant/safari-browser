@@ -117,6 +117,8 @@ final class ZeroTabWindowGuardTests: XCTestCase {
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                         sent.add(script)
                         if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm(windows) }
+                        // Another window would answer: a command that went on there would succeed.
+                        if windows.count > 1, script.contains("window 2") || script.contains("102") || script.contains("document 1") { return "the other page" }
                         throw SafariBrowserError.appleScriptFailed("execution error: Can\u{2019}t get document of window 1. (-1728)")
                     }) {
                         try await JSCommand.parse(["document.title"]).run()

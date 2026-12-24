@@ -1368,15 +1368,15 @@ capture — eliminating the R6 cross-API mismatch where resize could
 hit a different window than the capture.
 
 Ambiguity is fail-closed: if AX bounds matching can't uniquely
-identify the requested window, the command throws `noSafariWindow`
+identify the requested window, the command throws `windowIdentityAmbiguous`
 instead of silently guessing. Previous rounds silently fell back to
 "guess by AS-index = AX-index" — R7 removes that path entirely.
 
 ```bash
 # Grant once via System Settings → Privacy & Security → Accessibility,
-# then `screenshot --window N` works for all Safari windows including
-# off-Space, unminimized, and arbitrarily-sized windows — no z-order
-# disruption, no race conditions.
+# then `screenshot --window N` captures that window by its number, without
+# bringing it to the front. What macOS gives for a minimized window, or one
+# on another Space, was not tried.
 safari-browser screenshot --window 2 background.png
 ```
 

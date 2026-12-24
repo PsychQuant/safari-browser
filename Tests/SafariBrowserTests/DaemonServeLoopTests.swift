@@ -140,7 +140,7 @@ final class DaemonServeLoopTests: XCTestCase {
         XCTAssertNotNil(result["pid"], "status should include pid")
         XCTAssertNotNil(result["uptimeSeconds"], "status should include uptime")
         XCTAssertNotNil(result["requestCount"], "status should include request count")
-        XCTAssertNotNil(result["preCompiledCount"], "status should include pre-compiled script count")
+        XCTAssertEqual(result["preCompiledCount"] as? Int, 0, "a daemon that has just started holds no script (#266)")
         XCTAssertNotNil(result["lastActivityEpoch"], "status should include last activity")
     }
 
