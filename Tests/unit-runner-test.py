@@ -191,6 +191,34 @@ class UnitRunnerTests(unittest.TestCase):
         self.assertIn('Test Case testStuck started.\nHALF',result.stdout)
         self.assert_gone(pid)
 
+    # spectra-scenario: unit-tests / A test never returns / which test it was
+    def test_a_run_that_hangs_names_the_tests_that_did_not_end(self):
+        def case(name,rest): return f"Test Case '-[T.A {name}]' {rest}.\n"
+        done=''.join(case(f'test{end}','started')+case(f'test{end}',f'{end} (0.001 seconds)') for end in ('passed','failed','skipped'))
+        for written,said in (
+            (done+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
+            (done+'some output'+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
+            (case('testHung','started')+case('testTwo','started'),'These tests had started and not ended: -[T.A testHung], -[T.A testTwo].'),
+            (case('testAgain','started')+case('testAgain','passed (0.001 seconds)')+case('testAgain','started'),'These tests had started and not ended: -[T.A testAgain].'),
+            (done,'No test was running.'),
+            ('','No test was running.'),
+        ):
+            with self.subTest(written=written):
+                result,pid,_,_=self.run_silent(lambda pids,seconds:
+                    f'print({written!r},end="",flush=True)\nopen({pids!r}+".new","w").write(str(os.getpid()))\nos.rename({pids!r}+".new",{pids!r})\ntime.sleep({seconds})\n')
+                self.assertEqual(result.returncode,1)
+                self.assertIn(said,result.stderr)
+                self.assert_gone(pid)
+
+    # spectra-scenario: unit-tests / A test never returns / each line is written at once
+    def test_the_tests_are_told_not_to_hold_their_lines_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake=Path(tmp)/'swift'
+            fake.write_text(f'#!/usr/bin/env python3\nimport os\nprint("told",os.environ.get("NSUnbufferedIO"))\nprint({COMPLETE!r})\n')
+            fake.chmod(0o755)
+            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']); env.pop('NSUnbufferedIO',None)
+            self.assertIn('told YES\n',subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True).stdout)
+
     # spectra-scenario: unit-tests / A test never returns / a process that left the tree holds the output
     def test_a_process_outside_the_tree_cannot_hold_the_run(self):
         # What it writes does not make it a part of the run.

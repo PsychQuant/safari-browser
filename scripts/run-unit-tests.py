@@ -81,7 +81,7 @@ def report_slowest(lines, count=10):
 
 
 # #453: a test that never returns must not hold the run for ever; it cannot end itself. The limit is on silence, not
-# on the whole run, and wide: a slow build, or output that XCTest holds back, is silent for minutes.
+# on the whole run, and wide: a slow build is silent for minutes.
 SILENCE_LIMIT = 1800
 LONGEST_LIMIT = 86400  # a wait far above this overflows, and the run would have no limit at all
 
@@ -175,8 +175,7 @@ def follow(child, limit, line, look=lambda: None):
             piece = b''
             now = time.monotonic()
             if child.returncode is None and now - output.last_heard >= limit:
-                return (f'no output for {limit:g} s; the run is ended. XCTest may hold lines back, so the test '
-                        'that hangs can be a later one than the last lines name'), as_text(rest)
+                return f'no output for {limit:g} s; the run is ended', as_text(rest)
         if piece is None:
             break
         # No byte of a character of UTF-8 looks like a line end, so the bytes can be cut. A CR at the end may be half of
@@ -222,6 +221,24 @@ def end_processes(child):
     return listed
 
 
+# #343: `started` can come behind what a test wrote without a line end.
+STARTED_OR_ENDED = re.compile(r"Test Case '(.+?)' (started\.|(?:passed|failed|skipped) \()")
+
+
+def not_ended(lines):
+    """What the lines say about the test that hangs."""
+    running = {}
+    for line in lines:
+        for name, what in STARTED_OR_ENDED.findall(line):
+            if what == 'started.':
+                running[name] = True
+            else:
+                running.pop(name, None)
+    if not running:
+        return 'No test was running.'
+    return 'These tests had started and not ended: ' + ', '.join(running) + '.'
+
+
 def end_run(child, why, lines, rest, passer):
     # First the processes, then the words: writing can fail or block.
     left = '' if end_processes(child) else ' The processes could not be listed, so some of them may still run.'
@@ -229,7 +246,7 @@ def end_run(child, why, lines, rest, passer):
     passer.lines.put(rest)
     passer.lines.put(None)
     passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
-    say(f'FAIL: {why}.{left} The last lines:\n{last.rstrip()}')
+    say(f'FAIL: {why}.{left} {not_ended([*lines, rest])} The last lines:\n{last.rstrip()}')
     passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
     if passer.failure is not None:
         say(NOT_PASSED_ON.format(passer.failure))
@@ -345,7 +362,9 @@ def main():
     # zero-test footer must not mask the XCTest summary.
     child = subprocess.Popen(
         ['swift', 'test', *sys.argv[1:]],
-        env=dict(os.environ, SKIP_E2E='1'),
+        # #343: into a pipe XCTest writes in blocks, and the last line that comes names a test of long ago; with this
+        # it writes each line at once (measured with Swift 6.4.4: a test hung after 60 quick ones is the last line).
+        env=dict(os.environ, SKIP_E2E='1', NSUnbufferedIO='YES'),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     passer = Passer(sys.stdout.fileno())
