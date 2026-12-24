@@ -61,13 +61,20 @@ struct JSCommand: AsyncParsableCommand {
         // #255: the default path now needs one `do JavaScript` after the
         // anchor; `--large` / `--output` still issue several.
         let (initialTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
-        let profile = target.resolveProfile()
+        let within = target.resolveProfile()
         let documentTarget = try await SafariBridge.resolveToAnchoredTarget(
             initialTarget,
             firstMatch: firstMatch,
             warnWriter: warnWriter,
-            profile: profile
+            profile: within
         )
+        // #482: a window that Safari gives no id for is a number of Safari's own by now. The reads of the address would
+        // count it within the profile once more.
+        let profile: String?
+        switch documentTarget {
+        case .windowIndex, .windowTab: profile = nil
+        default: profile = within
+        }
         let outcome: String?
         do {
             if large || output != nil {
