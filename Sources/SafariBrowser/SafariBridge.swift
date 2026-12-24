@@ -5678,8 +5678,8 @@ enum SafariBridge {
     /// classification is unchanged.
     ///
     /// The daemon is asked only if its handshake announces `DaemonProtocol.Capability.sourceForm`.
-    /// A daemon from before #355 can pass the version check (unstamped builds all report one
-    /// version, #320) but does not announce it; the client finds that out before sending, and the
+    /// A daemon from before #355 can pass the version check (it does not name its binary, #320,
+    /// and unstamped builds of that time all report one version) but does not announce it; the client finds that out before sending, and the
     /// router prints one `[daemon fallback: …]` line naming `safari-browser daemon stop` and runs
     /// the script on the stateless path. Nothing is ever rerun after it was sent: a daemon that
     /// announced the capability and still answers with an empty text gets that answer decoded,

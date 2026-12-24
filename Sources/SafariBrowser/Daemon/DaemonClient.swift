@@ -237,10 +237,10 @@ enum DaemonClient {
         handshakeObserver?(version)
         guard DaemonProtocol.isBuildIndependent(method: method)
                 || DaemonProtocol.versionsMatch(server: version, client: DaemonProtocol.currentVersion) else {
-            throw Error.remoteError(code: "versionMismatch", message: "daemon \(version.description), client \(DaemonProtocol.currentVersion.description)")
+            throw Error.remoteError(code: "versionMismatch", message: "daemon \(version.description(besides: DaemonProtocol.currentVersion)), client \(DaemonProtocol.currentVersion.description(besides: version))")
         }
-        // #355: unstamped builds all report one version (#320), so a daemon that predates a
-        // feature can pass the check above. Its handshake does not announce the feature.
+        // #355: a daemon from before #320 does not name its binary, and unstamped builds of that time all
+        // report one version, so one that predates a feature can pass the check above. Its handshake does not announce the feature.
         if let requiredCapability, !metadata.capabilities.contains(requiredCapability.rawValue) {
             throw Error.missingCapability(requiredCapability.rawValue)
         }
