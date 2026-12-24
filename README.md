@@ -482,8 +482,9 @@ tab in front. Give them to the commands that
 follow, as in the Quick Start, or name the tab with `--url`. A command that names no tab still acts on the
 tab in front, which is then not the page that was opened. So for 30 minutes after
 that, a command that would change a page (`click`, `fill`, `js`, `reload`, `close`,
-`upload` and the like) and names no tab fails and says which flags to add, and one
-that only reads says on stderr which tab it reads. `--window 1` means the tab in
+`upload` and the like) and names no tab fails and says which flags to add, unless the tab in front is the one that
+was opened last, and one
+that only reads says on stderr which tab it reads. An `open` that went to a tab that you named with a flag starts no such 30 minutes. `--window 1` means the tab in
 front all the same. The note that this needs is a file in your temporary folder with window
 ids, tab numbers and times, and nothing about the pages.
 
@@ -1259,7 +1260,7 @@ at the parent only).
 
 Without any flag, commands default to `document 1` — equivalent to
 `current tab of front window` in single-window usage. After `open` that is not the
-page that was opened, so for 30 minutes a command that would change the page in front, `js` among them, stops and says so (#494). Read-only
+page that was opened, so for 30 minutes a command that would change the page in front, `js` among them, stops and says so, unless that page is the one that was opened last (#494). Read-only
 queries (`get url`, `get title`, `get source`, etc.) say on stderr which tab they read, and use document-scoped access, so
 they still return even when the front window has a modal file dialog sheet open (the
 classic `#21` hang).

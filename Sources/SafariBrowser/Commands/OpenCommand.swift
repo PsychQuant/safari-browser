@@ -20,7 +20,7 @@ struct OpenCommand: AsyncParsableCommand {
         name: .long,
         help: ArgumentHelp(
             "With --new-window and --profile: open the window anyway, in whichever profile Safari picks.",
-            discussion: "Safari's new-window command has no profile selector, so `open --new-window --profile P` fails without opening anything unless this flag or --allow-hid is given (#383, #321). To open the page in an existing window of profile P, use `open <url> --new-tab --profile P`."
+            discussion: "Safari's new-window command has no profile selector, so `open --new-window --profile P` fails without opening anything unless this flag or --allow-hid is given (#383, #321). --allow-hid brings the window to the front, so an agent should ask the person first. To open the page in an existing window of profile P, use `open <url> --new-tab --profile P`."
         )
     )
     var allowUnscopedWindow = false
@@ -47,7 +47,7 @@ struct OpenCommand: AsyncParsableCommand {
         name: .long,
         help: ArgumentHelp(
             "Bring the page to the front: its tab becomes the current one, its window is raised, and Safari comes forward.",
-            discussion: "Without it `open` leaves what the person is looking at alone (#494): a new tab or window is made behind, and the flags that name it are printed. An agent should ask the person before it uses this flag."
+            discussion: "Without it nothing comes forward (#494): a new tab or window is made behind, and the flags that name it are printed. --replace-tab, or a flag that names the tab the person is looking at, still puts the page there. An agent should ask the person before it uses this flag."
         )
     )
     var foreground = false

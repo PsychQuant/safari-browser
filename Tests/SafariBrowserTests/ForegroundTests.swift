@@ -363,6 +363,12 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             let words = entries.joined().split(whereSeparator: \.isWhitespace).joined(separator: " ")
             XCTAssertTrue(words.contains("agent should ask the person"), "\(command): \(words)")
         }
+        // These two advise `--allow-hid` in their own entry.
+        for flag in ["--allow-unscoped-window", "--profile"] {
+            let entry = OpenCommand.helpMessage(columns: 200).components(separatedBy: "\n  -").map { "-" + $0 }.first { $0.hasPrefix(flag + " ") } ?? ""
+            let words = entry.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            XCTAssertTrue(words.contains("--allow-hid") && words.contains("agent should ask the person first"), "\(flag): \(words)")
+        }
     }
 
     // spectra-scenario: non-interference / A command that names no tab after a page was opened behind / when it does not count
@@ -427,6 +433,12 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         // The tab in front has the same position as the one that was opened, in another window.
         let other = await run([["open", "https://work.example/1"], reload])
         XCTAssertTrue(other[1].error?.localizedDescription.contains("--window-id 202 --tab-in-window 1") == true, "\(String(describing: other[1].error))")
+        // Found in another Space: the tab is the current one there, and the person does not see it.
+        if SafariBridge.getCurrentSpace() != nil {
+            let away = await SafariBridge.$windowSpace.withValue({ _, _ in .max }) { await run([["open", own + "2", "--profile", "個人", "--foreground"], reload]) }
+            XCTAssertNil(away[0].error)
+            XCTAssertTrue(away[1].error?.localizedDescription.contains("--window-id 101 --tab-in-window 2") == true, "\(String(describing: away[1].error))")
+        }
         for (name, commands, shown, says) in cases {
             let ran = await run(commands, on: Fake(windows: three), shown: shown)
             XCTAssertNil(ran[commands.count - 2].error, name)

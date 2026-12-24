@@ -167,6 +167,13 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: document-targeting / open --replace-tab reads the id of the front window once / the front window has id 101
     func testReplaceTabNavigatesBeforeSafariIsActivated() async throws {
         let fake = Fake()
+        let quiet = Fake()
+        try await openUnderDialog(["https://n.example/", "--replace-tab"], state: .clear, on: quiet)
+        XCTAssertEqual(quiet.scripts.filter { $0.contains("id of window 1") }.count, 1, "\(quiet.scripts)")
+        let loads = navigations(quiet)
+        XCTAssertEqual(loads.count, 1, "\(quiet.scripts)")
+        XCTAssertTrue(loads.allSatisfy { $0.contains("window id 101") && !$0.contains("window 1") }, "\(loads)")
+        XCTAssertFalse(quiet.scripts.contains { $0.contains("activate") }, "\(quiet.scripts)")
         try await openUnderDialog(["https://n.example/", "--replace-tab", "--foreground"], state: .clear, on: fake)
         let read = try XCTUnwrap(fake.scripts.firstIndex { $0.contains("set _id to id of window 1") })
         let went = try XCTUnwrap(fake.scripts.firstIndex { $0.contains("window.location.href") })
