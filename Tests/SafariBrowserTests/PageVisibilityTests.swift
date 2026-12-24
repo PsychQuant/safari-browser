@@ -312,7 +312,10 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             let conditional = scripts.all.filter { $0.contains("if _text then") }
             XCTAssertEqual(conditional.count, command == "count" ? 0 : 1, command)
             let asking = scripts.all.filter { $0.contains("document.visibilityState") && !(command == "value li" && $0.contains("if _text then")) }
-            if command != "value p" { XCTAssertTrue(asking.allSatisfy { $0.contains(PageVisibilityWatch.markedQuestion.escapedForAppleScript) }, "only the page that was read answers") }
+            if command != "value p" {
+                XCTAssertTrue(asking.allSatisfy { $0.contains(PageVisibilityWatch.markedQuestion.escapedForAppleScript) }, "only the page that was read answers")
+                XCTAssertFalse(asking.contains { $0.contains("URL of") }, "the mark tells the page; a daemon would log its address")
+            }
             XCTAssertEqual(asking.count, asked, command)
             XCTAssertTrue(asking.allSatisfy { $0.contains("tab 53 of") }, "\(asking)")
             if command != "value p" { XCTAssertTrue(scripts.all.last!.hasSuffix("return _v"), "nothing is looked up again") }
@@ -354,7 +357,13 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(read_.evaluateScript(question)?.toString(), "", "it is asked once")
         }
         }
-        XCTAssertTrue(ResultSlot.isValid(ResultSlot.keyPrefix + "visibility"), "a mark that is left behind is swept as a slot is")
+        // A mark that nobody asked for is swept as a slot is, by the next call that makes one, after ten minutes.
+        let left = try page("now")
+        left.evaluateScript(PageVisibilityWatch.leaveMark)
+        for (later, marks) in [(601_000, 1), (601_001, 0)] {
+            left.evaluateScript("now = \(later)"); left.evaluateScript(ResultSlot.sweepExpression)
+            XCTAssertEqual(left.evaluateScript("Object.keys(window).filter(function(k){ return k.indexOf('__sb') === 0 }).length")?.toInt32(), Int32(marks), "\(later)")
+        }
     }
 
     /// The JavaScript of a poll, run: a page that replaced the property keeps its condition.
@@ -449,6 +458,10 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
         }
         for target in [nil, pattern] { scripts.append(("text \(String(describing: target))", SafariBridge.propertyReadScript("text", docRef: ref, checking: target, visibility: true))) }
         for (name, script) in scripts {
+            // When the read begins, and where: before the page is read, and before a check that the read relies on.
+            func at(_ text: String) throws -> String.Index { try XCTUnwrap(script.range(of: text), "\(text) in \(name): \(script)").lowerBound }
+            let checks = script.range(of: "then error \"")?.lowerBound, read = try at("set _r to ")
+            for noted in ["set _s to current date", "set _a to "] { XCTAssertLessThan(try at(noted), min(checks ?? read, read), "\(noted) in \(name)") }
             let bare = script.replacingOccurrences(of: ref, with: "x").replacingOccurrences(of: "tab 2 of _w", with: "x")
                 .replacingOccurrences(of: "index of current tab of _w", with: "2").replacingOccurrences(of: "window id 7\n", with: "7\n")
                 .replacingOccurrences(of: "set _t to x\n", with: "\n").replacingOccurrences(of: "of _t", with: "of x").replacingOccurrences(of: "in _t", with: "in x")
@@ -548,11 +561,13 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
     /// What the command prints, not what its parts return.
     // spectra-scenario: page-visibility / documents gives the visibility of each tab / another tab at that number
     func testDocumentsPrintsTheVisibilityOfEveryRow() async throws {
+        // Window 73 does not answer; then another tab answers for it.
+        for third in ["", "73:visible\u{1D}https://e.example/\u{1E}"] {
         var printed = ""
         let asked = Lines()
         _ = try await WindowDialogObservation.$provider.withValue({ FakeClearWindows.observation(ids: [71, 72, 73]) }) {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                if script.contains("do JavaScript") { asked.add(script); return "71:visible\u{1D}https://b.example/\u{1E}72:hidden\u{1D}https://c.example/\u{1E}73:visible\u{1D}https://e.example/\u{1E}" }
+                if script.contains("do JavaScript") { asked.add(script); return "71:visible\u{1D}https://b.example/\u{1E}72:hidden\u{1D}https://c.example/\u{1E}" + third }
                 return FakeEnumeration.sourceForm([
                     .titledTabs(id: 71, profile: "Work", urls: ["https://a.example/", "https://b.example/"], currentTab: 2),
                     .titledTabs(id: 72, profile: "Work", urls: ["https://c.example/"]),
@@ -567,6 +582,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
         let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(printed.utf8)) as? [[String: Any]], printed)
         XCTAssertEqual(rows.map { $0["visibility"] as? String }, ["hidden", "visible", "hidden", "unknown"], printed)
         XCTAssertEqual(asked.all, [PageVisibility.script([(71, 2), (72, 1), (73, 1)])])
+        }
     }
 
     /// What the text listing prints with a targeting flag, and without one.

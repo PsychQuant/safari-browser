@@ -16,7 +16,7 @@ enum PageVisibility: String, Sendable {
 }
 
 /// Installed by a command that reads a page; `SafariBridge` then asks for the visibility in the same AppleScript as
-/// the read, one Apple event more and no process more. The page being hidden is said once for a command, on stderr.
+/// the read, without a process more. The page being hidden is said once for a command, on stderr.
 final class PageVisibilityWatch: @unchecked Sendable {
     @TaskLocal static var current: PageVisibilityWatch?
     /// Test seam for the warning.
@@ -57,7 +57,7 @@ final class PageVisibilityWatch: @unchecked Sendable {
     /// An answer that did carry a state, known or not, is not asked for again.
     static func askApart() async {
         guard let watch = current, !watch.lock.withLock({ watch.framed }), let place = watch.place else { return }
-        watch.note(PageVisibility(state: await SafariBridge.readVisibility(in: place, asking: markedQuestion).state))
+        watch.note(PageVisibility(state: await SafariBridge.readVisibility(in: place, asking: markedQuestion, address: false).state))
     }
 
     /// One name for all calls, so that the scripts stay the same for the daemon's cache; two calls at once on a page can

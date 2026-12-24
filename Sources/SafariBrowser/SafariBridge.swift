@@ -3287,14 +3287,15 @@ enum SafariBridge {
     }
 
     /// The state alone, for a command whose answer cannot carry it (#321), and the address of the page that gave it:
-    /// at most 2 seconds in all, both empty when they could not be read. The caller knows what the page has to be.
-    static func readVisibility(in ref: String, asking question: String = "document.visibilityState") async -> (state: String, url: String) {
+    /// at most 2 seconds in all, both empty when they could not be read. The caller knows what the page has to be; one
+    /// that knows it by a mark leaves the address out, because a daemon logs what a script answers.
+    static func readVisibility(in ref: String, asking question: String = "document.visibilityState", address: Bool = true) async -> (state: String, url: String) {
         guard let reply = try? await runAppleScript("""
                   tell application "Safari"
                       with timeout of 2 seconds
                           set _v to do JavaScript "\(question.escapedForAppleScript)" in \(ref)
                           if _v is not "visible" and _v is not "hidden" then return ""
-                          set _u to URL of \(ref)
+                          set _u to \(address ? "URL of \(ref)" : "\"\"")
                       end timeout
                   end tell
                   if _u is missing value then set _u to ""

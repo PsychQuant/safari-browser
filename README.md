@@ -747,8 +747,10 @@ covered completely, or whose display sleeps: `document.visibilityState` is
 an old or empty page. `js`, `snapshot`, `wait --js` and the `get` commands that
 read the page (`text`, `source`, `html`, `value`, `attr`, `count`, `box`) say so
 once on stderr; stdout and the exit status stay as they are. Nothing is said when the
-state cannot be tied to the page that was read: the address changed meanwhile (also by
-the code of `js`), the page has none, or the read of a text took more than 8 seconds.
+state cannot be tied to the page that was read. For a read of a text that is when the
+address changed meanwhile (also by the code of `js`), when the page has none, or when the
+read took more than 8 seconds; for a number (`get count`, a `get value` that is one), when
+another page is at that place. `wait --js` reads the state with its condition.
 When a `wait` times out
 on a hidden page its error names that too. `documents --json` has `visibility`
 (`visible`, `hidden`, `unknown`) on every row, and with a targeting flag the text
