@@ -30,7 +30,7 @@ code:
 ---
 ### Requirement: Return command output
 
-The system SHALL return the stdout of the safari-browser command as the tool result content. When the command succeeded and wrote to stderr as well, that text SHALL follow after a line `[stderr]`: it can say that the command named no tab and used the one in front (non-interference, "What the person is looking at stays"). When the command failed, the result SHALL be an error with what it wrote to stderr, or, when it wrote nothing there, with `exit <code>`, the signal that ended it, or why it could not be run. The path of the program SHALL NOT be added.
+The system SHALL return the stdout of the safari-browser command as the tool result content. When the command succeeded and wrote to stderr as well, that text SHALL follow after a line `[stderr]`: it can say that the command named no tab and used the one in front (non-interference, "What the person is looking at stays"). When the command ended with another exit status than 0, the result SHALL be an error with what it wrote to stderr, or with `exit <code>` when it wrote nothing there. When it was stopped or did not start, the error SHALL say so after what it wrote to stderr, which can be a note only. The path of the program SHALL NOT be added.
 
 #### Scenario: Get URL via reply tool
 
@@ -54,8 +54,10 @@ The system SHALL return the stdout of the safari-browser command as the tool res
 | --- | --- | --- |
 | `Error: no tab` | 1 | `Error: no tab` |
 | nothing, as `tab is-marked` on a tab without a marker | 1 | `exit 1` |
-| spaces only | the signal SIGKILL | `SIGKILL` |
-| nothing | it ran out of time | `spawnSync ETIMEDOUT` |
+| spaces only | the signal SIGKILL | `it was ended by SIGKILL` |
+| nothing | it ran out of time | `it took too long and was stopped` |
+| `note: x` | it ran out of time | `note: x`, an empty line, and `it took too long and was stopped` |
+| nothing | there is no such program | `the program was not found` |
 
 ---
 ### Requirement: Command validation

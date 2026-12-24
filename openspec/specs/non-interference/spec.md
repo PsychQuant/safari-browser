@@ -143,7 +143,7 @@ Every new safari-browser command or flag MUST be classified into one of three in
 | Level | Definition | Opt-in required |
 |---|---|---|
 | **Non-interfering** | Uses only JS, AppleScript property access, or silent utilities | No |
-| **Passively interfering** | Produces visible side effects (e.g., window focus change) but does not control input devices | No, but MUST document the side effect |
+| **Passively interfering** | Produces visible side effects (e.g., a mark in the title of a tab) but does not control input devices and changes neither which app, window or tab is in front | No, but MUST document the side effect |
 | **Actively interfering** | Controls mouse, keyboard, or displays system dialogs | Yes — MUST require opt-in flag |
 
 #### Scenario: New command classified before merge
@@ -462,7 +462,7 @@ A text of the CLI that advises one of these SHALL say that an agent should ask t
 
 A command that names no tab acts on the current tab of the front window, or of the first window of the profile when only `--profile` is given. After `open` or `tab new` put a page behind it, that is the page of the person. So those two commands SHALL leave a note of the tab in a file of the user, with the window id, the position and the time, and nothing about the page; a later one in the same window replaces it. Notes that two commands write at the same moment SHALL both be kept, and when a note cannot be written `open` and `tab new` SHALL say so on stderr, because later commands are then not stopped. While such a note is less than 30 minutes old:
 
-- a command that changes a page SHALL fail before it sends anything to the page, when it names no tab, unless Safari says that the current tab it would act on is the one that was opened last. No answer from Safari is not such a statement. The error SHALL name the flags of that tab, or say that it was closed, and say that `--window 1` means the tab in front. A step of `exec` that is stopped in the daemon SHALL have this text as its message, and the code `tabNotNamed`;
+- a command that changes a page SHALL fail before it sends anything to the page, when it names no tab, unless Safari says that the current tab it would act on is the one that was opened last. No answer from Safari is not such a statement. When Safari says that it has no window, or that the front one has no tab, the command SHALL go on, without the line for a command that reads: there is no page of anyone, `open --replace-tab` makes a window, and the others say what is missing. The error SHALL name the flags of that tab, or say that it was closed, and say that `--window 1` means the tab in front. A step of `exec` that is stopped in the daemon SHALL have this text as its message, and the code `tabNotNamed`;
 - a command that only reads SHALL go on, and say on stderr which tab it reads and the flags of the noted one.
 
 `--profile` alone names no tab. With it, only a tab that was opened in a window of that profile counts. `--foreground`, and `tab <N>` without a target and without `--profile`, chose what the front window shows, and so did `open --new-window --profile <name> --allow-hid`, whose window Safari puts in front. After one of them the note of that window SHALL be dropped, and the notes of the other windows SHALL count for a command with `--profile` only: in those windows nothing was chosen. When the id of the front window is not known, no note is dropped, and all of them count with `--profile` only. A page that `--foreground` found in the front window of another Space is not in front, and is noted. After `close`, the note of that window SHALL name the place that its tab has now, or say that the tab was closed. Whether the noted tab is still there is not asked: a person who closed it has the tab in front to themselves all the same. Without a note Safari SHALL NOT be asked anything. The 30 minutes are a choice: a run that opens a page and goes on with it is over by then, or names its tab. A person who moves tabs in between can make a note point at another tab; then a command is stopped once too often, or goes on when the tab that the person moved to that place is shown.
@@ -513,7 +513,7 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 
 ##### Example: the places in the source
 
-- **GIVEN** the four files that have such scripts and how many each has
+- **GIVEN** the files that have such scripts, or hand on whether something is shown, and how many each has
 - **WHEN** another one is written anywhere in `Sources`
 - **THEN** the test fails until it is added to the list with its reason
 
@@ -521,7 +521,7 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 
 - **GIVEN** `open`, `tab`, `tab focus`, `upload` and `pdf`
 - **WHEN** their help is printed
-- **THEN** the text of `--foreground`, `--native` and `--allow-hid` says that an agent should ask the person first
+- **THEN** the entry of each of `--foreground`, `--native` and `--allow-hid` says that an agent should ask the person first
 
 ##### Example: a hint names the flag
 
@@ -561,9 +561,15 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 
 ##### Example: when it does not count
 
-- **GIVEN** no note, a note of half an hour ago, a noted tab that is the current one, one of another profile than `--profile`, or a later `--foreground` or `tab 2`, also when the page was opened in another window
+- **GIVEN** no note, a note of half an hour ago, a noted tab that is the current one, one of another profile than `--profile`, or a later `--foreground` of `open`, `tab focus` or `tab 2`, or `tab 2` without it, also when the page was opened in another window
 - **WHEN** `reload` runs without another target
 - **THEN** it runs
+
+##### Example: no window is open any more
+
+- **GIVEN** `open <url>` put a page behind the one in front, and then every window was closed
+- **WHEN** `reload`, `get url` and `open <url> --replace-tab` run without a target
+- **THEN** the first two say that Safari has no window, and the third makes one
 
 ##### Example: what does not let it go on
 
