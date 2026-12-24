@@ -92,6 +92,9 @@ enum SafariBrowserError: LocalizedError {
     /// print a usage block, telling a script its arguments were wrong when the
     /// world simply had no dialog in it.
     case noBlockingDialog(scope: String? = nil)
+    /// #387: `--window-id`, `--window` or `--profile` of `dialog` selects no window. It lists none: the ones that are open
+    /// can be of another profile, and the hints of `documentNotFound` name options that `dialog` does not have.
+    case dialogScopeNotFound(String)
     case dialogInspectionIncomplete
     /// More than one window is showing a dialog. Fail-closed per the repo's
     /// multi-match rule: silently taking the first is the silent-wrong-target
@@ -344,11 +347,15 @@ enum SafariBrowserError: LocalizedError {
 
         case .dialogInspectionIncomplete:
             return "Dialog inspection could not inspect its scope completely or establish a unique stable window identity within its budget. "
-                + "No button was authorized by this inspection. For an all-window failure, use `safari-browser dialog list --window-id <stable-id>` "
+                + "No button was authorized by this inspection. When all windows or those of a profile were looked at, use `safari-browser dialog list --window-id <stable-id>` "
                 + "with the intended blocking_dialog.window_id from `safari-browser documents --json` (not a window index; null is not a usable ID). "
                 + "If targeted inspection also fails, stop retrying and inspect Safari manually. "
                 + "Safari does not expose every dialog that is visible to other programs. "
                 + "Do not repeat the page action or guess a button."
+        case .dialogScopeNotFound(let scope):
+            return "No open Safari window is \(scope), so nothing was looked at for a dialog. "
+                + "`safari-browser documents` lists the open windows and the profile of each, and with `--json` the `window_id` that `--window-id` takes. "
+                + "With `--profile`, `--window N` counts only the windows of that profile."
         case .noBlockingDialog(let scope):
             return DialogListCommand.noDialogMessage + (scope.map { " in \($0)" } ?? "") + ". " + DialogListCommand.undetectedDialogGuidance
 

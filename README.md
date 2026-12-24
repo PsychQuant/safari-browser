@@ -697,7 +697,7 @@ target was in the background. Normal non-empty results add no activity query.
 The diagnostic uses a direct osascript call with a 0.3-second timeout plus the
 existing maximum one-second termination grace, without requiring AX permission.
 
-`dialog list` waits up to 800 ms for a complete inspection of all windows. Unresponsive windows, failed reads or traversal limits produce a nonzero incomplete-inspection error, never a successful “no dialog” answer. Entry and global probes share one worker; retry after an in-flight inspection finishes. Dismissal re-reads synchronously and refuses an incomplete or expired observation before pressing a named button.
+`dialog list` waits up to 800 ms for a complete inspection of all windows. Unresponsive windows, failed reads or traversal limits produce a nonzero incomplete-inspection error, never a successful “no dialog” answer. `--window` and `--profile` first ask Safari for its windows, which has the time limit of any other script (30 s); when Safari does not answer that, use `--window-id`, which asks it nothing. Entry and global probes share one worker; retry after an in-flight inspection finishes. Dismissal re-reads synchronously and refuses an incomplete or expired observation before pressing a named button.
 
 Dialog messages include Safari’s read-only alert body as well as its source heading. Editable prompt fields are excluded; unreadable or incomplete AX details can still limit the message. Text output escapes control characters and marks truncation.
 

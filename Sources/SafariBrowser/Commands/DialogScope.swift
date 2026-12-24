@@ -28,8 +28,9 @@ struct DialogScopeOptions: ParsableArguments {
         }
         if let window, window <= 0 { throw ValidationError("--window must be a positive number") }
         if windowID != nil, window != nil { throw ValidationError("--window-id and --window exclude each other") }
-        if let profile, profile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw ValidationError("--profile needs the name of a profile")
+        if let profile, profile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || profile.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            throw ValidationError("--profile needs the name of a profile, without control characters")
         }
     }
 
@@ -39,23 +40,30 @@ struct DialogScopeOptions: ParsableArguments {
     /// `expected` is the window of `--expect-window-id`, which narrows the scope and has to be in it.
     func resolve(expecting expected: Int? = nil) async throws -> DialogScope? {
         let scope: DialogScope?
+        // Safari is asked for the windows only below. Behind a locked screen a window it does not give is not missing.
+        if window != nil || profile != nil { try GUISession.live.requireAvailable() }
+        let named = profile.map { "of profile \(TerminalText.quotedDialogField($0))" }
         if profile == nil, let windowID {
             scope = .window(windowID)
         } else if windowID != nil || window != nil {
             let target: SafariBridge.TargetDocument = windowID.map { .windowID($0, tabInWindow: nil) } ?? .windowIndex(window!)
             let id: Int?
-            if let profile {
-                id = try SafariBridge.pickNativeTarget(target, in: try await windows(of: profile), profile: profile).windowID
-            } else if let anchor = await SafariBridge.readWindowAnchor(index: window!) {
+            if profile == nil, let anchor = await SafariBridge.readWindowAnchor(index: window!) {
                 id = anchor.windowID
             } else {
-                id = try SafariBridge.pickNativeTarget(target, in: try await SafariBridge.listAllWindows()).windowID
+                let windows = try await SafariBridge.listAllWindows()
+                do { id = try SafariBridge.pickNativeTarget(target, in: windows, profile: profile).windowID }
+                catch SafariBrowserError.documentNotFound {
+                    let window = windowID.map { "window id \($0)" } ?? "window \(window!)"
+                    throw SafariBrowserError.dialogScopeNotFound(window + (named.map { " " + $0 } ?? ""))
+                }
             }
             guard let id, id > 0 else { throw SafariBrowserError.dialogInspectionIncomplete }
             scope = .window(id)
         } else if let profile {
-            let ids = try await windows(of: profile).map { $0.windowID ?? 0 } // 0: the scan refuses a window without an id
-            scope = .init(windowIDs: Set(ids), label: "the windows of profile \(TerminalText.quotedDialogField(profile))")
+            let ids = try await SafariBridge.listAllWindows().filter { $0.profile == profile }.map { $0.windowID ?? 0 } // 0: the scan refuses a window without an id
+            guard !ids.isEmpty else { throw SafariBrowserError.dialogScopeNotFound(named!) }
+            scope = .init(windowIDs: Set(ids), label: "the windows \(named!)")
         } else {
             scope = nil
         }
@@ -64,16 +72,5 @@ struct DialogScopeOptions: ParsableArguments {
             throw ValidationError(DialogDismissCommand.expectationMismatch)
         }
         return .window(expected)
-    }
-
-    /// Its windows only: the miss names no window and no tab of another profile, whose pages can be someone else's.
-    private func windows(of profile: String) async throws -> [SafariBridge.WindowInfo] {
-        let own = try await SafariBridge.listAllWindows().filter { $0.profile == profile }
-        guard !own.isEmpty else {
-            throw SafariBrowserError.documentNotFound(
-                pattern: "the windows of profile \"\(profile)\"",
-                availableDocuments: ["(no window of profile \"\(profile)\" is open)"])
-        }
-        return own
     }
 }

@@ -82,7 +82,9 @@ struct DialogListCommand: AsyncParsableCommand {
         case .none:
             return (scope.map { $0.label + "\n" } ?? "") + DialogListCommand.noDialogMessage
         case .one(let dialog):
-            return DialogListCommand.describe(dialog, windowID: scope == nil ? nil : windowID)
+            // The label of one window says no more than the line with its id.
+            let label = scope.flatMap { $0 == windowID.map(DialogScope.window) ? nil : $0.label + "\n" } ?? ""
+            return label + DialogListCommand.describe(dialog, windowID: scope == nil ? nil : windowID)
         case .many(let messages):
             // Fail-closed rather than showing one of several: the next step is
             // `dismiss`, and a listing that silently picked one would send the
@@ -290,7 +292,8 @@ struct DialogDismissCommand: AsyncParsableCommand {
                 // dialog closed — a page that queues several alerts puts the
                 // next one up immediately. Say which happened rather than
                 // letting "pressed" imply "gone".
-                switch inspect(scope).scanResult {
+                let after = inspect(scope)
+                switch after.scanResult {
                 case .inspectionIncomplete:
                     print("pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.")
                     DialogListCommand.reportVisibilityLimit()
@@ -299,7 +302,9 @@ struct DialogDismissCommand: AsyncParsableCommand {
                     print("pressed; no dialog remains")
                     DialogListCommand.reportVisibilityLimit()
                 case .one(let still):
-                    print("pressed; a dialog is still present: "
+                    // The windows of a profile can have it in another one than the window named above.
+                    let place = scope.map { " in " + (after.singleDialogWindowID.map { "Safari window id \($0)" } ?? $0.label) } ?? ""
+                    print("pressed; a dialog is still present\(place): "
                           + BlockingDialogWarning.messageText(still))
                 case .many:
                     print(scope.map {

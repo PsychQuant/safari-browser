@@ -29,11 +29,12 @@ final class DialogScopeTests: XCTestCase {
     }
 
     /// The command against those windows. Everything but Safari's answers and the press itself is the product.
-    private func run(_ command: String, _ args: [String], _ provider: Provider? = nil, listed: [FakeEnumeration.Window]? = nil) async -> (out: String, error: String?, pressed: [Int]) {
+    private func run(_ command: String, _ args: [String], _ provider: Provider? = nil, listed: [FakeEnumeration.Window]? = nil,
+                     session: [String: Bool] = [:], after: Provider? = nil) async -> (out: String, error: String?, pressed: [Int]) {
         let provider = provider ?? windows(), listed = listed ?? self.listed, pressed = Pressed()
         var out = "", failure: String?
-        await GUISession.$live.withValue(GUISession { [:] }) {
-            await GlobalDialogProbe.$shared.withValue(GlobalDialogProbe { provider }) {
+        await GUISession.$live.withValue(GUISession { session }) {
+            await GlobalDialogProbe.$shared.withValue(GlobalDialogProbe { pressed.all.isEmpty ? provider : after ?? provider }) {
                 await DialogPressBoundary.$current.withValue(.init(provider: { _ in provider }, press: { node, _, _ in pressed.add(node); return .pressed })) {
                     await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                         if script.contains("set windowCount to count of windows") { return FakeEnumeration.sourceForm(listed) }
@@ -57,35 +58,45 @@ final class DialogScopeTests: XCTestCase {
         for args in [["--profile", "Work"], ["--window", "2"], ["--window", "1", "--profile", "Work"], ["--window-id", "42", "--profile", "Work"]] {
             let list = await run("list", args)
             XCTAssertNil(list.error, "\(args)")
+            XCTAssertEqual(list.out.hasPrefix("the windows of profile \"Work\"\n"), args == ["--profile", "Work"], list.out)
             XCTAssertTrue(list.out.contains("Source Body") && list.out.contains("dialog dismiss --window-id 42 --button"), "\(args): \(list.out)")
             let dismiss = await run("dismiss", args)
             XCTAssertNil(dismiss.error, "\(args)")
             XCTAssertEqual(dismiss.pressed, [7], "\(args)")
         }
-        for (args, command) in [([], "list"), ([], "dismiss"), (["--window", "1"], "list"), (["--profile", "Home"], "dismiss")] as [([String], String)] {
-            let all = await run(command, args)
-            XCTAssertTrue(all.error?.contains("inspection could not inspect its scope") == true, "\(args): \(all)")
-            XCTAssertEqual(all.pressed, [])
+        for args in [[], ["--window", "1"], ["--profile", "Home"]] {
+            for command in ["list", "dismiss"] {
+                let all = await run(command, args)
+                XCTAssertTrue(all.error?.contains("inspection could not inspect its scope") == true, "\(args): \(all)")
+                XCTAssertEqual(all.pressed, [])
+            }
         }
     }
 
     // spectra-scenario: scoped-dialog-inspection / A profile or a numbered window / nothing to look at
     func testAScopeWithoutAWindowIsAnErrorAndNotAnEmptyAnswer() async {
-        for (args, says) in [(["--profile", "Play"], "(no window of profile \"Play\" is open)"), (["--window", "9"], "window 9"),
-                             (["--window", "3", "--profile", "Work"], "window 3"), (["--window-id", "99", "--profile", "Work"], "window id 99")] {
+        for (args, says) in [(["--profile", "Play"], "No open Safari window is of profile \"Play\""), (["--window", "9"], "is window 9,"),
+                             (["--window", "3", "--profile", "Work"], "is window 3 of profile \"Work\""), (["--window-id", "99", "--profile", "Work"], "is window id 99 of profile \"Work\"")] {
             for command in ["list", "dismiss"] {
                 let (out, error, pressed) = await run(command, args)
                 XCTAssertTrue(error?.contains(says) == true, "\(args): \(error ?? "none")")
                 XCTAssertEqual(out, "", "\(args)")
                 XCTAssertEqual(pressed, [])
-                if args.contains("--profile") { XCTAssertFalse(error?.contains("private.example") == true || error?.contains("Home") == true, "\(args): \(error ?? "")") }
+                for other in ["private.example", "Home", "--url", "--tab-in-window", "--document"] { XCTAssertFalse(error?.contains(other) == true, "\(args): \(error ?? "")") }
             }
         }
-        // One window of the profile has no id, or is not among the ones Accessibility shows: it was not looked at.
-        let unread = await run("list", ["--profile", "Work"], listed: listed + [.titledTabs(id: nil, profile: "Work", urls: [])])
-        XCTAssertTrue(unread.error?.contains("could not inspect its scope") == true, "\(unread)")
-        let hidden = await run("list", ["--profile", "Work"], listed: listed + [.titledTabs(id: 44, profile: "Work", urls: [])])
-        XCTAssertTrue(hidden.error?.contains("could not inspect its scope") == true, "\(hidden)")
+        // One window of the profile has no id, or is not among the ones Accessibility shows: it was not looked at. No
+        // other window is, in its place.
+        let withoutID = listed + [.titledTabs(id: nil, profile: "Work", urls: [])], hidden = listed + [.titledTabs(id: 44, profile: "Work", urls: [])]
+        var readable = windows() // so that a look at all windows would find the dialog
+        readable.unreadableNodes = []
+        for (args, listed) in [(["--profile", "Work"], withoutID), (["--profile", "Work"], hidden), (["--window", "3", "--profile", "Work"], withoutID)] {
+            for command in ["list", "dismiss"] {
+                let unread = await run(command, args, readable, listed: listed)
+                XCTAssertTrue(unread.error?.contains("could not inspect its scope") == true, "\(args): \(unread)")
+                XCTAssertEqual(unread.pressed, [])
+            }
+        }
     }
 
     // spectra-scenario: scoped-dialog-inspection / A profile or a numbered window / none and several in a profile
@@ -94,6 +105,8 @@ final class DialogScopeTests: XCTestCase {
         none.nodes[1]!.children = []
         let empty = await run("list", ["--profile", "Work"], none)
         XCTAssertEqual(empty.out, "the windows of profile \"Work\"\nno blocking dialog found\n")
+        let nothing = await run("dismiss", ["--profile", "Work"], none)
+        XCTAssertTrue(nothing.error?.hasPrefix("no blocking dialog found in the windows of profile \"Work\".") == true, "\(nothing)")
         var two = windows()
         two.nodes[20]!.children = [21]
         two.nodes[21] = .init(role: "AXSheet")
@@ -103,6 +116,31 @@ final class DialogScopeTests: XCTestCase {
             XCTAssertTrue(several.error?.contains("Source Body") == true, "\(several)")
             XCTAssertEqual(several.pressed, [])
         }
+    }
+
+    /// Behind a locked screen a window that Safari does not give is not missing.
+    // spectra-scenario: scoped-dialog-inspection / A profile or a numbered window / a locked screen
+    func testALockedScreenIsReportedBeforeAMissingWindow() async {
+        for args in [["--profile", "Play"], ["--window", "9"], ["--window", "9", "--profile", "Work"], ["--window-id", "42"]] {
+            for command in ["list", "dismiss"] {
+                let locked = await run(command, args, session: ["CGSSessionScreenIsLocked": true])
+                XCTAssertEqual(locked.error, SafariBrowserError.guiSessionLocked.localizedDescription, "\(args)")
+                XCTAssertEqual(locked.pressed, [])
+            }
+        }
+    }
+
+    /// A profile has several windows, so the one that still has a dialog is named.
+    // spectra-scenario: scoped-dialog-inspection / After the press / another window of the profile
+    func testTheWindowThatHasADialogAfterThePressIsNamed() async {
+        var after = windows()
+        after.nodes[1]!.children = []
+        after.nodes[20]!.children = [21]
+        after.nodes[21] = .init(role: "AXSheet")
+        let pressed = await run("dismiss", ["--profile", "Work"], after: after)
+        XCTAssertEqual(pressed.pressed, [7], "\(pressed)")
+        XCTAssertTrue(pressed.out.hasPrefix("Safari window id 42\n"), pressed.out)
+        XCTAssertTrue(pressed.out.contains("pressed; a dialog is still present in Safari window id 43: "), pressed.out)
     }
 
     // spectra-scenario: scoped-dialog-inspection / Two dialogs in the scope / no text without a scope
@@ -148,7 +186,7 @@ final class DialogScopeTests: XCTestCase {
     }
 
     func testOptionsThatNameNoWindowAreRefused() {
-        for args in [["--window", "0"], ["--window=-1"], ["--window", "1", "--window-id", "42"], ["--profile", " "], ["--url", "a"]] {
+        for args in [["--window", "0"], ["--window=-1"], ["--window", "1", "--window-id", "42"], ["--profile", " "], ["--profile", "a\u{1B}[2J"], ["--url", "a"]] {
             XCTAssertThrowsError(try DialogListCommand.parse(args), "\(args)")
             XCTAssertThrowsError(try DialogDismissCommand.parse(["--button", "OK"] + args), "\(args)")
         }
