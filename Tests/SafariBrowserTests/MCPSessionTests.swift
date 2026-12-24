@@ -65,6 +65,21 @@ final class MCPSessionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(values[5]["error"]?["code"], .int(-32022))
         let count = await runner.count(); XCTAssertEqual(count, 0)
     }
+    /// #281: the version that a client shows is the one of `safari-browser --version`. It was `1` in every build.
+    // spectra-scenario: mcp-cli-facade / The version of the server / both protocol eras name the build
+    func testTheServerNamesItsBuildInBothProtocolEras() async throws {
+        let (session, output, _) = try fixture()
+        try await session.receive(request("server/discover"))
+        try await session.receive(request("initialize", id: .int(2), params: ["protocolVersion": .string("2025-06-18"), "capabilities": .object([:]), "clientInfo": .object(["name": .string("test"), "version": .string("1")])], modern: false))
+        let values = await output.snapshot()
+        XCTAssertEqual(values.count, 2)
+        guard values.count == 2 else { return }
+        let modern = values[0]["result"]?["_meta"]?["io.modelcontextprotocol/serverInfo"], legacy = values[1]["result"]?["serverInfo"]
+        for info in [modern, legacy] {
+            XCTAssertEqual(info?["name"], .string("safari-browser"))
+            XCTAssertEqual(info?["version"], .string(BuildVersion.value))
+        }
+    }
     func testLegacyInitializationAndFramingErrorsDoNotExecute() async throws {
         let (session, output, runner) = try fixture()
         try await session.receive(request("tools/list", modern: false))
