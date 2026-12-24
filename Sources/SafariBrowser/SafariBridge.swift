@@ -1100,7 +1100,7 @@ enum SafariBridge {
         """
 
     /// The error that says what is missing in front; nil when a tab is there or Safari does not say (#484).
-    private static func noTabInFront() async throws -> SafariBrowserError? {
+    static func noTabInFront() async throws -> SafariBrowserError? {
         let answer = try? await runAppleScript(frontTabCountScript, timeout: 2)
         try Task.checkCancellation()
         switch answer?.trimmingCharacters(in: .whitespacesAndNewlines) {

@@ -477,7 +477,8 @@ front nor puts another tab in place of the one the front window shows:
 
 `open` and `tab new` print the flags that name the tab, `--window-id <id>
 --tab-in-window <n>`, as the one line on stdout. `open` prints nothing there when
-a flag of yours named the tab it goes to: use that flag again. Give them to the commands that
+a flag of yours named the tab it goes to: use that flag again. With `--replace-tab` it prints nothing either: that is the
+tab in front. Give them to the commands that
 follow, as in the Quick Start, or name the tab with `--url`. A command that names no tab still acts on the
 tab in front, which is then not the page that was opened. So for 30 minutes after
 that, a command that would change a page (`click`, `fill`, `js`, `reload`, `close`,
@@ -1258,9 +1259,9 @@ at the parent only).
 
 Without any flag, commands default to `document 1` — equivalent to
 `current tab of front window` in single-window usage. After `open` that is not the
-page that was opened, and a command that would change it stops and says so (#494). Read-only queries (`get url`, `get title`,
-`get source`, `js`, etc.) use document-scoped access so they still return
-even when the front window has a modal file dialog sheet open (the
+page that was opened, so for 30 minutes a command that would change the page in front, `js` among them, stops and says so (#494). Read-only
+queries (`get url`, `get title`, `get source`, etc.) say on stderr which tab they read, and use document-scoped access, so
+they still return even when the front window has a modal file dialog sheet open (the
 classic `#21` hang).
 
 ```bash

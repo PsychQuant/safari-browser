@@ -73,6 +73,9 @@ const mcp = new Server(
       "2. You decide what action to take",
       "3. You call safari_action to execute it",
       "4. Wait for the next page_change event to see the result",
+      "",
+      "The events describe the tab in front. A page that you opened in the background is not in them:",
+      "read it with `snapshot` or `get` and the flags that `open` printed.",
     ].join("\n"),
   }
 );
@@ -225,8 +228,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         timeout: 30000,
         encoding: "utf-8",
       });
-      if (run.error) throw new Error(commandFailure(run.stderr, run.error.message));
-      if (run.status !== 0) throw new Error(commandFailure(run.stderr, run.status ?? run.signal));
+      if (run.error || run.status !== 0) throw new Error(commandFailure(run));
       return {
         content: [{ type: "text" as const, text: commandOutput(run.stdout, run.stderr) }],
       };

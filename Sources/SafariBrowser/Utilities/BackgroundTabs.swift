@@ -104,7 +104,8 @@ enum BackgroundTabs {
     }
 
     /// Stops a command that changes a page and names no tab, unless the tab it would act on is the one that was opened
-    /// last. Not known, because Safari does not answer, is not the same. One that reads gets a line on stderr. Without
+    /// last. Not known, because Safari does not answer, is not the same. When Safari says that no tab is in front, there is
+    /// no page of anyone, and the command says itself what is missing. One that reads gets a line on stderr. Without
     /// a note Safari is not asked anything.
     static func check(
         _ target: TargetOptions, for use: PageUse,
@@ -123,6 +124,7 @@ enum BackgroundTabs {
             last = newest
             inFront = await SafariBridge.readWindowAnchor(index: 1).map { ($0.windowID, $0.currentTabIndex) }
             try Task.checkCancellation()
+            if inFront == nil, try await SafariBridge.noTabInFront() != nil { return }
         }
         if let inFront, inFront.window == last.window, inFront.tab == last.tab { return }
         let unnamed = BackgroundTabNotNamed(place: last.tab.map { .init(window: last.window, tab: $0) }, use: use)
