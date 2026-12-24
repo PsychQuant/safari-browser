@@ -578,7 +578,7 @@ final class PDFCacheSafetyTests: XCTestCase {
             let command = try PDFCacheGet.parse(["\(dir.path)/out-\(given).pdf", "--url", "example.org"] + (given ? ["--first-match"] : []))
             try await command.run(paths: c.paths, tabURL: { target, firstMatch in
                 seen.targets.append(target); seen.firstMatch.append(firstMatch)
-                return "https://example.org/0.pdf"
+                return ("https://example.org/0.pdf", false)
             })
             XCTAssertEqual(seen.firstMatch, [given], "first-match given: \(given)")
             XCTAssertEqual(seen.targets, [.urlMatch(.contains("example.org"))])
@@ -586,12 +586,95 @@ final class PDFCacheSafetyTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: pdf-cache / the window of the tab looks like a named profile's / a hit and a miss
+    func testATabWhoseWindowLooksLikeANamedProfilesIsWarnedAboutAndNotRefused() async throws {
+        let c = try cache()
+        for (index, prefix) in [true, false].enumerated() {
+            for (address, found) in [("https://example.org/0.pdf", true), ("https://example.org/none.pdf", false)] {
+                let out = "\(dir.path)/profile-\(index)-\(found).pdf"
+                let command = try PDFCacheGet.parse([out, "--url", "example.org"])
+                var notes: [String] = []
+                do {
+                    try await command.run(paths: c.paths, tabURL: { _, _ in (address, prefix) }, note: { notes.append($0) })
+                    XCTAssertTrue(found)
+                } catch { XCTAssertFalse(found, "\(error)") }
+                XCTAssertEqual(FileManager.default.fileExists(atPath: out), found, "the warning refuses nothing")
+                XCTAssertEqual(notes, prefix ? [PDFCacheGet.profileWarning] : [])
+            }
+        }
+        XCTAssertTrue(PDFCacheGet.profileWarning.contains("save-pdf"))
+    }
+
+    /// Answers the read of `pdf-cache get` for two windows, in their order from front to back.
+    private func tabRead(_ target: SafariBridge.TargetDocument, firstMatch: Bool = false, order: [Int] = [1, 2],
+                         orderAtTheRead: [Int]? = nil, nameless: Bool = false, blank: Bool = false, note: ((String) -> Void)? = nil) async throws -> (url: String, profilePrefix: Bool) {
+        // The script's own answers, as the daemon hands them on: without white space at the ends.
+        @Sendable func answer(_ url: String, _ name: String) -> String { ("u" + url + "\n" + name).trimmingCharacters(in: .whitespacesAndNewlines) }
+        let windows: [Int: FakeEnumeration.Window] = [
+            1: .titledTabs(id: 1, profile: nil, urls: ["https://e.org/plain.pdf"]),
+            2: .titledTabs(id: 2, profile: "Work", urls: ["https://e.org/x", "https://e.org/work.pdf"]),
+        ]
+        @Sendable func number(_ pattern: String, in script: String) -> Int? {
+            script.range(of: pattern + "[0-9]+", options: .regularExpression).flatMap { Int(script[$0].drop { !$0.isNumber }) }
+        }
+        return try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                guard script.contains("set _url to") else {
+                    if script.contains("tabs of") { return FakeEnumeration.sourceForm(order.map { windows[$0]! }) }
+                    return "\(order[(number("window ", in: script) ?? 1) - 1])"   // the id of a position
+                }
+                let id = number("window id ", in: script) ?? (orderAtTheRead ?? order)[(number("window ", in: script) ?? 1) - 1]
+                XCTAssertEqual(script.components(separatedBy: "window id \(id)").count, 3, "the address and the name of one window: \(script)")
+                // What the script does with an address or a name that is not there cannot run without Safari.
+                XCTAssertTrue(script.contains("if _url is missing value then set _url to \"\""), script)
+                XCTAssertNotNil(script.range(of: #"set _name to ""\s+try\s+set _name to name of window id \d+\s+if _name is missing value then set _name to ""\s+end try\s+return "u" & _url & linefeed & _name\s"#,
+                                             options: .regularExpression), script)
+                let tab = script.range(of: "set _url to URL of tab [0-9]+", options: .regularExpression)
+                    .flatMap { Int(script[$0].split(separator: " ").last!) } ?? 1
+                return answer(blank ? "" : windows[id]!.tabs[tab - 1].url, nameless ? "" : windows[id]!.name!)
+            }) {
+                if let note { return try await SafariBridge.getCurrentURLAndProfilePrefix(target: target, firstMatch: firstMatch, warnWriter: note) }
+                return try await PDFCacheGet.liveTabURL(target, firstMatch)
+            }
+        }
+    }
+
+    // spectra-scenario: pdf-cache / the window of the tab looks like a named profile's / how the window is read
+    // spectra-scenario: pdf-cache / the window of the tab looks like a named profile's / a tab without an address
+    func testTheAddressAndTheNameOfTheWindowAreReadInOneScript() async throws {
+        let plain = "https://e.org/plain.pdf", x = "https://e.org/x", work = "https://e.org/work.pdf"
+        for (target, url, prefix) in [
+            (SafariBridge.TargetDocument.urlMatch(.contains("plain")), plain, false), (.urlMatch(.contains("work")), work, true),
+            (.windowIndex(1), plain, false), (.windowIndex(2), x, true),
+            (.windowID(1), plain, false), (.windowID(2), x, true), (.windowID(2, tabInWindow: 2), work, true),
+            (.windowTab(window: 2, tabInWindow: 2), work, true), (.documentIndex(3), work, true),
+        ] {
+            let answer = try await tabRead(target)
+            XCTAssertEqual(answer.url, url, "\(target)"); XCTAssertEqual(answer.profilePrefix, prefix, "\(target)")
+        }
+        // Several tabs match: an error without --first-match, and the first of them with it.
+        do { _ = try await tabRead(.urlMatch(.contains("e.org"))); XCTFail("ambiguous") } catch SafariBrowserError.ambiguousWindowMatch {}
+        var notes: [String] = []
+        let first = try await tabRead(.urlMatch(.contains("e.org")), firstMatch: true, order: [2, 1], note: { notes.append($0) })
+        XCTAssertEqual(first.url, x); XCTAssertTrue(first.profilePrefix); XCTAssertEqual(notes.count, 1)
+        // The windows change places after the number was read as an id.
+        let moved = try await tabRead(.windowIndex(2), orderAtTheRead: [2, 1])
+        XCTAssertEqual(moved.url, x); XCTAssertTrue(moved.profilePrefix)
+        let nameless = try await tabRead(.windowIndex(2), nameless: true)
+        XCTAssertEqual(nameless.url, x); XCTAssertFalse(nameless.profilePrefix)
+        let blank = try await tabRead(.windowIndex(2), blank: true)
+        XCTAssertEqual(blank.url, "", "the name of the window is not the address"); XCTAssertTrue(blank.profilePrefix)
+        // What the command itself uses takes the flag too.
+        let live = try await tabRead(.urlMatch(.contains("e.org")), firstMatch: true, order: [2, 1])
+        XCTAssertEqual(live.url, x)
+    }
+
     func testGetWithNoTabFlagNeverReadsATab() async throws {
         let c = try cache()
         let command = try PDFCacheGet.parse(["\(dir.path)/out.pdf", "--key", String(c.recordURL.lastPathComponent.prefix(12))])
         try await command.run(paths: c.paths, tabURL: { _, _ in
             XCTFail("a --key selection must not ask Safari for anything")
-            return ""
+            return ("", false)
         })
         XCTAssertTrue(FileManager.default.fileExists(atPath: "\(dir.path)/out.pdf"))
     }
