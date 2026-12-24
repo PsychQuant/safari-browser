@@ -62,7 +62,7 @@ code:
 ---
 ### Requirement: Ephemeral marker default
 
-When `--mark-tab` is opted in (without `--mark-tab-persist`), the system SHALL apply the marker to the target tab's title before the operation begins and SHALL remove the marker after the operation completes (success, failure, or partial failure). The exception is an operation without a target that failed because no tab is in front any more: there is nothing in front whose title could be put back, and Safari is not asked again (document-targeting, "No tab in front"). The two flags SHALL be mutually exclusive: `--mark-tab` selects ephemeral mode (the default opt-in), `--mark-tab-persist` selects persist mode. In persist mode, the marker SHALL remain on the title after the invocation exits and SHALL be removed only by an explicit `safari-browser tab unmark` invocation or by Safari closing the tab.
+When `--mark-tab` is opted in (without `--mark-tab-persist`), the system SHALL apply the marker to the target tab's title before the operation begins and SHALL remove the marker after the operation completes (success, failure, or partial failure). The exception is an operation without a target whose error says that no tab is in front any more: there is nothing in front whose title could be put back, and Safari is not asked again (document-targeting, "No tab in front"). The two flags SHALL be mutually exclusive: `--mark-tab` selects ephemeral mode (the default opt-in), `--mark-tab-persist` selects persist mode. In persist mode, the marker SHALL remain on the title after the invocation exits and SHALL be removed only by an explicit `safari-browser tab unmark` invocation or by Safari closing the tab.
 
 #### Scenario: ephemeral mode wraps then restores
 
