@@ -73,7 +73,7 @@ struct ScriptInterpreter {
                     // The words of a page must not become an option of the step's command (#492). The script's own
                     // `-` and what follows its `--` are its business; one `-` alone is a value for the parser.
                     if value.unicodeScalars.first == "-", value != "-", arg.unicodeScalars.first != "-",
-                       !step.args.prefix(position).contains("--") {
+                       !step.args.prefix(position).contains("--"), !step.cmd.split(separator: " ").contains("--") {
                         throw ScriptDispatchError.valueReadAsOption(arg)
                     }
                     collected.append(value)

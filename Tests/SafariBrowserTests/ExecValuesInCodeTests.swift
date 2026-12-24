@@ -172,7 +172,7 @@ final class ExecValuesInCodeTests: XCTestCase {
     // spectra-scenario: script-exec / a captured value that begins with a minus sign / a page that names an option
     func testACapturedValueIsNeverAnOption() async throws {
         for value in ["--js=ran = 1", "--url=https://other.example/", "-5", "--", "-\u{301}x"] {
-            for (cmd, args) in [("wait", #""$v""#), ("fill", ##""#field","$v""##), ("get text", #""--url","$v""#), ("js", #""${raw:v}""#), ("click", #""$none$v""#)] {
+            for (cmd, args) in [("wait", #""$v""#), ("fill", ##""#field","$v""##), ("get text", #""--url","$v""#), ("wait", #""$v","--""#), ("js", #""${raw:v}""#), ("click", #""$none$v""#)] {
                 let recorder = Recorder(title: value)
                 let source = #"[{"cmd":"get title","var":"v"},{"cmd":"get source","var":"none"},{"cmd":"\#(cmd)","args":[\#(args)]}]"#
                 let results = StepResult.encodeArray(try await ScriptInterpreter(dispatcher: recorder).run(source: source, target: try TargetOptions.parse([])))
@@ -186,6 +186,7 @@ final class ExecValuesInCodeTests: XCTestCase {
     // spectra-scenario: script-exec / a captured value that begins with a minus sign / after two dashes, and where it is no option
     func testAValueThatCannotBeAnOptionGoesOn() async throws {
         for (cmd, args, sent) in [("fill", ##""--","#field","$v""##, ["--", "#field", "-5"]), ("fill", ##""#field"," $v""##, ["#field", " -5"]), ("js", #""$v * 2""#, [#""-5" * 2"#]),
+                                  ("fill --", ##""#field","$v""##, ["#field", "-5"]),
                                   ("js", #""--","${raw:v} * 2""#, ["--", "-5 * 2"]), ("get text", #""--url=$v""#, ["--url=-5"]), ("fill", ##""#field","-$v""##, ["#field", "--5"])] {
             let recorder = Recorder(title: "-5")
             let source = #"[{"cmd":"get title","var":"v"},{"cmd":"\#(cmd)","args":[\#(args)]}]"#
@@ -205,5 +206,25 @@ final class ExecValuesInCodeTests: XCTestCase {
         XCTAssertEqual(CommandDispatch.invocation(cmd: "fill", args: ["#field", "5"], sharedTargetArgs: ["--window-id", "7"]), ["fill", "#field", "5", "--window-id", "7"])
         let command = try XCTUnwrap(try SafariBrowser.parseAsRoot(["fill", "--window-id", "7", "--", "#field", "-5"]) as? FillCommand)
         XCTAssertEqual([command.selector, command.text, String(command.target.windowID ?? 0)], ["#field", "-5", "7"])
+    }
+
+    /// After the two dashes nothing is a flag, a text that is spelled like one included: the step keeps the script's target.
+    // spectra-scenario: script-exec / a captured value that begins with a minus sign / a text that is spelled like a target flag
+    func testATextThatIsSpelledLikeATargetFlagDoesNotReplaceTheTarget() throws {
+        for flag in TargetOptions.targetFlagNames.sorted() {
+            for (cmd, front) in [("fill", ["--"]), ("fill --", [])] as [(String, [String])] {
+                let step = CommandDispatch.invocation(cmd: cmd, args: front + ["#field", flag], sharedTargetArgs: ["--url", "plaud"])
+                XCTAssertEqual(step, ["fill", "--url", "plaud", "--", "#field", flag], cmd)
+                let command = try XCTUnwrap(try SafariBrowser.parseAsRoot(step) as? FillCommand)
+                XCTAssertEqual([command.target.url, command.text], ["plaud", flag])
+                let steps = try ScriptInterpreter.parseScript(source: String(decoding: try JSONSerialization.data(withJSONObject: [["cmd": cmd, "args": front + ["#field", flag]]]), as: UTF8.self), maxSteps: 9)
+                XCTAssertTrue(ExecCommand.usesExecLevelTarget(steps, marked: false), "\(cmd) \(flag)")
+            }
+        }
+        // In front of them a flag is one, in each way to write it.
+        for (cmd, args) in [("fill", ["--url", "a", "--", "#field", "x"]), ("fill", ["--url=a", "#field", "x"]), ("fill --url a", ["#field", "x"])] {
+            let step = CommandDispatch.invocation(cmd: cmd, args: args, sharedTargetArgs: ["--url", "plaud"])
+            XCTAssertFalse(step.contains("plaud"), "\(step)")
+        }
     }
 }
