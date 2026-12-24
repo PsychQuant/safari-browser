@@ -222,9 +222,10 @@ enum PreCompiledScripts {
         /// snapshot of the result descriptor. With `renderSourceForm`, the snapshot also carries
         /// the result in AppleScript source form (#355).
         func execute(source: String, renderSourceForm: Bool = false) throws -> ExecutionResult {
-            // Here and not in the callers: they wait for the main thread, and another request's script can hold it.
-            try DaemonRequestContext.checkStillWanted()
             let script = try compiledLocked(for: source)
+            // Here and not in the callers: they wait for the main thread, and another request's script can hold it.
+            // After the compilation, which takes its time too.
+            try DaemonRequestContext.checkStillWanted()
             return try PerformanceTrace.span(.daemonExecute) {
                 var errorInfo: NSDictionary?
                 let descriptor = script.executeAndReturnError(&errorInfo)

@@ -178,6 +178,104 @@ final class DaemonGoneClientTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: persistent-daemon / What is owed to the page still runs / a clean-up that a command sent by itself
+    func testACleanUpThatWaitsRunsForAClientThatIsGone() async throws {
+        let mark = FileManager.default.temporaryDirectory.appendingPathComponent("gone-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: mark) }
+        let cache = await MainActor.run { PreCompiledScripts.CompileCache() }
+        try await withServer { server, path in
+            await DaemonDispatch.registerPhase1Handlers(on: server, cache: cache)
+            func send(_ params: [String: Any], id: Int) throws -> Int32 {
+                let client = try TestUnixSocket.connect(path: path)
+                let text = String(decoding: try JSONSerialization.data(withJSONObject: params), as: UTF8.self)
+                try TestUnixSocket.writeLine(fd: client, line: #"{"method":"applescript.execute","params":\#(text),"requestId":\#(id)}"#)
+                return client
+            }
+            let first = try send(["source": "delay 1.5\nreturn 1"], id: 1)
+            defer { close(first) }
+            try await Task.sleep(for: .milliseconds(300))
+            let second = try send(["source": "do shell script \"touch \(mark.path)\"", "cleanup": true], id: 2)
+            try await Task.sleep(for: .milliseconds(100))
+            close(second)
+            let ran = await eventually { FileManager.default.fileExists(atPath: mark.path) }
+            XCTAssertTrue(ran, "what is owed to the page did not run")
+        }
+    }
+
+    // spectra-scenario: persistent-daemon / What is owed to the page still runs / a slot with a result
+    func testTheSlotOfAResultIsRemovedForAClientThatIsGone() async throws {
+        final class Client: @unchecked Sendable { private let lock = NSLock(); private var _gone = false
+            var gone: Bool { get { lock.withLock { _gone } } set { lock.withLock { _gone = newValue } } } }
+        let page = FakePage(), client = Client()
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:], clientIsGone: { client.gone })
+        do {
+            _ = try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    try DaemonRequestContext.checkStillWanted()
+                    let answer = try page.respond(script)
+                    if !page.keys(withPrefix: "__sbr_").isEmpty { client.gone = true }
+                    return answer
+                }) { try await SafariBridge.doJavaScriptLarge("'x'.repeat(10)") }
+            }
+            XCTFail("nobody waits for this")
+        } catch is CancellationError {}
+        XCTAssertTrue(client.gone)
+        XCTAssertEqual(page.keys(withPrefix: "__sbr_"), [])
+    }
+
+    // spectra-scenario: script-exec / The client of the request goes away / a step of two scripts
+    func testAStepSendsNoFurtherScriptWhenTheClientClosed() async throws {
+        let mark = FileManager.default.temporaryDirectory.appendingPathComponent("gone-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: mark) }
+        let cache = await MainActor.run { PreCompiledScripts.CompileCache() }, finished = Finished()
+        let entered = expectation(description: "the step begins")
+        try await withServer { server, path in
+            await server.register("fixture.step") { _ in
+                entered.fulfill()
+                do {
+                    let first = try await cache.execute(source: "delay 1\nreturn 5")
+                    finished.set("first \(first.int32Value)")
+                    _ = try await cache.execute(source: "do shell script \"touch \(mark.path)\"")
+                    finished.set("both")
+                } catch is CancellationError { finished.set((finished.how ?? "none") + ", cancelled") }
+                return Data("{}".utf8)
+            }
+            let client = try TestUnixSocket.connect(path: path)
+            try TestUnixSocket.writeLine(fd: client, line: #"{"method":"fixture.step","params":{},"requestId":1}"#)
+            await fulfillment(of: [entered], timeout: 30)
+            try await Task.sleep(for: .milliseconds(300))
+            close(client)
+            let ended = await eventually { finished.how?.hasSuffix("cancelled") == true || finished.how == "both" }
+            XCTAssertTrue(ended)
+            XCTAssertEqual(finished.how, "first 5, cancelled", "the script that runs in Safari ends; the next one is not sent")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: mark.path))
+        }
+    }
+
+    /// `screenshot` cannot run without a window here, so this reads its source: the scroll position is put back as something owed to the page.
+    func testTheScrollPositionOfAScreenshotIsOwedToThePage() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/SafariBrowser/Commands/ScreenshotCommand.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let back = #"window\.scrollTo\(\\\(sx\),\\\(sy\)\)"#
+        XCTAssertNotNil(source.range(of: back, options: .regularExpression))
+        XCTAssertNotNil(source.range(of: #"cleaningUp \{\s+try await SafariBridge\.doJavaScript\(""# + back, options: .regularExpression))
+    }
+
+    /// The handler of `exec` asks the client of its own request, not a new one that never leaves.
+    func testTheHandlerOfExecAsksForItsOwnClient() async throws {
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:], clientIsGone: { true })
+        let request = try JSONSerialization.data(withJSONObject: ["steps": [["cmd": "get url", "args": []]], "target": [], "maxSteps": 5])
+        do {
+            _ = try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in XCTFail("a script was sent"); return "" }) {
+                    try await DaemonDispatch.Handlers.execRunScript(paramsData: request)
+                }
+            }
+            XCTFail("nobody waits for this")
+        } catch is CancellationError {}
+    }
+
     // spectra-scenario: persistent-daemon / The lifecycle methods go on without their client / a shutdown
     func testAShutdownGoesOnWhenItsClientLeaves() async throws {
         let path = "/tmp/gone-\(UUID().uuidString.prefix(8)).sock"

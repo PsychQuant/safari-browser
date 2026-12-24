@@ -266,14 +266,16 @@ enum DaemonDispatch {
                 // requests are measured without decoding the script twice.
                 let source: Result<String, Error>
                 let timing: Bool
+                let cleanup: Bool
                 /// nil when absent; `.some(nil)` when present but not a string (#355: a bad request,
                 /// not the old text result).
                 let resultForm: String??
-                enum CodingKeys: String, CodingKey { case source, timing, resultForm }
+                enum CodingKeys: String, CodingKey { case source, timing, cleanup, resultForm }
                 init(from decoder: Decoder) throws {
                     let values = try decoder.container(keyedBy: CodingKeys.self)
                     source = Result { try values.decode(String.self, forKey: .source) }
                     timing = (try? values.decode(Bool.self, forKey: .timing)) ?? false
+                    cleanup = (try? values.decode(Bool.self, forKey: .cleanup)) ?? false
                     resultForm = values.contains(.resultForm)
                         ? .some(try? values.decode(String.self, forKey: .resultForm))
                         : nil
@@ -295,7 +297,9 @@ enum DaemonDispatch {
                 return try JSONSerialization.data(withJSONObject: response, options: [])
             }
             do {
-                let result = try await cache.execute(source: source, renderSourceForm: sourceForm)
+                let result = params.cleanup
+                    ? try await DaemonRequestContext.cleaningUp { try await cache.execute(source: source, renderSourceForm: sourceForm) }
+                    : try await cache.execute(source: source, renderSourceForm: sourceForm)
                 let response: [String: Any] = [
                     "status": "ok",
                     "output": (sourceForm ? result.sourceForm : result.stringValue) ?? "",

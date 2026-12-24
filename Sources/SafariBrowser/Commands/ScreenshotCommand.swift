@@ -397,7 +397,9 @@ struct ScreenshotCommand: AsyncParsableCommand {
         // Restore scroll position. Less critical (page state) so still
         // best-effort; failure not warned.
         if let sx = scrollX, let sy = scrollY {
-            _ = try? await SafariBridge.doJavaScript("window.scrollTo(\(sx),\(sy))", target: docTarget)
+            _ = try? await DaemonRequestContext.cleaningUp {
+                try await SafariBridge.doJavaScript("window.scrollTo(\(sx),\(sy))", target: docTarget)
+            }
         }
 
         // R9 F58: if restore failed, warn on stderr regardless of

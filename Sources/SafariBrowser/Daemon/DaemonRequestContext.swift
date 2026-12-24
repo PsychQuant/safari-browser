@@ -12,7 +12,7 @@ final class DaemonRequestContext: @unchecked Sendable {
     @TaskLocal static var appleScriptSourceFormRunner: AppleScriptRunner?
 
     /// Set around what puts a page back as it was (`cleaningUp`).
-    @TaskLocal private static var isCleaningUp = false
+    @TaskLocal static var isCleaningUp = false
 
     let id = UUID()
     private let clientIsGone: @Sendable () -> Bool
@@ -37,8 +37,9 @@ final class DaemonRequestContext: @unchecked Sendable {
         if current?.clientIsGone() == true { throw CancellationError() }
     }
 
-    /// Runs what puts a page back as it was: a marked title, a slot with a result. It is owed to the page, not to the
-    /// client, so it also runs for a request that nobody waits for.
+    /// Runs what puts a page back as it was: a marked title, a slot with a result, the scroll position of a screenshot.
+    /// It is owed to the page, not to the client, so it also runs for a request that nobody waits for. A command that
+    /// sends its scripts to the daemon one by one says so in the request (`cleanup`).
     static func cleaningUp<T>(_ body: () async throws -> T) async rethrows -> T {
         try await $isCleaningUp.withValue(true, operation: body)
     }
