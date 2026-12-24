@@ -16,6 +16,8 @@ The native file dialog path SHALL:
 3. Use `repeat until exists` polling instead of fixed `delay` for all dialog state transitions
 4. Use `AXDefault` button attribute to click the confirm button (locale-independent), with `keystroke return` as fallback
 
+When the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout, and stderr SHALL say that the file dialog may still be open, to close it with Esc before another try, and how to finish by hand (#518).
+
 The `--js` flag SHALL force JS DataTransfer regardless of permission state. The `--native` and `--allow-hid` flags SHALL be kept for backward compatibility.
 
 A `--js` upload SHALL send only a regular file, also when it is reached through a symbolic link, with and without `--frame`. A pipe, a device or a folder, and a file that cannot be read, SHALL be refused with an error that says which it is and exit status 1, as for a file that does not exist (one above the 10 MB limit is refused for its size first, as a usage error), without waiting for a pipe that nobody writes to, and nothing SHALL be sent to the page.
@@ -44,6 +46,19 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 
 - **WHEN** user runs `safari-browser upload "input[type=file]" "/path/to/file"` and Accessibility permission is NOT granted
 - **THEN** the system falls back to JS DataTransfer with a stderr message indicating how to enable native upload via System Settings
+
+#### Scenario: The time runs out in the file dialog
+
+- **WHEN** the script that drives the file dialog does not end within the time limit
+- **THEN** the command fails with the timeout, and stderr says what to do about the dialog
+
+##### Example: what is said then
+
+| The dialog script fails with | The error | On stderr, that the dialog may still be open |
+| --- | --- | --- |
+| the time limit of 60 s | `Process timed out after 60 seconds: /usr/bin/osascript` | yes |
+| `File dialog did not appear within 10 seconds` | that, and how to recover | no |
+| `Safari lost focus after activate` | that | no |
 
 #### Scenario: Clipboard preserved during upload
 
