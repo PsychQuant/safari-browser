@@ -110,6 +110,13 @@ When a call into a targeted tab times out, the check made after the timeout find
 - **WHEN** Accessibility is not granted, a page `alert` holds the tab, and `js` against it times out
 - **THEN** stderr carries the line that a page dialog may be blocking the tab, and the command still fails with the timeout error.
 
+##### Example: a js call without Accessibility
+
+- **GIVEN** a call into window id 71 that times out while Accessibility is not granted
+- **WHEN** the command fails
+- **THEN** stderr says once that window id 71 did not answer, that a page dialog may be blocking this tab, that one in another Safari window can do the same, that it cannot be confirmed without Accessibility, and names `safari-browser setup`
+- **AND** the error is the timeout
+
 #### Scenario: Probe works and sees nothing
 - **WHEN** the probe answers clear and a JavaScript call times out
 - **THEN** no possible-dialog line is printed.
