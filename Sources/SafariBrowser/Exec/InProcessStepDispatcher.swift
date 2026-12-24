@@ -37,7 +37,7 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// `verifyResolvedTab` refuses any target with nothing to check by
     /// (`--document N`, positional flags, `--profile` alone), so those are
     /// resolved afresh every step. Each reuse first checks that the tab still
-    /// shows a URL the pattern accepts; if not, the cache is dropped and the
+    /// shows the whole address it showed when it was resolved (#241); if not, the cache is dropped and the
     /// target is resolved afresh, as each step of the subprocess path does
     /// for itself — so a navigated, moved or closed tab gives the same
     /// found / not-found outcome on both paths (verify R1: get steps used to
@@ -83,12 +83,17 @@ struct InProcessStepDispatcher: StepDispatcher {
         /// the JavaScript it embeds tell them apart. Within one run the exec-level arguments never change,
         /// so this is a guard against serving one spelling's resolution for another, not a path a real
         /// run takes; a spurious miss is the worst it can cost.
-        private var cached: (args: [[UInt8]], target: SafariBridge.TargetDocument)?
+        /// `shown` is the target with the address its tab showed then, whole, in the place of the pattern (#241):
+        /// another tab that the pattern accepts too does not pass for the resolved one.
+        private var cached: (args: [[UInt8]], target: SafariBridge.TargetDocument, shown: SafariBridge.TargetDocument)?
+        /// The tab found last. It is not used again; it stays when a look finds nothing, so that the next tab can be compared with it.
+        private var last: (args: [[UInt8]], window: Int, tab: Int, address: String)?
 
         func resolve(
             args: [String],
             verify: (SafariBridge.TargetDocument) async throws -> Bool = SafariBridge.verifyResolvedTab,
-            _ resolver: () async throws -> SafariBridge.TargetDocument
+            firstMatchNote: ((String) -> Void)? = nil,
+            _ resolver: () async throws -> (target: SafariBridge.TargetDocument, address: String?)
         ) async throws -> SafariBridge.TargetDocument {
             // A cancelled request starts no resolution and dispatches no step
             // (verify R6, R7): cancellation is cooperative, so it is checked on
@@ -103,7 +108,7 @@ struct InProcessStepDispatcher: StepDispatcher {
                 // this reset and leave every later step failing.
                 let verified: Bool
                 do {
-                    verified = try await verify(hit.target)
+                    verified = try await verify(hit.shown)
                 } catch {
                     if error is CancellationError { throw CancellationError() }
                     verified = false
@@ -112,11 +117,24 @@ struct InProcessStepDispatcher: StepDispatcher {
                 if verified { return hit.target }
                 lock.withLock { cached = nil }
             }
-            let target = try await resolver()
+            let (target, address) = try await resolver()
             // A request cancelled while it resolved caches and dispatches nothing
             // (verify R7, Codex).
             try Task.checkCancellation()
-            lock.withLock { cached = (key, target) }
+            if case .resolvedTab(let window, let tab, _, _) = target, let address {
+                // --first-match takes one of several tabs without an error. Another address is the only sign that it is
+                // another tab: a tab that opened a page shows one too, and a tab that only moved does not. The note names
+                // no address, because a page chooses it.
+                if let last = lock.withLock({ last }), last.args == key, last.address != address {
+                    firstMatchNote?("note: --first-match: the first match now shows another address than before, so it can be another tab. The next steps use tab \(tab) of window id \(window); before it was tab \(last.tab) of window id \(last.window).\n")
+                }
+                lock.withLock { last = (key, window, tab, address) }
+            }
+            if case .resolvedTab(let window, let tab, .some, let profile) = target, let address {
+                let shown = SafariBridge.TargetDocument.resolvedTab(
+                    windowID: window, tabInWindow: tab, rematch: .exact(address), profile: profile)
+                lock.withLock { cached = (key, target, shown) }
+            }
             return target
         }
     }
@@ -254,13 +272,13 @@ struct InProcessStepDispatcher: StepDispatcher {
         // and an id under `--profile` is checked against it, because arguments from another process are not
         // proof of the profile.
         let resolveConcrete = { (options: TargetOptions) in
-            try await SafariBridge.resolveToConcreteTarget(
+            try await SafariBridge.resolveWithAddress(
                 options.resolve(), firstMatch: options.firstMatch,
                 warnWriter: nil, profile: options.resolveProfile())
         }
         let resolved = cmd == "documents" ? target.resolve()
-            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart())
-            : try await sharedResolution.resolve(args: effectiveTargetArgs, {
+            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart()).target
+            : try await sharedResolution.resolve(args: effectiveTargetArgs, firstMatchNote: target.firstMatch ? { DaemonRequestContext.current?.emit($0) } : nil, {
                 try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target))
             })
         // A step with its own target flags resolves outside the shared object, and a resolver that

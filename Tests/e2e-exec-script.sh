@@ -41,15 +41,14 @@ trap cleanup EXIT
 #
 # `<<'JSON'` (quoted delimiter) does NO shell expansion, so `$u` / `$t` and
 # every quote stay literal — `exec` itself performs the variable substitution.
-# Step 2's `'$u :: $t'` becomes a valid JS string literal after substitution
-# (the fixture URL/title contain no single quotes). The previous single-quoted
+# In step 2 `$u` and `$t` are string literals of JavaScript (#286). The previous single-quoted
 # form broke out of the shell quote at `["'$u`, leaving an unbalanced `"` that
 # made the whole script unparseable (`bash -n` failed since commit 3a99702).
 SCRIPT=$(cat <<'JSON'
 [
   {"cmd": "get url", "var": "u"},
   {"cmd": "get title", "var": "t"},
-  {"cmd": "js", "args": ["'$u :: $t'"]},
+  {"cmd": "js", "args": ["return $u + ' :: ' + $t"]},
   {"cmd": "js", "args": ["1"], "if": "$u contains \"this-substring-is-absent\""}
 ]
 JSON
@@ -83,6 +82,7 @@ check '"var" : "u"' "step 0 captured as \$u"
 check '"step" : 1' "step 1 present"
 check '"var" : "t"' "step 1 captured as \$t"
 check '"step" : 2' "step 2 present"
+check '"value" : ".* :: ' "step 2 joined the two captured values"
 check '"step" : 3' "step 3 present"
 check '"status" : "skipped"' "step 3 skipped via if:false"
 check '"reason" : "if:false"' "skip reason recorded"
