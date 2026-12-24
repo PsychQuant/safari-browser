@@ -537,6 +537,38 @@ enum SafariBridge {
         return .windowIndex(resolved.windowIndex)
     }
 
+    /// The URL of the target tab, and whether the name of its window begins as the name of a window of a named profile
+    /// does (#243). One script reads both, so the name is that of the window the URL came from, whatever becomes of the
+    /// order of the windows. A page title can look the same, and the default profile can have a prefix too, so the
+    /// second part can carry a warning and nothing more. It is false when the name cannot be read.
+    static func getCurrentURLAndProfilePrefix(
+        target: TargetDocument, firstMatch: Bool, warnWriter: ((String) -> Void)?
+    ) async throws -> (url: String, profilePrefix: Bool) {
+        let script = try await resolveScriptTarget(target, firstMatch: firstMatch, warnWriter: warnWriter)
+        let window: String
+        switch script.key {
+        case .id(let id): window = "window id \(id)"
+        case .index(let index): window = "window \(index)"
+        case .front: window = "window 1"
+        }
+        let answer = try await runTargetedAppleScript("""
+            tell application "Safari"
+                set _url to URL of \(script.reference)
+                if _url is missing value then set _url to ""
+                set _name to ""
+                try
+                    set _name to name of \(window)
+                    if _name is missing value then set _name to ""
+                end try
+                return "u" & _url & linefeed & _name
+            end tell
+            """, target: target)
+        // A URL holds no line feed: the parser takes it out. The `u` keeps the place of an empty address: an answer that
+        // comes through the daemon has no white space at its ends.
+        let parts = answer.dropFirst().split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        return (parts[0], parts.count == 2 && UrlMatcher.parseProfile(fromWindowName: parts[1]).profile != nil)
+    }
+
     // MARK: - Positional target anchoring (#180)
 
     /// The two facts a positional target needs to become identity-anchored:
@@ -2106,7 +2138,7 @@ enum SafariBridge {
               let urlJSONFull = String(data: urlJSONData, encoding: .utf8),
               urlJSONFull.hasPrefix("["), urlJSONFull.hasSuffix("]") else {
             throw SafariBrowserError.downloadFailed(
-                url: url, statusCode: nil, reason: "could not JSON-encode URL for JS fetch"
+                url: RedactedURL(url), statusCode: nil, reason: "could not JSON-encode URL for JS fetch"
             )
         }
         let urlJS = String(urlJSONFull.dropFirst().dropLast())
@@ -2171,7 +2203,7 @@ enum SafariBridge {
                 if doneStr == "true" { break }
                 if doneStr == "gone" {
                     throw SafariBrowserError.downloadFailed(
-                        url: url, statusCode: nil,
+                        url: RedactedURL(url), statusCode: nil,
                         reason: "the page was replaced before the fetch completed"
                     )
                 }
@@ -2180,7 +2212,7 @@ enum SafariBridge {
             }
             if iterations >= maxIterations {
                 throw SafariBrowserError.downloadFailed(
-                    url: url, statusCode: nil,
+                    url: RedactedURL(url), statusCode: nil,
                     reason: "fetch did not complete within \(Int(timeoutSeconds)) seconds"
                 )
             }
@@ -2192,18 +2224,19 @@ enum SafariBridge {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let actualBytes = ResultSlot.parseLength(actualBytesStr) ?? 0
 
-            if let errorText = ResultSlot.parseError(errorRaw) {
+            // The page says what the error says, so it could repeat the address.
+            if let errorText = ResultSlot.parseError(errorRaw)?.replacingOccurrences(of: url, with: RedactedURL(url).text) {
                 // Parse HTTP status from 'HTTP:404' prefix if present
                 if errorText == "SIZE_CAP" {
                     throw SafariBrowserError.downloadSizeCapExceeded(
-                        url: url, capBytes: sizeHardCapBytes, actualBytes: actualBytes
+                        url: RedactedURL(url), capBytes: sizeHardCapBytes, actualBytes: actualBytes
                     )
                 }
                 if let range = errorText.range(of: "HTTP:"),
                    let code = Int(errorText[range.upperBound...].prefix(while: { $0.isNumber })) {
-                    throw SafariBrowserError.downloadFailed(url: url, statusCode: code, reason: errorText)
+                    throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: code, reason: errorText)
                 }
-                throw SafariBrowserError.downloadFailed(url: url, statusCode: nil, reason: errorText)
+                throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil, reason: errorText)
             }
 
             // Soft warn if over 5 MB
@@ -2218,12 +2251,21 @@ enum SafariBridge {
             let lenStr = try await doJavaScript(slot.lengthScript, target: target)
             guard let dataURLLen = ResultSlot.parseLength(lenStr), dataURLLen > 0 else {
                 throw SafariBrowserError.downloadFailed(
-                    url: url, statusCode: nil, reason: "empty or malformed data URL response"
+                    url: RedactedURL(url), statusCode: nil, reason: "empty or malformed data URL response"
                 )
             }
             dataURL = try await readResultSlot(slot, length: dataURLLen, target: target)
         } catch {
             await removeResultSlot(slot, target: target, after: error)
+            // The error of a script that ran out of time holds the script, and the first one has the address (#229).
+            if case SafariBrowserError.processTimedOut(_, let seconds) = error {
+                throw SafariBrowserError.downloadFailed(
+                    url: RedactedURL(url), statusCode: nil, reason: "Safari did not answer within \(seconds) seconds")
+            }
+            if let error = error as? DaemonClient.Error, error.isTimeout {
+                throw SafariBrowserError.downloadFailed(
+                    url: RedactedURL(url), statusCode: nil, reason: "Safari did not answer in time through the daemon")
+            }
             throw error
         }
         await removeResultSlot(slot, target: target)
@@ -2231,14 +2273,14 @@ enum SafariBridge {
         // Parse data URL: data:<mime>;base64,<payload>
         guard let commaRange = dataURL.range(of: ",") else {
             throw SafariBrowserError.downloadFailed(
-                url: url, statusCode: nil,
+                url: RedactedURL(url), statusCode: nil,
                 reason: "malformed data URL (no comma separator between prefix and payload)"
             )
         }
         let payload = String(dataURL[commaRange.upperBound...])
         guard let decoded = Data(base64Encoded: payload) else {
             throw SafariBrowserError.downloadFailed(
-                url: url, statusCode: nil,
+                url: RedactedURL(url), statusCode: nil,
                 reason: "could not base64-decode fetched data URL payload"
             )
         }
@@ -2744,7 +2786,9 @@ enum SafariBridge {
         after error: Error? = nil
     ) async {
         if let error, !ResultSlot.removalIsWorthTrying(after: error) { return }
-        _ = try? await doJavaScript(slot.cleanupScript, target: target, firstMatch: firstMatch)
+        _ = try? await DaemonRequestContext.cleaningUp {
+            try await doJavaScript(slot.cleanupScript, target: target, firstMatch: firstMatch)
+        }
     }
 
     /// Read a parked result back, one framed chunk per `do JavaScript`, and check every chunk.
@@ -3108,18 +3152,22 @@ enum SafariBridge {
             )
             do {
                 let result = try await operation()
-                try await unwrapEphemeral(
-                    expectedWrapped: wrapped, original: original,
-                    target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-                )
+                try await DaemonRequestContext.cleaningUp {
+                    try await unwrapEphemeral(
+                        expectedWrapped: wrapped, original: original,
+                        target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
+                    )
+                }
                 return result
             } catch {
                 // Cleanup runs even when the operation throws — preserve
                 // the original error after best-effort restore.
-                try? await unwrapEphemeral(
-                    expectedWrapped: wrapped, original: original,
-                    target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-                )
+                try? await DaemonRequestContext.cleaningUp {
+                    try await unwrapEphemeral(
+                        expectedWrapped: wrapped, original: original,
+                        target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
+                    )
+                }
                 throw error
             }
         }

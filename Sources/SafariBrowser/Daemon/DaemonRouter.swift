@@ -43,6 +43,8 @@ extension SafariBridge {
         // prints) instead of its string value.
         if sourceForm { parameters["resultForm"] = sourceFormResultForm }
         if PerformanceTrace.isActive { parameters["timing"] = true }
+        // #242: owed to the page, so the daemon runs it also when this process no longer waits. An older one ignores it.
+        if DaemonRequestContext.isCleaningUp { parameters["cleanup"] = true }
         let paramsData = try JSONSerialization.data(withJSONObject: parameters, options: [])
         // The caller's shorter budget applies; ordinary bridge requests never
         // wait beyond the 15-second daemon contract.

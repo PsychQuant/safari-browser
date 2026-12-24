@@ -39,6 +39,7 @@ enum BackgroundTabDiagnostics {
             if let query {
                 output = try await query(source)
             } else {
+                try DaemonRequestContext.checkStillWanted()
                 // A busy daemon AppleScript executor must not queue this diagnostic.
                 // The process runner adds at most its existing 1s SIGKILL grace.
                 output = try await SafariBridge.runShell(

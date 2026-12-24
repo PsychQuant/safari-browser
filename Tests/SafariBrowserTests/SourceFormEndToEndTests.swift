@@ -87,6 +87,9 @@ final class SourceFormEndToEndTests: XCTestCase {
         private let lock = NSLock()
         private var counts: [String: Int] = [:]
         func count(_ method: String) -> Int { lock.lock(); defer { lock.unlock() }; return counts[method, default: 0] }
+        private var _cleanups: [Bool] = []
+        /// Whether each `applescript.execute` request said that it puts a page back as it was.
+        var cleanups: [Bool] { lock.withLock { _cleanups } }
         private func bump(_ method: String) { lock.lock(); defer { lock.unlock() }; counts[method, default: 0] += 1 }
 
         init(capabilities: [String], output: String? = nil) async throws {
@@ -94,6 +97,8 @@ final class SourceFormEndToEndTests: XCTestCase {
             let cache = PreCompiledScripts.CompileCache()
             await server.register("applescript.execute") { [self] params in
                 self.bump("applescript.execute")
+                let sent = (try? JSONSerialization.jsonObject(with: params)) as? [String: Any]
+                self.lock.withLock { self._cleanups.append(sent?["cleanup"] as? Bool ?? false) }
                 if let output {
                     return try JSONSerialization.data(withJSONObject: ["status": "ok", "output": output])
                 }
@@ -110,6 +115,19 @@ final class SourceFormEndToEndTests: XCTestCase {
             await server.stop()
             unlink(socketPath)
         }
+    }
+
+    /// #242: a command that runs its scripts through the daemon one by one says which of them the page is owed.
+    func testARequestSaysThatItPutsThePageBack() async throws {
+        let daemon = try await CountingDaemon(capabilities: DaemonProtocol.serverCapabilities, output: "x")
+        do {
+            try await withDaemonEnvironment(name: daemon.name, daemon: true) {
+                _ = try await SafariBridge.runAppleScript("return 1")
+                _ = try await DaemonRequestContext.cleaningUp { try await SafariBridge.runAppleScript("return 2") }
+            }
+        } catch { await daemon.stop(); throw error }
+        await daemon.stop()
+        XCTAssertEqual(daemon.cleanups, [false, true])
     }
 
     func testTheHandshakeAnnouncesTheSourceFormCapability() throws {

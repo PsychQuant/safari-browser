@@ -40,7 +40,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
                     if script.contains("? 'true' : '') + '|' + ") { return "|\(state)" }
                     let reply = script.contains("set _r to text of") ? "native" : script.contains("set _r to source of") ? "<html>" : try fake.respond(script)
                     return script.contains("document.visibilityState") ? " SBV:\(state)\u{1D}\(reply)" : reply
-                }, operation: body)
+                }) { try await body() }
             }
         }
         return warned.all
