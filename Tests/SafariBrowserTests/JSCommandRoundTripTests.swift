@@ -41,8 +41,9 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         /// #221: raised by every whole-window URL read (a poll), after its delay.
         var windowURLReadError: Error?
         private var urlPolls = 0
-        /// #221: what a `wait --js` poll answers (`"true"` makes the condition hold); empty otherwise.
-        var waitJavaScriptAnswer = ""
+        /// #221: what a `wait --js` poll answers (`"true"` makes the condition hold). A page that ran the condition
+        /// answers with a `|` in any case (#481).
+        var waitJavaScriptAnswer = "|"
         /// #221: seconds the Nth `wait --js` poll takes (index 0 is the first poll); polls past the
         /// end take `javaScriptDelay`.
         var waitPollDelays: [TimeInterval] = []
@@ -75,6 +76,8 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         /// #255: enumerate in the legacy 6-field shape, without the window-id column; the resolved
         /// target then stays positional even with `--profile`.
         var legacyEnumeration = false
+        /// #252: the profile of each window; every window is in 個人 when this is nil.
+        var profiles: [String]?
 
         init(tabCounts: [Int] = [96, 2, 6, 1, 4], failJSContaining: String? = nil) {
             self.tabCounts = tabCounts
@@ -132,7 +135,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 let urls = (1...count).map { t in
                     (w == 1 && t == 53 && tab53HasNavigated) ? "https://w1.example/done" : "https://w\(w).example/\(t)"
                 }
-                return .titledTabs(id: legacyEnumeration ? nil : idBase + w, profile: "個人", urls: urls)
+                return .titledTabs(id: legacyEnumeration ? nil : idBase + w, profile: profiles?[offset] ?? "個人", urls: urls)
             })
         }
 
@@ -238,7 +241,13 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                     throw SafariBrowserError.appleScriptFailed(
                         "execution error: Safari got an error: Can’t get tab. Invalid index. (-1719)")
                 }
-                if let waitPollAnswer { return waitPollAnswer }
+                if let waitPollAnswer {
+                    // #475: a tab named by its URL answers with the address it had just before.
+                    guard script.contains("set _u to URL of"), let t = Self.firstInt(after: "set _t to tab ", in: script),
+                          let id = Self.firstInt(after: "of window id ", in: script) else { return waitPollAnswer }
+                    let list = lock.withLock { urls(ofWindow: id - idBase) }
+                    return (t >= 1 && t <= list.count ? list[t - 1] : "") + "\u{1D}" + waitPollAnswer
+                }
                 if script.contains("'SB1:OK:'") {
                     let dispatch = lock.withLock { () -> Int in wrapperDispatches += 1; return wrapperDispatches }
                     if dispatch <= guardTripsOnFirstWrapperDispatches {
