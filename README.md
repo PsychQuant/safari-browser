@@ -1578,8 +1578,8 @@ transmission, and the complete response; `exec` has an explicit 60-second deadli
 Partial bytes do not restart the clock. A connection failure, incompatible handshake,
 or unknown method before execution falls back with `[daemon fallback: <reason>]`.
 A daemon of another build is an incompatible handshake (#304): the CLI sends nothing and
-runs stateless. Since #320 the two compare the binary itself, so a rebuild counts as another
-build even without a version stamp, and a build from a changed working tree can use the
+runs stateless. Since #320 the two compare the binary itself, so a rebuild that changes the
+compiled code counts as another build even without a version stamp, and a build from a changed working tree can use the
 daemon that it started. Restart the daemon with `daemon stop` and `daemon start`. From a CLI that
 includes #304, `daemon stop` and `daemon status` reach a daemon of any build whose handshake
 they can decode (an older CLI cannot stop a newer stamped daemon:

@@ -4,9 +4,9 @@ import Foundation
 ///
 /// Section 5 of `daemon-security-hardening` evolves the version
 /// representation from a bare semver string to a structured
-/// `(semver, commit, dirty, vendor)` quadruple. The handshake
-/// emitted as the first line on every new connection now carries
-/// all four fields so the comparison can refuse to match when:
+/// `(semver, commit, dirty, vendor)` quadruple, and #320 adds the binary
+/// itself (`image`). When both sides name their binary, that alone decides.
+/// Where one does not, the four fields do, and refuse to match when:
 ///
 /// - **Either side reports `dirty: true`** (uncommitted changes on the
 ///   build that produced the binary). This prevents a WIP daemon from
@@ -136,7 +136,9 @@ enum DaemonProtocol {
         } else {
             vendor = base.vendor
         }
-        let named = ["SEMVER", "COMMIT", "DIRTY", "VENDOR"].contains { env["SAFARI_BROWSER_BUILD_\($0)"]?.nonEmpty != nil }
+        // A `DIRTY` that changes nothing names no identity.
+        let named = ["SEMVER", "COMMIT", "VENDOR"].contains { env["SAFARI_BROWSER_BUILD_\($0)"]?.nonEmpty != nil }
+            || ["1", "0"].contains(env["SAFARI_BROWSER_BUILD_DIRTY"])
         return Version(semver: semver, commit: commit, dirty: dirty, vendor: vendor, image: named ? nil : try? image())
     }
 

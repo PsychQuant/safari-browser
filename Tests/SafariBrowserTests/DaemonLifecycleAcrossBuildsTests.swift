@@ -111,6 +111,21 @@ final class DaemonLifecycleAcrossBuildsTests: XCTestCase {
         }
     }
 
+    /// One stamp, two binaries: the warning names the binaries, or it would show the same text twice.
+    // spectra-scenario: persistent-daemon / The binary decides when both sides name it / what the warning says
+    func testTheRefusalNamesTheBinariesOfOneStamp() async throws {
+        let here = DaemonProtocol.currentVersion, theirs = String(repeating: "c3", count: 16)
+        let ours = try XCTUnwrap(here.image).prefix(8)
+        let daemon = try OtherBuildDaemon(version: .init(semver: here.semver, commit: here.commit, dirty: here.dirty, vendor: here.vendor, image: theirs))
+        do {
+            _ = try await daemon.request("js")
+            XCTFail("another binary")
+        } catch DaemonClient.Error.remoteError(let code, let message) {
+            XCTAssertEqual(code, "versionMismatch")
+            XCTAssertTrue(message.contains("binary c3c3c3c3") && message.contains("binary \(ours)"), message)
+        }
+    }
+
     /// The exemption is a closed list of two; a lifecycle method added to the
     /// server later fails here until someone decides whether it may cross builds.
     func testTheExemptMethodsAreExactlyTheServersLifecycleMethods() {
