@@ -5327,7 +5327,6 @@ enum SafariBridge {
         // thread observing termination — in that case terminationStatus is 0
         // and we should treat the run as successful, not a timeout.
         if didTimeout.value && process.terminationStatus != 0 {
-            let cmdStr = ([executable] + arguments).joined(separator: " ")
             // #89: an osascript timeout against Safari is far more often a
             // blocking JS dialog than a genuine hang, and "Process timed out"
             // sends the reader looking at permissions, Spaces and Apple Events
@@ -5335,7 +5334,7 @@ enum SafariBridge {
             // wrong — the cost only lands on a run that already failed.
             // Use ceil so sub-second timeouts don't render as "0 seconds".
             throw SafariBrowserError.processTimedOut(
-                command: cmdStr,
+                command: executable, // not its arguments: a script has the address of a page in it (#518)
                 seconds: max(1, Int(timeout.rounded(.up)))
             )
         }

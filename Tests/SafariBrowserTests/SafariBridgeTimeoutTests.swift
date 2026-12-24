@@ -33,6 +33,23 @@ final class SafariBridgeTimeoutTests: XCTestCase {
         XCTAssertLessThan(elapsed, 5.0, "Timeout took too long: \(elapsed)s")
     }
 
+    /// #518: what the program was given is a script, with the address of a page in it. The message and the payload, which a
+    /// daemon writes to its log, name the program only.
+    // spectra-scenario: document-targeting / a program that runs out of time / a script with an address in it
+    func testATimeoutNamesTheProgramAndNotWhatItWasGiven() async throws {
+        let script = "delay 60\n-- https://a.example/reset?token=SECRET"
+        do {
+            _ = try await SafariBridge.runShell("/usr/bin/osascript", ["-e", script], timeout: 0.5)
+            XCTFail("it ends after 60 seconds")
+        } catch let error as SafariBrowserError {
+            guard case .processTimedOut = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(error.localizedDescription.hasPrefix("Process timed out after 1 seconds: /usr/bin/osascript\n"), error.localizedDescription)
+            for text in [error.localizedDescription, "\(error)"] {
+                for part in ["SECRET", "a.example", "delay"] { XCTAssertFalse(text.contains(part), text) }
+            }
+        }
+    }
+
     func testRunShellPropagatesNonZeroExitWhenNotTimedOut() async throws {
         do {
             _ = try await SafariBridge.runShell(
