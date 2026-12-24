@@ -2,8 +2,8 @@ import XCTest
 @testable import SafariBrowser
 
 /// #364: the profile of a window is what is left of its name without the title of its current tab. Safari writes
-/// `<profile> — <title>` for a window of a named profile and `<title>` for one of the default profile (the first was
-/// checked on Safari 27.4, by comparison only).
+/// `<profile> — <title>` for a window of a named profile (checked on Safari 27.4, by comparison only). Whether one of
+/// the default profile has the title alone was not checked.
 final class WindowProfileTests: XCTestCase {
 
     private func profile(_ name: String?, _ titles: [String], current: Int = 1) throws -> String? {
@@ -83,7 +83,7 @@ final class WindowProfileTests: XCTestCase {
     }
 
     /// The script itself, run by `osascript`, with Safari's answers in place of its reads. Each answer list is used from
-    /// the front, and its last one again.
+    /// the front, and its last one again. The name "!" is a window that is gone (-1728), and an empty list one without tabs.
     private func enumerate(names: [String], current: [Int], titles: [[String]], byPosition: Bool = false) async throws -> (window: SafariBridge.WindowInfo, nameReads: Int) {
         func list(_ values: [String]) -> String { "{" + values.joined(separator: ", ") + "}" }
         func text(_ value: String) -> String { "\"" + value + "\"" }
@@ -107,6 +107,7 @@ final class WindowProfileTests: XCTestCase {
                 set nameReads to nameReads + 1
                 set answer to item 1 of nameList
                 if (count of nameList) > 1 then set nameList to rest of nameList
+                if answer is "!" then error "Can’t get window id 7." number -1728
                 return answer
             end takeName
             on takeIndex()
@@ -158,6 +159,9 @@ final class WindowProfileTests: XCTestCase {
             got = try await enumerate(names: ["Work — a", "b"], current: [2], titles: [["Work — a", "b"]], byPosition: byPosition)
             XCTAssertNil(got.window.profile)
             XCTAssertEqual(got.window.currentTabIndex, 2)
+            // Only a capital letter differs.
+            got = try await enumerate(names: ["Work — mail — Inbox", "Work — Mail — Inbox"], current: [1], titles: [["Mail — Inbox"]], byPosition: byPosition)
+            XCTAssertEqual(got.window.profile, "Work")
             // A tab was closed as well: the second reading counts the tabs again.
             got = try await enumerate(names: ["Work — a", "Work — b"], current: [1], titles: [["a", "b"], ["b"]], byPosition: byPosition)
             XCTAssertEqual(got.window.tabs.map(\.title), ["b"])
@@ -165,10 +169,43 @@ final class WindowProfileTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: window-enumeration / A title does not decide the profile / the current tab is moved
+    /// The person drags the current tab one place on: its name stays, and the title at its old place is another tab's.
+    func testTheWindowIsReadAgainWhenTheCurrentTabWasMoved() async throws {
+        for byPosition in [false, true] {
+            let got = try await enumerate(names: ["Work — Inbox — Gmail"], current: [1, 2], titles: [["Gmail", "Inbox — Gmail"]], byPosition: byPosition)
+            XCTAssertEqual(got.window.profile, "Work")
+            XCTAssertEqual(got.window.currentTabIndex, 2)
+            XCTAssertEqual(got.nameReads, 4)
+        }
+    }
+
+    // spectra-scenario: window-enumeration / A title does not decide the profile / the window closes while it is read again
+    func testWhatWasReadStaysWhenTheWindowIsGone() async throws {
+        for byPosition in [false, true] {
+            // Gone at the second look at the name, at the start of the second reading, and at its end; then without tabs.
+            for (names, titles, profile) in [
+                (["Work — a", "!"], [["a"]], "Work"), (["Work — a", "Work — b", "!"], [["a"]], "Work"),
+                (["Work — a", "Work — b", "Work — c", "!"], [["a"], ["c"]], "Work"), (["Work — a", "Work — b"], [["a"], []], "Work"),
+            ] as [([String], [[String]], String)] {
+                let got = try await enumerate(names: names, current: [1], titles: titles, byPosition: byPosition)
+                XCTAssertEqual(got.window.tabs.count, 1, "\(names)")
+                XCTAssertEqual(got.window.profile, profile, "\(names)")
+            }
+            // Nothing was read yet: the listing fails as before, with Safari's own words.
+            do {
+                _ = try await enumerate(names: ["!"], current: [1], titles: [["a"]], byPosition: byPosition)
+                XCTFail("a window that cannot be read fails the listing")
+            } catch { XCTAssertTrue("\(error)".contains("Can’t get window id 7. (-1728)"), "\(error)") }
+        }
+    }
+
     /// A title that never stands still ends after three readings, and the rule for a name that does not fit counts.
     func testATitleThatNeverStandsStillIsReadThreeTimes() async throws {
-        let got = try await enumerate(names: (1...9).map { "Work — (\($0)) Inbox" }, current: [1], titles: [["Inbox"]])
-        XCTAssertEqual(got.nameReads, 6)
-        XCTAssertEqual(got.window.profile, "Work")
+        for byPosition in [false, true] {
+            let got = try await enumerate(names: (1...9).map { "Work — (\($0)) Inbox" }, current: [1], titles: [["Inbox"]], byPosition: byPosition)
+            XCTAssertEqual(got.nameReads, 6)
+            XCTAssertEqual(got.window.profile, "Work")
+        }
     }
 }

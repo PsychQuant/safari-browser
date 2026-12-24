@@ -68,7 +68,7 @@ extension SafariBridge {
         }
 
         /// The profile of a window by its name and the title of its current tab, which were read one after the other
-        /// (#364). Safari names a window `<profile> — <title>`, and `<title>` in the default profile. So the title is
+        /// (#364). Safari names a window `<profile> — <title>`; one of the default profile may have the title alone. So the title is
         /// taken off the end, and a page cannot put a profile into the name. Compared by Unicode scalars: a `Character`
         /// can join the end of the separator with the start of the title.
         ///

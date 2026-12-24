@@ -82,12 +82,12 @@ final class ZeroTabWindowGuardTests: XCTestCase {
             }
             let lines = after.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty && !$0.hasPrefix("--") }
-            XCTAssertEqual(Array(lines.prefix(3)),
-                           ["repeat 3 times", "set winName to name of \(ref)", "set currentIdx to index of current tab of \(ref)"],
+            XCTAssertEqual(Array(lines.prefix(5)),
+                           ["set got to missing value", "repeat 3 times", "try", "set winName to name of \(ref)", "set currentIdx to index of current tab of \(ref)"],
                            "the current tab is read inside `\(keyword)` (#85)")
         }
-        XCTAssertEqual(s.components(separatedBy: "current tab of window").count - 1, 2,
-                       "no current-tab read outside the two guarded branches")
+        XCTAssertEqual(s.components(separatedBy: "current tab of window").count - 1, 4,
+                       "no current-tab read outside the two guarded branches, each of which reads it before and after the titles (#364)")
     }
 
     // MARK: - #86 getWindowIDViaAX existence validation
