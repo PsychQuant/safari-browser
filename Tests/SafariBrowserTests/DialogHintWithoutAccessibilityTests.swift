@@ -27,12 +27,14 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         calls: Int = 1,
         windows: WindowDialogObservation? = nil,
         looks: Counter = Counter(),
+        listed: [FakeEnumeration.Window]? = nil,
         call: @escaping @Sendable (SafariBridge.TargetDocument) async throws -> String = { try await SafariBridge.doJavaScript("1+1", target: $0) },
         file: StaticString = #filePath, line: UInt = #line
     ) async -> String {
         let context = DaemonRequestContext(probe: probe, environment: environment)
         let target = self.target
-        let runner: DaemonRequestContext.AppleScriptRunner = { _ in
+        let runner: DaemonRequestContext.AppleScriptRunner = { script in
+            if let listed, script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm(listed) }
             if daemon { throw DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.timedOut) }
             if timeout { throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30) }
             throw SafariBrowserError.appleScriptFailed("execution error: fixture (-2700)")
@@ -137,7 +139,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         let line = "a dialog keeps the page of its own window from answering, and can keep the pages of all other Safari windows from it too"
         let cases: [(windows: WindowDialogObservation, says: [String])] = [
             (windows(withDialog: [202]), ["window id 71 did not answer", "a dialog is open in window id 202", line, "dialog list --window-id 202"]),
-            (windows(withDialog: [303, 202, 202], complete: false), ["a dialog may be open in window id 202 and window id 303", line, "dialog list --window-id 202"]),
+            (windows(withDialog: [303, 202, 202], complete: false), ["a dialog may be open in window id 202 and window id 303 (not every Safari window could be read)", line, "dialog list --window-id 202"]),
             // `js "confirm(…)"` opens one in its own window, and the one probe of `js` is used up by then.
             (windows(withDialog: [50, 71]), ["a dialog is open in window id 50 and window id 71", line, "dialog list --window-id 71"]),
             (windows(withDialog: [], complete: false), ["not every Safari window could be read", line, "safari-browser dialog list"]),
@@ -209,10 +211,15 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             }
         }
         // The navigation may have been sent, so the error stays the timeout also when the dialog is in the window itself.
-        let checks = Counter()
-        let printed = await failedCall(probe: { _ in checks.next(); return checks.count == 1 ? .clear : .present(.init(message: "Sure?", buttons: ["OK"])) },
-                                       windows: windows(withDialog: [71]), call: calls[1].1)
-        XCTAssertTrue(printed.contains("BLOCKING DIALOG in window id 71"), printed)
+        let byAddress: @Sendable (SafariBridge.TargetDocument) async throws -> String = { _ in
+            try await SafariBridge.openURL("https://n.example/", target: .urlMatch(.contains("a.example"))); return ""
+        }
+        for call in [calls[1].1, byAddress] {
+            let checks = Counter()
+            let printed = await failedCall(probe: { _ in checks.next(); return checks.count == 1 ? .clear : .present(.init(message: "Sure?", buttons: ["OK"])) },
+                                           windows: windows(withDialog: [71]), listed: [.titledTabs(id: 71, profile: "Work", urls: ["https://a.example/"])], call: call)
+            XCTAssertTrue(printed.contains("BLOCKING DIALOG in window id 71"), printed)
+        }
     }
 
     /// Windows of a dialog each, and one whose reads use all the time they are given.
@@ -220,6 +227,8 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         var windows: [Int], withDialog: Set<Int>, stuck: Int?
         /// The window whose list of children takes this many seconds, and is not read in less.
         var slow: (window: Int, seconds: Double)?
+        /// A dialog that two windows list.
+        var shared: (windows: Set<Int>, dialog: Int)?
         /// The window whose dialog is seen beside a part that cannot be read, and that does not answer the second time.
         var fades: (window: Int, looks: Counter)?
         // A node is a window, or its sheet: the negative number.
@@ -241,6 +250,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
                 if fades.looks.count > 1 { throw DialogProbeReadError.unavailable }
                 return [-node, -9999]
             }
+            if let shared, shared.windows.contains(node) { return [shared.dialog] }
             return withDialog.contains(node) ? [-node] : []
         }
         func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { false }
@@ -256,9 +266,12 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             let worker = BoundedAXWorker()
             if busyFor > 0 { _ = worker.run(budget: 0.01, fallback: 0) { _ in Thread.sleep(forTimeInterval: busyFor); return 0 } }
             let desktop = Desktop(windows: windows, withDialog: [202], stuck: stuck)
-            return GUISession.$live.withValue(GUISession { ["CGSSessionScreenIsLocked": false] }) {
-                GlobalDialogProbe.$shared.withValue(GlobalDialogProbe(worker: worker) { desktop }) {
-                    BlockingDialogGate(environment: [:]).otherWindowLine(than: .id(71), after: .clear)
+            // The look asks the request for the switch of the probe, and the shell of the tests can have it set.
+            return DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                GUISession.$live.withValue(GUISession { ["CGSSessionScreenIsLocked": false] }) {
+                    GlobalDialogProbe.$shared.withValue(GlobalDialogProbe(worker: worker) { desktop }) {
+                        BlockingDialogGate(environment: [:]).otherWindowLine(than: .id(71), after: .clear)
+                    }
                 }
             }
         }
@@ -292,6 +305,15 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
                 XCTAssertEqual(GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs().windowIDsWithDialog, [202], "\(order) \(place)")
             }
         }
+    }
+
+    /// A node that two windows list is one dialog, and which window has it is not known.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / a dialog that two windows list
+    func testADialogThatTwoWindowsListCountsOnce() {
+        let desktop = Desktop(windows: [71, 202], withDialog: [], stuck: nil, shared: ([71, 202], -5))
+        let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs()
+        XCTAssertEqual(seen.windowIDsWithDialog, [71])
+        XCTAssertTrue(seen.isIncomplete)
     }
 
     /// What the first look saw stays, when the second one sees less.

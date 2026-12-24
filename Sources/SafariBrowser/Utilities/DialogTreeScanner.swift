@@ -144,11 +144,15 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             }
             todo = windows.filter { found[$0]?.isComplete != true }
         }
+        var elements = Set<P.Node>()
         for window in windows {
             guard let seen = found[window] else { continue }
             if !seen.isComplete || !snapshot.observedWindowIDs.isDisjoint(with: seen.observedWindowIDs) { snapshot.isComplete = false }
             snapshot.observedWindowIDs.formUnion(seen.observedWindowIDs)
-            snapshot.candidates += seen.candidates
+            // One that two windows list counts once, and then it is not known which of them has it.
+            for candidate in seen.candidates {
+                if elements.insert(candidate.element).inserted { snapshot.candidates.append(candidate) } else { snapshot.isComplete = false }
+            }
         }
         if DispatchTime.now().uptimeNanoseconds >= deadline.uptimeNanoseconds { snapshot.isComplete = false }
     }
