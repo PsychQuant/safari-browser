@@ -136,11 +136,12 @@ final class DialogScopeTests: XCTestCase {
         var after = windows()
         after.nodes[1]!.children = []
         after.nodes[20]!.children = [21]
-        after.nodes[21] = .init(role: "AXSheet")
+        after.nodes[21] = .init(role: "AXSheet", children: [22])
+        after.nodes[22] = .init(role: "AXStaticText", text: "Second question")
         let pressed = await run("dismiss", ["--profile", "Work"], after: after)
         XCTAssertEqual(pressed.pressed, [7], "\(pressed)")
         XCTAssertTrue(pressed.out.hasPrefix("Safari window id 42\n"), pressed.out)
-        XCTAssertTrue(pressed.out.contains("pressed; a dialog is still present in Safari window id 43: "), pressed.out)
+        XCTAssertTrue(pressed.out.hasSuffix("pressed; a dialog is still present in Safari window id 43: \"Second question\"\n"), pressed.out)
     }
 
     // spectra-scenario: scoped-dialog-inspection / Two dialogs in the scope / no text without a scope
@@ -196,7 +197,7 @@ final class DialogScopeTests: XCTestCase {
         for (args, says) in [(["--window", "0"], "--window must be a positive number"), (["--window=-1"], "--window must be a positive number"),
                              (["--window-id", "0"], "--window-id must be a positive"), (["--window", "1", "--window-id", "42"], "exclude each other"),
                              (["--profile", ""], "--profile needs the name"), (["--profile", " "], "--profile needs the name"),
-                             (["--profile", "a\u{1B}[2J"], "--profile needs the name"), (["--url", "a"], "Unknown option '--url'")] {
+                             (["--profile", "a\u{1B}[2J"], "--profile needs the name"), (["--profile", "a\u{9B}b"], "--profile needs the name"), (["--profile", "a\u{7F}"], "--profile needs the name"), (["--url", "a"], "Unknown option '--url'")] {
             XCTAssertThrowsError(try DialogListCommand.parse(args), "\(args)") {
                 XCTAssertTrue(DialogListCommand.message(for: $0).contains(says), "\(args): \(DialogListCommand.message(for: $0))")
             }
