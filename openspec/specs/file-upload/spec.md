@@ -16,7 +16,7 @@ The native file dialog path SHALL:
 3. Use `repeat until exists` polling instead of fixed `delay` for all dialog state transitions
 4. Use `AXDefault` button attribute to click the confirm button (locale-independent), with `keystroke return` as fallback
 
-When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout, and stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
+When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout, except when the check that follows a timeout of the click sees a dialog in that window: what blocks the page is known then, for example an alert that the page opens in the click, and the error names it, as for every command. Otherwise stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
 
 The `--js` flag SHALL force JS DataTransfer regardless of permission state. The `--native` and `--allow-hid` flags SHALL be kept for backward compatibility.
 
@@ -50,7 +50,7 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 #### Scenario: The time runs out in the file dialog
 
 - **WHEN** the click on the file field, or the script that drives the file dialog, does not end within its time limit
-- **THEN** the command fails with the timeout, and stderr says what to do about the dialog
+- **THEN** the command fails with the timeout, and stderr says what to do about the dialog, unless a dialog is seen that explains it
 
 ##### Example: what is said then
 
@@ -60,7 +60,15 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 | the click, with a time limit or that of a request to a daemon | that | yes |
 | the dialog script, with `File dialog did not appear within 10 seconds` | that, and how to recover | no |
 | the dialog script, with `Safari lost focus after activate` | that | no |
+| the click, because the connection to a daemon broke | that | no |
 | the click, because there is no such field | that | no |
+
+##### Example: a dialog of the page in the click
+
+- **GIVEN** a file field whose click opens an alert with the text `Which kind of file?`
+- **WHEN** the click gets no answer in time, and the check that follows sees that alert
+- **THEN** the error says that this dialog blocks the tab, and stderr says nothing of the file dialog
+- **AND** when the check sees none, the error is the timeout and stderr says that the file dialog may be open
 
 #### Scenario: Clipboard preserved during upload
 
