@@ -178,7 +178,7 @@ enum URLText {
     }
 }
 
-/// A tab URL that cannot be carried unredacted: the only way to make one is from a raw URL, which
+/// The address of a tab or of a resource that cannot be carried unredacted: the only way to make one is from a raw URL, which
 /// is redacted on the way in (#227). An error payload that holds one — `targetTabChanged` does —
 /// therefore prints only what may be shown, in `"\(error)"` (which a daemon's wire error and log
 /// line use) as well as in `errorDescription`, and a producer cannot pass a raw string by mistake:
@@ -187,4 +187,11 @@ struct RedactedURL: Equatable, Sendable, CustomStringConvertible {
     let text: String
     init(_ raw: String) { text = URLText.redactURL(raw) }
     var description: String { text }
+
+    /// #229: a line for the errors of `save-image` when something was left out of a resource's address. The query of
+    /// a signed address is a credential, and the usual failure of one, a 403 after it expired, would print it.
+    var shownInFullBy: String {
+        guard text.contains("…"), !text.hasPrefix("data:") else { return "" }
+        return "\nThe address is shown shortened. `save-image --show-url` also prints it whole, on stderr."
+    }
 }

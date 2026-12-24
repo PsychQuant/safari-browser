@@ -578,11 +578,51 @@ final class PDFCacheSafetyTests: XCTestCase {
             let command = try PDFCacheGet.parse(["\(dir.path)/out-\(given).pdf", "--url", "example.org"] + (given ? ["--first-match"] : []))
             try await command.run(paths: c.paths, tabURL: { target, firstMatch in
                 seen.targets.append(target); seen.firstMatch.append(firstMatch)
-                return "https://example.org/0.pdf"
+                return ("https://example.org/0.pdf", false)
             })
             XCTAssertEqual(seen.firstMatch, [given], "first-match given: \(given)")
             XCTAssertEqual(seen.targets, [.urlMatch(.contains("example.org"))])
             XCTAssertTrue(FileManager.default.fileExists(atPath: "\(dir.path)/out-\(given).pdf"))
+        }
+    }
+
+    // spectra-scenario: pdf-cache / the window of the tab looks like a named profile's / a hit and a miss
+    func testATabWhoseWindowLooksLikeANamedProfilesIsWarnedAboutAndNotRefused() async throws {
+        let c = try cache()
+        for (index, prefix) in [true, false].enumerated() {
+            for (address, found) in [("https://example.org/0.pdf", true), ("https://example.org/none.pdf", false)] {
+                let out = "\(dir.path)/profile-\(index)-\(found).pdf"
+                let command = try PDFCacheGet.parse([out, "--url", "example.org"])
+                var notes: [String] = []
+                do {
+                    try await command.run(paths: c.paths, tabURL: { _, _ in (address, prefix) }, note: { notes.append($0) })
+                    XCTAssertTrue(found)
+                } catch { XCTAssertFalse(found, "\(error)") }
+                XCTAssertEqual(FileManager.default.fileExists(atPath: out), found, "the warning refuses nothing")
+                XCTAssertEqual(notes, prefix ? [PDFCacheGet.profileWarning] : [])
+            }
+        }
+        XCTAssertTrue(PDFCacheGet.profileWarning.contains("save-pdf"))
+    }
+
+    // spectra-scenario: pdf-cache / the window of the tab looks like a named profile's / how the window is read
+    func testTheProfileIsReadFromTheNameOfTheWindowOfTheTab() async throws {
+        let windows = FakeEnumeration.sourceForm([
+            .titledTabs(id: 1, profile: nil, urls: ["https://e.org/plain.pdf"]),
+            .titledTabs(id: 2, profile: "Work", urls: ["https://e.org/x", "https://e.org/work.pdf"]),
+        ])
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        for (target, broken, expected) in [
+            (SafariBridge.TargetDocument.urlMatch(.contains("plain")), false, false), (.urlMatch(.contains("work")), false, true),
+            (.windowIndex(2), false, true), (.windowID(1), false, false), (.urlMatch(.contains("e.org")), false, false), (.windowIndex(2), true, false),
+        ] {
+            let answer = try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in
+                    if broken { throw SafariBrowserError.appleScriptFailed("no answer") }
+                    return windows
+                }) { await SafariBridge.windowNameHasProfilePrefix(of: target, firstMatch: false) }
+            }
+            XCTAssertEqual(answer, expected, "\(target) \(broken)")
         }
     }
 
@@ -591,7 +631,7 @@ final class PDFCacheSafetyTests: XCTestCase {
         let command = try PDFCacheGet.parse(["\(dir.path)/out.pdf", "--key", String(c.recordURL.lastPathComponent.prefix(12))])
         try await command.run(paths: c.paths, tabURL: { _, _ in
             XCTFail("a --key selection must not ask Safari for anything")
-            return ""
+            return ("", false)
         })
         XCTAssertTrue(FileManager.default.fileExists(atPath: "\(dir.path)/out.pdf"))
     }

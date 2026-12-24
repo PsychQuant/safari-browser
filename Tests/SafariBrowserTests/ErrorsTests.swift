@@ -430,7 +430,7 @@ final class ErrorsTests: XCTestCase {
 
     func testDownloadFailedWithStatusCode() {
         let error = SafariBrowserError.downloadFailed(
-            url: "https://cdn.example.com/img.jpg",
+            url: RedactedURL("https://cdn.example.com/img.jpg"),
             statusCode: 404,
             reason: "Not Found"
         )
@@ -447,7 +447,7 @@ final class ErrorsTests: XCTestCase {
 
     func testDownloadFailedNetworkError() {
         let error = SafariBrowserError.downloadFailed(
-            url: "https://unreachable.example",
+            url: RedactedURL("https://unreachable.example"),
             statusCode: nil,
             reason: "DNS resolution failed"
         )
@@ -460,7 +460,7 @@ final class ErrorsTests: XCTestCase {
 
     func testDownloadSizeCapExceeded() {
         let error = SafariBrowserError.downloadSizeCapExceeded(
-            url: "https://big.example.com/video.mp4",
+            url: RedactedURL("https://big.example.com/video.mp4"),
             capBytes: 10_485_760,  // 10 MB
             actualBytes: 15_728_640  // 15 MB
         )
@@ -478,7 +478,7 @@ final class ErrorsTests: XCTestCase {
 
     func testUnsupportedURLScheme() {
         let error = SafariBrowserError.unsupportedURLScheme(
-            url: "blob:https://example.com/abc-123",
+            url: RedactedURL("blob:https://example.com/abc-123"),
             scheme: "blob"
         )
         let description = error.errorDescription ?? ""

@@ -109,9 +109,9 @@ enum SafariBrowserError: LocalizedError {
     /// Safari is this command's whole premise — so it cannot be reported as a
     /// no-op.
     case dialogPressUnconfirmed(axError: Int32, certainlyNotDelivered: Bool)
-    case downloadFailed(url: String, statusCode: Int?, reason: String)
-    case downloadSizeCapExceeded(url: String, capBytes: Int, actualBytes: Int)
-    case unsupportedURLScheme(url: String, scheme: String)
+    case downloadFailed(url: RedactedURL, statusCode: Int?, reason: String)
+    case downloadSizeCapExceeded(url: RedactedURL, capBytes: Int, actualBytes: Int)
+    case unsupportedURLScheme(url: RedactedURL, scheme: String)
     case axOperationFailed(String)
     case windowIdentityAmbiguous(reason: String)
     /// #227: `actualURL` is a `RedactedURL`, so the payload cannot hold a URL with its query.
@@ -588,7 +588,7 @@ enum SafariBrowserError: LocalizedError {
             }
             return """
                 Download failed for \(url): \(statusText)
-                Reason: \(reason)
+                Reason: \(reason)\(url.shownInFullBy)
                 Common fixes:
                   - If HTTP 403 / 401, the server may gate on authentication
                     — retry with `--with-cookies` to inherit Safari's
@@ -604,7 +604,7 @@ enum SafariBrowserError: LocalizedError {
             return """
                 Download size \(String(format: "%.2f", actualMB)) MB exceeds \
                 the \(String(format: "%.0f", capMB)) MB hard cap for \
-                `--with-cookies` on \(url).
+                `--with-cookies` on \(url).\(url.shownInFullBy)
                 The `--with-cookies` path transfers bytes as base64 through
                 Safari's JS bridge; the cap prevents V8 memory pressure
                 (see `upload --js` safety history).

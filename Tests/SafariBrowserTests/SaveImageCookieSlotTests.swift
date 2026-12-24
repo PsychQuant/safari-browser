@@ -138,6 +138,20 @@ final class SaveImageCookieSlotTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.keys(withPrefix: "__sbr_"), [])
     }
 
+    // spectra-scenario: save-image / the address of a resource in an error / the page repeats the address in its error
+    func testAnErrorOfThePageThatRepeatsTheAddressIsShortenedToo() async {
+        let address = "https://cdn.example/x.jpg?sig=MARKER"
+        let page = makePage(bodies: [:])
+        page.evaluate("window.fetch = function(u){ throw new Error('cannot load ' + u); }")
+        do {
+            _ = try await fetch(address, page)
+            XCTFail("the fetch throws")
+        } catch {
+            XCTAssertFalse("\(error) \(error.localizedDescription)".contains("MARKER"), "\(error)")
+            XCTAssertTrue("\(error)".contains("cannot load https://cdn.example/x.jpg"), "\(error)")
+        }
+    }
+
     func testOverTheCapFailsClosedWithTheSizeThePageReported() async {
         let page = makePage(bodies: [Self.first: (status: 200, bytes: Data(repeating: 0x43, count: 100))])
         do {

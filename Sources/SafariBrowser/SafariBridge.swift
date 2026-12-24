@@ -525,6 +525,15 @@ enum SafariBridge {
         return .windowIndex(resolved.windowIndex)
     }
 
+    /// Whether the name of the target's window begins as the name of a window of a named profile does (#243). A page
+    /// title can look the same, and the default profile can have a prefix too, so this can carry a warning and
+    /// nothing more. False when the windows cannot be read.
+    static func windowNameHasProfilePrefix(of target: TargetDocument, firstMatch: Bool) async -> Bool {
+        guard let windows = try? await listAllWindows(),
+              let resolved = try? resolveNativeTargetInWindows(target, windows: windows, firstMatch: firstMatch) else { return false }
+        return windows.first { $0.windowIndex == resolved.windowIndex }?.profile != nil
+    }
+
     // MARK: - Positional target anchoring (#180)
 
     /// The two facts a positional target needs to become identity-anchored:
@@ -2094,7 +2103,7 @@ enum SafariBridge {
               let urlJSONFull = String(data: urlJSONData, encoding: .utf8),
               urlJSONFull.hasPrefix("["), urlJSONFull.hasSuffix("]") else {
             throw SafariBrowserError.downloadFailed(
-                url: url, statusCode: nil, reason: "could not JSON-encode URL for JS fetch"
+                url: RedactedURL(url), statusCode: nil, reason: "could not JSON-encode URL for JS fetch"
             )
         }
         let urlJS = String(urlJSONFull.dropFirst().dropLast())
@@ -2159,7 +2168,7 @@ enum SafariBridge {
                 if doneStr == "true" { break }
                 if doneStr == "gone" {
                     throw SafariBrowserError.downloadFailed(
-                        url: url, statusCode: nil,
+                        url: RedactedURL(url), statusCode: nil,
                         reason: "the page was replaced before the fetch completed"
                     )
                 }
@@ -2168,7 +2177,7 @@ enum SafariBridge {
             }
             if iterations >= maxIterations {
                 throw SafariBrowserError.downloadFailed(
-                    url: url, statusCode: nil,
+                    url: RedactedURL(url), statusCode: nil,
                     reason: "fetch did not complete within \(Int(timeoutSeconds)) seconds"
                 )
             }
@@ -2180,18 +2189,19 @@ enum SafariBridge {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let actualBytes = ResultSlot.parseLength(actualBytesStr) ?? 0
 
-            if let errorText = ResultSlot.parseError(errorRaw) {
+            // The page says what the error says, so it could repeat the address.
+            if let errorText = ResultSlot.parseError(errorRaw)?.replacingOccurrences(of: url, with: RedactedURL(url).text) {
                 // Parse HTTP status from 'HTTP:404' prefix if present
                 if errorText == "SIZE_CAP" {
                     throw SafariBrowserError.downloadSizeCapExceeded(
-                        url: url, capBytes: sizeHardCapBytes, actualBytes: actualBytes
+                        url: RedactedURL(url), capBytes: sizeHardCapBytes, actualBytes: actualBytes
                     )
                 }
                 if let range = errorText.range(of: "HTTP:"),
                    let code = Int(errorText[range.upperBound...].prefix(while: { $0.isNumber })) {
-                    throw SafariBrowserError.downloadFailed(url: url, statusCode: code, reason: errorText)
+                    throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: code, reason: errorText)
                 }
-                throw SafariBrowserError.downloadFailed(url: url, statusCode: nil, reason: errorText)
+                throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil, reason: errorText)
             }
 
             // Soft warn if over 5 MB
@@ -2206,7 +2216,7 @@ enum SafariBridge {
             let lenStr = try await doJavaScript(slot.lengthScript, target: target)
             guard let dataURLLen = ResultSlot.parseLength(lenStr), dataURLLen > 0 else {
                 throw SafariBrowserError.downloadFailed(
-                    url: url, statusCode: nil, reason: "empty or malformed data URL response"
+                    url: RedactedURL(url), statusCode: nil, reason: "empty or malformed data URL response"
                 )
             }
             dataURL = try await readResultSlot(slot, length: dataURLLen, target: target)
@@ -2219,14 +2229,14 @@ enum SafariBridge {
         // Parse data URL: data:<mime>;base64,<payload>
         guard let commaRange = dataURL.range(of: ",") else {
             throw SafariBrowserError.downloadFailed(
-                url: url, statusCode: nil,
+                url: RedactedURL(url), statusCode: nil,
                 reason: "malformed data URL (no comma separator between prefix and payload)"
             )
         }
         let payload = String(dataURL[commaRange.upperBound...])
         guard let decoded = Data(base64Encoded: payload) else {
             throw SafariBrowserError.downloadFailed(
-                url: url, statusCode: nil,
+                url: RedactedURL(url), statusCode: nil,
                 reason: "could not base64-decode fetched data URL payload"
             )
         }

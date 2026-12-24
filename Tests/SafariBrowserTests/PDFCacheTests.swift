@@ -756,7 +756,7 @@ final class PDFCacheTests: XCTestCase {
     /// The command exists so that nothing reaches the publisher. This is a tripwire, not a
     /// proof: it fails when one of these files names a network, script or UI-automation API,
     /// so adding one has to be a visible decision. It cannot see an API it does not list.
-    /// The command file reaches Safari for exactly one passive read — the target tab's URL.
+    /// The command file reaches Safari for two passive reads: the target tab's URL, and the name of its window (#243).
     func testTheImplementationNamesNoNetworkScriptOrControlAPI() throws {
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -782,7 +782,7 @@ final class PDFCacheTests: XCTestCase {
                 Range($0.range(at: 1), in: code).map { String(code[$0]) }
             })
             if file == "Commands/PDFCacheCommand.swift" {
-                XCTAssertEqual(bridgeCalls, ["getCurrentURL"], "\(file): \(bridgeCalls)")
+                XCTAssertEqual(bridgeCalls, ["getCurrentURL", "windowNameHasProfilePrefix"], "\(file): \(bridgeCalls)")
             } else {
                 XCTAssertEqual(bridgeCalls, [], "\(file): \(bridgeCalls)")
             }
