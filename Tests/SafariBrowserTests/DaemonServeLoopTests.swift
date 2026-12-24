@@ -118,6 +118,28 @@ final class DaemonServeLoopTests: XCTestCase {
 
     // MARK: - daemon.status method
 
+    // spectra-scenario: persistent-daemon / Status includes required fields / the number of compiled scripts
+    // spectra-scenario: persistent-daemon / Repeated commands do not re-compile AppleScript / a daemon that has just started
+    func testDaemonStatusCountsTheCompiledScripts() async throws {
+        let loop = DaemonServeLoop.Server()
+        try await loop.start(socketPath: socketPath, pidPath: pidPath, idleTimeout: 60)
+        defer { Task { await loop.stop() } }
+        let fd = try TestUnixSocket.connect(path: socketPath)
+        defer { close(fd) }
+        func ask(_ request: String) throws -> [String: Any] {
+            try TestUnixSocket.writeLine(fd: fd, line: request)
+            let answer = try JSONSerialization.jsonObject(with: Data(try TestUnixSocket.readLine(fd: fd).utf8)) as? [String: Any]
+            return try XCTUnwrap(answer?["result"] as? [String: Any], "\(answer ?? [:])")
+        }
+        let status = #"{"method":"daemon.status","params":{},"requestId":1}"#
+        let run = { (code: String) in "{\"method\":\"applescript.execute\",\"params\":{\"source\":\"\(code)\"},\"requestId\":2}" }
+        XCTAssertEqual(try ask(status)["preCompiledCount"] as? Int, 0, "a daemon that has just started holds no script (#266)")
+        for (code, count) in [("return 1", 1), ("return 1", 1), ("return 2", 2)] {
+            _ = try ask(run(code))
+            XCTAssertEqual(try ask(status)["preCompiledCount"] as? Int, count, code)
+        }
+    }
+
     func testDaemonStatus_method_returnsStats() async throws {
         let loop = DaemonServeLoop.Server()
         try await loop.start(
@@ -140,7 +162,7 @@ final class DaemonServeLoopTests: XCTestCase {
         XCTAssertNotNil(result["pid"], "status should include pid")
         XCTAssertNotNil(result["uptimeSeconds"], "status should include uptime")
         XCTAssertNotNil(result["requestCount"], "status should include request count")
-        XCTAssertEqual(result["preCompiledCount"] as? Int, 0, "a daemon that has just started holds no script (#266)")
+        XCTAssertNotNil(result["preCompiledCount"], "status should include the number of compiled scripts")
         XCTAssertNotNil(result["lastActivityEpoch"], "status should include last activity")
     }
 

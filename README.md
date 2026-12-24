@@ -1367,9 +1367,10 @@ read/write also go through AX (`kAXPositionAttribute` /
 capture — eliminating the R6 cross-API mismatch where resize could
 hit a different window than the capture.
 
-Ambiguity is fail-closed: if AX bounds matching can't uniquely
-identify the requested window, the command throws `windowIdentityAmbiguous`
-instead of silently guessing. Previous rounds silently fell back to
+Ambiguity is fail-closed: when several AX windows have the bounds of the
+requested one and their names do not tell them apart, the command throws
+`windowIdentityAmbiguous`; when none has them, it throws `noSafariWindow`.
+It does not guess. Previous rounds silently fell back to
 "guess by AS-index = AX-index" — R7 removes that path entirely.
 
 ```bash

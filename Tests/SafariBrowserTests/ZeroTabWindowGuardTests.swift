@@ -106,7 +106,8 @@ final class ZeroTabWindowGuardTests: XCTestCase {
     // MARK: - #87 js without a tab in front
 
     /// The page of another window is never used instead: `js` without a target names window 1 in every script,
-    /// and fails when that window has no tab, or when there is no window.
+    /// and does not go on after its error. The script has no check of its own for a window without a tab, as the
+    /// removed templates had: AppleScript raises the error. That error is a stand-in here; Safari was not asked.
     func testJSWithoutATabInFrontFailsAndRunsNowhereElse() async throws {
         let empty = FakeEnumeration.Window.titledTabs(id: 101, profile: nil, urls: [])
         let other = FakeEnumeration.Window.titledTabs(id: 102, profile: nil, urls: ["https://other.example/"])

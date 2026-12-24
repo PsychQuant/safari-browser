@@ -60,7 +60,18 @@ enum PreCompiledScripts {
         /// Keyed by the source's UTF-8 bytes: `String` equality treats canonically equivalent text
         /// (an NFC and an NFD spelling of the same literal) as equal, and the cache would then run one
         /// request's compiled script for another's, though NSAppleScript tells the two apart.
-        private var cache: [[UInt8]: Entry] = [:]
+        private var cache: [[UInt8]: Entry] = [:] { didSet { count.set(cache.count) } }
+
+        /// The number of handles, for a reader that must not wait for a script that is running here (`daemon status`).
+        nonisolated let count = Count()
+
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var number = 0
+            var value: Int { lock.withLock { number } }
+            fileprivate func set(_ new: Int) { lock.withLock { number = new } }
+        }
+
         private var useClock: UInt64 = 0
 
         // No NSAppleScript work occurs until an isolated method is called.
