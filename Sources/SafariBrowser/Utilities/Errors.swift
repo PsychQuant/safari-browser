@@ -47,6 +47,8 @@ enum SafariBrowserError: LocalizedError {
     case ambiguousWindowMatch(pattern: String, matches: [(windowIndex: Int, tabIndex: Int, url: String)], windowIDs: [Int?]? = nil)
     case backgroundTabNotCapturable(windowIndex: Int, tabIndex: Int)
     case noSafariWindow
+    /// #484: a command without a target, and no tab in front for it. `windowIsOpen`: the front window is there, without a tab.
+    case noTabInFront(windowIsOpen: Bool)
     case guiSessionLocked
     case guiSessionUnavailable
     case elementNotFound(String)
@@ -336,6 +338,11 @@ enum SafariBrowserError: LocalizedError {
             return "The macOS GUI session is unavailable. Run this command from an active, logged-in desktop session; Safari windows and dialogs cannot be inspected here."
         case .noSafariWindow:
             return "No Safari window found"
+        case .noTabInFront(windowIsOpen: true):
+            return "Safari's front window has no tab, and this command names none. "
+                + "Open a page with `safari-browser open <url>`, or name a tab: `safari-browser documents --json` lists them, and --url, or --window-id with --tab-in-window, takes one."
+        case .noTabInFront(windowIsOpen: false):
+            return "Safari has no window, so there is no page for this command. Open one with `safari-browser open <url>`."
 
         // MARK: Dialog (#103)
 

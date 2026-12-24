@@ -291,8 +291,8 @@ struct WaitCommand: AsyncParsableCommand {
         switch initial {
         case .documentIndex,
              .windowTab where !(profile ?? "").isEmpty:
-            // One lookup. `resolveToAnchoredTarget` looks the window number it got up once more, within a profile by
-            // another count (#482), which can end in another window, also in one with an id.
+            // One lookup. For a document `resolveToAnchoredTarget` looks the window number it got up once more, and the
+            // windows can have changed places by then.
             anchored = try await SafariBridge.resolveToConcreteTarget(
                 initial, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
         default:
