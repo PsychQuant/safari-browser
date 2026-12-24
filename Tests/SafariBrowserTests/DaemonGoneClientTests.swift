@@ -205,7 +205,7 @@ final class DaemonGoneClientTests: XCTestCase {
     /// The operation is held back until the daemon has seen that the client is gone, then let go.
     // spectra-scenario: persistent-daemon / What is owed to the page still runs / a clean-up that had not begun
     func testACleanUpThatHadNotBegunRunsForAClientThatIsGone() async throws {
-        for (parameters, runs) in [(["cleanup": true], true), (["cleanup": false], false), ([:], false)] as [([String: Any], Bool)] {
+        for (parameters, runs) in [(["cleanup": true], true), (["cleanup": false], false), (["cleanup": 1], false), (["cleanup": "true"], false), ([:], false)] as [([String: Any], Bool)] {
             let mark = FileManager.default.temporaryDirectory.appendingPathComponent("gone-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: mark) }
             let path = "/tmp/gone-\(UUID().uuidString.prefix(8)).sock"
@@ -233,6 +233,26 @@ final class DaemonGoneClientTests: XCTestCase {
             }
             await server.stop()
         }
+    }
+
+    /// Only a single script can say that it is owed to the page. The steps of `exec` are work for the client.
+    func testStepsAreNotOwedToThePageWhateverTheRequestSays() async throws {
+        let path = "/tmp/gone-\(UUID().uuidString.prefix(8)).sock"
+        defer { unlink(path) }
+        let gate = Gate(), entered = expectation(description: "the request is there"), ran = Finished()
+        let server = DaemonServer.Instance(connectionObservation: .init(beforeOperation: { entered.fulfill(); await gate.wait() }))
+        await server.register("exec.runScript") { _ in ran.set("ran"); return Data("{}".utf8) }
+        try await server.start(socketPath: path)
+        let client = try TestUnixSocket.connect(path: path)
+        try TestUnixSocket.writeLine(fd: client, line: #"{"method":"exec.runScript","params":{"cleanup":true},"requestId":1}"#)
+        await fulfillment(of: [entered], timeout: 30)
+        close(client)
+        let seen = await eventually { await server.snapshotInFlight().isEmpty }
+        XCTAssertTrue(seen)
+        await gate.open()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(ran.how)
+        await server.stop()
     }
 
     /// A daemon that ends takes nothing new, also not what is owed to the page.

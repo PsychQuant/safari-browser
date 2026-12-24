@@ -1118,7 +1118,7 @@ enum DaemonServer {
                 }
                 do {
                     let params = try JSONSerialization.data(withJSONObject: paramsValue)
-                    let cleanUp = method == "applescript.execute" && (paramsValue as? [String: Any])?["cleanup"] as? Bool == true
+                    let cleanUp = method == "applescript.execute" && PerformanceTrace.literalTrue((paramsValue as? [String: Any])?["cleanup"])
                     return Self(method: method, params: params, requestIdJSON: id, started: started, rejection: nil,
                                 isCleanUp: cleanUp)
                 } catch {

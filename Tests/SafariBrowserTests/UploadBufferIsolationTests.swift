@@ -183,6 +183,39 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(marks.value[(failed + 1)...].filter { !$0.1 }.map(\.0), [], "the removal is not marked")
     }
 
+    /// A lookup before the removal can wait in the daemon for longer than this command does; the removal would then never
+    /// be sent. It goes to the tab the upload ran in, whichever way that was named.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / a tab named by its address
+    func testTheRemovalNeedsNoLookup() async throws {
+        let file = try file("one.txt", "A", 300_000)
+        let windows = FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://other.example/", "https://w1.example/form"], currentTab: 2)])
+        for target in [["--url", "w1.example"], ["--url", "w1.example", "--first-match"], ["--url-exact", "https://w1.example/form"], ["--url-endswith", "/form"],
+                       ["--url-regex", "w1.*form"], ["--url-regex", "w1.*form", "--profile", "Work"], ["--document", "1"], ["--window-id", "7"], ["--window-id", "7", "--tab-in-window", "2"]] {
+            let page = makePage()
+            page.url = "https://w1.example/form"
+            final class Sent: @unchecked Sendable { private let lock = NSLock(); private var all: [String] = []
+                var scripts: [String] { lock.withLock { all } }; func add(_ s: String) { lock.withLock { all.append(s) } } }
+            let sent = Sent(), command = try UploadCommand.parse(["--js", "#a", file.path] + target)
+            do {
+                try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        sent.add(script)
+                        if script.contains("set windowCount to count of windows") { return windows }
+                        guard script.contains("do JavaScript") else { return script.contains("id of") ? "7" : "https://w1.example/form" }
+                        let answer = try page.respond(script)
+                        if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
+                        return answer
+                    }) { try await command.run() }
+                }
+                XCTFail("reported success")
+            } catch { XCTAssertTrue("\(error)".contains("lost"), "\(target): \(error)") }
+            let after = sent.scripts.lastIndex(where: Self.isChunk).map { Array(sent.scripts[($0 + 1)...]) } ?? []
+            XCTAssertEqual(after.count, 1, "\(target): \(after)")
+            XCTAssertTrue(after.last?.contains("delete window.__sbr_") == true, "\(target)")
+            XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "\(target)")
+        }
+    }
+
     /// Three chunks of the same length: the first one runs twice and the second one is lost.
     // spectra-scenario: file-upload / A part of the file did not reach the page / The second chunk is lost and the first one runs twice
     func testAChunkThatRunsTwiceDoesNotStandInForAMissingOne() async throws {

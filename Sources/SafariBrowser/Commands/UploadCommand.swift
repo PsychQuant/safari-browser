@@ -524,12 +524,23 @@ struct UploadCommand: AsyncParsableCommand {
         let fileName = URL(fileURLWithPath: path).lastPathComponent
         let mimeType = guessMimeType(for: fileName)
 
+        // Each script looks the target up, and the place it ran in is kept: the removal of what the upload left goes
+        // there without a lookup, which could wait in a busy daemon for longer than this command does (#496).
+        var place = target
+        func run(_ script: String) async throws -> String {
+            guard !DaemonRequestContext.isCleaningUp else {
+                return try await SafariBridge.doJavaScript(script, target: SafariBridge.placeOnly(place), warnWriter: warnWriter)
+            }
+            var tab = target
+            let answer = try await SafariBridge.doJavaScript(script, following: &tab, firstMatch: firstMatch, warnWriter: warnWriter)
+            place = tab
+            return answer
+        }
+
         // #396: a field inside a frame has a transfer of its own, bound to the document it started in.
         if let frame {
             let upload = UploadFrame(selector: selector, frame: frame, fileName: fileName, mimeType: mimeType)
-            try await upload.upload(base64) {
-                try await SafariBridge.doJavaScript($0, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-            }
+            try await upload.upload(base64, evaluate: run)
             (warnWriter ?? TargetOptions.stderrWarnWriter)(
                 UploadFrame.oneLine("Gave \(fileName) (\(fileData.count) bytes) to \(selector) in the frame \(frame). ")
                     + "Look at the page to see what it did with the file.\n")
@@ -538,10 +549,7 @@ struct UploadCommand: AsyncParsableCommand {
 
         let buffer = UploadBuffer()
         // Record initial URL (strip fragment) to detect page navigation during chunking
-        let initialURL = try await SafariBridge.doJavaScript(
-            "window.location.href.split('#')[0]",
-            target: target, firstMatch: firstMatch, warnWriter: warnWriter
-        )
+        let initialURL = try await run("window.location.href.split('#')[0]")
 
         do {
             // #24: Transfer base64 in 200KB chunks into an array (NOT String +=).
@@ -549,7 +557,7 @@ struct UploadCommand: AsyncParsableCommand {
             // ~83 GB of transient garbage strings for a 131 MB file and crashed
             // Safari even on 128 GB RAM. Adding to an array is O(1) amortized; final
             // join is a single contiguous allocation.
-            guard try await SafariBridge.doJavaScript(buffer.start, target: target, firstMatch: firstMatch, warnWriter: warnWriter) == "OK" else {
+            guard try await run(buffer.start) == "OK" else {
                 throw SafariBrowserError.appleScriptFailed("JS file injection failed: the page did not answer when the upload started")
             }
             let chunkSize = 200_000
@@ -559,16 +567,13 @@ struct UploadCommand: AsyncParsableCommand {
             while offset < base64.endIndex {
                 let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
                 let chunk = String(base64[offset..<end])
-                _ = try await SafariBridge.doJavaScript(buffer.put(chunk, at: chunkCount), target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+                _ = try await run(buffer.put(chunk, at: chunkCount))
                 offset = end
                 chunkCount += 1
 
                 // Check URL every 10 chunks (strip fragment for comparison)
                 if chunkCount % 10 == 0 {
-                    let currentURL = try await SafariBridge.doJavaScript(
-                        "window.location.href.split('#')[0]",
-                        target: target, firstMatch: firstMatch, warnWriter: warnWriter
-                    )
+                    let currentURL = try await run("window.location.href.split('#')[0]")
                     if currentURL != initialURL {
                         throw SafariBrowserError.appleScriptFailed(
                             Self.navigatedAwayMessage(initialURL: initialURL, currentURL: currentURL)
@@ -583,7 +588,7 @@ struct UploadCommand: AsyncParsableCommand {
             }
 
             // Inject file via DataTransfer — join chunks once, then decode + wrap.
-            let jsResult = try await SafariBridge.doJavaScript("""
+            let jsResult = try await run("""
                 (function(){
                     var s = \(buffer.ref);
                     if (!s) return 'JS_FAILED:the data of this upload is not in the page, so nothing was put in the field; the page may have been reloaded or replaced, or the upload may have stood still for more than ten minutes';
@@ -614,7 +619,7 @@ struct UploadCommand: AsyncParsableCommand {
                         return 'JS_FAILED:' + e.message;
                     }
                 })()
-                """, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+                """)
 
             if jsResult == "NOT_FOUND" {
                 throw SafariBrowserError.elementNotFound(selector)
@@ -627,9 +632,7 @@ struct UploadCommand: AsyncParsableCommand {
             // #454: a round trip that failed leaves the slot in the page. After a timeout the page is busy, and the
             // removal would wait for the same time again; a later call reclaims the slot then.
             guard ResultSlot.removalIsWorthTrying(after: error) else { throw error }
-            _ = try? await DaemonRequestContext.cleaningUp {
-                try await SafariBridge.doJavaScript(buffer.delete, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-            }
+            _ = try? await DaemonRequestContext.cleaningUp { try await run(buffer.delete) }
             throw error
         }
     }

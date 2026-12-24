@@ -2406,6 +2406,13 @@ enum SafariBridge {
                                       profile: profile, captureURL: captureURL)
     }
 
+    /// The same place, whatever address it shows now (#496). For what may run in any page without harm, such as the
+    /// removal of a slot with a name of its own: nothing is looked up first.
+    static func placeOnly(_ target: TargetDocument) -> TargetDocument {
+        guard case .resolvedTab(let window, let tab, _, let profile) = target else { return target }
+        return .resolvedTab(windowID: window, tabInWindow: tab, rematch: nil, profile: profile)
+    }
+
     /// As above for a command that reads more than once: `target` becomes the tab the code ran in, so that the next
     /// read goes there too, and a tab that had to be looked up again is named once, not by every read (#233).
     static func doJavaScript(
