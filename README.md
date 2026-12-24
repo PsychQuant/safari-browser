@@ -1544,7 +1544,7 @@ Long-running daemon that reuses compiled AppleScript handles and can avoid repea
 
 ```bash
 safari-browser daemon start            # fork detached, listen on Unix socket
-safari-browser daemon status           # pid, uptime, request count, last activity
+safari-browser daemon status           # pid, uptime, request count, last request
 safari-browser daemon logs             # tail daemon log
 safari-browser daemon stop             # shut down + clean socket/pid
 

@@ -532,6 +532,7 @@ def valid_daemon_status(output, name, process_id):
         rb'  uptime: +[0-9]+s\n'
         rb'  requests served: +[0-9]+\n'
         rb'  pre-compiled scripts: +[0-9]+\n'
+        rb'(?:  last request: +(?:none|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(?:Z|[+-][0-9]{2}:[0-9]{2}))\n)?'  # not in older versions
     )
     return re.fullmatch(pattern, output) is not None
 
