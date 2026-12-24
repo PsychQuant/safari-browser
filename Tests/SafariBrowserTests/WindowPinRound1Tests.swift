@@ -395,7 +395,8 @@ final class WindowPinRound1Tests: XCTestCase {
         let namesAnID = try NSRegularExpression(pattern: #"window id [0-9]"#)
         XCTAssertFalse(fake.scripts.contains { namesAnID.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil },
                        "no script names an id the marker was not wrapped on:\n\(fake.transcript)")
-        XCTAssertEqual(fake.diagnostics, [TargetOptions.pinFallbackNote(window: 2)])
+        // The stand-in has no title to give back, which the marker says as well.
+        XCTAssertEqual(fake.diagnostics.filter { !$0.hasPrefix("[mark-tab:") }, [TargetOptions.pinFallbackNote(window: 2)])
     }
 
     /// The usual case: the client pinned, so the arguments arrive as an id. Without `--profile` there is nothing

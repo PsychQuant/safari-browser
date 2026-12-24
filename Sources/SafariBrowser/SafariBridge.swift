@@ -3018,32 +3018,23 @@ enum SafariBridge {
         try BlockingDialogGate.shared.throwIfBlocked(key)
     }
 
-    /// Set the target document's title via injected JavaScript
-    /// (`document.title = ...`). Used by `tab-ownership-marker` to wrap /
-    /// unwrap the title with a zero-width marker pair. Returns the title
-    /// that was written so callers can compare against later reads to
-    /// detect title-race per Requirement: Best-effort title-restore on
-    /// race.
-    @discardableResult
-    static func setTabTitle(
-        _ newTitle: String,
-        target: TargetDocument = .frontWindow,
-        firstMatch: Bool = false,
-        warnWriter: ((String) -> Void)? = nil,
-        profile: String? = nil
+    /// JavaScript with `marked(t)`: whether a title has the marker pair, as `MarkerConstants.hasMarker` says it.
+    private static func inPageWithMarker(_ body: String) -> String {
+        "(function(){ var b = \(MarkerConstants.prefix.jsStringLiteral), a = \(MarkerConstants.suffix.jsStringLiteral); "
+            + "function marked(t){ return t.length >= b.length + a.length && t.slice(0, b.length) === b && t.slice(-a.length) === a; } "
+            + body + " })()"
+    }
+
+    /// Puts the marker pair around the title, unless it is there, and returns the title that was there. In one step in
+    /// the page (#476): a title that was read first could be written to another tab than the one it was read from.
+    /// `target` becomes the tab that was marked.
+    private static func putTitleMarker(
+        following target: inout TargetDocument, firstMatch: Bool, warnWriter: ((String) -> Void)?, profile: String?
     ) async throws -> String {
-        // Use JS path because `set name of <docRef>` in AppleScript is
-        // unreliable across Safari versions and gets immediately
-        // overwritten when the page's own <title> updates. Setting
-        // `document.title` is the canonical web-standard mechanism.
-        _ = try await doJavaScript(
-            "document.title = \(newTitle.jsStringLiteral)",
-            target: target,
-            firstMatch: firstMatch,
-            warnWriter: warnWriter,
-            profile: profile
-        )
-        return newTitle
+        // Framed as `documentTitleScript` is.
+        parseDocumentTitleReply(try await doJavaScript(
+            inPageWithMarker("var t = document.title; if (!marked(t)) document.title = b + t + a; return '\(documentTitleFramePrefix)' + t + '\\u001e';"),
+            following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile))
     }
 
     /// Takes the marker pair off the title, when it has one, in one step in the page (#233): a title that was read
@@ -3051,20 +3042,13 @@ enum SafariBridge {
     static func removeTitleMarker(
         target: TargetDocument, firstMatch: Bool, warnWriter: ((String) -> Void)?, profile: String?
     ) async throws {
-        let (before, after) = (MarkerConstants.prefix.jsStringLiteral, MarkerConstants.suffix.jsStringLiteral)
         _ = try await doJavaScript(
-            "(function(){ var b = \(before), a = \(after), t = document.title; "
-                + "if (t.length >= b.length + a.length && t.slice(0, b.length) === b && t.slice(-a.length) === a) "
-                + "document.title = t.slice(b.length, t.length - a.length); return ''; })()",
+            inPageWithMarker("var t = document.title; if (marked(t)) document.title = t.slice(b.length, t.length - a.length); return '';"),
             target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
     }
 
-    /// Read `document.title` via JS so the value is symmetric with
-    /// `setTabTitle`. The user-facing `getCurrentTitle` returns Safari's
-    /// window title (which prepends the macOS username), so it's NOT
-    /// suitable for marker round-trip equality checks. This helper is
-    /// the read-side counterpart used by `markTabIfRequested` /
-    /// `tab is-marked` / unwrap-cleanup so wrap/unwrap match exactly.
+    /// Read `document.title` via JS, for `tab is-marked`. The user-facing `getCurrentTitle` returns Safari's window
+    /// title (which prepends the macOS username), so it is NOT suitable to look for the marker.
     ///
     /// #329: the title comes back framed (`documentTitleScript`), because the
     /// daemon trims whitespace from both ends of every answer and Foundation's
@@ -3127,102 +3111,67 @@ enum SafariBridge {
         case .persist:
             // A cancelled request does not wrap a title for a caller that has gone.
             try Task.checkCancellation()
-            // Read via document.title (NOT window title) so the value
-            // round-trips symmetrically with setTabTitle. Safari's
-            // window title prepends the macOS username, which would
-            // break marker equality on next read.
-            let original = try await getDocumentTitle(
-                target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            )
-            let wrapped = MarkerConstants.wrap(title: original)
-            try await setTabTitle(
-                wrapped, target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            )
+            var marked = target
+            _ = try await putTitleMarker(following: &marked, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             return try await operation()
 
         case .ephemeral:
             // As for `.persist`; the restore below still runs when the operation is cancelled.
             try Task.checkCancellation()
-            let original = try await getDocumentTitle(
-                target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            )
-            let wrapped = MarkerConstants.wrap(title: original)
-            try await setTabTitle(
-                wrapped, target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            )
+            var marked = target
+            let original = try await putTitleMarker(following: &marked, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             do {
                 let result = try await operation()
-                try await DaemonRequestContext.cleaningUp {
-                    try await unwrapEphemeral(
-                        expectedWrapped: wrapped, original: original,
-                        target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-                    )
-                }
+                await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(of: original, on: marked, firstMatch: firstMatch, profile: profile) }
                 return result
             } catch {
                 // Cleanup runs even when the operation throws — preserve
                 // the original error after best-effort restore.
-                try? await DaemonRequestContext.cleaningUp {
-                    try await unwrapEphemeral(
-                        expectedWrapped: wrapped, original: original,
-                        target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-                    )
-                }
+                await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(of: original, on: marked, firstMatch: firstMatch, profile: profile) }
                 throw error
             }
         }
     }
 
-    /// Cleanup helper for ephemeral markers. Reads the current title and
-    /// only restores when it matches the expected wrapped value — this
-    /// is the title-race guard from Requirement: Best-effort title-restore
-    /// on race. On divergence, emits one stderr warning and no-ops.
-    private static func unwrapEphemeral(
-        expectedWrapped: String,
-        original: String,
-        target: TargetDocument,
-        firstMatch: Bool,
-        warnWriter: ((String) -> Void)?,
-        profile: String? = nil
-    ) async throws {
-        // Read via document.title (NOT window title) so this round-trips
-        // symmetrically with setTabTitle / wrap. Safari prepends the
-        // macOS username to window titles, breaking marker equality.
-        let currentTitle = try await getDocumentTitle(
-            target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-        )
-        if currentTitle == expectedWrapped {
-            try await setTabTitle(
-                original, target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            )
-            return
+    /// Puts `original` back as the title of the tab that was marked, if the title is still the marked one: the check and
+    /// the write are one step in the page. The tab is looked for by its address first, because it can have moved, and
+    /// then at the place where it was marked, because its address can have changed without its title (#476). No other
+    /// title is touched, and nothing is forced: otherwise one line says so. It never fails, since the operation is over
+    /// and its outcome is that of the command.
+    private static func takeOffTitleMarker(of original: String, on target: TargetDocument, firstMatch: Bool, profile: String?) async {
+        let code = inPageWithMarker("var o = \(original.jsStringLiteral); if (document.title !== (marked(o) ? o : b + o + a)) return 'CHANGED'; "
+            + "document.title = o; return 'RESTORED';")
+        var places = [target]
+        if case .resolvedTab(let windowID, let tab, .some, let within) = target {
+            places.append(.resolvedTab(windowID: windowID, tabInWindow: tab, rematch: nil, profile: within))
         }
-        // Title raced — page navigated or JS rewrote it. Best-effort:
-        // emit one warning and skip restore. Do not retry.
-        let msg = "[mark-tab: title changed during operation; original not restored]\n"
-        FileHandle.standardError.write(Data(msg.utf8))
+        for place in places {
+            // Without a `warnWriter`: a tab that is looked up again here was named before.
+            if (try? await doJavaScript(code, target: place, firstMatch: firstMatch, profile: profile)) == "RESTORED" { return }
+        }
+        emitDiagnosticLine("[mark-tab: title changed during operation; original not restored]", warnWriter: nil)
     }
 
-    /// Read the HTML source of the target document. Document-scoped for modal bypass (#21).
+    /// Read the HTML source of the target document. Document-scoped for modal bypass (#21). A tab resolved from a URL
+    /// pattern is checked in the same script and looked up once more, as for its text (#476).
     static func getCurrentSource(
-        target: TargetDocument = .frontWindow,
+        target initialTarget: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
     ) async throws -> String {
-        let docRef = try await resolveToAppleScript(
-            target,
-            firstMatch: firstMatch,
-            warnWriter: warnWriter,
-            profile: profile
-        )
-        return try await readProperty("source", of: docRef, checking: nil) {
-            try await runTargetedAppleScript($0, target: target, profile: profile)
+        var target = initialTarget
+        return try await withTabRetry(following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { target, script in
+            try await checkRegexTarget(target, docRef: script.reference, dialogKey: script.key,
+                                       diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)
+            return try await readProperty("source", of: script.reference, checking: target) {
+                try await runTargetedAppleScript($0, target: target, profile: profile)
+            }
         }
     }
 
     /// Reads `text` or `source`; for a command that reads the page also whether it is drawn (#321).
-    private static func readProperty(_ name: String, of ref: String, checking target: TargetDocument?,
+    private static func readProperty(_ name: String, of ref: String, checking target: TargetDocument,
                                      run: (String) async throws -> String) async throws -> String {
         guard let watch = PageVisibilityWatch.current, watch.asks else {
             return try await run(propertyReadScript(name, docRef: ref, checking: target, visibility: false))
@@ -3231,8 +3180,8 @@ enum SafariBridge {
     }
 
     /// The AppleScript that reads a property of a tab (pure). A tab resolved from a URL pattern is checked
-    /// in the same script, as `jsDispatchScript` does (#233): `text of` reads whatever page the tab
-    /// shows by then. `source` is not checked (nil; #476). The check and the read are two Apple events, not one atomic step. With `visibility`, the state of
+    /// in the same script, as `jsDispatchScript` does (#233, #476): `text of` reads whatever page the tab
+    /// shows by then. The check and the read are two Apple events, not one atomic step. With `visibility`, the state of
     /// the page follows what was read.
     static func propertyReadScript(_ name: String, docRef: String, checking target: TargetDocument?, visibility: Bool) -> String {
         var check = ""

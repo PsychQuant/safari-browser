@@ -1356,7 +1356,7 @@ interfering. A target that resolves to a background tab is refused: the
 capture would show the window's current tab, another page. Users who need
 DOM-level content of a background tab should
 switch tabs first, or use document-scoped commands (`snapshot --url`,
-`get text --url`, `get source --url`) that read via JavaScript without
+`get text --url`, `get source --url`) that read the page without
 touching window focus.
 
 `screenshot` (R7) uses the **AXUIElement private SPI**
