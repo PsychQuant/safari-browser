@@ -162,6 +162,11 @@ final class DialogScopeTests: XCTestCase {
         let expectation = ["--expect-window-id", "42", "--expect-message", "Source Body"]
         let inside = await run("dismiss", ["--profile", "Work"] + expectation)
         XCTAssertEqual(inside.pressed, [7], "\(inside)")
+        var both = windows() // the other window of Work has one too, and is not looked at
+        both.nodes[20]!.children = [21]
+        both.nodes[21] = .init(role: "AXSheet")
+        let narrowed = await run("dismiss", ["--profile", "Work"] + expectation, both)
+        XCTAssertEqual(narrowed.pressed, [7], "\(narrowed)")
         for args in [["--profile", "Home"], ["--window", "1"]] {
             let outside = await run("dismiss", args + expectation)
             XCTAssertEqual(outside.error, DialogDismissCommand.expectationMismatch, "\(args)")
@@ -185,10 +190,27 @@ final class DialogScopeTests: XCTestCase {
         }
     }
 
+    /// Before Safari is asked anything: `parse` runs the checks.
+    // spectra-scenario: scoped-dialog-inspection / Options that name no window / what is refused
     func testOptionsThatNameNoWindowAreRefused() {
-        for args in [["--window", "0"], ["--window=-1"], ["--window", "1", "--window-id", "42"], ["--profile", " "], ["--profile", "a\u{1B}[2J"], ["--url", "a"]] {
-            XCTAssertThrowsError(try DialogListCommand.parse(args), "\(args)")
-            XCTAssertThrowsError(try DialogDismissCommand.parse(["--button", "OK"] + args), "\(args)")
+        for (args, says) in [(["--window", "0"], "--window must be a positive number"), (["--window=-1"], "--window must be a positive number"),
+                             (["--window-id", "0"], "--window-id must be a positive"), (["--window", "1", "--window-id", "42"], "exclude each other"),
+                             (["--profile", ""], "--profile needs the name"), (["--profile", " "], "--profile needs the name"),
+                             (["--profile", "a\u{1B}[2J"], "--profile needs the name"), (["--url", "a"], "Unknown option '--url'")] {
+            XCTAssertThrowsError(try DialogListCommand.parse(args), "\(args)") {
+                XCTAssertTrue(DialogListCommand.message(for: $0).contains(says), "\(args): \(DialogListCommand.message(for: $0))")
+            }
+            XCTAssertThrowsError(try DialogDismissCommand.parse(["--button", "OK"] + args), "\(args)") {
+                XCTAssertTrue(DialogDismissCommand.message(for: $0).contains(says), "\(args): \(DialogDismissCommand.message(for: $0))")
+            }
+        }
+    }
+
+    /// What says to run `dialog list` again says to give the options again: without them it can find another dialog.
+    func testTheAdviceToListAgainNamesTheOptionsOfTheScope() {
+        for error in [SafariBrowserError.dialogButtonNotFound(titled: "a", available: ["b"]), .dialogChangedBeforePress(nowMessage: "a", nowButtons: ["b"]),
+                      .dialogPressUnconfirmed(axError: -25204, certainlyNotDelivered: false)] {
+            XCTAssertTrue(error.localizedDescription.contains("dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given"), error.localizedDescription)
         }
     }
 }
