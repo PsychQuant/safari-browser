@@ -26,23 +26,44 @@ final class UploadGuidanceTests: XCTestCase {
     }
 
     // spectra-scenario: file-upload / The time runs out in the file dialog / what is said then
-    /// A timeout says nothing of what the dialog did: it stays a timeout, and the advice comes on stderr.
+    /// A timeout says nothing of what the dialog did: it stays a timeout, and the advice comes on stderr. Run through the
+    /// steps of the command itself.
     func testATimeoutInTheDialogSaysThatItMayStillBeOpen() async {
-        for (error, advice, text) in [
-            (SafariBrowserError.processTimedOut(command: "/usr/bin/osascript", seconds: 60), true, "Process timed out after 60 seconds: /usr/bin/osascript"),
-            (.appleScriptFailed("File dialog did not appear within 10 seconds"), false, "Recover by either"),
-            (.appleScriptFailed("Safari lost focus after activate"), false, "Safari lost focus after activate"),
-        ] {
-            var said = ""
+        let timeout = SafariBrowserError.processTimedOut(command: "/usr/bin/osascript", seconds: 60)
+        let daemon = DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.timedOut)
+        for (inTheClick, error, said, texts) in [
+            (false, timeout, "The time ran out while the file dialog was being used:", ["Process timed out after 60 seconds: /usr/bin/osascript"]),
+            (true, timeout, "Safari did not answer in time when the file field was clicked:", ["Process timed out after 60 seconds: /usr/bin/osascript"]),
+            (true, daemon, "Safari did not answer in time when the file field was clicked:", [daemon.localizedDescription]),
+            (false, SafariBrowserError.appleScriptFailed("File dialog did not appear within 10 seconds"), nil, ["File dialog did not appear within 10 seconds", "Recover by either"]),
+            (false, SafariBrowserError.appleScriptFailed("Safari lost focus after activate"), nil, ["Safari lost focus after activate"]),
+            (true, SafariBrowserError.elementNotFound("#f"), nil, ["#f"]),
+        ] as [(Bool, any Error, String?, [String])] {
+            var printed: [String] = []
             do {
-                try await UploadCommand.withDialogGuidance(warn: { said += $0 }) { throw error }
+                try await UploadCommand.runNativeUploadEffects(
+                    UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: 1), jsTarget: .windowIndex(1), warn: { printed.append($0) },
+                    runJS: { _, _ in if inTheClick { throw error }; return "OK" }, runScript: { _ in throw error })
                 XCTFail("the error is passed on")
             } catch let thrown {
-                XCTAssertTrue(thrown.localizedDescription.contains(text), "\(thrown)")
-                if advice, case SafariBrowserError.processTimedOut = thrown {} else if advice { XCTFail("not the timeout any more: \(thrown)") }
+                for text in texts { XCTAssertTrue(thrown.localizedDescription.contains(text), "\(thrown)") }
+                XCTAssertEqual(type(of: thrown) == DaemonClient.Error.self, type(of: error) == DaemonClient.Error.self)
             }
-            XCTAssertEqual(said.contains("may still be open") && said.contains("press Esc"), advice, said)
+            // The first line is the warning that the keyboard will be used.
+            XCTAssertEqual(printed.count, said == nil ? 1 : 2, "\(printed)")
+            if let said {
+                XCTAssertTrue(printed.last?.hasPrefix(said + " the file dialog of Safari may be open.\nBefore another try") == true, "\(printed)")
+                XCTAssertTrue(printed.last?.contains("press Esc") == true && printed.last?.hasSuffix("\n") == true, "\(printed)")
+            }
         }
+    }
+
+    /// Before the field is clicked there is no dialog: only the two steps speak of one.
+    func testNothingBeforeTheClickSpeaksOfADialog() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Sources/SafariBrowser/Commands/UploadCommand.swift").standardized, encoding: .utf8)
+        XCTAssertEqual(source.components(separatedBy: "withDialogGuidance(\"").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: "dialogAfterTimeout").count - 1, 3, "the text itself, and the two kinds of timeout")
     }
 
     func testNoGuidanceForUnrelatedError() {

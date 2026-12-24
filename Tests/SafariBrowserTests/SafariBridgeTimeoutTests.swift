@@ -34,8 +34,8 @@ final class SafariBridgeTimeoutTests: XCTestCase {
         XCTAssertLessThan(elapsed, 5.0, "Timeout took too long: \(elapsed)s")
     }
 
-    /// #518: what the program was given is a script, with the address of a page in it. The message and the payload, which a
-    /// daemon writes to its log, name the program only.
+    /// #518: what the program was given is a script, with the address of a page in it. The message and the payload,
+    /// which is what a caller sees that prints the error itself, name the program only.
     // spectra-scenario: document-targeting / a program that runs out of time / a script with an address in it
     func testATimeoutNamesTheProgramAndNotWhatItWasGiven() async throws {
         let script = "delay 60\n-- https://a.example/reset?token=SECRET"
