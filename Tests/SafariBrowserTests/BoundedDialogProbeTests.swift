@@ -47,7 +47,7 @@ final class BoundedDialogProbeTests: XCTestCase {
             lock.lock(); recorded.append((operation, timeout)); lock.unlock()
             if blocked == operation {
                 entered.signal()
-                _ = release.wait(timeout: .now() + 2)
+                _ = release.wait(timeout: .now() + 60)   // each test that blocks lets it go itself
             }
             if failed == operation { throw DialogProbeReadError.unavailable }
         }

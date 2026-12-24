@@ -237,13 +237,26 @@ class CommandPacingTests(unittest.TestCase):
                        SAFARI_BROWSER_PACING_MAX_MS=str(5 * mcp.WAIT * 1000))
             for mode in ['persistent', 'isolated']:
                 with self.subTest(mode=mode):
-                    client = mcp.Client('--timeout=.3', binary=BIN, worker_mode=mode, environment=env)
+                    # A busy machine can answer late, or reach the limit before the request is sent. A new server is
+                    # tried then; a product that does not keep the 0.3 s is late every time (#478, #505).
+                    for attempt in range(1, 21):
+                        client = mcp.Client('--timeout=.3', binary=BIN, worker_mode=mode, environment=env)
+                        try:
+                            client.call('safari.wait', {'positionals': {'milliseconds': '0'}})   # the server is up
+                            start = time.monotonic()
+                            result = client.call('safari.history', {'options': {'limit': '0'}})['result']
+                            elapsed = time.monotonic() - start
+                            self.assertTrue(result['isError'])
+                            failure = result['structuredContent']['failure']
+                            if 'timed out' in failure and 'not executed' not in failure and elapsed < 2:
+                                break
+                        except BaseException:
+                            client.close()
+                            raise
+                        client.close()
+                    else:
+                        self.fail(f'Pacing must not extend the existing host deadline: {elapsed:.1f} s, {failure}')
                     try:
-                        start = time.monotonic()
-                        result = client.call('safari.history', {'options': {'limit': '0'}})['result']
-                        self.assertTrue(result['isError'])
-                        self.assertIn('timed out', result['structuredContent']['failure'])
-                        self.assertLess(time.monotonic() - start, 32, 'Pacing must not extend the existing host deadline')
                         # On a busy machine even a wait of 0 can need longer than the 0.3 s, or find the
                         # last call still ending; the server has recovered when one gets through (#478).
                         # Only these three failures are of that kind; any other ends the test at once.
