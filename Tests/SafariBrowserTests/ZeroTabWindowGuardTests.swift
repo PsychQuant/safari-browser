@@ -83,7 +83,7 @@ final class ZeroTabWindowGuardTests: XCTestCase {
             let lines = after.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty && !$0.hasPrefix("--") }
             XCTAssertEqual(Array(lines.prefix(5)),
-                           ["set got to missing value", "repeat 3 times", "try", "set winName to name of \(ref)", "set currentIdx to index of current tab of \(ref)"],
+                           ["set got to missing value", "repeat with reading from 1 to 3", "try", "set winName to name of \(ref)", "set currentIdx to index of current tab of \(ref)"],
                            "the current tab is read inside `\(keyword)` (#85)")
         }
         XCTAssertEqual(s.components(separatedBy: "current tab of window").count - 1, 4,

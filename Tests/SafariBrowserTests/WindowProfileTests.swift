@@ -83,8 +83,8 @@ final class WindowProfileTests: XCTestCase {
     }
 
     /// The script itself, run by `osascript`, with Safari's answers in place of its reads. Each answer list is used from
-    /// the front, and its last one again. The name "!" is a window that is gone (-1728), and an empty list one without tabs.
-    private func enumerate(names: [String], current: [Int], titles: [[String]], byPosition: Bool = false) async throws -> (window: SafariBridge.WindowInfo, nameReads: Int) {
+    /// the front, and its last one again; the titles go on when the tabs are counted again. The name "!" is a window that is gone (-1728), and an empty list one without tabs.
+    private func enumerate(names: [String], current: [Int], titles: [[String]], byPosition: Bool = false) async throws -> (window: SafariBridge.WindowInfo, nameReads: Int, counts: Int) {
         func list(_ values: [String]) -> String { "{" + values.joined(separator: ", ") + "}" }
         func text(_ value: String) -> String { "\"" + value + "\"" }
         var script = SafariBridge.listAllWindowsScript
@@ -103,6 +103,7 @@ final class WindowProfileTests: XCTestCase {
             property indexList : \(list(current.map(String.init)))
             property titleLists : \(list(titles.map { list($0.map(text)) }))
             property nameReads : 0
+            property tabCounts : 0
             on takeName()
                 set nameReads to nameReads + 1
                 set answer to item 1 of nameList
@@ -116,6 +117,8 @@ final class WindowProfileTests: XCTestCase {
                 return answer
             end takeIndex
             on tabsNow()
+                set tabCounts to tabCounts + 1
+                if tabCounts > 1 and (count of titleLists) > 1 then set titleLists to rest of titleLists
                 return count of item 1 of titleLists
             end tabsNow
             on takeURLs()
@@ -126,17 +129,16 @@ final class WindowProfileTests: XCTestCase {
                 return answer
             end takeURLs
             on takeTitles()
-                set answer to item 1 of titleLists
-                if (count of titleLists) > 1 then set titleLists to rest of titleLists
-                return answer
+                return item 1 of titleLists
             end takeTitles
 
-            """ + script.replacingOccurrences(of: "return output", with: "return {output, nameReads}")
+            """ + script.replacingOccurrences(of: "return output", with: "return {output, nameReads, tabCounts}")
         let out = try await SafariBridge.runShell("/usr/bin/osascript", ["-s", "s", "-e", script], timeout: 20)
         let reply = out.trimmingCharacters(in: .whitespacesAndNewlines)
         let cut = try XCTUnwrap(reply.range(of: "}, ", options: .backwards), reply)
         let window = try XCTUnwrap(SafariBridge.decodeWindowEnumeration(String(reply[reply.index(after: reply.startIndex)..<reply.index(after: cut.lowerBound)])).first)
-        return (window, try XCTUnwrap(Int(reply[cut.upperBound...].dropLast()), reply))
+        let numbers = reply[cut.upperBound...].dropLast().split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        return (window, try XCTUnwrap(numbers.first, reply), try XCTUnwrap(numbers.last, reply))
     }
 
     // spectra-scenario: window-enumeration / A title does not decide the profile / the title or the tab changes while it is read
@@ -184,13 +186,14 @@ final class WindowProfileTests: XCTestCase {
     func testWhatWasReadStaysWhenTheWindowIsGone() async throws {
         for byPosition in [false, true] {
             // Gone at the second look at the name, at the start of the second reading, and at its end; then without tabs.
-            for (names, titles, profile) in [
-                (["Work — a", "!"], [["a"]], "Work"), (["Work — a", "Work — b", "!"], [["a"]], "Work"),
-                (["Work — a", "Work — b", "Work — c", "!"], [["a"], ["c"]], "Work"), (["Work — a", "Work — b"], [["a"], []], "Work"),
+            // The title says which reading was kept: the last complete one.
+            for (names, titles, kept) in [
+                (["Work — a", "!"], [["a"]], "a"), (["Work — a", "Work — b", "!"], [["a"], ["b"]], "a"),
+                (["Work — a", "Work — b", "Work — c", "!"], [["a"], ["c"]], "c"), (["Work — a", "Work — b"], [["a"], []], "a"),
             ] as [([String], [[String]], String)] {
                 let got = try await enumerate(names: names, current: [1], titles: titles, byPosition: byPosition)
-                XCTAssertEqual(got.window.tabs.count, 1, "\(names)")
-                XCTAssertEqual(got.window.profile, profile, "\(names)")
+                XCTAssertEqual(got.window.tabs.map(\.title), [kept], "\(names)")
+                XCTAssertEqual(got.window.profile, "Work", "\(names)")
             }
             // Nothing was read yet: the listing fails as before, with Safari's own words.
             do {
@@ -200,11 +203,16 @@ final class WindowProfileTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: window-enumeration / one reading and the next / names and counts
     /// A title that never stands still ends after three readings, and the rule for a name that does not fit counts.
     func testATitleThatNeverStandsStillIsReadThreeTimes() async throws {
         for byPosition in [false, true] {
+            let still = try await enumerate(names: ["Work — Inbox"], current: [1], titles: [["Inbox"]], byPosition: byPosition)
+            XCTAssertEqual([still.nameReads, still.counts], [2, 1])
+            let again = try await enumerate(names: ["Work — a", "Work — b"], current: [1], titles: [["b"]], byPosition: byPosition)
+            XCTAssertEqual([again.nameReads, again.counts], [4, 2])
             let got = try await enumerate(names: (1...9).map { "Work — (\($0)) Inbox" }, current: [1], titles: [["Inbox"]], byPosition: byPosition)
-            XCTAssertEqual(got.nameReads, 6)
+            XCTAssertEqual([got.nameReads, got.counts], [6, 3], "no count follows the last reading")
             XCTAssertEqual(got.window.profile, "Work")
         }
     }

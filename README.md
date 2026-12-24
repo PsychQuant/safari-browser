@@ -1189,8 +1189,9 @@ the strongest available anchor).
 
 `--profile` (#47) is orthogonal — combine with any other lock flag to
 disambiguate same-URL tabs across Safari profiles. **Detection mechanism**:
-Safari prepends the active profile name to each window title with em-dash
-separator (`<profile> — <page-title>`). AppleScript has no `current profile`
+Safari names the window of a named profile `<profile> — <page-title>`. The
+title of its current tab is taken off the end, and what is in front is the
+profile; a window that has no current tab is judged by its name alone. AppleScript has no `current profile`
 property (verified Safari 18), so this is the only reliable mechanism.
 Currently honored by `js`, `get url / title`, `screenshot`, `documents`;
 other commands accept the flag but the filter is a no-op (broader rollout

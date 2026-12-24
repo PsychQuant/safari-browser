@@ -45,9 +45,7 @@ extension SafariBridge {
         /// First-occurrence split: page titles legitimately contain
         /// em-dashes (e.g. `"Project — Q1"`), so anything after the
         /// first separator stays in the title part. Without a separator
-        /// (default profile or pre-multi-profile Safari) the result is
-        /// `(nil, name)` — `--profile` filter never matches such
-        /// windows, which is the correct behavior.
+        /// the result is `(nil, name)`, and no `--profile` matches.
         ///
         /// - Parameter name: The window's title as returned by
         ///   AppleScript `name of window`.

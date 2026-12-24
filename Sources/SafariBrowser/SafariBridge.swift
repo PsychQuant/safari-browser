@@ -3324,12 +3324,10 @@ enum SafariBridge {
         let title: String
         let url: String
         let isCurrent: Bool
-        /// Active Safari profile name for this tab's window, parsed from
-        /// the window's title prefix `<profile> — <title>` (em-dash
-        /// U+2014). `nil` when:
-        /// - default profile has no prefix
-        /// - pre-Safari 17 (no multi-profile feature)
-        /// - window title transiently empty during page load
+        /// Active Safari profile name for this tab's window: what the name
+        /// of the window has in front of the title of its current tab
+        /// (`<profile> — <title>`, em-dash U+2014). `nil` when nothing is
+        /// in front of it (`UrlMatcher.profile`, #364).
         ///
         /// Per-window value (every tab in the same window shares the
         /// same profile);propagated by `flattenWindowsToDocuments` from
@@ -3424,11 +3422,10 @@ enum SafariBridge {
         /// never 1, so a resolver that compares a tab with this index always switches to the tab.
         let currentTabIndex: Int
         let tabs: [TabInWindow]
-        /// Active Safari profile name for this window, parsed from the
-        /// window's `name` AppleScript property which Safari 17+ formats
-        /// as `<profile> — <page-title>`. `nil` when the window name
-        /// has no profile separator (default profile, pre-multi-profile
-        /// Safari, or transient page-load state). Issue #47.
+        /// Active Safari profile name for this window: what its `name` has
+        /// in front of the title of the current tab, `<profile> — <title>`
+        /// in Safari 17+ (`UrlMatcher.profile`, #364). `nil` when nothing
+        /// is in front of it. Issue #47.
         let profile: String?
         /// Stable AppleScript `id` of the window (#79). Unlike
         /// `windowIndex` (a z-order position that dangles when the user
@@ -4107,7 +4104,7 @@ enum SafariBridge {
                     -- lend this record its name or tabs.
                     -- #364: read again when something changed, as below.
                     set got to missing value
-                    repeat 3 times
+                    repeat with reading from 1 to 3
                         try
                             set winName to name of window w
                             set currentIdx to index of current tab of window w
@@ -4141,6 +4138,7 @@ enum SafariBridge {
                             considering case
                                 if winName = winName2 and currentIdx = currentIdx2 then exit repeat
                             end considering
+                            if reading is 3 then exit repeat
                             set tabCount to count of tabs of window w
                             if tabCount is 0 then exit repeat
                         on error msg number code
@@ -4159,7 +4157,7 @@ enum SafariBridge {
                     -- one. Three readings at most. Once one is complete, it stays
                     -- when a later read fails: the window may be gone by then.
                     set got to missing value
-                    repeat 3 times
+                    repeat with reading from 1 to 3
                         try
                             -- Window-level title carries the profile prefix
                             -- (e.g. "個人 — Plaud Web") on Safari 17+ multi-profile
@@ -4213,6 +4211,7 @@ enum SafariBridge {
                             considering case
                                 if winName = winName2 and currentIdx = currentIdx2 then exit repeat
                             end considering
+                            if reading is 3 then exit repeat
                             set tabCount to count of tabs of window id winID
                             if tabCount is 0 then exit repeat
                         on error msg number code
