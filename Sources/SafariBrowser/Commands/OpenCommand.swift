@@ -225,7 +225,7 @@ enum OpenedTab {
     static func report(_ place: SafariBridge.TabPlace?, foreground: Bool, isNew: Bool = true) {
         guard let place else {
             guard !foreground else { return BackgroundTabs.shown(in: nil) }
-            TargetOptions.stderrWarnWriter("note: Safari did not say which tab it is; find it with `safari-browser documents`. A later command that names no tab is not stopped and acts on the tab in front.\n")
+            TargetOptions.stderrWarnWriter("note: Safari did not say which tab it is; find it with `safari-browser documents`. A later command that names no tab is not stopped because of this page, and acts on the tab in front.\n")
             return
         }
         print(place.flags)

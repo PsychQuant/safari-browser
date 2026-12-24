@@ -8,7 +8,7 @@ struct PdfCommand: AsyncParsableCommand {
 
     static let configuration = CommandConfiguration(
         commandName: "pdf",
-        abstract: "Export page as PDF (requires --allow-hid for keyboard simulation)"
+        abstract: "Export page as PDF (requires --allow-hid: it brings Safari to the front and presses keys; an agent should ask the person first)"
     )
 
     @Argument(help: "Output file path (default: page.pdf)")

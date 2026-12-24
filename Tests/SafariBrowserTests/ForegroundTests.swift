@@ -11,7 +11,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
 
     /// Answers the scripts that say where a new or a closed tab is, on top of the fake. The front window is 101; its tab
     /// `shown` is the current one, and nil is a Safari that does not answer that question.
-    private func respond(_ fake: Fake, shown: Int?) -> @Sendable (String) throws -> String {
+    private func respond(_ fake: Fake, shown: Int?, unnamed: Bool = false) -> @Sendable (String) throws -> String {
         { script in
             if fake.windows.isEmpty, script.contains("if (count of windows) = 0 then") {   // Safari makes a window
                 _ = try? fake.respond(script)
@@ -31,7 +31,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             if script.hasSuffix("to get id of window 1") { return "101" }
             if script.contains("return _place") { return "101,\(Fake.int(after: "close tab ", in: script) ?? 1)\n" }
             guard script.contains("make new ") else { return reply }
-            if fake.windows.isEmpty { return "0,1\n" } // Safari made it and gives its window no id
+            if fake.windows.isEmpty || (unnamed && !script.contains("make new tab")) { return "0,1\n" } // Safari made it and gives its window no id
             return script.contains("window id 202") ? "202,2\n" : "101,3\n"
         }
     }
@@ -39,7 +39,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     private struct Ran { var out = "", err = "", error: Error? }
 
     /// Runs one command after another with one file of notes, as processes of their own would.
-    private func run(_ commands: [[String]], on fake: Fake = Fake(), at minutes: [Double] = [], shown: [Int?] = [], file: String? = nil) async -> [Ran] {
+    private func run(_ commands: [[String]], on fake: Fake = Fake(), at minutes: [Double] = [], shown: [Int?] = [], file: String? = nil, unnamed: Bool = false) async -> [Ran] {
         let notes = file ?? NSTemporaryDirectory() + "sb-notes-\(UUID().uuidString).json"
         defer { if file == nil { Self.remove(notes) } }
         var all: [Ran] = []
@@ -55,7 +55,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
                     try await BackgroundTabs.$now.withValue({ time }) {
                         try await DaemonRequestContext.$current.withValue(context) {
                             try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
-                                try await DaemonRequestContext.$appleScriptRunner.withValue(respond(fake, shown: shown.count > i ? shown[i] : 1)) {
+                                try await DaemonRequestContext.$appleScriptRunner.withValue(respond(fake, shown: shown.count > i ? shown[i] : 1, unnamed: unnamed)) {
                                     if var command = command as? AsyncParsableCommand { try await command.run() } else { try command.run() }
                                 }
                             }
@@ -180,7 +180,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         let ran = await run([["open", Self.page, "--new-window"]], on: Fake(windows: []))[0]
         XCTAssertNil(ran.error)
         XCTAssertEqual(ran.out, "")
-        XCTAssertTrue(ran.err.contains("did not say which tab it is") && ran.err.contains("is not stopped"), ran.err)
+        XCTAssertTrue(ran.err.contains("did not say which tab it is") && ran.err.contains("is not stopped because of this page"), ran.err)
         // A new tab: the script itself runs here up to the point where it would make one.
         for script in [SafariBridge.openURLInNewTabScript(Self.page, window: .front), SafariBridge.openNewTabScript(window: .index(2))] {
             let start = try XCTUnwrap(script.range(of: "set _w to id of ")), make = try XCTUnwrap(script.range(of: "tell window id _w"))
@@ -303,6 +303,37 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(found, allowed)
     }
 
+    /// How many times each file of the source presses a key, comments aside.
+    private static func placesThatPressKeys() throws -> [String: Int] {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        var found: [String: Int] = [:]
+        let word = try NSRegularExpression(pattern: #"\b(?:keystroke|key code|key down|key up)\b|CGEvent|IOHIDPost|AXUIElementPostKeyboardEvent"#)
+        for case let url as URL in try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)) where url.pathExtension == "swift" {
+            for line in try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+                where !["//", "--"].contains(where: line.trimmingCharacters(in: .whitespaces).hasPrefix) {
+                let count = word.numberOfMatches(in: String(line), range: NSRange(line.startIndex..., in: line))
+                if count > 0 { found[url.lastPathComponent, default: 0] += count }
+            }
+        }
+        return found
+    }
+
+    /// Every place in the source that presses a key. A new one has to be added here, with the flag that allows it. The
+    /// three are the one that types a path into a file dialog, for `pdf` and `upload`; without their flag neither runs it.
+    // spectra-scenario: non-interference / New command classified before merge / the places that press keys
+    func testNoOtherPlaceInTheSourcePressesKeys() async throws {
+        let found = try Self.placesThatPressKeys()
+        XCTAssertEqual(found, ["SafariBridge.swift": 3])
+        XCTAssertEqual(SafariBridge.fileDialogNavigationScript(path: "/a").components(separatedBy: "keystroke ").count - 1, 3, "all three are in it")
+
+        let (_, dialogs) = await upload(["--window-id", "202"], on: Fake())
+        XCTAssertEqual(dialogs, [])
+        let exported = await PdfCommand.$nativeExporter.withValue({ _ in XCTFail("no flag was given") }) {
+            await run([["pdf", NSTemporaryDirectory() + UUID().uuidString + ".pdf"]])
+        }
+        XCTAssertTrue(exported[0].error?.localizedDescription.contains("--allow-hid") == true, String(describing: exported[0].error))
+    }
+
     // MARK: a command that names no tab
 
     // spectra-scenario: non-interference / A command that names no tab after a page was opened behind / one that changes the page
@@ -392,6 +423,13 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         for (name, commands, minutes, shown) in cases {
             let ran = await run(commands, at: minutes, shown: shown)
             XCTAssertFalse(ran.last?.error is BackgroundTabNotNamed, name)
+        }
+        // A new window that Safari gives no id is in front after `--foreground`. Behind, it leaves the earlier note as it is.
+        for (flag, stopped) in [(["--foreground"], false), ([], true)] {
+            let ran = await run([open, ["open", Self.page + "b", "--new-window"] + flag, reload], unnamed: true)
+            XCTAssertNil(ran[1].error, String(describing: ran[1].error))
+            XCTAssertEqual(ran[1].out, "", "it has no id")
+            XCTAssertEqual(ran[2].error is BackgroundTabNotNamed, stopped, "\(flag): \(String(describing: ran[2].error))")
         }
         // `tab 2` chose what window 101 shows, so its own note is over for `--profile` as well.
         let chosen = await run([open, ["tab", "2"], ["reload", "--profile", "個人"]])
@@ -663,8 +701,9 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: file-upload / Upload without a flag goes through JavaScript / whatever permissions there are
     func testAnUploadWithoutAFlagOpensNoDialog() async throws {
         let fake = Fake()
-        _ = await run([["upload", "input", #filePath, "--window-id", "202"]], on: fake)
-        XCTAssertFalse(fake.scripts.isEmpty)
+        let (_, dialogs) = await upload(["--window-id", "202"], on: fake)
+        XCTAssertEqual(dialogs, [])
+        XCTAssertTrue(fake.scripts.contains { $0.contains("do JavaScript") }, "\(fake.scripts)")
         XCTAssertFalse(fake.scripts.contains { $0.contains("System Events") || $0.contains("activate") || $0.contains("set index") }, "\(fake.scripts)")
         // The permissions of whoever runs this test are one case only. The other holds because the command does not look.
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

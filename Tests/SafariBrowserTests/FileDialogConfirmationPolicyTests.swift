@@ -36,7 +36,6 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "original")
     }
 
-    // spectra-scenario: non-interference / Initial press has an uncertain result
     func testInitialConfirmationDoesNotRetryAnAttemptedClick() {
         let script = SafariBridge.fileDialogNavigationScript(path: "/tmp/fixture.pdf")
         XCTAssertTrue(script.contains("click defaultBtn"))
@@ -107,6 +106,7 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         XCTAssertEqual(calls.text, "")
     }
 
+    // spectra-scenario: non-interference / Initial press has an uncertain result
     func testGeneratedConfirmationControlFlowWithSyntheticOperations() async throws {
         // Execute the actual generated control flow, replacing only external
         // UI operations with pure AppleScript effects. Never address Safari.

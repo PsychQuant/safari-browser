@@ -79,6 +79,7 @@ final class E2ETests: XCTestCase {
 
     // MARK: - 3.1 E2E Navigation Test
 
+    // spectra-scenario: e2e-tests / Open and verify URL
     func testNavigationOpenAndGetURL() throws {
         let result = try run(["get", "url"])
         XCTAssertEqual(result.exitCode, 0)

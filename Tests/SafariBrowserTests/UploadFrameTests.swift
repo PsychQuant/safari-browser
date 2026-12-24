@@ -254,7 +254,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
     func testTheAdviceAboutABigFileFitsTheFrame() throws {
         let inFrame = try UploadCommand.parse(["input", "/no/such/file", "--js", "--frame", "iframe"])
         let inPage = try UploadCommand.parse(["input", "/no/such/file"])
-        XCTAssertNil(try inFrame.jsSizeNotice(size: 5 * 1_048_576))
+        for command in [inFrame, inPage] { XCTAssertNil(try command.jsSizeNotice(size: 5 * 1_048_576)) }
         let slow = try XCTUnwrap(inFrame.jsSizeNotice(size: 6 * 1_048_576))
         XCTAssertTrue(slow.contains("6.0 MB") && !slow.contains("--native"), slow)
         // Nor is a file dialog advised where the file still goes through JavaScript: it takes the person's screen (#494).
