@@ -343,7 +343,7 @@ enum SafariBrowserError: LocalizedError {
             return "No Safari window found"
         case .noTabInFront(windowIsOpen: true):
             return "Safari's front window has no tab, and this command names none. "
-                + "Open a page with `safari-browser open <url>`, or name a tab: `safari-browser documents` lists them, and --url or --window-id with --tab-in-window takes one."
+                + "Open a page with `safari-browser open <url>`, or name a tab: `safari-browser documents --json` lists them, and --url, or --window-id with --tab-in-window, takes one."
         case .noTabInFront(windowIsOpen: false):
             return "Safari has no window, so there is no page for this command. Open one with `safari-browser open <url>`."
 

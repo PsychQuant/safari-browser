@@ -1100,6 +1100,12 @@ enum SafariBridge {
         }
     }
 
+    /// For a command that works on the front window by its position (`pdf`, the file dialog of `upload`): asked before it
+    /// announces or does anything. `named` is whether a target was given.
+    static func requireTabInFront(named: Bool) async throws {
+        if !named, let missing = try await noTabInFront() { throw missing }
+    }
+
     /// Run an AppleScript against a target document, translating "not found"
     /// errors from `.urlContains` / `.windowIndex` / `.documentIndex` into
     /// the user-friendly `documentNotFound` error that lists all available
@@ -1135,7 +1141,9 @@ enum SafariBridge {
             // it, the daemon runner when NSAppleScript supplies a number.
             if case .frontWindow = target {
                 // Default target: propagate as-is (backward compat), except where nothing is there to read (#484).
-                if case .appleScriptFailed(let message) = error, isObjectNotFound(message), let missing = try await noTabInFront() { throw missing }
+                // With a profile it is that profile's window, not the front one. -10006: what a `set` of `open` answers.
+                if profile == nil, case .appleScriptFailed(let message) = error, isObjectNotFound(message) || message.hasSuffix("(-10006)"),
+                   let missing = try await noTabInFront() { throw missing }
                 throw error
             }
             if case .anchoredCurrentTab = target {
