@@ -716,6 +716,7 @@ suspended the tab, and what to try before following the error's Console.app hint
 their original error. Unknown/stale observations produce no background claim.
 
 Recheck the target, run `safari-browser tab focus` with the same target flags
+(it changes the tab that the window shows, so an agent asks the person first)
 and inspect `safari-browser dialog list`. These steps are not performed
 automatically, and a timed-out action must not be replayed merely because the
 target was in the background. Normal non-empty results add no activity query.

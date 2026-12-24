@@ -14,7 +14,7 @@ struct PdfCommand: AsyncParsableCommand {
     @Argument(help: "Output file path (default: page.pdf)")
     var path: String = "page.pdf"
 
-    @Flag(name: .long, help: "Allow keyboard/mouse simulation (required for PDF export)")
+    @Flag(name: .long, help: "Allow keyboard/mouse simulation (required for PDF export). Brings Safari to the front; an agent should ask the person first (#494).")
     var allowHid = false
 
     @Flag(name: .long, help: "Allow replacing an existing PDF destination (also requires --allow-hid)")
@@ -34,7 +34,8 @@ struct PdfCommand: AsyncParsableCommand {
                 PDF export requires System Events (keyboard/mouse simulation).
                 Re-run with --allow-hid:
                   safari-browser pdf --allow-hid "\(path)"
-                ⚠️  --allow-hid will control your keyboard. Do not type until it completes.
+                ⚠️  --allow-hid brings Safari to the front and controls your keyboard. Do not type until it completes.
+                An agent should ask the person first.
 
                 """.utf8))
             throw SafariBrowserError.appleScriptFailed("PDF export requires --allow-hid flag")

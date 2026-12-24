@@ -1631,6 +1631,7 @@ enum SafariBridge {
                         return ((id of front window) as text) & ",1"
                     end if
                     set _w to id of \(window.reference)
+                    if _w is missing value then error "Safari gives this window no id, so no tab was opened in it. Name another window with --window-id."
                 """
         }
         return """
@@ -1663,10 +1664,12 @@ enum SafariBridge {
             set _before to id of every window
             set _front to 0
             if (count of windows) > 0 then set _front to id of front window
+            if _front is missing value then set _front to 0
             make new document with properties {URL:"\(url.escapedForAppleScript)"}
             set _new to 0
             repeat with _w in (id of every window)
-                if _before does not contain (_w as integer) then set _new to _w as integer
+                set _id to contents of _w
+                if _id is not missing value and _before does not contain _id then set _new to _id
             end repeat
             \(foreground ? "activate" : "if _front is not 0 then set index of window id _front to 1")
             return (_new as text) & ",1"

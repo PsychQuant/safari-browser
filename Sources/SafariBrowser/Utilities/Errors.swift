@@ -679,7 +679,8 @@ enum SafariBrowserError: LocalizedError {
                 tab of the front window. With explicit --window /
                 --tab-in-window / --url targeting, bring the target to front
                 first (e.g. `safari-browser tab <N> --window <M>`) or drop the
-                crop flag.
+                crop flag. That changes what someone who is looking at that window
+                sees: an agent should ask the person first.
                 """
         case .webAreaNotFound(let reason):
             return """

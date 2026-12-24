@@ -249,6 +249,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(UploadFrame.read(upTo: 100, from: piece), Data((7..<10).map { UInt8($0) }))
     }
 
+    // spectra-scenario: file-upload / A field in a same-origin frame / a file above 5 MB
     /// 5 to 10 MB is slow and more is refused, and `--native` is no way out inside a frame.
     func testTheAdviceAboutABigFileFitsTheFrame() throws {
         let inFrame = try UploadCommand.parse(["input", "/no/such/file", "--js", "--frame", "iframe"])

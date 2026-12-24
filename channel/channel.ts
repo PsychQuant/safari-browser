@@ -18,7 +18,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { execFileSync, spawnSync } from "child_process";
 import { unlinkSync, existsSync } from "fs";
-import { commandOutput } from "./command-output.js";
+import { commandFailure, commandOutput } from "./command-output.js";
 
 // --- Configuration ---
 // Monitor loop is OFF by default (#10). Set SB_CHANNEL_MONITOR=1 to enable.
@@ -225,10 +225,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         timeout: 30000,
         encoding: "utf-8",
       });
-      if (run.error) throw Object.assign(run.error, { stderr: run.stderr });
-      if (run.status !== 0) {
-        throw { stderr: run.stderr, message: `exit ${run.status ?? run.signal}` };
-      }
+      if (run.error) throw new Error(commandFailure(run.stderr, run.error.message));
+      if (run.status !== 0) throw new Error(commandFailure(run.stderr, run.status ?? run.signal));
       return {
         content: [{ type: "text" as const, text: commandOutput(run.stdout, run.stderr) }],
       };
@@ -237,7 +235,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         content: [
           {
             type: "text" as const,
-            text: `Error: ${e.stderr?.trim() || e.message}`,
+            text: `Error: ${e.message}`,
           },
         ],
         isError: true,

@@ -25,6 +25,8 @@ enum BackgroundTabs {
         /// nil when `close` closed it.
         var tab: Int?
         let time: TimeInterval
+        /// true after a command chose what the front window shows: the note then counts with `--profile` only.
+        var past: Bool?
     }
 
     /// How long a note counts. A choice: a run that opens a page and goes on with it is over by then, or names its tab.
@@ -57,10 +59,20 @@ enum BackgroundTabs {
     }
 
     /// After a command that chose what the front window shows (`--foreground`, or `tab N` there), a command without a
-    /// target means that page again.
-    static func forget() {
-        guard let file, FileManager.default.fileExists(atPath: file) else { return }
-        _ = change { _ in [] }
+    /// target means that page again. In the other windows nothing was chosen, so their notes stay for `--profile`.
+    /// `window` is nil when the front one is not known; its note stays then as well.
+    static func shown(in window: Int?) {
+        guard !entries().isEmpty else { return }
+        _ = change { all in
+            all.filter { $0.window != window }.map { Entry(window: $0.window, tab: $0.tab, time: $0.time, past: true) }
+        }
+    }
+
+    /// The same for a command that does not know the id of the window it brought to the front. Without a note Safari is
+    /// not asked.
+    static func shownInFront() async {
+        guard !entries().isEmpty else { return }
+        shown(in: await SafariBridge.frontWindowID())
     }
 
     /// `close` closed this tab: the tabs to its right have moved up by one.
@@ -69,7 +81,7 @@ enum BackgroundTabs {
         _ = change { all in
             all.map { entry in
                 guard entry.window == place.window, let tab = entry.tab, tab >= place.tab else { return entry }
-                return Entry(window: entry.window, tab: tab == place.tab ? nil : tab - 1, time: entry.time)
+                return Entry(window: entry.window, tab: tab == place.tab ? nil : tab - 1, time: entry.time, past: entry.past)
             }
         }
     }
@@ -98,7 +110,7 @@ enum BackgroundTabs {
         _ target: TargetOptions, for use: PageUse,
         warn: (String) -> Void = { TargetOptions.stderrWarnWriter($0) }
     ) async throws {
-        guard use != .stepsDecide, !target.hasExplicitTarget, let newest = entries().last else { return }
+        guard use != .stepsDecide, !target.hasExplicitTarget, !entries().isEmpty else { return }
         let last: Entry, inFront: (window: Int, tab: Int)?
         if let profile = target.resolveProfile(), !profile.isEmpty {
             // `--profile` names whose windows, not which tab: the command would act on the front one of that person.
@@ -107,6 +119,7 @@ enum BackgroundTabs {
             last = noted
             inFront = windows.first.flatMap { window in window.windowID.map { ($0, window.currentTabIndex) } }
         } else {
+            guard let newest = entries().last(where: { $0.past != true }) else { return }
             last = newest
             inFront = await SafariBridge.readWindowAnchor(index: 1).map { ($0.windowID, $0.currentTabIndex) }
             try Task.checkCancellation()

@@ -10,3 +10,14 @@ export function commandOutput(stdout, stderr) {
   const said = stderr.trim();
   return [stdout.trim(), said && `[stderr]\n${said}`].filter(Boolean).join("\n\n") || "(no output)";
 }
+
+/**
+ * Why a command failed: what it said on stderr, and else how it ended. The path of the program is not in it.
+ *
+ * @param {string | null | undefined} stderr
+ * @param {number | string | null} end the exit code, the signal, or why it did not start or was stopped
+ * @returns {string}
+ */
+export function commandFailure(stderr, end) {
+  return stderr?.trim() || (typeof end === "number" ? `exit ${end}` : String(end));
+}

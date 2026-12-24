@@ -21,7 +21,7 @@ struct UploadCommand: AsyncParsableCommand {
         discussion: "Needs Accessibility. An agent should ask the person before it uses this flag (#494)."))
     var native = false
 
-    @Flag(name: .long, help: "The same as --native.")
+    @Flag(name: .long, help: "The same as --native; an agent should ask the person first.")
     var allowHid = false
 
     @Option(name: .long, help: """

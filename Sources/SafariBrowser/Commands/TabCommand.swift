@@ -67,7 +67,11 @@ struct TabSwitchCommand: AsyncParsableCommand {
 
         do {
             try await SafariBridge.switchToTab(index, in: window, foreground: foreground)
-            if foreground || (!documentTarget.hasExplicitTarget && documentTarget.resolveProfile() == nil) { BackgroundTabs.forget() }
+            if foreground {
+                await BackgroundTabs.shownInFront()
+            } else if !documentTarget.hasExplicitTarget && documentTarget.resolveProfile() == nil {
+                BackgroundTabs.shown(in: frontID)
+            }
         } catch {
             // A window that closed since it was checked is not a bad tab number.
             if case .id(let id) = window {
@@ -140,7 +144,7 @@ struct TabFocusCommand: AsyncParsableCommand {
             do {
                 try await SafariBridge.switchToTab(resolved.tabIndexInWindow, in: resolved.windowID.map { .id($0) } ?? .index(resolved.windowIndex),
                                                    foreground: foreground)
-                if foreground { BackgroundTabs.forget() }
+                if foreground { await BackgroundTabs.shownInFront() }
             } catch {
                 // A window that closed since it was checked is a targeting miss,
                 // whichever code the `set` answers with.

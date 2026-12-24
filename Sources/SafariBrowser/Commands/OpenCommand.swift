@@ -28,8 +28,8 @@ struct OpenCommand: AsyncParsableCommand {
     @Flag(
         name: .long,
         help: ArgumentHelp(
-            "With --new-window and --profile: open the window in that profile through Safari's menu.",
-            discussion: "Presses File > New Window > New <profile> Window with System Events, which needs Accessibility and brings the new window to the front (#321). English and Traditional Chinese menus."
+            "With --new-window and --profile: open the window in that profile through Safari's menu, in front.",
+            discussion: "Presses File > New Window > New <profile> Window with System Events, which needs Accessibility and brings the new window to the front, so an agent should ask the person first (#321). English and Traditional Chinese menus."
         )
     )
     var allowHid = false
@@ -80,7 +80,7 @@ struct OpenCommand: AsyncParsableCommand {
         if newWindow, let profile = target.resolveProfile(), !allowUnscopedWindow, !allowHid {
             throw ValidationError(
                 "--new-window cannot honor --profile \"\(profile)\": Safari opens a new window in whichever profile it picks, so nothing was opened. "
-                    + "To open a new window of that profile through Safari's menu, add --allow-hid. "
+                    + "To open a new window of that profile through Safari's menu, add --allow-hid; it brings that window to the front, so an agent should ask the person first. "
                     + "To open the page in an existing window of that profile, use `open <url> --new-tab --profile \"\(profile)\"`. "
                     + "To open a new window in whichever profile Safari picks, add --allow-unscoped-window."
             )
@@ -135,7 +135,7 @@ struct OpenCommand: AsyncParsableCommand {
             // and navigates, as for --window-id. `--new-tab` reads the id in its own script.
             let scoped = try await target.pinWindowAtStart(for: .changes).resolveProfileScoped()
             try await SafariBridge.openURL(url, target: scoped, firstMatch: target.firstMatch, foreground: foreground, warnWriter: TargetOptions.stderrWarnWriter)
-            if foreground { BackgroundTabs.forget() }
+            if foreground { await BackgroundTabs.shownInFront() }
             return
         }
 
@@ -154,7 +154,7 @@ struct OpenCommand: AsyncParsableCommand {
             // and navigates, as for --window-id. `--new-tab` reads the id in its own script.
             let scoped = try await target.pinWindowAtStart(for: .stepsDecide).resolveProfileScoped()
             try await SafariBridge.openURL(url, target: scoped, firstMatch: target.firstMatch, foreground: foreground, warnWriter: TargetOptions.stderrWarnWriter)
-            if foreground { BackgroundTabs.forget() }
+            if foreground { await BackgroundTabs.shownInFront() }
             return
         }
 
@@ -224,13 +224,12 @@ struct OpenCommand: AsyncParsableCommand {
 enum OpenedTab {
     static func report(_ place: SafariBridge.TabPlace?, foreground: Bool, isNew: Bool = true) {
         guard let place else {
-            if !foreground {
-                TargetOptions.stderrWarnWriter("note: Safari did not say which tab it is; find it with `safari-browser documents`.\n")
-            }
+            guard !foreground else { return BackgroundTabs.shown(in: nil) }
+            TargetOptions.stderrWarnWriter("note: Safari did not say which tab it is; find it with `safari-browser documents`. A later command that names no tab is not stopped and acts on the tab in front.\n")
             return
         }
         print(place.flags)
-        guard !foreground else { return BackgroundTabs.forget() }
+        guard !foreground else { return BackgroundTabs.shown(in: place.window) }
         if isNew { TargetOptions.stderrWarnWriter("note: opened in the background. Give the flags above to the next command. --foreground shows the page; an agent should ask the person first.\n") }
         if !BackgroundTabs.add(place) {
             TargetOptions.stderrWarnWriter("note: this could not be noted, so a later command that names no tab is not stopped and acts on the tab in front. Give it the flags above.\n")
