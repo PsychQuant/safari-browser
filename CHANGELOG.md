@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A timeout says when a dialog in another window can be the cause** (#489): while a dialog is open in one Safari window, JavaScript in the pages of the others gets no answer, and the command only said that it timed out. It now looks once at all windows and names the one that has a dialog, by its id and without any of the dialog's text. The error is the same, and nothing is pressed.
 - **BREAKING: a captured value in the code of an `exec` step is a string, not code** (#286). It is about `js` steps and the condition of `wait --js`. `exec` used to insert the text of `$name` into the code as it was, so a page title with a quote and some code in it ran as code, also in a tab of another site. Now `$name` in code is a JSON string literal, quotes included: write `'Title: ' + $title`, or `` `Title: ${$title}` ``.
   - A `$name` inside a string, a template, a regular expression or a comment is an error (`referenceIsNotAValue`), and that step is not sent. Scripts of the old form (`'Title: $title'`) stop there instead of giving another result.
   - A captured number is a string as well. `$n * 2` still works, `$n + 1` joins two texts: write `Number($n) + 1`. A captured `false` is a string and counts as true: write `$ok === 'true'`.

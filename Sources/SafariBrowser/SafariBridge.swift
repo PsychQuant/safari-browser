@@ -1104,6 +1104,8 @@ enum SafariBridge {
                     try gate.throwIfBlocked(key)
                     if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
                         emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
+                    } else if let line = gate.otherWindowLine(than: key, after: after) {
+                        emitDiagnosticLine(line, warnWriter: warnWriter)
                     }
                 }
                 await emitBackgroundTabHint(for: diagnosticTarget, after: .timeout, warnWriter: warnWriter)

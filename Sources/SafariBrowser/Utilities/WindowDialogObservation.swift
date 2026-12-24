@@ -37,6 +37,10 @@ struct WindowDialogObservation: Sendable {
     /// Stable identity of the complete unique candidate, including a global
     /// observation. Carries no AX nodes across the worker boundary.
     let singleDialogWindowID: Int?
+    /// #489: the windows in which a dialog was seen, also by a look that was not complete.
+    let windowIDsWithDialog: [Int]
+    /// Whether windows were looked at but not all of them could be read.
+    var isIncomplete: Bool { reason == "incomplete" }
     private let observedWindowIDs: Set<Int>
     private let dialogsByWindowID: [Int: [SafariBridge.BlockingDialog]]
     private let reason: String?
@@ -46,6 +50,7 @@ struct WindowDialogObservation: Sendable {
         singleDialogWindowID = snapshot.isComplete && !snapshot.accessibilityDenied && snapshot.candidates.count == 1
             ? snapshot.candidates[0].windowID : nil
         observedWindowIDs = snapshot.observedWindowIDs
+        windowIDsWithDialog = Set(snapshot.candidates.map(\.windowID)).sorted()
         reason = snapshot.accessibilityDenied ? "denied" : (snapshot.isComplete ? nil : "incomplete")
         var dialogs: [Int: [SafariBridge.BlockingDialog]] = [:]
         if reason == nil {
@@ -61,6 +66,7 @@ struct WindowDialogObservation: Sendable {
         self.scanResult = scanResult
         singleDialogWindowID = nil
         observedWindowIDs = []
+        windowIDsWithDialog = []
         dialogsByWindowID = [:]
     }
 

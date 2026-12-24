@@ -690,6 +690,10 @@ pending dialog may be hidden; after a timeout it also says that Safari may have
 suspended the tab, and what to try before following the error's Console.app hint. These are diagnostic possibilities, not proof; empty text keeps its original success status and timeouts keep
 their original error. Unknown/stale observations produce no background claim.
 
+A dialog in one Safari window can also keep the pages of all the others from
+answering. After a timeout, stderr names a window that has a dialog, by its id
+only: `safari-browser dialog list --window-id <id>` shows what it says (#489).
+
 Recheck the target, run `safari-browser tab focus` with the same target flags
 and inspect `safari-browser dialog list`. These steps are not performed
 automatically, and a timed-out action must not be replayed merely because the
