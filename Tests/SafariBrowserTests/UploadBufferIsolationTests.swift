@@ -219,6 +219,42 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// The tab moved to position 1 after the first script: the scripts after it found it there, and so does the removal.
+    /// Then it closed: the removal finds nothing, and what is asked for the message is not owed to the page.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / the tab moved, or closed
+    func testTheRemovalGoesToTheLastPlaceAndOnlyItIsOwed() async throws {
+        final class Sent: @unchecked Sendable { private let lock = NSLock(); private var all: [(String, Bool)] = []
+            var scripts: [(String, Bool)] { lock.withLock { all } }
+            func add(_ s: String) { lock.withLock { all.append((s, DaemonRequestContext.isCleaningUp)) } } }
+        let file = try file("one.txt", "A", 300_000), form = "https://w1.example/form", other = "https://other.example/"
+        for (target, closes) in [(["--url", "w1.example"], false), (["--url", "w1.example"], true), (["--window-id", "7", "--tab-in-window", "2", "--pinned-from-window", "1"], true)] {
+            let page = makePage(), sent = Sent(), command = try UploadCommand.parse(["--js", "#a", file.path] + target)
+            page.url = form
+            do {
+                try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        let ran = sent.scripts.filter { $0.0.contains("do JavaScript") }.count, failed = sent.scripts.contains { Self.isChunk($0.0) }
+                        sent.add(script)
+                        if script.contains("set windowCount to count of windows") {
+                            return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: closes && failed ? [other] : ran == 0 ? [other, form] : [form, other])])
+                        }
+                        guard script.contains("do JavaScript") else { return script.contains("id of") ? "7" : form }
+                        if closes && failed { throw SafariBrowserError.appleScriptFailed("Can’t get tab. (-1728)") }
+                        if target == ["--url", "w1.example"], ran > 0, script.contains("tab 2 of window id 7") { throw SafariBrowserError.appleScriptFailed("SB_TARGET_CHANGED") }
+                        let answer = try page.respond(script)
+                        if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
+                        return answer
+                    }) { try await command.run() }
+                }
+                XCTFail("reported success")
+            } catch { XCTAssertTrue("\(error)".contains("lost"), "\(target): \(error)") }
+            let owed = sent.scripts.filter(\.1).map(\.0)
+            XCTAssertEqual(owed.count, 1, "\(target) \(closes): \(owed)")
+            XCTAssertTrue(owed.allSatisfy { $0.contains("delete window.__sbr_") && $0.contains(target[0] == "--url" ? "tab 1 of window id 7" : "tab 2 of window id 7") }, "\(target): \(owed)")
+            XCTAssertEqual(page.keys(withPrefix: "__sb").isEmpty, !closes)
+        }
+    }
+
     /// Three chunks of the same length: the first one runs twice and the second one is lost.
     // spectra-scenario: file-upload / A part of the file did not reach the page / The second chunk is lost and the first one runs twice
     func testAChunkThatRunsTwiceDoesNotStandInForAMissingOne() async throws {

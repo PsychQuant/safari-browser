@@ -1133,16 +1133,19 @@ enum SafariBridge {
                             pattern: targetDescription(target),
                             availableDocuments: [windowIDMissNote(pinnedFrom: nil, tabs: true)])
                     }
-                    throw try await pinnedWindowMiss(windowID: windowID, tab: tab, pinnedFrom: pinnedFrom, profile: profile)
+                    throw try await DaemonRequestContext.$isCleaningUp.withValue(false) {
+                        try await pinnedWindowMiss(windowID: windowID, tab: tab, pinnedFrom: pinnedFrom, profile: profile)
+                    }
                 }
                 // #362: an enumeration that failed says so. An empty list here
                 // would read as "nothing is open", a claim nobody checked.
                 // #373: the windows are kept beside their tabs (`listAllDocuments` is this
                 // enumeration, flattened), to tell a profile with no window from one whose
                 // windows have no tabs.
+                // #496: when a clean-up finds its tab gone, the list is for the message and not owed to the page.
                 let windows: [WindowInfo]
                 do {
-                    windows = try await listAllWindows()
+                    windows = try await DaemonRequestContext.$isCleaningUp.withValue(false) { try await listAllWindows() }
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch let failure {
