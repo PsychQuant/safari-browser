@@ -65,7 +65,7 @@ Claude Code plugin 位於另一個 repo：
 
 ### Playbook skills（site-specific 操作手冊）
 
-每個 site-specific 操作流程是 plugin repo `skills/` 底下的獨立 skill，命名 `safari-<site>-<action>/SKILL.md`，與 main `safari-browser` skill 同層。Claude Code 依 description 自動 surface。
+每個 site-specific 操作流程是 plugin repo `skills/` 底下的獨立 skill，命名 `safari-<site>-<action>/SKILL.md`，或（很多網站都有的一種頁面）`<kind>-<action>/SKILL.md`：後者是封閉清單，目前只有 `forms-fill`（#290，要多一個先改規格），與 main `safari-browser` skill 同層。Claude Code 依 description 自動 surface。
 
 - **Contribution guide**: `psychquant-claude-plugins/plugins/safari-browser/skills/CONTRIBUTING-PLAYBOOKS.md`
 - **Authoritative spec**: `openspec/specs/playbook-skills/spec.md`（本 repo）
