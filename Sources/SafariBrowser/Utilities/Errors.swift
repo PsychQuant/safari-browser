@@ -91,19 +91,19 @@ enum SafariBrowserError: LocalizedError {
     /// which is why it is here and not a `ValidationError`: those exit 64 and
     /// print a usage block, telling a script its arguments were wrong when the
     /// world simply had no dialog in it.
-    case noBlockingDialog
+    case noBlockingDialog(windowID: Int? = nil)
     case dialogInspectionIncomplete
     /// More than one window is showing a dialog. Fail-closed per the repo's
     /// multi-match rule: silently taking the first is the silent-wrong-target
     /// failure that rule exists to forbid, and here it would press a button on
     /// a dialog the user cannot see.
-    case ambiguousBlockingDialog(messages: [String])
+    case ambiguousBlockingDialog(messages: [String], windowID: Int? = nil)
     /// The named button is not on the dialog.
     case dialogButtonNotFound(titled: String, available: [String])
     /// Two or more buttons carry the named title.
     case dialogButtonAmbiguous(titled: String, count: Int)
     /// The dialog changed between being read and being pressed.
-    case dialogChangedBeforePress(nowMessage: String, nowButtons: [String])
+    case dialogChangedBeforePress(nowMessage: String, nowButtons: [String], inAnotherWindow: Bool = false)
     /// `AXUIElementPerformAction` did not return success. `delivered` is
     /// deliberately three-valued: `kAXErrorCannotComplete` means messaging
     /// failed *or the application has not yet responded*, and a non-responding
@@ -343,23 +343,28 @@ enum SafariBrowserError: LocalizedError {
         // MARK: Dialog (#103)
 
         case .dialogInspectionIncomplete:
-            return "Dialog inspection could not inspect every Safari window completely within its budget. A blocking dialog may be present; run safari-browser dialog list again before choosing a button."
-        case .noBlockingDialog:
-            return "no blocking dialog found"
+            return "Dialog inspection could not inspect its scope completely or establish a unique stable window identity within its budget. "
+                + "No button was authorized by this inspection. For an all-window failure, use `safari-browser dialog list --window-id <stable-id>` "
+                + "with the intended blocking_dialog.window_id from `safari-browser documents --json` (not a window index; null is not a usable ID). "
+                + "If targeted inspection also fails, stop retrying and inspect Safari manually. "
+                + "Safari does not expose every dialog that is visible to other programs. "
+                + "Do not repeat the page action or guess a button."
+        case .noBlockingDialog(let windowID):
+            return DialogListCommand.noDialogMessage + (windowID.map { " in Safari window id \($0)" } ?? "") + ". " + DialogListCommand.undetectedDialogGuidance
 
-        case .ambiguousBlockingDialog(let messages):
+        case .ambiguousBlockingDialog(let messages, let windowID):
             return """
-                \(messages.count) native dialog candidates were found; refusing to guess which one you meant.
+                \(messages.count) native dialog candidates were found\(windowID.map { " in Safari window id \($0)" } ?? ""); refusing to guess which one you meant.
                 \(messages.enumerated().map { "  [\($0.offset + 1)] \(BlockingDialogWarning.messageText($0.element))" }.joined(separator: "\n"))
                 Pressing a button on a dialog you are not looking at is the hazard this command
-                exists to avoid. Dismiss them from Safari, or close the extra window first.
+                exists to avoid. Dismiss them from Safari\(windowID == nil ? ", or close the extra window first" : "").
                 """
 
         case .dialogButtonNotFound(let titled, let available):
             return """
                 no button titled \(TerminalText.quotedDialogField(titled)) on this dialog.
                 Present: \(BlockingDialogWarning.buttonsText(available))
-                Titles are localized — copy one from `safari-browser dialog list`.
+                Titles are localized — copy one from `safari-browser dialog list`, with the same `--window-id` if one was given.
                 """
 
         case .dialogButtonAmbiguous(let titled, let count):
@@ -368,12 +373,13 @@ enum SafariBrowserError: LocalizedError {
                 Pressing an arbitrary one is the un-asked-for action this command exists to avoid.
                 """
 
-        case .dialogChangedBeforePress(let nowMessage, let nowButtons):
+        case .dialogChangedBeforePress(let nowMessage, let nowButtons, let inAnotherWindow):
             return """
-                the dialog changed between reading it and pressing — nothing was clicked.
+                \(inAnotherWindow ? "the dialog is now in another Safari window than the one it was read in"
+                                  : "the dialog changed between reading it and pressing") — nothing was clicked.
                 It now reads: \(BlockingDialogWarning.messageText(nowMessage))
                 Buttons: \(BlockingDialogWarning.buttonsText(nowButtons))
-                Re-run `dialog list` and decide again — pressing a button on a dialog you have
+                Re-run `dialog list`, with the same `--window-id` if one was given, and decide again — pressing a button on a dialog you have
                 not read is the thing this command exists to avoid.
                 """
 
@@ -388,7 +394,7 @@ enum SafariBrowserError: LocalizedError {
                 the press was not confirmed (AXError \(axError)). It may or may not have been
                 delivered: this error also means "Safari has not answered yet", and a
                 non-responding Safari is exactly what a blocking dialog produces.
-                Run `safari-browser dialog list` to see whether the dialog is still there
+                Run `safari-browser dialog list`, with the same `--window-id` if one was given, to see whether the dialog is still there
                 before deciding to try again — a second press could land on a different dialog.
                 """
         case .elementNotFound(let selector):
