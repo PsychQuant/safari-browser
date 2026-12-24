@@ -828,6 +828,48 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen(.init(profile: "Work", before: [101], seen: [300]))) }
     }
 
+    /// A window whose id cannot be read can be the new one, also when the listing that shows it ends after the wait, and
+    /// also when another window was seen before.
+    // spectra-scenario: page-visibility / The new window cannot be told / one without an id in a listing that ends late
+    func testALateListingWithAWindowWithoutAnIdNamesNoOther() async throws {
+        for shown in [[[101, 300, nil]], [[101, 300], [101, nil]]] as [[[Int?]]] {
+            final class Listings: @unchecked Sendable { var left: [[Int?]] = [] }
+            let clock = clock, listings = Listings()
+            clock.now = 0
+            listings.left = [[101]] + shown
+            do {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    if script.contains("System Events") { return "PRESSED" }
+                    XCTAssertFalse(script.contains("https://b.example/"))
+                    guard script.contains("set windowCount to count of windows") else { return "" }
+                    let ids = listings.left.removeFirst()
+                    if listings.left.isEmpty { clock.now += ProfileWindow.longestWait }
+                    return FakeEnumeration.sourceForm(ids.map { .titledTabs(id: $0, profile: "Work", urls: []) })
+                }) { try await open() }
+                XCTFail("too late")
+            } catch {
+                let text = error.localizedDescription
+                XCTAssertFalse(text.contains("300"), text)
+                XCTAssertTrue(text.contains("documents --profile 'Work' --json"), text)
+            }
+        }
+    }
+
+    /// A listing that fails shows nothing, so the window is not seen twice in a row across it.
+    func testAFailedListingBetweenTwoDoesNotCountAsSeeingItTwice() async throws {
+        final class Log: @unchecked Sendable { var listings = 0, openedAfter = 0 }
+        let log = Log()
+        try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+            if script.contains("System Events") { return "PRESSED" }
+            if script.contains("https://b.example/") { log.openedAfter = log.listings; return "" }
+            guard script.contains("set windowCount to count of windows") else { return "" }
+            log.listings += 1
+            if log.listings == 3 { throw SafariBrowserError.appleScriptFailed("Can’t get window 1. Invalid index. (-1719)") }
+            return FakeEnumeration.sourceForm(log.listings == 1 ? [] : [.titledTabs(id: 300, profile: "Work", urls: [])])
+        }) { try await open() }
+        XCTAssertEqual(log.openedAfter, 5, "300, a failure, 300, 300")
+    }
+
     func testTheWaitIsWhatTheSpecificationSays() { XCTAssertEqual(ProfileWindow.longestWait, 30) }
 
     /// The listing itself can be slow: a window seen after the wait has ended is not taken.

@@ -112,12 +112,10 @@ enum ProfileWindow {
             let ids = windows.filter { $0.profile == profile }.map(\.windowID)
             let new = Set(ids.compactMap { $0 }).subtracting(before)
             search.seen.formUnion(new) // two that were there one after the other are two as well
+            if ids.contains(nil) { search.seen = [] } // the one without an id can be the new one as well: no other is named
             // A listing that took until after the end names the window in the error, and no page is opened in it.
             guard now() < deadline else { throw Failure.notSeen(search) }
-            guard !ids.contains(nil) else {
-                search.seen = [] // the one without an id can be the new one as well: no other is named
-                throw Failure.unreadNew(search)
-            }
+            guard !ids.contains(nil) else { throw Failure.unreadNew(search) }
             guard search.seen.count <= 1 else { throw Failure.several(search) }
             // Seen twice: the user may open a window of the same profile at the same moment.
             defer { candidate = new.first }

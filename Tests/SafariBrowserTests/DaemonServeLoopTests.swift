@@ -165,6 +165,27 @@ final class DaemonServeLoopTests: XCTestCase {
         }
     }
 
+    /// Started again, it has had no request yet.
+    func testTheLastRequestOfAnEarlierRunIsNotKept() async throws {
+        let loop = DaemonServeLoop.Server()
+        func lastRequest(after requests: [String]) async throws -> Any? {
+            try await loop.start(socketPath: socketPath, pidPath: pidPath, idleTimeout: 60)
+            let fd = try TestUnixSocket.connect(path: socketPath)
+            defer { close(fd) }
+            var answer: [String: Any]?
+            for request in requests + [#"{"method":"daemon.status","params":{},"requestId":1}"#] {
+                try TestUnixSocket.writeLine(fd: fd, line: request)
+                answer = try JSONSerialization.jsonObject(with: Data(try TestUnixSocket.readLine(fd: fd).utf8)) as? [String: Any]
+            }
+            await loop.stop()
+            return (answer?["result"] as? [String: Any])?["lastRequestEpoch"]
+        }
+        let first = try await lastRequest(after: [#"{"method":"applescript.execute","params":{"source":"return 1"},"requestId":2}"#])
+        XCTAssertTrue(first is Double, "\(first ?? "nil")")
+        let second = try await lastRequest(after: [])
+        XCTAssertTrue(second is NSNull, "\(second ?? "nil")")
+    }
+
     func testDaemonStatus_method_returnsStats() async throws {
         let loop = DaemonServeLoop.Server()
         try await loop.start(
