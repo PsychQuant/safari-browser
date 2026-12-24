@@ -10,7 +10,7 @@ TBD - created by archiving change 'test-infrastructure'. Update Purpose after ar
 
 The system SHALL verify that `open` navigates to a URL and `get url` returns the correct URL.
 
-No executable check: the requirement is about `Tests/e2e-test.sh` itself, which drives a real Safari and is run by a person.
+The check drives a real Safari, so it runs only when a person asks for it, with `RUN_E2E=1`.
 
 #### Scenario: Open and verify URL
 

@@ -143,7 +143,7 @@ Every new safari-browser command or flag MUST be classified into one of three in
 | Level | Definition | Opt-in required |
 |---|---|---|
 | **Non-interfering** | Uses only JS, AppleScript property access, or silent utilities | No |
-| **Passively interfering** | Produces visible side effects (e.g., a mark in the title of a tab) but does not control input devices. It changes which app, window or tab is in front only when a flag that the person gave asks for that, such as `--foreground`, or `--native` for the switch to its tab | For a change of what is in front, yes. For the rest no, but MUST document the side effect |
+| **Passively interfering** | Produces visible side effects (e.g., a mark in the title of a tab) but does not control input devices. It changes which app, window or tab is in front only when a flag that the person gave asks for that, such as `--foreground`, or `--native` for the switch to its tab. `tab <N>`, `tab focus` and `close` are the exceptions: they change the tab that their window shows without a flag, as "What the person is looking at stays" says | For a change of what is in front, yes. For the rest no, but MUST document the side effect |
 | **Actively interfering** | Controls mouse, keyboard, or displays system dialogs | Yes — MUST require opt-in flag |
 
 #### Scenario: New command classified before merge
@@ -151,7 +151,11 @@ Every new safari-browser command or flag MUST be classified into one of three in
 - **WHEN** a developer proposes a new command that uses System Events `keystroke`
 - **THEN** the command is classified as "actively interfering" and MUST include an opt-in flag in its design
 
-No executable check: the level of a command that does not exist yet is decided by the people who propose it. What the source can do to the front of the screen is checked under "Only what a flag asks for can bring Safari forward".
+##### Example: the places that press keys
+
+- **GIVEN** the source, in which only the script that types a path into a file dialog presses keys, at three places
+- **WHEN** another place presses a key, or `upload` or `pdf` runs without its flag
+- **THEN** the check of the source fails for the first until the place is listed with its flag, `upload` opens no dialog, and `pdf` fails and names `--allow-hid`
 
 ---
 ### Requirement: Tab auto-switch classified as transitively authorized interference
@@ -458,7 +462,7 @@ Three commands change what the front window shows because that is all they are f
 
 A new tab SHALL be made behind the current one. `open` SHALL find a tab that shows the page already: in a window that is not the front one it SHALL be made the current tab there, and the window SHALL stay where it is; in the front window nothing SHALL be switched. For a new window Safari gives no way to make it behind the others; the window that was in front SHALL be put back in front after it. When Safari gives that window no id, it cannot be named and is not put back, and stderr SHALL say that the new window is in front of it. Which window a person sees besides the front one, on another display for example, is not known, and does not count.
 
-`open` and `tab new` SHALL print the flags that name the tab, `--window-id <id> --tab-in-window <n>`, as the one line of stdout, and nothing else there, also with `--foreground` and for a window opened through Safari's menu; what happened is said on stderr. The place SHALL be asked of the tab that was made, not of the current tab, which is the person's. `open` prints nothing on stdout when a flag named the tab that it navigated, nor with `--replace-tab`, which names the current one. When Safari gives a new window no id, `open --new-window` prints nothing there and SHALL say on stderr that it is not known which tab it is and that later commands are not stopped. A new tab in a window that has no id SHALL fail before it is made: nothing could name it.
+`open` and `tab new` SHALL print the flags that name the tab, `--window-id <id> --tab-in-window <n>`, as the one line of stdout, and nothing else there, also with `--foreground` and for a window opened through Safari's menu; what happened is said on stderr. The place SHALL be asked of the tab that was made, not of the current tab, which is the person's. `open` prints nothing on stdout when a flag named the tab that it navigated, nor with `--replace-tab`, which names the current one. When Safari gives a new window no id, `open --new-window` prints nothing there and SHALL say on stderr that it is not known which tab it is and that later commands are not stopped because of it. A page that was noted before stays noted, unless `--foreground` was given. A new tab in a window that has no id SHALL fail before it is made: nothing could name it.
 
 A text of the CLI that advises one of these SHALL say that an agent should ask the person first. This is a closed list: `--foreground`, `--native` of `upload`, `--allow-hid` of `upload`, `pdf` and `open`, `tab focus`, and `tab <N>`. It is about help, errors, warnings and notes; a text that only says that such a flag was not given, or which flags exclude each other, advises nothing.
 
@@ -506,7 +510,7 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 
 - **GIVEN** a Safari that answers `missing value` for the id of a window
 - **WHEN** `open <url> --new-window` makes that window, or `open <url>` or `tab new` would make a tab in it
-- **THEN** the first ends without an error, prints nothing on stdout, and says on stderr that later commands are not stopped; the others fail and no tab is made
+- **THEN** the first ends without an error, prints nothing on stdout, and says on stderr that later commands are not stopped because of this page; the others fail and no tab is made
 
 ##### Example: open in another window
 
