@@ -3185,6 +3185,9 @@ enum SafariBridge {
                     )
                 }
                 return result
+            } catch SafariBrowserError.noTabInFront(let windowIsOpen) {
+                // The tab is gone, and its title with it: Safari is not asked again (#515).
+                throw SafariBrowserError.noTabInFront(windowIsOpen: windowIsOpen)
             } catch {
                 // Cleanup runs even when the operation throws — preserve
                 // the original error after best-effort restore.
