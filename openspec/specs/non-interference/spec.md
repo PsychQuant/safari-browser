@@ -143,13 +143,15 @@ Every new safari-browser command or flag MUST be classified into one of three in
 | Level | Definition | Opt-in required |
 |---|---|---|
 | **Non-interfering** | Uses only JS, AppleScript property access, or silent utilities | No |
-| **Passively interfering** | Produces visible side effects (e.g., a mark in the title of a tab) but does not control input devices and changes neither which app, window or tab is in front | No, but MUST document the side effect |
+| **Passively interfering** | Produces visible side effects (e.g., a mark in the title of a tab) but does not control input devices. It changes which app, window or tab is in front only when a flag that the person gave asks for that, such as `--foreground`, or `--native` for the switch to its tab | For a change of what is in front, yes. For the rest no, but MUST document the side effect |
 | **Actively interfering** | Controls mouse, keyboard, or displays system dialogs | Yes — MUST require opt-in flag |
 
 #### Scenario: New command classified before merge
 
 - **WHEN** a developer proposes a new command that uses System Events `keystroke`
 - **THEN** the command is classified as "actively interfering" and MUST include an opt-in flag in its design
+
+No executable check: the level of a command that does not exist yet is decided by the people who propose it. What the source can do to the front of the screen is checked under "Only what a flag asks for can bring Safari forward".
 
 ---
 ### Requirement: Tab auto-switch classified as transitively authorized interference
@@ -454,7 +456,7 @@ Unless a flag in the table of "Explicit opt-in for interfering operations" asks 
 
 Three commands change what the front window shows because that is all they are for, and this is a closed list: `tab <N>` for that window, `tab focus` with a target in that window, and `close` for its current tab. They still SHALL NOT activate Safari or raise a window. `open --replace-tab`, `open` with a flag that names the current tab of that window, and every command that acts on that tab without a target change its page, not which tab is shown.
 
-A new tab SHALL be made behind the current one. `open` SHALL find a tab that shows the page already: in a window that is not the front one it SHALL be made the current tab there, and the window SHALL stay where it is; in the front window nothing SHALL be switched. For a new window Safari gives no way to make it behind the others; the window that was in front SHALL be put back in front after it. Which window a person sees besides the front one, on another display for example, is not known, and does not count.
+A new tab SHALL be made behind the current one. `open` SHALL find a tab that shows the page already: in a window that is not the front one it SHALL be made the current tab there, and the window SHALL stay where it is; in the front window nothing SHALL be switched. For a new window Safari gives no way to make it behind the others; the window that was in front SHALL be put back in front after it. When Safari gives that window no id, it cannot be named and is not put back, and stderr SHALL say that the new window is in front of it. Which window a person sees besides the front one, on another display for example, is not known, and does not count.
 
 `open` and `tab new` SHALL print the flags that name the tab, `--window-id <id> --tab-in-window <n>`, as the one line of stdout, and nothing else there, also with `--foreground` and for a window opened through Safari's menu; what happened is said on stderr. The place SHALL be asked of the tab that was made, not of the current tab, which is the person's. `open` prints nothing on stdout when a flag named the tab that it navigated, nor with `--replace-tab`, which names the current one. When Safari gives a new window no id, `open --new-window` prints nothing there and SHALL say on stderr that it is not known which tab it is and that later commands are not stopped. A new tab in a window that has no id SHALL fail before it is made: nothing could name it.
 
@@ -462,7 +464,7 @@ A text of the CLI that advises one of these SHALL say that an agent should ask t
 
 A command that names no tab acts on the current tab of the front window, or of the first window of the profile when only `--profile` is given. After `open` or `tab new` put a page behind it, that is the page of the person. So those two commands SHALL leave a note of the tab in a file of the user, with the window id, the position and the time, and nothing about the page; a later one in the same window replaces it. Notes that two commands write at the same moment SHALL both be kept, and when a note cannot be written `open` and `tab new` SHALL say so on stderr, because later commands are then not stopped. While such a note is less than 30 minutes old:
 
-- a command that changes a page SHALL fail before it sends anything to the page, when it names no tab, unless Safari says that the current tab it would act on is the one that was opened last. No answer from Safari is not such a statement. When Safari says that it has no window, or that the front one has no tab, the command SHALL go on, without the line for a command that reads: there is no page of anyone, `open --replace-tab` makes a window, and the others say what is missing. The error SHALL name the flags of that tab, or say that it was closed, and say that `--window 1` means the tab in front. A step of `exec` that is stopped in the daemon SHALL have this text as its message, and the code `tabNotNamed`;
+- a command that changes a page SHALL fail before it sends anything to the page, when it names no tab, unless Safari says that the current tab it would act on is the one that was opened last. No answer from Safari is not such a statement. When Safari says that it has no window, or that the front one (with `--profile`, the first one of the profile) has no tab, the command SHALL go on, without the line for a command that reads: there is no page of anyone, `open --replace-tab` makes a window, and the others say what is missing. The error SHALL name the flags of that tab, or say that it was closed, and say that `--window 1` means the tab in front. A step of `exec` that is stopped in the daemon SHALL have this text as its message, and the code `tabNotNamed`;
 - a command that only reads SHALL go on, and say on stderr which tab it reads and the flags of the noted one.
 
 `--profile` alone names no tab. With it, only a tab that was opened in a window of that profile counts. `--foreground`, and `tab <N>` without a target and without `--profile`, chose what the front window shows, and so did `open --new-window --profile <name> --allow-hid`, whose window Safari puts in front. After one of them the note of that window SHALL be dropped, and the notes of the other windows SHALL count for a command with `--profile` only: in those windows nothing was chosen. When the id of the front window is not known, no note is dropped, and all of them count with `--profile` only. A page that `--foreground` found in the front window of another Space is not in front, and is noted. After `close`, the note of that window SHALL name the place that its tab has now, or say that the tab was closed. Whether the noted tab is still there is not asked: a person who closed it has the tab in front to themselves all the same. Without a note Safari SHALL NOT be asked anything. The 30 minutes are a choice: a run that opens a page and goes on with it is over by then, or names its tab. A person who moves tabs in between can make a note point at another tab; then a command is stopped once too often, or goes on when the tab that the person moved to that place is shown.
@@ -493,6 +495,12 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 - **WHEN** `open <url> --new-window` runs
 - **THEN** the script reads the id of the front window, makes the new one, and puts the first one back in front
 - **AND** it answers with the window that was not there before, wherever Safari lists it
+
+##### Example: the window in front has no id
+
+- **GIVEN** a Safari that answers `missing value` for the id of the window in front
+- **WHEN** `open <url> --new-window` makes window 300
+- **THEN** stdout is `--window-id 300 --tab-in-window 1`, and stderr says that the new window is in front of the other one
 
 ##### Example: a window without an id
 
@@ -570,6 +578,7 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 - **GIVEN** `open <url>` put a page behind the one in front, and then every window was closed
 - **WHEN** `reload`, `get url` and `open <url> --replace-tab` run without a target
 - **THEN** the first two say that Safari has no window, and the third makes one
+- **AND** with `--profile Work`, when the first window of that profile has no tab, `reload` is not stopped because of the page
 
 ##### Example: what does not let it go on
 
@@ -580,6 +589,7 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 | Safari does not say which tab is in front | tab 3 |
 | the page in front was itself used by an earlier `open` | tab 3 |
 | `tab 1 --profile Work`, for another window | tab 3 |
+| `open` found the page in tab 1 of window 202, and tab 1 of window 101 is shown | tab 1 of window 202 |
 | the page was opened in window 202 of the profile Work, then `tab 2`, or `open --foreground` in window 101; `reload --profile Work` | tab 2 of window 202 |
 | `close` of tab 2, whichever tab is shown after it | tab 2, its place now |
 | `close` of tab 3, whichever tab is shown after it | no tab: it was closed |
