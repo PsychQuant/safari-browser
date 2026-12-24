@@ -4,7 +4,45 @@ import Foundation
 /// Opt-in spacing for a single command, not a cross-process rate limiter.
 struct CommandPacing {
     @TaskLocal static var currentEnabled: Bool? = nil
+    /// What the flags in front of the command, or the `pacing` of a script step, say for this run (#289), as the
+    /// variables they stand for. They win over the environment, also in the process of a step.
+    @TaskLocal static var variables: [String: String] = [:]
     static let key = "SAFARI_BROWSER_PACING"
+
+    /// The pacing of one step of an `exec` script.
+    enum Mode: String { case cauchy, off }
+
+    /// Takes the pacing flags from the front of the arguments. Only there: behind the command the same text can be
+    /// something that the command was given, the code of a `js` for example.
+    static func takeFlags(_ arguments: [String], environment: [String: String]) throws -> (variables: [String: String], rest: [String]) {
+        let names = ["--pacing": key].merging(["MIN", "MAX", "MEDIAN", "SCALE"].map { ("--pacing-\($0.lowercased())-ms", key + "_\($0)_MS") },
+                                              uniquingKeysWith: { first, _ in first })
+        var variables: [String: String] = [:], rest = arguments[...], numbers: [String] = []
+        while let first = rest.first {
+            let parts = first.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard let variable = names[parts[0]] else { break }
+            let flag = parts[0]
+            rest = rest.dropFirst()
+            guard let value = parts.count == 2 ? parts[1] : rest.popFirst() else { throw ValidationError("\(flag) needs a value.") }
+            if variable == key {
+                guard Mode(rawValue: value) != nil else { throw ValidationError("--pacing must be cauchy or off.") }
+            } else {
+                guard let number = Double(value), number.isFinite else { throw ValidationError("\(flag) must be a finite number of milliseconds.") }
+                numbers.append(flag)
+            }
+            variables[variable] = value
+        }
+        if let flag = numbers.first, (variables[key] ?? environment[key]) != Mode.cauchy.rawValue {
+            throw ValidationError("\(flag) needs --pacing cauchy.")
+        }
+        return (variables, Array(rest))
+    }
+
+    /// For an unknown option of a command that is one of the flags above.
+    static func placeHint(forErrorMessage message: String) -> String? {
+        guard message.contains("Unknown option '--pacing") else { return nil }
+        return "Hint: --pacing goes before the command: safari-browser --pacing cauchy click \"#next\""
+    }
 
     private let enabled: (distribution: TruncatedCauchy, range: WaitCommand.JitterNanosecondRange)?
     var isEnabled: Bool { enabled != nil }

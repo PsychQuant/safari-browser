@@ -136,6 +136,8 @@ struct ExecCommand: AsyncParsableCommand {
     /// script whose steps would partially fail, or quietly differ, in the daemon path.
     static func allStepsRunInProcess(_ steps: [ScriptStep]) -> Bool {
         for step in steps {
+            // The daemon does not wait between the steps that it runs (#289).
+            if step.pacing == .cauchy { return false }
             // A step with an argument that begins with a variable has no shape until it runs
             // (`$code` may become `-1`), and a refusal at run time comes after earlier steps have
             // already run and cannot fall back — so such a step is not sent to the daemon (#220).

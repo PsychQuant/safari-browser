@@ -76,11 +76,15 @@ enum CommandDispatch {
             FileHandle.standardError.write(Data($0.utf8))
         }
     ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
+        let pacing = CommandPacing.variables
+        return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = MCPCommandProcess()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
+                if !pacing.isEmpty {
+                    process.environment = ProcessInfo.processInfo.environment.merging(pacing, uniquingKeysWith: { _, own in own })
+                }
                 let stdoutPipe = Pipe()
                 let stderrPipe = Pipe()
                 process.standardOutput = stdoutPipe

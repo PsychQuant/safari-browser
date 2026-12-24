@@ -82,6 +82,14 @@ enum DaemonDispatch {
     /// Per-step errors are recorded inside the returned result array;
     /// these only fire for malformed envelopes that the daemon cannot
     /// recover from.
+    /// The daemon runs steps without a wait between them. The CLI does not send it a script with a paced step (#289);
+    /// one that comes anyway is refused before its first step, not run faster than it asks.
+    static func refusePacedSteps(_ steps: [ScriptStep]) throws {
+        guard !steps.contains(where: { $0.pacing == .cauchy }) else {
+            throw ExecRunScriptError.malformedEnvelope("a step with \"pacing\": \"cauchy\" runs as its own command, not in the daemon")
+        }
+    }
+
     enum ExecRunScriptError: Error, CustomStringConvertible {
         case malformedEnvelope(String)
         case parseError(String, String)
@@ -213,6 +221,7 @@ enum DaemonDispatch {
                 } catch {
                     throw ExecRunScriptError.parseError("invalidScriptFormat", "\(error)")
                 }
+                try refusePacedSteps(parsedSteps)
 
                 let context = DaemonRequestContext.current ?? DaemonRequestContext()
                 try context.configureDialogProbe(probeOptions)

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Pacing for one command** (#289): `safari-browser --pacing cauchy click "#next"` waits a random while after that command only, and `--pacing off` turns it off for one command when `SAFARI_BROWSER_PACING` has it on. `--pacing-min-ms`, `--pacing-max-ms`, `--pacing-median-ms` and `--pacing-scale-ms` set the numbers. A step of an `exec` script can have `"pacing": "cauchy"` or `"off"`. The variables work as before, and pacing is still off by default.
 - **BREAKING: a captured value in the code of an `exec` step is a string, not code** (#286). It is about `js` steps and the condition of `wait --js`. `exec` used to insert the text of `$name` into the code as it was, so a page title with a quote and some code in it ran as code, also in a tab of another site. Now `$name` in code is a JSON string literal, quotes included: write `'Title: ' + $title`, or `` `Title: ${$title}` ``.
   - A `$name` inside a string, a template, a regular expression or a comment is an error (`referenceIsNotAValue`), and that step is not sent. Scripts of the old form (`'Title: $title'`) stop there instead of giving another result.
   - A captured number is a string as well. `$n * 2` still works, `$n + 1` joins two texts: write `Number($n) + 1`. A captured `false` is a string and counts as true: write `$ok === 'true'`.

@@ -206,6 +206,30 @@ class CommandPacingTests(unittest.TestCase):
             finally:
                 daemon.close()
 
+    def test_flags_and_step_pacing_reach_the_children(self):
+        # #289, through the real binary: the flags of the run and the `pacing` of a step are what the
+        # process of the step gets. Every step fails at a missing file before it could touch Safari.
+        with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
+            env = environment(directory, 'off')
+            for name in ('MIN', 'MEDIAN', 'MAX'):
+                del env['SAFARI_BROWSER_PACING_%s_MS' % name]
+            step = {'cmd': 'js', 'args': ['--file', str(Path(directory, 'owned-does-not-exist.js'))], 'onError': 'continue'}
+            flags = ['--pacing', 'cauchy', '--pacing-min-ms', '3000', '--pacing-median-ms', '3050', '--pacing-max-ms=3100']
+
+            def run(front, *pacing):
+                script = json.dumps([dict(step, **({'pacing': mode} if mode else {})) for mode in pacing])
+                start = time.monotonic()
+                result = subprocess.run([BIN] + front + ['exec'], env=env, input=script.encode(), capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual([row['status'] for row in json.loads(result.stdout)], ['error'] * len(pacing))
+                return time.monotonic() - start
+
+            self.assertGreaterEqual(run(flags, None), 3)
+            self.assertLess(run(flags, 'off', 'off'), 3, 'a step can turn the pacing of the run off')
+            env.update(SAFARI_BROWSER_PACING_MIN_MS='3000', SAFARI_BROWSER_PACING_MEDIAN_MS='3050', SAFARI_BROWSER_PACING_MAX_MS='3100')
+            self.assertGreaterEqual(run([], None, 'cauchy'), 3, 'a step can turn its own pacing on')
+            self.assertLess(run([], None, None), 3)
+
     def test_runtime_error_pacing_matches_standalone_and_both_mcp_modes(self):
         with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
             env = environment(directory)
