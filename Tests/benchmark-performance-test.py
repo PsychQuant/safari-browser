@@ -390,7 +390,7 @@ elif args[:2] == ['daemon','status']:
             os.kill(pid, signal.SIGTERM)
             time.sleep(.03)
         reported_pid = pid+1 if mode == 'mismatched-pid' else pid
-        print('daemon '+name+':\n  pid:                '+str(reported_pid)+'\n  uptime:             0s\n  requests served:    1\n  pre-compiled scripts: 0')
+        print('daemon '+name+':\n  pid:                '+str(reported_pid)+'\n  uptime:             0s\n  requests served:    1\n  pre-compiled scripts: 0\n  last request:       none')
     sys.stderr.write(err)
 elif args[:1] == ['mcp']:
     for line in sys.stdin:

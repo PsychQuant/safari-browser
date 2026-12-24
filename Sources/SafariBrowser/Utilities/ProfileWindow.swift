@@ -5,7 +5,7 @@ import Foundation
 /// told by its id: one that was not there before and belongs to the profile.
 enum ProfileWindow {
     enum Failure: Error, Equatable, LocalizedError, CustomStringConvertible {
-        case unread, noMenu, noItem(String), notSeen(String), several(String), unreadNew(String), notListed(String)
+        case unread, noMenu, noItem(String), notSeen(String, Int?), several(String), unreadNew(String), notListed(String)
 
         var errorDescription: String? { description }
         var description: String {
@@ -16,8 +16,10 @@ enum ProfileWindow {
                 return "Safari's File menu has no New Window submenu that is known here. It has one only with two or more profiles, and only the English and Traditional Chinese menus are known. No window was opened."
             case .noItem(let profile):
                 return "Safari's New Window menu has no item for the profile \"\(profile)\". `safari-browser documents --json` lists the profiles of the open windows. No window was opened."
-            case .notSeen(let profile):
-                return "The menu item was pressed, but no new window of the profile \"\(profile)\" was seen twice in a row within 5 seconds. A window may have opened; the page was not opened in it."
+            case .notSeen(let profile, let seen):
+                return "The menu item was pressed, but no new window of the profile \"\(profile)\" was seen twice in a row within \(Int(ProfileWindow.longestWait)) seconds. "
+                    + (seen.map { "Window \($0) was seen once and may be the one: `safari-browser open <url> --window-id \($0)` opens the page in it." }
+                        ?? "A window may still open; the page was not opened in it. `safari-browser documents --profile \"\(profile)\" --json` then lists its window_id, and `safari-browser open <url> --window-id <id>` opens the page in it.")
             case .several(let profile):
                 return "More than one new window of the profile \"\(profile)\" appeared, so it is not known which one this command opened. The page was not opened."
             case .unreadNew(let profile):
@@ -56,6 +58,9 @@ enum ProfileWindow {
         var now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         var sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     }
+    /// How long the new window is waited for. It ends as soon as the window was seen twice, so only a busy machine, on
+    /// which 5 seconds were not enough (#490), and a window that never comes take longer.
+    static let longestWait: TimeInterval = 30
     @TaskLocal static var surroundings = Surroundings()
 
     static func open(_ url: String, profile: String, warn: (String) -> Void = TargetOptions.stderrWarnWriter) async throws {
@@ -72,13 +77,13 @@ enum ProfileWindow {
         case "NO_ITEM": throw Failure.noItem(profile)
         default: throw Failure.noMenu
         }
-        let deadline = now() + 5
+        let deadline = now() + longestWait
         var candidate: Int?, seen: Set<Int> = []
         while true {
             try await sleep(0.25)
-            guard now() < deadline else { throw Failure.notSeen(profile) }
+            guard now() < deadline else { throw Failure.notSeen(profile, seen.count == 1 ? seen.first : nil) }
             let windows = try await listing()
-            guard now() < deadline else { throw Failure.notSeen(profile) }
+            guard now() < deadline else { throw Failure.notSeen(profile, seen.count == 1 ? seen.first : nil) }
             guard let windows else { candidate = nil; continue }
             let ids = windows.filter { $0.profile == profile }.map(\.windowID)
             let new = Set(ids.compactMap { $0 }).subtracting(before)

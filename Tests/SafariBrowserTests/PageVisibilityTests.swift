@@ -626,7 +626,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: page-visibility / The new window cannot be told / no item, no window, two windows
     func testWhenTheWindowIsNotCertainThePageIsNotOpened() async throws {
         let cases: [(String, [(id: Int, profile: String)], ProfileWindow.Failure)] = [
-            ("NO_MENU", [], .noMenu), ("NO_ITEM", [], .noItem("Work")), ("PRESSED", [(300, "Home")], .notSeen("Work")),
+            ("NO_MENU", [], .noMenu), ("NO_ITEM", [], .noItem("Work")), ("PRESSED", [(300, "Home")], .notSeen("Work", nil)),
             ("PRESSED", [(300, "Work"), (301, "Work")], .several("Work")),
         ]
         var messages: Set<String> = []
@@ -678,7 +678,45 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .several("Work")) }
     }
 
-    /// The listing itself can be slow: a window seen after 5 seconds is not taken.
+    /// A machine that is busy shows the window late. The wait lasts for it, and not longer.
+    // spectra-scenario: page-visibility / A new window is opened in a profile / a busy machine
+    func testAWindowThatComesLateIsStillTaken() async throws {
+        final class Log: @unchecked Sendable { var openedAt: TimeInterval? }
+        let log = Log(), clock = clock
+        try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+            if script.contains("System Events") { return "PRESSED" }
+            if script.contains("https://b.example/") { log.openedAt = clock.now; XCTAssertTrue(script.contains("window id 300"), script) }
+            guard script.contains("set windowCount to count of windows") else { return "" }
+            return FakeEnumeration.sourceForm(clock.now < 20 ? [] : [.titledTabs(id: 300, profile: "Work", urls: ["https://a.example/"])])
+        }) { try await open() }
+        let at = try XCTUnwrap(log.openedAt)
+        XCTAssertTrue((20..<21).contains(at), "\(at)")
+    }
+
+    /// The window that was seen once may be the one that was opened, or one that the user opened. The error names it.
+    // spectra-scenario: page-visibility / The new window cannot be told / a window that was seen once
+    func testAWindowThatWasSeenOnceIsNamedInTheError() async throws {
+        let clock = clock
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                if script.contains("System Events") { return "PRESSED" }
+                XCTAssertFalse(script.contains("https://b.example/"))
+                guard script.contains("set windowCount to count of windows") else { return "" }
+                return FakeEnumeration.sourceForm(clock.now < ProfileWindow.longestWait - 0.3 ? [] : [.titledTabs(id: 300, profile: "Work", urls: ["https://a.example/"])])
+            }) { try await open() }
+            XCTFail("too late")
+        } catch {
+            XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen("Work", 300))
+            let text = error.localizedDescription
+            XCTAssertTrue(text.contains("--window-id 300"), text)
+        }
+        let unseen = ProfileWindow.Failure.notSeen("Work", nil).description
+        XCTAssertTrue(unseen.contains("documents --profile \"Work\" --json") && unseen.contains("--window-id"), unseen)
+    }
+
+    func testTheWaitIsWhatTheSpecificationSays() { XCTAssertEqual(ProfileWindow.longestWait, 30) }
+
+    /// The listing itself can be slow: a window seen after the wait has ended is not taken.
     func testAWindowThatIsListedLateIsNotTaken() async throws {
         final class Log: @unchecked Sendable { var opened = false }
         let log = Log(), clock = clock
@@ -687,32 +725,32 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
                 if script.contains("System Events") { return "PRESSED" }
                 if script.contains("https://b.example/") { log.opened = true }
                 guard script.contains("set windowCount to count of windows") else { return "" }
-                defer { clock.now += 3 }
+                defer { clock.now += ProfileWindow.longestWait * 0.6 }
                 return FakeEnumeration.sourceForm(clock.now == 0 ? [] : [.titledTabs(id: 300, profile: "Work", urls: ["https://a.example/"])])
             }) {
                 try await open()
             }
             XCTFail("too late")
-        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen("Work")) }
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen("Work", 300)) }
         XCTAssertFalse(log.opened)
     }
 
-    /// Sleeping can take longer than asked for: when the 5 seconds have ended there is no other listing, which could
+    /// Sleeping can take longer than asked for: when the wait has ended there is no other listing, which could
     /// fail for a reason of its own.
-    func testNothingIsListedAfterTheFiveSeconds() async throws {
+    func testNothingIsListedAfterTheWait() async throws {
         final class Count: @unchecked Sendable { var late = 0 }
         let count = Count(), clock = clock
         do {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                 if script.contains("System Events") { return "PRESSED" }
                 guard script.contains("set windowCount to count of windows") else { return "" }
-                if clock.now >= 5 { count.late += 1; throw SafariBrowserError.appleScriptFailed("Safari did not answer") }
+                if clock.now >= ProfileWindow.longestWait { count.late += 1; throw SafariBrowserError.appleScriptFailed("Safari did not answer") }
                 return FakeEnumeration.sourceForm([.titledTabs(id: 101, profile: "Work", urls: [])])
             }) {
                 try await open()
             }
             XCTFail("no window")
-        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen("Work")) }
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen("Work", nil)) }
         XCTAssertEqual(count.late, 0)
     }
 
