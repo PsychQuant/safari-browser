@@ -384,6 +384,8 @@ enum DaemonServer {
         /// decision consumed by the production watchdog.
         private var idleTimeoutSeconds: TimeInterval = 600
         private var lastActivity: Date = Date()
+        /// The last request that did not ask for the status itself; that one would always be the last (#495).
+        private var lastRequest: Date?
 
         /// Served-request counter exposed for `daemon status`. Bumped by
         /// `recordActivity(at:)` on every dispatch — including malformed
@@ -588,6 +590,7 @@ enum DaemonServer {
         func recordStartTimestamp(_ at: Date = Date()) {
             startedAt = at
             lastActivity = at
+            lastRequest = nil
         }
 
         /// Install the shutdown hook invoked by the lifecycle bypass on
@@ -874,6 +877,7 @@ enum DaemonServer {
             // The authority check, activity change, handler selection and work
             // admission are one actor turn. Stop cannot interleave between them.
             recordActivity()
+            if LifecycleMethod(rawValue: request.method) != .status { lastRequest = Date() }
             let work = RequestWork(connectionID: connectionID, connection: record.connection, request: request,
                                    log: LogSnapshot(writer: logWriter, full: logFull))
             record.request = work
@@ -945,6 +949,7 @@ enum DaemonServer {
                 "pid": Int(getpid()), "uptimeSeconds": currentUptimeSeconds,
                 "requestCount": currentRequestCount, "preCompiledCount": preCompiledCount?.value ?? 0,
                 "lastActivityEpoch": currentLastActivityEpoch,
+                "lastRequestEpoch": lastRequest?.timeIntervalSince1970 as Any? ?? NSNull(),
             ]
             return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
         }
