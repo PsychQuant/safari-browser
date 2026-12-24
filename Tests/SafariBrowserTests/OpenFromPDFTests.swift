@@ -34,6 +34,8 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         private(set) var navigated = 0
         private var navigationTakes: TimeInterval = 0
         func answersTheNavigation(after seconds: TimeInterval) { navigationTakes = seconds }
+        /// How long Safari takes to list its tabs, before the navigation.
+        var listTakes: TimeInterval = 0
         /// The page of another tab loaded a second before the command began, not years before: the limit is close to it.
         private let loadedBefore = "{ timeOrigin: \(Int(Date().timeIntervalSince1970 * 1000) - 1000) }"
         /// What the script reads as the numbers of the tab and the window, when it is not what Safari would tell.
@@ -81,6 +83,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
 
         func respond(_ script: String) throws -> String {
             if script.contains("set windowCount to count of windows") {
+                if listTakes > 0 { Thread.sleep(forTimeInterval: listTakes) }
                 return FakeEnumeration.sourceForm([.titledTabs(id: tellsIDs ? 7 : nil, profile: "Home", urls: ["https://conf.example/", at])])
             }
             if script.contains("to get id of window 1") {
@@ -204,12 +207,14 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The time it is compared with is that of before the navigation, not of after Safari's answer.
-    // spectra-scenario: navigation / A tab that shows a PDF cannot be asked / the time that counts
+    // spectra-scenario: navigation / A tab that shows a PDF goes to the page / the time that counts
     func testThePageOfASlowNavigationIsStillTheNewOne() async throws {
         let tab = Tab("https://conf.example/p.pdf", .after(reads: 1, URL(string: "https://conf.example/news")!))
         tab.answersTheNavigation(after: 0.3)
-        let before = Int(Date().timeIntervalSince1970 * 1000)
-        let printed = try await open("https://conf.example/news", tab)
+        // Safari is slow before the navigation as well: what loads in that time is not the new page.
+        tab.listTakes = 0.4
+        let before = Int(Date().timeIntervalSince1970 * 1000) + 400
+        let printed = try await open("https://conf.example/news", tab, target: .urlMatch(.contains("p.pdf")))
         XCTAssertEqual(printed, "")
         // A tenth of a second is taken off, and no more: the clock of a page can be a little behind.
         let number = try XCTUnwrap(tab.sent.last?.range(of: "(?<=timeOrigin >= )[0-9]+", options: .regularExpression)), since = try XCTUnwrap(Int(tab.sent.last![number]))
