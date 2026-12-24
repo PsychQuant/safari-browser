@@ -1146,7 +1146,7 @@ enum SafariBridge {
                 let windows: [WindowInfo]
                 do {
                     windows = try await DaemonRequestContext.$isCleaningUp.withValue(false) { try await listAllWindows() }
-                } catch is CancellationError {
+                } catch is CancellationError where !DaemonRequestContext.isCleaningUp {
                     throw CancellationError()
                 } catch let failure {
                     throw SafariBrowserError.documentNotFound(

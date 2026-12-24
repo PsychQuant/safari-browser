@@ -420,4 +420,35 @@ final class DaemonGoneClientTests: XCTestCase {
             if !gone { close(pair[1]) }
         }
     }
+
+    /// A tab moved while its clean-up was on the way, and nothing is at its old place any more. The error for that would
+    /// list the windows, which nobody waits for now, but it is an error all the same: the tab is looked for by its address.
+    // spectra-scenario: persistent-daemon / A clean-up whose tab moved / the tab is found by its address
+    func testACleanUpFollowsItsTabForAClientThatIsGone() async throws {
+        final class Sent: @unchecked Sendable {
+            private let lock = NSLock(); private var _tabs: [String] = []
+            var tabs: [String] { lock.withLock { _tabs } }
+            func add(_ tab: String) { lock.withLock { _tabs.append(tab) } }
+        }
+        for error in ["-1719", "-1728"] {
+            let sent = Sent()
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:], clientIsGone: { true })
+            try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    try DaemonRequestContext.checkStillWanted()   // as the cache does before each script
+                    if script == SafariBridge.listAllWindowsScript {
+                        return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: nil, urls: ["https://named.example/"])])
+                    }
+                    guard script.contains("tab 1 of window id 7") else {
+                        throw SafariBrowserError.appleScriptFailed("execution error: Can\u{2019}t get tab 2 of window id 7. (\(error))")
+                    }
+                    sent.add("tab 1"); return ""
+                }) {
+                    await SafariBridge.removeResultSlot(ResultSlot.make(), target: .resolvedTab(
+                        windowID: 7, tabInWindow: 2, rematch: .contains("named.example"), profile: nil))
+                }
+            }
+            XCTAssertEqual(sent.tabs, ["tab 1"], error)
+        }
+    }
 }
