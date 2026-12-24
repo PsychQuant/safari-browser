@@ -166,6 +166,7 @@ final class ExecValuesInCodeTests: XCTestCase {
             _ = try await ScriptInterpreter(dispatcher: inCommand).run(
                 source: #"[{"cmd":"get title","var":"t"},{"cmd":"wait --js","args":["\#(condition)"]}]"#, target: try TargetOptions.parse([]))
             XCTAssertEqual(inCommand.sent, [[]], condition)
+            XCTAssertTrue(results.contains("a parenthesis that has no other half"), results)
         }
         // What is no statement of its own and what has no value in it goes on as it is written.
         for condition in ["[$t, 1].length", "({a: $t}).a", "f(...[$t])"] {
@@ -183,15 +184,18 @@ final class ExecValuesInCodeTests: XCTestCase {
     /// #492: a step runs as a command, which reads an argument that begins with `-` as an option.
     // spectra-scenario: script-exec / a captured value that begins with a minus sign / a page that names an option
     func testACapturedValueIsNeverAnOption() async throws {
-        for value in ["--js=ran = 1", "--url=https://other.example/", "-5", "--", "-\u{301}x"] {
-            for (cmd, args) in [("wait", #""$v""#), ("fill", ##""#field","$v""##), ("get text", #""--url","$v""#), ("wait", #""$v","--""#), ("js", #""${raw:v}""#), ("click", #""$none$v""#)] {
+        for value in ["--js=ran = 1", "--url=https://other.example/", "-7531", "--", "-\u{301}x"] {
+            for (cmd, args, written) in [("wait", #""$v""#, "$v"), ("fill", ##""#field","$v""##, "$v"), ("get text", #""--url","$v""#, "$v"), ("wait", #""$v","--""#, "$v"),
+                                         ("js", #""${raw:v}""#, "${raw:v}"), ("wait", #""--js","${raw:v}""#, "${raw:v}"), ("click", #""$none$v""#, "$none$v")] {
                 let recorder = Recorder(title: value)
                 let source = #"[{"cmd":"get title","var":"v"},{"cmd":"get source","var":"none"},{"cmd":"\#(cmd)","args":[\#(args)]}]"#
-                let results = StepResult.encodeArray(try await ScriptInterpreter(dispatcher: recorder).run(source: source, target: try TargetOptions.parse([])))
+                let results = try await ScriptInterpreter(dispatcher: recorder).run(source: source, target: try TargetOptions.parse([]))
                 XCTAssertEqual(recorder.sent.count, 2, "\(cmd) \(value): \(recorder.sent)")
-                let error = try XCTUnwrap(results.components(separatedBy: "the argument ").dropFirst().first?.components(separatedBy: " begins with").first, results)
-                XCTAssertTrue(["$v", "${raw:v}", "$none$v"].contains(error) && args.contains(error) && !results.contains("ran = 1\\n"), "it names the argument as it was written: \(error)")
-                XCTAssertTrue(results.contains("--url=$v"), "how to write the value of an option: \(results)")
+                XCTAssertEqual(results.last?.errorCode, "valueReadAsOption", "\(cmd) \(value)")
+                // The whole message: it names the argument as it was written, and nothing of what was captured.
+                XCTAssertEqual(results.last?.errorMessage, ScriptDispatchError.valueReadAsOption(written).message)
+                let message = ScriptDispatchError.valueReadAsOption(written).message
+                XCTAssertTrue(message.contains("\"--\" in front") && message.contains("--url=$v"), "how to write a value, and that of an option: \(message)")
             }
         }
     }
