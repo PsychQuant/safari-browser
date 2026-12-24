@@ -99,7 +99,7 @@ struct ExecCommand: AsyncParsableCommand {
         // never runs.
         if target.markTabResolved(env: environment) != .off,
            (try? ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)) != nil {
-            note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process, pacing is on, the daemon is not in use, or the daemon does not announce the source form this build needs: run `safari-browser daemon stop` and then `safari-browser daemon start`), so no marker is applied around the run.\n")
+            note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `safari-browser daemon stop` and then `safari-browser daemon start`), so no marker is applied around the run.\n")
         }
         let interpreter = ScriptInterpreter(maxSteps: maxSteps, dispatcher: stepDispatcher)
         let results = try await interpreter.run(source: source, target: target)
@@ -141,6 +141,8 @@ struct ExecCommand: AsyncParsableCommand {
             // already run and cannot fall back — so such a step is not sent to the daemon (#220).
             // A reference after the first character cannot change the shape.
             if step.args.contains(where: VariableStore.beginsWithReference) { return false }
+            // The same for the text a script inserts into its code as it is (#286).
+            if step.cmd == "js", step.args.contains(where: { ScriptCode.rawReference(in: Array($0), at: 0) != nil }) { return false }
             // The key of a `press` has a name only if some character of it is not `+`, so its shape depends on
             // every character: a reference anywhere in it (`+$k` with `$k` empty) can leave it nameless (#219).
             if step.cmd == "press", step.args.contains(where: VariableStore.containsReference) { return false }
@@ -149,6 +151,14 @@ struct ExecCommand: AsyncParsableCommand {
             }
         }
         return true
+    }
+
+    static func hasReferenceInCode(_ steps: [ScriptStep]) -> Bool {
+        steps.contains { step in
+            ScriptCode.positions(cmd: step.cmd, args: step.args).keys.contains { position in
+                VariableStore.containsReference(step.args[position]) || step.args[position].contains("${raw:")
+            }
+        }
     }
 
     /// Send the script to the daemon's `exec.runScript` handler. Returns
@@ -183,7 +193,8 @@ struct ExecCommand: AsyncParsableCommand {
                 params: envelopeData,
                 requestId: Int.random(in: 1...Int.max),
                 timeout: 60.0,
-                requiredCapability: .sourceForm
+                // An older daemon would insert a captured value into the code of a `js` step as it is (#286).
+                requiredCapability: Self.hasReferenceInCode(steps) ? .valuesInCode : .sourceForm
             )
             return try Self.daemonResults(from: resultData)
         } catch let err as DaemonClient.Error {
