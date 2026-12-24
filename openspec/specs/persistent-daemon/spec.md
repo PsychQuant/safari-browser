@@ -233,7 +233,7 @@ Limits: two builds of the same source can get different `LC_UUID`s, and a Univer
 
 ##### Example: where the image comes from
 
-- **GIVEN** no variable that overrides the stamp, or an empty one
+- **GIVEN** no variable that overrides the stamp, or an empty one, whichever of the four it is
 - **WHEN** the identifier is made
 - **THEN** it has the `LC_UUID` of the running binary
 - **AND** with any of the four variables set, `SAFARI_BROWSER_BUILD_DIRTY` to `1` or `0`, or an `LC_UUID` that cannot be read, it has none
@@ -244,11 +244,18 @@ Limits: two builds of the same source can get different `LC_UUID`s, and a Univer
 - **WHEN** the program names its binary
 - **THEN** it is the `LC_UUID` of the program's file, not that of the library
 
+##### Example: a file that was replaced
+
+- **GIVEN** a daemon that runs and has had no client yet
+- **WHEN** another binary is put in the place of its file, and then the first client connects
+- **THEN** the handshake has the `LC_UUID` of the binary that runs, not that of the file
+
 ##### Example: what the warning says
 
 - **GIVEN** a daemon and a CLI of one stamp and two binaries
 - **WHEN** `js` is sent to it
 - **THEN** nothing is sent, and the warning has the first eight digits of both binaries
+- **AND** when the stamps differ, nothing is sent either, and the digits are left out
 
 ##### Example: what the note says
 
