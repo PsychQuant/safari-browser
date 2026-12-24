@@ -61,4 +61,21 @@ final class WindowProfileTests: XCTestCase {
         }
         XCTAssertEqual(resolved.windowID, 2)
     }
+
+    // spectra-scenario: document-listing / a title cannot print a row in text mode / a title that looks like a profile
+    func testDocumentsPrintsNoProfileThatOnlyTheTitleNames() async throws {
+        let windows = FakeEnumeration.sourceForm([
+            .init(id: 1, name: "Work — Inbox", tabs: [(url: "https://page.example/a", title: "Work — Inbox")]),
+            .init(id: 2, name: "Work — Inbox", tabs: [(url: "https://page.example/b", title: "Inbox")]),
+        ])
+        let out = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO)
+        out.start()
+        do {
+            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in windows }) { try await DocumentsCommand.parse([]).run() }
+            }
+        } catch { _ = out.stop(); throw error }
+        let lines = out.stop().split(separator: "\n")
+        XCTAssertEqual(lines.map { $0.contains("[Work]") }, [false, true], "\(lines)")
+    }
 }
