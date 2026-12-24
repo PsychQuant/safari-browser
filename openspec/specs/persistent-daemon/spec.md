@@ -882,7 +882,7 @@ The client SHALL check, after the version check and before writing any request b
 
 While a request runs, the daemon SHALL look at intervals of 200 milliseconds whether its client is still there. A client is gone when it closed the connection or its process ended. A client that only shut down its writing side is still there: it can read the reply. What the client sent after the request SHALL NOT be read for this and SHALL NOT change the answer.
 
-When the client is gone, the daemon SHALL cancel the request, give up its connection and write no reply. A cancelled request starts nothing more: a script starts no further step, and a request that has not reached Safari yet does not reach it. Requests take turns at Safari, and a client can leave while its request waits, so the daemon SHALL ask at the last moment, before each step of a script and before each AppleScript it runs, whether the request was cancelled and whether its client is still there; it SHALL NOT wait for the next look for that. One thing is owed to the page and not to the client, and SHALL run all the same: putting back what the request changed for itself, a closed list of two, the title that an ephemeral tab marker replaced and the page slot that held a result. What already runs in Safari SHALL NOT be interrupted, so its effect can still happen. The daemon SHALL go on serving other clients.
+When the client is gone, the daemon SHALL cancel the request, give up its connection and write no reply. A cancelled request starts nothing more: a script starts no further step, and a request that has not reached Safari yet does not reach it. Requests take turns at Safari, and a client can leave while its request waits, so the daemon SHALL ask at the last moment, before each step of a script and before each AppleScript it runs, whether the request was cancelled and whether its client is still there; it SHALL NOT wait for the next look for that. One thing is owed to the page and not to the client, and SHALL run all the same: putting back what the request changed for itself, a closed list of three, the title that an ephemeral tab marker replaced, the page slot that held a result, and the scroll position that `screenshot` changed. A command that sends its scripts to the daemon one by one SHALL say so in the request that puts something back (`cleanup: true` in the parameters of `applescript.execute`), and the daemon SHALL run that script also when its client is gone; a daemon from before this ignores the parameter. What already runs in Safari SHALL NOT be interrupted, so its effect can still happen. The daemon SHALL go on serving other clients.
 
 `daemon.status` and `daemon.shutdown` SHALL NOT be cancelled in this way: a shutdown that was asked for goes on without its client.
 
@@ -932,6 +932,18 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 - **GIVEN** a page titled `Title`
 - **WHEN** the client leaves during a run with the ephemeral marker, and leaves before a run with the persistent one
 - **THEN** the title is `Title` after both, and it was marked during the first
+
+##### Example: a slot with a result
+
+- **GIVEN** a script whose result is kept in a slot of the page
+- **WHEN** the client leaves as soon as the slot is there
+- **THEN** the result is not read, and the slot is gone from the page
+
+##### Example: a clean-up that a command sent by itself
+
+- **GIVEN** a request with `cleanup: true` that waits behind a script of 1.5 seconds
+- **WHEN** its client closes the connection while it waits
+- **THEN** its script runs when its turn comes
 
 #### Scenario: The lifecycle methods go on without their client
 
