@@ -90,6 +90,7 @@ struct InProcessStepDispatcher: StepDispatcher {
         func resolve(
             args: [String],
             verify: (SafariBridge.TargetDocument) async throws -> Bool = SafariBridge.verifyResolvedTab,
+            moved: (String) -> Void = { _ in },
             _ resolver: () async throws -> (target: SafariBridge.TargetDocument, address: String?)
         ) async throws -> SafariBridge.TargetDocument {
             // A cancelled request starts no resolution and dispatches no step
@@ -97,6 +98,7 @@ struct InProcessStepDispatcher: StepDispatcher {
             // entry, whatever the check raised, and after the check returns.
             try Task.checkCancellation()
             let key = args.map { Array($0.utf8) }
+            var before: (window: Int, tab: Int)?
             if let hit = lock.withLock({ cached }), hit.args == key {
                 // Any failure of the check counts as "not verified": the
                 // daemon's NSAppleScript errors carry no -1719 / -1728 and are
@@ -112,12 +114,17 @@ struct InProcessStepDispatcher: StepDispatcher {
                 }
                 try Task.checkCancellation()
                 if verified { return hit.target }
+                if case .resolvedTab(let window, let tab, _, _) = hit.target { before = (window, tab) }
                 lock.withLock { cached = nil }
             }
             let (target, address) = try await resolver()
             // A request cancelled while it resolved caches and dispatches nothing
             // (verify R7, Codex).
             try Task.checkCancellation()
+            // With --first-match the new look can take another tab without an error, so it is said. Without the address: a page chooses it.
+            if let before, case .resolvedTab(let window, let tab, _, _) = target, before != (window, tab) {
+                moved("note: the tab that the script's target named no longer shows the address it had; the next steps use tab \(tab) of window id \(window), before it was tab \(before.tab) of window id \(before.window).\n")
+            }
             if case .resolvedTab(let window, let tab, .some, let profile) = target, let address {
                 let shown = SafariBridge.TargetDocument.resolvedTab(
                     windowID: window, tabInWindow: tab, rematch: .exact(address), profile: profile)
@@ -266,7 +273,7 @@ struct InProcessStepDispatcher: StepDispatcher {
         }
         let resolved = cmd == "documents" ? target.resolve()
             : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart()).target
-            : try await sharedResolution.resolve(args: effectiveTargetArgs, {
+            : try await sharedResolution.resolve(args: effectiveTargetArgs, moved: { DaemonRequestContext.current?.emit($0) }, {
                 try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target))
             })
         // A step with its own target flags resolves outside the shared object, and a resolver that

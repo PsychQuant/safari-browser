@@ -660,6 +660,35 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: script-exec / a tab that takes over a matching position / an address that begins with the old one
+    func testALongerAddressIsNotTakenForTheOneItBeginsWith() async throws {
+        let fake = Fake()
+        fake.navigate(window: 1, tab: 2, to: "https://target.example/")
+        do {
+            _ = try await run([("get url", []), ("get url", [])], shared: ["--url", "target.example"], on: fake) { i in
+                if i == 1 {
+                    fake.close(window: 1, tab: 1)
+                    fake.navigate(window: 1, tab: 2, to: "https://target.example/b")
+                }
+            }
+            XCTFail("two tabs match now")
+        } catch SafariBrowserError.ambiguousWindowMatch {}
+        XCTAssertEqual(fake.enumerations, 2)
+    }
+
+    // spectra-scenario: script-exec / the resolved tab shows another address / --first-match takes another tab
+    func testATabThatFirstMatchTakesInsteadIsSaid() async throws {
+        let target = { (window: Int, tab: Int) in SafariBridge.TargetDocument.resolvedTab(windowID: window, tabInWindow: tab, rematch: .contains("e.org"), profile: nil) }
+        for (next, said) in [(target(7, 1), true), (target(5, 3), true), (target(5, 2), false)] {
+            let shared = InProcessStepDispatcher.SharedTargetResolution()
+            var notes: [String] = []
+            _ = try await shared.resolve(args: ["--url", "e.org"], verify: { _ in true }, moved: { notes.append($0) }) { (target(5, 2), "https://e.org/SECRET") }
+            _ = try await shared.resolve(args: ["--url", "e.org"], verify: { _ in false }, moved: { notes.append($0) }) { (next, "https://e.org/OTHER") }
+            XCTAssertEqual(notes.count, said ? 1 : 0, "\(notes)")
+            if said { XCTAssertTrue(notes.joined().contains("before it was tab 2 of window id 5") && !notes.joined().contains("e.org"), "\(notes)") }
+        }
+    }
+
     // spectra-scenario: script-exec / the resolved tab shows another address / a click opened another page of the site
     func testAnAddressThatChangedIsResolvedAfreshEvenWhenThePatternStillAcceptsIt() async throws {
         for shared in [["--url", "target.example"], ["--url-regex", "target\\.example/[a-z]"]] {

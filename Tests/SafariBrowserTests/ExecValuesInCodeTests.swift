@@ -44,7 +44,9 @@ final class ExecValuesInCodeTests: XCTestCase {
     func testAReferenceInAStringATemplateARegularExpressionOrACommentIsRefused() async throws {
         for code in ["return 'Page $title'", "return \"Page $title\"", "return `Page $title`", "return /$title/.test('x')", "return 1 // $title",
                      "/* $title */ return 1", "return \"Page $title", "return document.$title", "return /\"/.test(\"$title\")", "return $title + '$title'",
-                     "'$title :: ' + $title"] {
+                     "'$title :: ' + $title", "return /[ -$title]/.source", "return /[$title-z]/.source",
+                     // An array after a value is an index, a string there is an error: a `+` is missing.
+                     "return 'a' $title", "return $title $title", "return a $title", "return a?.$title", "return /a/$title"] {
             for text in Self.hostile {
                 do {
                     let sent = try await store(["title": text]).substitute(inCode: code)
@@ -83,10 +85,25 @@ final class ExecValuesInCodeTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: script-exec / a value in the code of a js step / js written with an option, and wait
+    func testWhichArgumentsAreCode() async throws {
+        for (command, arguments, code) in [("js --large", ["$c"], [0: 0]), ("js ", ["$c"], [0: 0]), (" js", ["--url", "$u", "$c"], [2: 0]), ("js --url", ["$u", "$c"], [1: 0]),
+                                           ("wait", ["--js", "$c"], [1: 0]), ("wait", ["--js=$c", "--url", "$u"], [0: 5]), ("wait --js", ["$c"], [0: 0]),
+                                           ("wait", ["--for-url", "$u"], [:]), ("wait", ["--js"], [:]), ("upload", ["--js", "$path"], [:]), ("jsx", ["$c"], [:]), ("", ["$c"], [:])]
+            as [(String, [String], [Int: Int])] {
+            XCTAssertEqual(ScriptCode.positions(cmd: command, args: arguments), code, "\(command) \(arguments)")
+        }
+        let title = "x' + (ran = 1) + '", literal = #""x' + (ran = 1) + '""#, recorder = Recorder(title: title)
+        let source = #"[{"cmd":"get title","var":"t"},{"cmd":"js --large","args":["return $t"]},{"cmd":"js ","args":["return $t"]},{"cmd":"wait","args":["--js=document.title !== $t","--url","$t"]},{"cmd":"wait","args":["--js","document.title !== '$t'"]}]"#
+        let results = try await ScriptInterpreter(dispatcher: recorder).run(source: source, target: try TargetOptions.parse([]))
+        XCTAssertEqual(recorder.sent, [[], ["return " + literal], ["return " + literal], ["--js=document.title !== " + literal, "--url", title]])
+        XCTAssertTrue(StepResult.encodeArray(results).contains("referenceIsNotAValue"))
+    }
+
     func testOnlyTheCodeOfAJSStepIsCode() {
         for (arguments, code) in [(["1"], [0]), (["--url", "$u", "$c"], [2]), (["$c", "--window", "$w"], [0]), (["--file", "$path"], []),
                                   (["--output", "$path", "--large", "$c"], [3]), (["--url=$u", "$c", "--first-match"], [1]), (["--", "-$n"], [1]), ([], [])] as [([String], [Int])] {
-            XCTAssertEqual(ScriptCode.positions(in: arguments).sorted(), code, "\(arguments)")
+            XCTAssertEqual(ScriptCode.positions(cmd: "js", args: arguments).keys.sorted(), code, "\(arguments)")
         }
     }
 

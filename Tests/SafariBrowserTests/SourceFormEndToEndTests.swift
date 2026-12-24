@@ -215,9 +215,9 @@ final class SourceFormEndToEndTests: XCTestCase {
         for (code, sent) in [("return 'a' + $t", 0), ("1", 1)] {
             let daemon = try await CountingDaemon(capabilities: [DaemonProtocol.Capability.sourceForm.rawValue])
             let notes = WarningLog(), command = try ExecCommand.parse([])
-            let steps = [ScriptStep(cmd: "js", args: [code])]
+            let steps = [ScriptStep(cmd: "js", args: [code])], result: String?
             do {
-                _ = try await withDaemonEnvironment(name: daemon.name, daemon: true) {
+                result = try await withDaemonEnvironment(name: daemon.name, daemon: true) {
                     try await command.runViaDaemon(steps: steps, note: { notes.append($0) })
                 }
             } catch {
@@ -227,7 +227,12 @@ final class SourceFormEndToEndTests: XCTestCase {
             await daemon.stop()
             XCTAssertEqual(daemon.count("exec.runScript"), sent, code)
             XCTAssertEqual(notes.lines.count, 1 - sent, "\(notes.lines)")
-            if sent == 0 { XCTAssertTrue((notes.lines.first ?? "").contains("safari-browser daemon stop"), "\(notes.lines)") }
+            if sent == 0 {
+                XCTAssertNil(result, "nil hands the script to the per-step path")
+                for command in ["safari-browser daemon stop", "safari-browser daemon start"] { XCTAssertTrue((notes.lines.first ?? "").contains(command), "\(notes.lines)") }
+            } else {
+                XCTAssertEqual(result, "[]")
+            }
         }
     }
 

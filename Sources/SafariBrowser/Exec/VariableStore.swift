@@ -61,7 +61,7 @@ actor VariableStore {
         return result
     }
 
-    /// The code of a `js` step, with every captured value as a string of JavaScript (`ScriptCode`, #286).
+    /// The code of a step, with every captured value as a string of JavaScript (`ScriptCode`, #286).
     func substitute(inCode code: String) throws -> String {
         try ScriptCode(code) { name in
             guard let value = values[name] else { throw ScriptDispatchError.undefinedVariable(name) }
@@ -144,7 +144,7 @@ enum ScriptDispatchError: Error, Equatable {
             return "step '\(cmd)' is not one the in-process dispatcher runs exactly as the CLI command would (its arguments are not a shape it honours); "
                 + "run the script without the daemon (the same script then runs each step as its own command)"
         case .referenceIsNotAValue(let name):
-            return "$\(name) is a string in the code of a `js` step, quotes included, and here it is inside a string, a template, a regular expression or a comment, "
+            return "$\(name) is a string in code (a `js` step, `wait --js`), quotes included, and here it is inside a string, a template, a regular expression or a comment, "
                 + "or the code does not parse. Write 'Title: ' + $\(name) instead of 'Title: $\(name)'. ${raw:\(name)} inserts the text as it is; "
                 + "text that comes from a page then runs as code"
         }

@@ -1,14 +1,15 @@
 import Foundation
 import JavaScriptCore
 
-/// #286: a captured value in the code of a `js` step. A page decides what its title and its address say, so a value
+/// #286: a captured value in the code of a `js` step or in the condition of `wait --js`. A page decides what its title and its address say, so a value
 /// goes into the code as a JSON string literal, and only where a value can stand.
 ///
 /// The literal alone is not enough. Inside a string of the code its own quotes end that string, and the text of the
 /// page is code again. So a reference in a string, a template, a regular expression or a comment is refused, and so
 /// is one in code that does not parse, where nobody can tell. JavaScriptCore, the engine of Safari, answers both: the
 /// code must parse with an ordinary value in the place of every reference, and must not parse with a character that
-/// only a string, a template, a regular expression or a comment can hold. Nothing is run here.
+/// only a string, a template, a regular expression or a comment can hold. The code to send must parse too: an ordinary
+/// value is an array, which after a value reads as an index (`'a' $x`), and a string there is an error. Nothing is run here.
 struct ScriptCode {
     private enum Part {
         case text(String)
@@ -16,7 +17,8 @@ struct ScriptCode {
     }
 
     private static let ordinaryValue = "[0]"
-    private static let notCode = "\u{1}"
+    /// The lowest and the highest: in a regular expression one of them can stand at each end of a range.
+    private static let notCode = ["\u{1}", "\u{FFFF}"]
 
     private var parts: [Part] = []
 
@@ -72,12 +74,16 @@ struct ScriptCode {
             Self.parses($0.0 + ordinary + $0.1, in: context)
         }
         for (index, name) in names {
-            let probe = text { at, _ in at == index ? Self.notCode : Self.ordinaryValue }
-            guard !forms.isEmpty, !forms.contains(where: { Self.parses($0.0 + probe + $0.1, in: context) }) else {
+            let probes = Self.notCode.map { character in text { at, _ in at == index ? character : Self.ordinaryValue } }
+            guard !forms.isEmpty, !forms.contains(where: { form in probes.contains { Self.parses(form.0 + $0 + form.1, in: context) } }) else {
                 throw ScriptDispatchError.referenceIsNotAValue(name)
             }
         }
-        return try text { _, value in String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
+        let literals = try text { _, value in String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
+        guard forms.contains(where: { Self.parses($0.0 + literals + $0.1, in: context) }) else {
+            throw ScriptDispatchError.referenceIsNotAValue(first.name)
+        }
+        return literals
     }
 
     private func text(_ literal: (Int, String) throws -> String) rethrows -> String {
@@ -96,9 +102,28 @@ struct ScriptCode {
         return JSCheckScriptSyntax(context, script, nil, 1, nil)
     }
 
-    /// Which arguments of a `js` step are its code: the ones that are neither an option nor the value of one. The
-    /// value of an option (`--url $u`, `--file $path`) is not code.
-    static func positions(in arguments: [String]) -> Set<Int> {
+    /// Which arguments of a step are code, with the number of characters in front of it (`--js=` of `wait`). A closed
+    /// list: the code of `js`, and the value of `--js` of `wait`. `cmd` is cut as `CommandDispatch.invocation` cuts it,
+    /// so `js --large` is `js`.
+    static func positions(cmd: String, args: [String]) -> [Int: Int] {
+        let words = cmd.split(separator: " ").map(String.init)
+        guard let command = words.first else { return [:] }
+        let options = Array(words.dropFirst()), all = options + args
+        var found: [Int: Int] = [:]
+        if command == "js" {
+            for position in positions(in: all) { found[position - options.count] = 0 }
+        } else if command == "wait" {
+            for (position, argument) in all.enumerated() {
+                if argument == "--js" { found[position + 1 - options.count] = 0 }
+                if argument.hasPrefix("--js=") { found[position - options.count] = "--js=".count }
+            }
+        }
+        return found.filter { args.indices.contains($0.key) }
+    }
+
+    /// The ones of `js` that are neither an option nor the value of one. The value of an option (`--url $u`,
+    /// `--file $path`) is not code.
+    private static func positions(in arguments: [String]) -> Set<Int> {
         let takesValue = TargetOptions.targetFlagNames.union(["--file", "--output"])
         var positions: Set<Int> = [], index = 0
         while index < arguments.count {
