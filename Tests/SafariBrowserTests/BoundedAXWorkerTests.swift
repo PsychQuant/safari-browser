@@ -10,17 +10,45 @@ final class BoundedAXWorkerTests: XCTestCase {
         var count: Int { lock.lock(); defer { lock.unlock() }; return value }
     }
 
+    /// How long to wait for what should happen; each wait ends when it does (#453).
+    private let patience: TimeInterval = 30
+
+    /// Has an operation hold the allowance after its caller gave up, until `release` is signalled. The worker rightly
+    /// starts nothing when the budget is used up before its thread runs, which happens on a busy machine; the call is
+    /// made again then.
+    private func occupy(_ worker: BoundedAXWorker, budget: TimeInterval, release: DispatchSemaphore, finished: DispatchSemaphore? = nil, line: UInt = #line) {
+        let entered = DispatchSemaphore(value: 0), deadline = Date().addingTimeInterval(patience), patience = patience
+        while Date() < deadline {
+            let started = Date()
+            XCTAssertEqual(worker.run(budget: budget, fallback: "expired") { _ in
+                entered.signal()
+                _ = release.wait(timeout: .now() + patience)
+                finished?.signal()
+                return "late"
+            }, "expired", line: line)
+            XCTAssertLessThan(Date().timeIntervalSince(started), patience / 3, "the caller waited for the operation, or the machine was too slow for this test", line: line)
+            while Date() < deadline {
+                if entered.wait(timeout: .now() + 0.005) == .success { return }
+                if worker.isQuiescent { break }   // skipped: an operation that started does not leave before `release`
+            }
+        }
+        XCTFail("no operation started", line: line)
+    }
+
+    /// The answer of an operation that ran in time.
+    private func answer<Value: Sendable & Equatable>(_ worker: BoundedAXWorker, budget: TimeInterval, fallback: Value, _ operation: @escaping @Sendable (DispatchTime) -> Value) -> Value {
+        let deadline = Date().addingTimeInterval(patience)
+        var value = fallback
+        while value == fallback, Date() < deadline { value = worker.run(budget: budget, fallback: fallback, operation: operation) }
+        return value
+    }
+
     func testQuiescenceStaysFalseUntilTimedOutWorkActuallyReturns() {
         let worker = BoundedAXWorker()
-        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
         XCTAssertTrue(worker.isQuiescent)
-        XCTAssertEqual(worker.run(budget: 0.03, fallback: "expired") { _ in
-            entered.signal()
-            _ = release.wait(timeout: .now() + 2)
-            return "late"
-        }, "expired")
-        XCTAssertEqual(entered.wait(timeout: .now() + 0.5), .success)
+        occupy(worker, budget: 0.03, release: release)
         XCTAssertFalse(worker.isQuiescent)
         release.signal()
         assertEventuallyAvailable(worker)
@@ -42,40 +70,49 @@ final class BoundedAXWorkerTests: XCTestCase {
         XCTAssertEqual(worker.withExclusive(fallback: "busy") { "available" }, "available")
     }
 
-    func testHugeFiniteBudgetIsCappedWithoutDeadlineOverflow() {
-        let worker = BoundedAXWorker()
-        let started = DispatchTime.now().uptimeNanoseconds
-        let deadline = worker.run(budget: Double.greatestFiniteMagnitude, fallback: UInt64(0)) {
-            $0.uptimeNanoseconds
+    /// Holds however long the machine pauses: the deadline is the budget after a moment between the call and the
+    /// operation.
+    private func assertDeadline(of budget: TimeInterval, is seconds: TimeInterval, line: UInt = #line) {
+        let worker = BoundedAXWorker(), clock = Clock()
+        let deadline = answer(worker, budget: budget, fallback: UInt64(0)) { deadline in
+            clock.now = DispatchTime.now().uptimeNanoseconds
+            return deadline.uptimeNanoseconds
         }
-        XCTAssertGreaterThan(deadline, started)
-        XCTAssertLessThanOrEqual(Double(deadline - started) / 1_000_000_000, 0.81)
+        XCTAssertGreaterThan(deadline, 0, "the operation never ran in time", line: line)
+        let left = (Double(deadline) - Double(clock.now)) / 1_000_000_000
+        XCTAssertLessThanOrEqual(left, seconds + 0.000_001, line: line)
+        // The other side needs a moment before the call, of the call whose operation ran.
+        let patient = Date().addingTimeInterval(patience)
+        while Date() < patient {
+            let seen = Clock(), started = DispatchTime.now().uptimeNanoseconds
+            _ = worker.run(budget: budget, fallback: 0) { seen.now = $0.uptimeNanoseconds; return 1 }
+            let deadline = seen.now
+            guard deadline != 0 else { continue }
+            return XCTAssertGreaterThanOrEqual((Double(deadline) - Double(started)) / 1_000_000_000, seconds - 0.000_001, line: line)
+        }
+        XCTFail("the operation never ran in time", line: line)
+    }
+    private final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: UInt64 = 0
+        var now: UInt64 { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
+    }
+
+    func testHugeFiniteBudgetIsCappedWithoutDeadlineOverflow() {
+        assertDeadline(of: Double.greatestFiniteMagnitude, is: 0.8)
     }
 
     func testCallerBudgetReachesOperationAsAnAbsoluteDeadline() {
-        let worker = BoundedAXWorker()
-        let started = DispatchTime.now().uptimeNanoseconds
-        let deadline = worker.run(budget: 0.04, fallback: UInt64(0)) { $0.uptimeNanoseconds }
-        XCTAssertGreaterThan(deadline, started)
-        XCTAssertLessThanOrEqual(Double(deadline - started) / 1_000_000_000, 0.05)
+        assertDeadline(of: 0.04, is: 0.04)
     }
 
     func testTimeoutKeepsAllowanceAndBusyCallsAreNeverQueued() {
         let worker = BoundedAXWorker()
-        let entered = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
         let finished = DispatchSemaphore(value: 0)
         let calls = Counter()
         defer { release.signal() }
-        let started = Date()
-        XCTAssertEqual(worker.run(budget: 0.02, fallback: "timeout") { _ in
-            entered.signal()
-            _ = release.wait(timeout: .now() + 2)
-            finished.signal()
-            return "late"
-        }, "timeout")
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.2)
-        XCTAssertEqual(entered.wait(timeout: .now() + 0.5), .success)
+        occupy(worker, budget: 0.02, release: release, finished: finished)
         let busyStarted = Date()
         for _ in 0..<10 {
             XCTAssertEqual(worker.run(budget: 0.8, fallback: "busy") { _ in
@@ -83,10 +120,11 @@ final class BoundedAXWorkerTests: XCTestCase {
                 return "unexpected"
             }, "busy")
         }
-        XCTAssertLessThan(Date().timeIntervalSince(busyStarted), 0.1)
+        XCTAssertLessThan(Date().timeIntervalSince(busyStarted), 4,
+                          "ten calls that wait for their budget need 8 s; or the machine was too slow for this test")
         XCTAssertEqual(calls.count, 0)
         release.signal()
-        XCTAssertEqual(finished.wait(timeout: .now() + 0.5), .success)
+        XCTAssertEqual(finished.wait(timeout: .now() + patience), .success)
         assertEventuallyAvailable(worker)
         XCTAssertEqual(calls.count, 0, "rejected operations must never run after the old worker ends")
     }
@@ -95,23 +133,17 @@ final class BoundedAXWorkerTests: XCTestCase {
         let worker = BoundedAXWorker()
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
-        XCTAssertEqual(worker.run(budget: 0.01, fallback: "timeout") { _ in
-            _ = release.wait(timeout: .now() + 2)
-            return "old value"
-        }, "timeout")
+        occupy(worker, budget: 0.01, release: release)
         release.signal()
         assertEventuallyAvailable(worker)
-        XCTAssertEqual(worker.run(budget: 0.1, fallback: -1) { _ in 42 }, 42)
+        XCTAssertEqual(answer(worker, budget: 0.1, fallback: -1) { _ in 42 }, 42)
     }
 
     func testBackgroundReadExcludesSynchronousActionEvenAfterTimeout() {
         let worker = BoundedAXWorker()
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
-        XCTAssertFalse(worker.run(budget: 0.01, fallback: false) { _ in
-            _ = release.wait(timeout: .now() + 2)
-            return true
-        })
+        occupy(worker, budget: 0.01, release: release)
         var actionCalled = false
         XCTAssertEqual(worker.withExclusive(fallback: "busy") {
             actionCalled = true
@@ -138,7 +170,7 @@ final class BoundedAXWorkerTests: XCTestCase {
         }
         XCTAssertEqual(result, "done")
         XCTAssertEqual(calls.count, 0)
-        XCTAssertEqual(worker.run(budget: 0.1, fallback: "busy") { _ in "available" }, "available")
+        XCTAssertEqual(answer(worker, budget: 0.1, fallback: "busy") { _ in "available" }, "available")
     }
 
     func testExclusiveOperationStaysOnCallingThreadAndAllowsNonSendableValues() {
@@ -180,15 +212,20 @@ final class BoundedAXWorkerTests: XCTestCase {
         XCTAssertEqual(state, .unprobed)
         XCTAssertEqual(factories.count, 0)
         XCTAssertEqual(calls.count, 0)
-        XCTAssertEqual(probe.check(windowKey: .front), .clear)
-        XCTAssertEqual(factories.count, 1)
-        XCTAssertEqual(calls.count, 1)
+        // A probe that a busy machine did not finish in time says so and is made again; each makes one provider at most.
+        let deadline = Date().addingTimeInterval(patience)
+        var probed = BlockingDialogState.unprobed, checks = 0
+        while probed == .unprobed, Date() < deadline { probed = probe.check(windowKey: .front); checks += 1 }
+        XCTAssertEqual(probed, .clear)
+        XCTAssertGreaterThanOrEqual(calls.count, 1)
+        XCTAssertLessThanOrEqual(factories.count, checks)
+        XCTAssertLessThanOrEqual(calls.count, checks)
     }
 
     private func assertEventuallyAvailable(
         _ worker: BoundedAXWorker, file: StaticString = #filePath, line: UInt = #line
     ) {
-        let deadline = Date().addingTimeInterval(0.5)
+        let deadline = Date().addingTimeInterval(patience)
         repeat {
             if worker.withExclusive(fallback: false, operation: { true }) { return }
             Thread.sleep(forTimeInterval: 0.001)

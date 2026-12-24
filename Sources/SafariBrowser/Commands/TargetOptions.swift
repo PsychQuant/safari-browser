@@ -355,13 +355,18 @@ struct TargetOptions: ParsableArguments {
         }
     }
 
+    /// True when one of the four flags that match a tab by its URL was given (#233). The one list:
+    /// a command that wrote its own forgot the three newer ones.
+    var hasURLFlag: Bool {
+        url != nil || urlExact != nil || urlEndswith != nil || urlRegex != nil
+    }
+
     /// True when a flag that names a tab was given (#210). `--profile` and
     /// `--first-match` only narrow or relax a selection; on their own they name
     /// nothing, so a command that refuses to act without an explicit target
     /// must not count them.
     var hasExplicitTarget: Bool {
-        url != nil || urlExact != nil || urlEndswith != nil || urlRegex != nil
-            || window != nil || windowID != nil || tab != nil || document != nil
+        hasURLFlag || window != nil || windowID != nil || tab != nil || document != nil
     }
 
     /// Convert the parsed flags into a `TargetDocument`. Precedence

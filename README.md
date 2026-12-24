@@ -467,6 +467,18 @@ safari-browser open <url> [--new-tab] [--new-window]
 safari-browser back / forward / reload / close
 ```
 
+`open <url>` focuses the tab that already shows the page, or opens a new tab.
+A page that is open only in another macOS Space is left there, and gets a new tab
+in the front window. When it is that very window which has the page, its tab is
+made the current one there instead, and the window is not raised. Where the
+Space of a window cannot be read, as on macOS 27.4, every window counts as
+being in this Space, so its window is raised (#473).
+With `--profile P` it does the same within P's windows; the page P shows now is
+left alone. `--replace-tab`, or a flag that names a tab or a window, puts the
+page in that tab instead. That fails when the window is known to have a dialog
+open, because another page can take the dialog away: answer it first, or use
+`--new-tab`.
+
 When `open` navigates a tab that shows a PDF, it looks for 5 seconds (the last answer may take one more) whether the tab
 really runs another document, and warns on stderr if it still runs the PDF: Safari can give the tab its new address and keep the old
 document, and then `js` answers for the PDF. Going to another tab or window meanwhile changes nothing: it is the tab that was navigated that is looked at. It is known by its number, though, so when a tab to its left is closed, or it is moved, during those seconds, another tab is looked at and the warning can be missing. The exit status does not change; `open --new-tab` avoids the case.
@@ -914,7 +926,10 @@ safari-browser pdf-cache get paper.pdf --url example.org/a.pdf  # the tab whose 
 safari-browser pdf-cache get paper.pdf --key 9F3A62C1           # a key (8+ hex chars) from `list`
 safari-browser pdf-cache list --source webkit-pdfs              # the WebKitPDFs-* temporaries
 safari-browser pdf-cache get paper.pdf --source webkit-pdfs --file paper.pdf
+safari-browser pdf-cache get paper.pdf --source webkit-pdfs --file WebKitPDFs-AB12/paper.pdf  # same name in two folders
 ```
+
+A listing row is not tied to any tab, and the URL it shows has no query, so the same URL there can be a different PDF: `--key` and `--file` are for a PDF a person has identified. URLs are shown without query, fragment, credentials or path parameters, in `--json` too, and to their end, where the file name is. File names are shown with odd characters escaped; `list --source webkit-pdfs --json` gives them as they are.
 
 `get` acts only on an explicit selection — one of a tab flag, `--key`, or
 `--source webkit-pdfs --file` — and never picks a PDF for you, not even when only
@@ -1335,9 +1350,9 @@ transitively authorized by `--native` / `--allow-hid` in the
 non-interference spec.
 
 `screenshot` deliberately does **not** tab-switch — it observes without
-interfering. A `--url` that resolves to a background tab captures the
-window's currently-visible content (which may differ from the targeted
-tab). Users who need DOM-level content of a background tab should
+interfering. A target that resolves to a background tab is refused: the
+capture would show the window's current tab, another page. Users who need
+DOM-level content of a background tab should
 switch tabs first, or use document-scoped commands (`snapshot --url`,
 `get text --url`, `get source --url`) that read via JavaScript without
 touching window focus.
@@ -1349,8 +1364,11 @@ and default `screenshot` (no flag) use AX when Accessibility is
 granted — eliminating the silent wrong-window failure modes that
 bedevil bounds- and title-based matching (see #23 verify R1-R6 for
 the saga). Without Accessibility, `screenshot` (no flag) falls back
-to the legacy CG name-match resolver; `screenshot --window N` throws
-`accessibilityNotGranted` with grant instructions.
+to the legacy CG name-match resolver; `screenshot` with any targeting
+flag that finds its tab or window throws `accessibilityNotGranted` with grant
+instructions.
+`--element` and `--content-only` need Accessibility with and without a
+targeting flag, and the error names the flag.
 
 When `--full` is combined with AX-resolved targeting, window bounds
 read/write also go through AX (`kAXPositionAttribute` /
@@ -1376,8 +1394,9 @@ that don't need a CG window ID: `snapshot --url <pattern>`, `get text
 --url <pattern>`, `get source --url <pattern>`, etc. — these read DOM
 content via JavaScript without crossing the window-ID boundary.
 
-`screenshot` (no `--window` flag) still works without Accessibility —
-it captures the current front Safari window via legacy CG name match.
+`screenshot` without a targeting flag (`--window`, `--window-id`, `--url`
+and its variants, `--document`, `--tab`, `--profile`), `--element` or
+`--content-only` still works without Accessibility — it captures the current front Safari window via legacy CG name match.
 
 ### Wait
 

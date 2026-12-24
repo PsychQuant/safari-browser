@@ -76,6 +76,11 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
                 guard tellsIDs else { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
                 return "7"
             }
+            // #360: `open` asks for the id of the front window, to go on in that very window.
+            if script.contains("set _id to id of window 1") {
+                guard tellsIDs else { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
+                return "7\u{1D}\(currentTab)"
+            }
             sent.append(script)
             let parts = script.components(separatedBy: "do JavaScript \"").last!.components(separatedBy: "\" in ")
             let js = parts[0].replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
