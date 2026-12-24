@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`open` from a PDF does not take another tab for the new page** (#464). It waits up to 5 seconds until the tab shows another document. When the tab moved meanwhile, or one to its left was closed, another page was at its place and ended the wait without a word. That page counts now only when it began to load after the navigation; otherwise a note says that it could not be checked.
 - **BREAKING: a captured value in the code of an `exec` step is a string, not code** (#286). It is about `js` steps and the condition of `wait --js`. `exec` used to insert the text of `$name` into the code as it was, so a page title with a quote and some code in it ran as code, also in a tab of another site. Now `$name` in code is a JSON string literal, quotes included: write `'Title: ' + $title`, or `` `Title: ${$title}` ``.
   - A `$name` inside a string, a template, a regular expression or a comment is an error (`referenceIsNotAValue`), and that step is not sent. Scripts of the old form (`'Title: $title'`) stop there instead of giving another result.
   - A captured number is a string as well. `$n * 2` still works, `$n + 1` joins two texts: write `Number($n) + 1`. A captured `false` is a string and counts as true: write `$ok === 'true'`.
