@@ -131,7 +131,7 @@ Listing and post-press reporting SHALL identify an explicitly selected scope. Wh
 
 - **GIVEN** an inspection that is incomplete
 - **WHEN** its error is printed
-- **THEN** it names `--window-id` and handling the dialog manually, and does not say to run `dialog list` again
+- **THEN** it names `--window-id` and handling the dialog manually, says to give the same `--profile` in both commands it names if one was given, and does not say to run `dialog list` again
 
 #### Scenario: No scope was given
 - **WHEN** `dialog list` or `dialog dismiss` runs without `--window-id`, `--window`, `--profile` and `--expect-window-id`, and one window has a dialog
