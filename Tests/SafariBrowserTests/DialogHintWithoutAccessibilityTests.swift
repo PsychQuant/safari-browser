@@ -63,8 +63,10 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         return context.diagnostics.joined()
     }
 
+    // spectra-scenario: blocking-dialog-probe / Alert after a form submit, no Accessibility / a js call without Accessibility
     func testATimeoutWithoutAccessibilitySaysAPageDialogMayBeBlockingTheTab() async {
         let printed = await failedCall(probe: { _ in .accessibilityDenied })
+        XCTAssertTrue(printed.contains("one in another Safari window can do the same"), printed)
         XCTAssertTrue(printed.contains("a page dialog (alert, confirm, prompt) may be blocking this tab"), printed)
         XCTAssertTrue(printed.contains("window id 71 did not answer"), printed)
         XCTAssertTrue(printed.contains("cannot be confirmed without Accessibility"), printed)
