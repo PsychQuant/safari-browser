@@ -190,6 +190,8 @@ Listing and post-press reporting SHALL identify an explicitly selected scope. Wh
 | two dialogs | window 42 | "pressed; more than one dialog is now present in Safari window id 42; inspect Safari before another action" |
 | none | none | "pressed; no dialog remains" |
 | none | window 42 | the scope, and "pressed; no dialog remains" |
+| two dialogs | profile Work | "pressed; more than one dialog is now present in the windows of profile "Work"; inspect Safari before another action" |
+| none | profile Work | "inspection scope: the windows of profile "Work"", and "pressed; no dialog remains" |
 | an incomplete answer | none | "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press." |
 
 Without a dialog, and after an incomplete answer, standard error says that Safari does not expose every dialog.
