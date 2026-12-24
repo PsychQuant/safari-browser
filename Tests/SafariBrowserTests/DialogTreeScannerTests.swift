@@ -21,6 +21,8 @@ final class DialogTreeScannerTests: XCTestCase {
         var delayedOperation: String?
         var delay: TimeInterval = 0
         var minimumRoleTimeout: Float = 0
+        var unreadableNodes: Set<Int> = []
+        var slowNodes: Set<Int> = []
         var failFirstRoleOf: Int?
         var firstRoleOf: (node: Int, role: String)?
         var failFirstChildrenOfRoot = false
@@ -50,6 +52,8 @@ final class DialogTreeScannerTests: XCTestCase {
             return nodes[node]!.id
         }
         func role(_ node: Int, timeout: Float) throws -> String {
+            if slowNodes.contains(node) { Thread.sleep(forTimeInterval: 1) }
+            if unreadableNodes.contains(node) { throw DialogProbeReadError.unavailable }
             guard timeout >= minimumRoleTimeout else { throw DialogProbeReadError.unavailable }
             try check("role")
             if slowRoleOf == node {

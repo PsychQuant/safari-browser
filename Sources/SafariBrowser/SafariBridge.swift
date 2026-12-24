@@ -4770,17 +4770,13 @@ enum SafariBridge {
 
     /// Strict scan for the `dialog` command: refuses to collapse several
     /// dialogs into one, and reports missing permission as missing permission.
-    static func scanBlockingDialogs(
-        session: GUISession = .live,
-        inspect: (() -> DialogScan)? = nil
-    ) -> DialogScan {
+    static func observeBlockingDialogs(windowID: Int? = nil, session: GUISession = .live) -> WindowDialogObservation {
         switch session.state {
-        case .locked: return .sessionLocked
-        case .unavailable: return .sessionUnavailable
+        case .locked: return .unavailable(reason: "locked")
+        case .unavailable: return .unavailable(reason: "unavailable")
         case .available: break
         }
-        if let inspect { return inspect() }
-        return GlobalDialogProbe.shared.scan()
+        return GlobalDialogProbe.shared.observe(windowID: windowID)
     }
 
     /// Press a dialog button via `AXPress`, but only after re-reading the dialog
@@ -4800,6 +4796,7 @@ enum SafariBridge {
     /// caller saw; every other answer presses nothing.
     static func pressDialogButton(
         expectedWindowID: Int? = nil,
+        windowID: Int? = nil,
         session: GUISession = .live,
         press: (((BlockingDialog) -> Int?) -> DialogPressOutcome)? = nil,
         deciding decide: (BlockingDialog) -> Int?
@@ -4811,20 +4808,7 @@ enum SafariBridge {
         }
         if let press { return press(decide) }
         return BoundedAXWorker.shared.withExclusive(fallback: .inspectionIncomplete) {
-            let deadline = DispatchTime.now() + 0.8
-            let snapshot = DialogTreeScanner<AXDialogProbeProvider>().scan(
-                provider: AXDialogProbeProvider(session: session), deadline: deadline)
-            return DialogPressExecutor.perform(snapshot: snapshot, deadline: deadline, session: session,
-                expectedWindowID: expectedWindowID, decide: decide) { element, timeout in
-                guard AXUIElementSetMessagingTimeout(element, timeout) == .success,
-                      DispatchTime.now().uptimeNanoseconds < deadline.uptimeNanoseconds else { return .inspectionIncomplete }
-                let err = AXUIElementPerformAction(element, kAXPressAction as CFString)
-                if err == .success { return .pressed }
-                // CannotComplete also means the application has not responded;
-                // it must not tell a caller that retrying is certainly safe.
-                let provesNoOp = (err == .actionUnsupported || err == .invalidUIElement)
-                return .pressUnconfirmed(axError: err.rawValue, certainlyNotDelivered: provesNoOp)
-            }
+            DialogPressBoundary.current.perform(expectedWindowID, windowID, session, decide)
         }
     }
 

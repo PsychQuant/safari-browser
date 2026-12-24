@@ -30,13 +30,19 @@ enum BlockingDialogState: Sendable, Equatable {
 enum BlockingDialogWarning {
     static func firstLine(windowKey: BlockingDialogGate.WindowKey, dialog: SafariBridge.BlockingDialog) -> String {
         "⚠ BLOCKING DIALOG in \(windowKey.humanDescription): \(messageText(dialog))"
-            + " — buttons: \(buttonsText(dialog)). Run: safari-browser dialog list"
+            + " — buttons: \(buttonsText(dialog)). Run: \(listCommand(windowKey))"
     }
 
     /// The probe could not establish a complete answer for this target.
     static func unmappableLine(windowKey: BlockingDialogGate.WindowKey) -> String {
         "⚠ dialog probe could not inspect \(windowKey.humanDescription) completely;"
-            + " a blocking dialog there would go unnoticed — run: safari-browser dialog list"
+            + " a blocking dialog there would go unnoticed — run: \(listCommand(windowKey))"
+    }
+
+    /// Only the window that is meant, when its id is known: a scan of all windows can fail because of another one (#326).
+    private static func listCommand(_ key: BlockingDialogGate.WindowKey) -> String {
+        guard case .id(let id) = key, id > 0 else { return "safari-browser dialog list" }
+        return "safari-browser dialog list --window-id \(id)"
     }
 
     static func probeUnavailableLine() -> String {
