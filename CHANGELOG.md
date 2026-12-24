@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **BREAKING: a captured value in the code of a `js` step is a string, not code** (#286). `exec` used to insert the text of `$name` into the code as it was, so a page title with a quote and some code in it ran as code, also in a tab of another site. Now `$name` in the code of a `js` step is a JSON string literal, quotes included: write `'Title: ' + $title`, or `` `Title: ${$title}` ``.
+  - A `$name` inside a string, a template, a regular expression or a comment is an error (`referenceIsNotAValue`), and that step is not sent. Scripts of the old form (`'Title: $title'`) stop there instead of giving another result.
+  - A captured number is a string as well. `$n * 2` still works, `$n + 1` joins two texts: write `Number($n) + 1`.
+  - `${raw:name}` inserts the text as it is, for a script that builds code on purpose. Do not use it for text that comes from a page.
+  - Every other argument (`fill`, `--url $u`, …) gets the text as before.
+  - Such a script is not sent to a daemon started from an older version; it runs step by step, and a line says to restart the daemon.
+- **A step of `exec` no longer acts on another tab that took the place of the resolved one** (#241). With the daemon, a `--url` target is found once and its position is used again. The check before each reuse only asked whether the address there still matched the pattern. It now asks for the whole address the tab showed; anything else is looked up again, and two matching tabs are the usual error. A step that opens another page causes one more lookup. Two tabs with the same address are still not told apart (#188). Tested with stand-ins for Safari; the time of a script that opens many pages was not measured.
 - **`pdf-cache` no longer sends a caller to pick from its listing** (#340): a row is not tied to any tab and shows no query, so a row with the same URL can be a different PDF, and copying it reports success. The messages and legends now say a row is for a person to identify a PDF, a tab selection names `save-pdf`, and a key prefix matching several asks for a longer one.
 - **`pdf-cache get --source webkit-pdfs --file <folder>/<name>` selects one of several files with the same name** (#337): the refusal used to name `--key`, which that form rejects, so a duplicated name could not be selected at all.
 - **`pdf-cache` output no longer shows path parameters or credentials** (#342), the same secrets error messages have left out since #227. Matching still uses the whole URL.

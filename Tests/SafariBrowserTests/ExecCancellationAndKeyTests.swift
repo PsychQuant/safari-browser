@@ -178,7 +178,7 @@ final class ExecCancellationAndKeyTests: XCTestCase, @unchecked Sendable {
         let counts = Counts()
         let resolution = InProcessStepDispatcher.SharedTargetResolution()
         let tab = SafariBridge.TargetDocument.resolvedTab(windowID: 101, tabInWindow: 2, rematch: .contains("x"), profile: nil)
-        func resolve(_ args: [String]) async throws { _ = try await resolution.resolve(args: args, verify: { _ in true }) { counts.resolutions += 1; return tab } }
+        func resolve(_ args: [String]) async throws { _ = try await resolution.resolve(args: args, verify: { _ in true }) { counts.resolutions += 1; return (tab, "https://x.example/") } }
         try await resolve(["--url", "a"])
         try await resolve(["--url", "a"])
         XCTAssertEqual(counts.resolutions, 1, "the same arguments reuse the resolution")
@@ -197,8 +197,8 @@ final class ExecCancellationAndKeyTests: XCTestCase, @unchecked Sendable {
         let nfc = "caf\u{00E9}", nfd = "cafe\u{0301}"
         XCTAssertEqual(nfc, nfd, "the premise: Swift calls them equal")
         XCTAssertNotEqual(Array(nfc.utf8), Array(nfd.utf8))
-        _ = try await resolution.resolve(args: ["--url", nfc], verify: { _ in true }) { counts.resolutions += 1; return tab }
-        _ = try await resolution.resolve(args: ["--url", nfd], verify: { _ in true }) { counts.resolutions += 1; return tab }
+        _ = try await resolution.resolve(args: ["--url", nfc], verify: { _ in true }) { counts.resolutions += 1; return (tab, "https://x.example/") }
+        _ = try await resolution.resolve(args: ["--url", nfd], verify: { _ in true }) { counts.resolutions += 1; return (tab, "https://x.example/") }
         XCTAssertEqual(counts.resolutions, 2, "a different spelling of the pattern is not served from the first one's resolution")
     }
 

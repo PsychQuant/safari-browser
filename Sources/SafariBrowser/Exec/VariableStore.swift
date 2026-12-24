@@ -61,6 +61,14 @@ actor VariableStore {
         return result
     }
 
+    /// The code of a `js` step, with every captured value as a string of JavaScript (`ScriptCode`, #286).
+    func substitute(inCode code: String) throws -> String {
+        try ScriptCode(code) { name in
+            guard let value = values[name] else { throw ScriptDispatchError.undefinedVariable(name) }
+            return value
+        }.rendered()
+    }
+
     /// The `$name` reference that starts at `index`, if there is one: its name and the index
     /// after it. The scanner `substitute` and the exec pre-flight share. (The expression
     /// evaluator of an `if:` condition has a scanner of its own for the name it reads.)
@@ -113,6 +121,8 @@ enum ScriptDispatchError: Error, Equatable {
     /// #220: the command is supported in-process, but the step's arguments are not a shape the
     /// in-process dispatcher runs exactly as the CLI command would.
     case unsupportedArguments(String)
+    /// #286: a `$name` in the code of a `js` step that stands where no value can stand.
+    case referenceIsNotAValue(String)
 
     var code: String {
         switch self {
@@ -120,6 +130,7 @@ enum ScriptDispatchError: Error, Equatable {
         case .invalidCondition: return "invalidCondition"
         case .unsupportedInExec: return "unsupportedInExec"
         case .unsupportedArguments: return "unsupportedArguments"
+        case .referenceIsNotAValue: return "referenceIsNotAValue"
         }
     }
 
@@ -132,6 +143,10 @@ enum ScriptDispatchError: Error, Equatable {
         case .unsupportedArguments(let cmd):
             return "step '\(cmd)' is not one the in-process dispatcher runs exactly as the CLI command would (its arguments are not a shape it honours); "
                 + "run the script without the daemon (the same script then runs each step as its own command)"
+        case .referenceIsNotAValue(let name):
+            return "$\(name) is a string in the code of a `js` step, quotes included, and here it is inside a string, a template, a regular expression or a comment, "
+                + "or the code does not parse. Write 'Title: ' + $\(name) instead of 'Title: $\(name)'. ${raw:\(name)} inserts the text as it is; "
+                + "text that comes from a page then runs as code"
         }
     }
 }

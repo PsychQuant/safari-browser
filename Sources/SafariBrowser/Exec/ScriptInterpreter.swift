@@ -61,8 +61,10 @@ struct ScriptInterpreter {
             do {
                 var collected: [String] = []
                 collected.reserveCapacity(step.args.count)
-                for arg in step.args {
-                    collected.append(try await store.substitute(arg))
+                let code = step.cmd == "js" ? ScriptCode.positions(in: step.args) : []
+                for (position, arg) in step.args.enumerated() {
+                    collected.append(code.contains(position)
+                        ? try await store.substitute(inCode: arg) : try await store.substitute(arg))
                 }
                 substitutedArgs = collected
             } catch let err as ScriptDispatchError {

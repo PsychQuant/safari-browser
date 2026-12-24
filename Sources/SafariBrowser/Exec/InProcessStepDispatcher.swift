@@ -37,7 +37,7 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// `verifyResolvedTab` refuses any target with nothing to check by
     /// (`--document N`, positional flags, `--profile` alone), so those are
     /// resolved afresh every step. Each reuse first checks that the tab still
-    /// shows a URL the pattern accepts; if not, the cache is dropped and the
+    /// shows the whole address it showed when it was resolved (#241); if not, the cache is dropped and the
     /// target is resolved afresh, as each step of the subprocess path does
     /// for itself — so a navigated, moved or closed tab gives the same
     /// found / not-found outcome on both paths (verify R1: get steps used to
@@ -83,12 +83,14 @@ struct InProcessStepDispatcher: StepDispatcher {
         /// the JavaScript it embeds tell them apart. Within one run the exec-level arguments never change,
         /// so this is a guard against serving one spelling's resolution for another, not a path a real
         /// run takes; a spurious miss is the worst it can cost.
-        private var cached: (args: [[UInt8]], target: SafariBridge.TargetDocument)?
+        /// `shown` is the target with the address its tab showed then, whole, in the place of the pattern (#241):
+        /// another tab that the pattern accepts too does not pass for the resolved one.
+        private var cached: (args: [[UInt8]], target: SafariBridge.TargetDocument, shown: SafariBridge.TargetDocument)?
 
         func resolve(
             args: [String],
             verify: (SafariBridge.TargetDocument) async throws -> Bool = SafariBridge.verifyResolvedTab,
-            _ resolver: () async throws -> SafariBridge.TargetDocument
+            _ resolver: () async throws -> (target: SafariBridge.TargetDocument, address: String?)
         ) async throws -> SafariBridge.TargetDocument {
             // A cancelled request starts no resolution and dispatches no step
             // (verify R6, R7): cancellation is cooperative, so it is checked on
@@ -103,7 +105,7 @@ struct InProcessStepDispatcher: StepDispatcher {
                 // this reset and leave every later step failing.
                 let verified: Bool
                 do {
-                    verified = try await verify(hit.target)
+                    verified = try await verify(hit.shown)
                 } catch {
                     if error is CancellationError { throw CancellationError() }
                     verified = false
@@ -112,11 +114,15 @@ struct InProcessStepDispatcher: StepDispatcher {
                 if verified { return hit.target }
                 lock.withLock { cached = nil }
             }
-            let target = try await resolver()
+            let (target, address) = try await resolver()
             // A request cancelled while it resolved caches and dispatches nothing
             // (verify R7, Codex).
             try Task.checkCancellation()
-            lock.withLock { cached = (key, target) }
+            if case .resolvedTab(let window, let tab, .some, let profile) = target, let address {
+                let shown = SafariBridge.TargetDocument.resolvedTab(
+                    windowID: window, tabInWindow: tab, rematch: .exact(address), profile: profile)
+                lock.withLock { cached = (key, target, shown) }
+            }
             return target
         }
     }
@@ -254,12 +260,12 @@ struct InProcessStepDispatcher: StepDispatcher {
         // and an id under `--profile` is checked against it, because arguments from another process are not
         // proof of the profile.
         let resolveConcrete = { (options: TargetOptions) in
-            try await SafariBridge.resolveToConcreteTarget(
+            try await SafariBridge.resolveWithAddress(
                 options.resolve(), firstMatch: options.firstMatch,
                 warnWriter: nil, profile: options.resolveProfile())
         }
         let resolved = cmd == "documents" ? target.resolve()
-            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart())
+            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart()).target
             : try await sharedResolution.resolve(args: effectiveTargetArgs, {
                 try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target))
             })

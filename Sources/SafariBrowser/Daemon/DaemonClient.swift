@@ -101,7 +101,7 @@ enum DaemonClient {
             switch self {
             case .requestOutcomeUnknown, .invalidTimeout, .requestTooLarge: return nil
             case .missingCapability(let capability):
-                return "the running daemon predates \(capability) (#355); run `safari-browser daemon stop` and then `safari-browser daemon start` to replace it"
+                return "the running daemon predates \(capability); run `safari-browser daemon stop` and then `safari-browser daemon start` to replace it"
             case .connectFailed(let r):  return "connect: \(r)"
             case .ioError(let r):        return "io: \(r)"
             case .protocolError(let r):  return "protocol: \(r)"

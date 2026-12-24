@@ -364,7 +364,7 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
         let args = ["--url", "x"]
         let tab = SafariBridge.TargetDocument.resolvedTab(windowID: 101, tabInWindow: 2, rematch: .contains("x"), profile: nil)
         _ = try await resolution.resolve(args: args, verify: { _ in counts.checks += 1; return true }) {
-            counts.resolutions += 1; return tab
+            counts.resolutions += 1; return (tab, "https://x.example/")
         }
         do {
             _ = try await resolution.resolve(args: args, verify: { _ in counts.checks += 1; return false }) {
@@ -373,7 +373,7 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
             XCTFail("the fresh resolution failed")
         } catch is Gone {}
         _ = try await resolution.resolve(args: args, verify: { _ in counts.checks += 1; return true }) {
-            counts.resolutions += 1; return tab
+            counts.resolutions += 1; return (tab, "https://x.example/")
         }
         XCTAssertEqual(counts.checks, 1, "after a failed resolution there is nothing cached to check")
         XCTAssertEqual(counts.resolutions, 3)
@@ -385,10 +385,10 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
         let resolution = InProcessStepDispatcher.SharedTargetResolution()
         let args = ["--url", "x"]
         let tab = SafariBridge.TargetDocument.resolvedTab(windowID: 101, tabInWindow: 2, rematch: .contains("x"), profile: nil)
-        _ = try await resolution.resolve(args: args, verify: { _ in true }) { counts.resolutions += 1; return tab }
+        _ = try await resolution.resolve(args: args, verify: { _ in true }) { counts.resolutions += 1; return (tab, "https://x.example/") }
         do {
             _ = try await resolution.resolve(args: args, verify: { _ in throw CancellationError() }) {
-                counts.resolutions += 1; return tab
+                counts.resolutions += 1; return (tab, "https://x.example/")
             }
             XCTFail("cancellation must propagate")
         } catch is CancellationError {}
@@ -636,20 +636,54 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(fake.enumerations, 1)
     }
 
-    func testTheResolvedPositionIsUsedEvenWhenItNowHoldsAnotherMatchingTab() async throws {
-        // The consequence the spec states: with no stable tab id, a tab to the
-        // left closing shifts the resolved tab and another matching tab takes its
-        // position. The URL check still passes, so the step reads that tab.
+    // spectra-scenario: script-exec / a tab that takes over a matching position / the neighbour closes and another tab matches
+    // spectra-scenario: document-targeting / an exec step after the address of the position changed / a js step after another tab took the position
+    // spectra-scenario: human-emulation / Daemon exec re-checks a reused position / the position shows another matching address
+    func testAnotherMatchingTabInThePositionIsNotTakenForTheResolvedOne() async throws {
+        // #241: a tab to the left closes, the resolved tab moves, and another tab the pattern accepts takes its position.
+        for command in ["get url", "js"] {
+            let fake = Fake()
+            fake.navigate(window: 1, tab: 2, to: "https://target.example/a")
+            let steps: [(String, [String])] = [("get url", []), (command, command == "js" ? ["document.title"] : [])]
+            do {
+                _ = try await run(steps, shared: ["--url", "target.example"], on: fake) { i in
+                    if i == 1 {
+                        fake.close(window: 1, tab: 1)                                        // target/a is now tab 1
+                        fake.navigate(window: 1, tab: 2, to: "https://target.example/b")     // tab 2 now matches too
+                    }
+                }
+                XCTFail("\(command): two tabs match now")
+            } catch SafariBrowserError.ambiguousWindowMatch {
+            }
+            XCTAssertEqual(fake.enumerations, 2)
+            XCTAssertFalse(fake.scripts.contains { $0.contains("do JavaScript") }, "nothing ran in the other tab")
+        }
+    }
+
+    // spectra-scenario: script-exec / the resolved tab shows another address / a click opened another page of the site
+    func testAnAddressThatChangedIsResolvedAfreshEvenWhenThePatternStillAcceptsIt() async throws {
+        for shared in [["--url", "target.example"], ["--url-regex", "target\\.example/[a-z]"]] {
+            let fake = Fake()
+            fake.navigate(window: 1, tab: 2, to: "https://target.example/a")
+            let urls = try await run([("get url", []), ("get url", []), ("get url", [])], shared: shared, on: fake) { i in
+                if i == 1 { fake.navigate(window: 1, tab: 2, to: "https://target.example/b") }
+            }
+            XCTAssertEqual(urls, ["https://target.example/a", "https://target.example/b", "https://target.example/b"])
+            XCTAssertEqual(fake.enumerations, 2, "\(shared): at the first step and after the change")
+        }
+    }
+
+    // spectra-scenario: script-exec / a tab with the same address in the position is not detected / two tabs with one address
+    func testATabWithTheSameAddressInThePositionIsNotTold() async throws {
         let fake = Fake()
         fake.navigate(window: 1, tab: 2, to: "https://target.example/a")
-        let urls = try await run([("get url", []), ("get url", [])], shared: ["--url", "target.example"], on: fake) { i in
+        _ = try await run([("get url", []), ("get url", [])], shared: ["--url", "target.example"], on: fake) { i in
             if i == 1 {
-                fake.close(window: 1, tab: 1)                                        // target/a is now tab 1
-                fake.navigate(window: 1, tab: 2, to: "https://target.example/b")     // tab 2 now matches too
+                fake.close(window: 1, tab: 1)
+                fake.navigate(window: 1, tab: 2, to: "https://target.example/a")
             }
         }
-        XCTAssertEqual(urls, ["https://target.example/a", "https://target.example/b"])
-        XCTAssertEqual(fake.enumerations, 1)
+        XCTAssertEqual(fake.enumerations, 1, "a known limit until a tab has an identity (#188)")
     }
 
     func testTheFormsThatCanRunHereSucceedWithoutACheck() async throws {
@@ -674,12 +708,12 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
         let resolution = InProcessStepDispatcher.SharedTargetResolution()
         let args = ["--url", "x"]
         let tab = SafariBridge.TargetDocument.resolvedTab(windowID: 101, tabInWindow: 2, rematch: .contains("x"), profile: nil)
-        _ = try? await resolution.resolve(args: args, verify: { _ in true }) { counts.resolutions += 1; return tab }
+        _ = try? await resolution.resolve(args: args, verify: { _ in true }) { counts.resolutions += 1; return (tab, "https://x.example/") }
         let task = Task {
             try await resolution.resolve(args: args, verify: { _ in
                 withUnsafeCurrentTask { $0?.cancel() }
                 throw Odd()
-            }) { counts.resolutions += 1; return tab }
+            }) { counts.resolutions += 1; return (tab, "https://x.example/") }
         }
         do {
             _ = try await task.value
@@ -702,12 +736,12 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
             let resolution = InProcessStepDispatcher.SharedTargetResolution()
             let args = ["--url", "x"]
             let tab = SafariBridge.TargetDocument.resolvedTab(windowID: 101, tabInWindow: 2, rematch: .contains("x"), profile: nil)
-            _ = try? await resolution.resolve(args: args, verify: { _ in true }) { counts.resolutions += 1; return tab }
+            _ = try? await resolution.resolve(args: args, verify: { _ in true }) { counts.resolutions += 1; return (tab, "https://x.example/") }
             let task = Task { () -> SafariBridge.TargetDocument in
                 try await resolution.resolve(args: args, verify: { _ in
                     withUnsafeCurrentTask { $0?.cancel() }
                     return verdict
-                }) { counts.resolutions += 1; return tab }
+                }) { counts.resolutions += 1; return (tab, "https://x.example/") }
             }
             do {
                 _ = try await task.value
@@ -727,7 +761,7 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
         let tab = SafariBridge.TargetDocument.resolvedTab(windowID: 101, tabInWindow: 2, rematch: .contains("x"), profile: nil)
         let task = Task { () -> SafariBridge.TargetDocument in
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await resolution.resolve(args: ["--url", "x"], verify: { _ in true }) { counts.resolutions += 1; return tab }
+            return try await resolution.resolve(args: ["--url", "x"], verify: { _ in true }) { counts.resolutions += 1; return (tab, "https://x.example/") }
         }
         do {
             _ = try await task.value
@@ -750,7 +784,7 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
             try await resolution.resolve(args: args, verify: { _ in true }) {
                 counts.resolutions += 1
                 withUnsafeCurrentTask { $0?.cancel() }      // cancelled while it resolved
-                return tab
+                return (tab, "https://x.example/")
             }
         }
         do {
@@ -762,7 +796,7 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
         }
         // Nothing was cached: the next request-shaped call has to resolve afresh.
         let again = try? await resolution.resolve(args: args, verify: { _ in XCTFail("nothing cached to verify"); return true }) {
-            counts.resolutions += 1; return tab
+            counts.resolutions += 1; return (tab, "https://x.example/")
         }
         XCTAssertNotNil(again)
         XCTAssertEqual(counts.resolutions, 2)

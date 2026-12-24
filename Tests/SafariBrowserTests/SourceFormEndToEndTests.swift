@@ -209,6 +209,33 @@ final class SourceFormEndToEndTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: script-exec / a script with a value in code and an older daemon / the daemon does not announce it
+    // spectra-scenario: persistent-daemon / A script that puts a value into code / a daemon from before values in code
+    func testAScriptWithAValueInCodeIsNotSentToADaemonThatWouldInsertItAsText() async throws {
+        for (code, sent) in [("return 'a' + $t", 0), ("1", 1)] {
+            let daemon = try await CountingDaemon(capabilities: [DaemonProtocol.Capability.sourceForm.rawValue])
+            let notes = WarningLog(), command = try ExecCommand.parse([])
+            let steps = [ScriptStep(cmd: "js", args: [code])]
+            do {
+                _ = try await withDaemonEnvironment(name: daemon.name, daemon: true) {
+                    try await command.runViaDaemon(steps: steps, note: { notes.append($0) })
+                }
+            } catch {
+                await daemon.stop()
+                throw error
+            }
+            await daemon.stop()
+            XCTAssertEqual(daemon.count("exec.runScript"), sent, code)
+            XCTAssertEqual(notes.lines.count, 1 - sent, "\(notes.lines)")
+            if sent == 0 { XCTAssertTrue((notes.lines.first ?? "").contains("safari-browser daemon stop"), "\(notes.lines)") }
+        }
+    }
+
+    // spectra-scenario: persistent-daemon / A current daemon announces values in code / the list of this build
+    func testThisBuildAnnouncesBothCapabilities() {
+        XCTAssertEqual(Set(DaemonProtocol.serverCapabilities), ["sourceForm", "valuesInCode"])
+    }
+
     /// Raw data values: `osascript -s s` prints `«data utf8…»` / `«data TEXT…»`, which parse as
     /// `.other`; the daemon conversion must not turn them into text (#355 verify round 2).
     func testRawTextDataIsOpaqueOnBothPaths() throws {

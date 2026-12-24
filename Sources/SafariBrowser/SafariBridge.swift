@@ -490,6 +490,18 @@ enum SafariBridge {
         }
     }
 
+    /// `resolveToConcreteTarget`, with the address the tab of a URL target showed when it was resolved: what a later
+    /// use of the position is checked against (#241). `nil` for every other target.
+    static func resolveWithAddress(
+        _ target: TargetDocument, firstMatch: Bool, warnWriter: ((String) -> Void)?, profile: String?
+    ) async throws -> (target: TargetDocument, address: String?) {
+        guard case .urlMatch = target else {
+            return (try await resolveToConcreteTarget(target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile), nil)
+        }
+        let resolved = try await resolveNativeTarget(from: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+        return (concreteTarget(from: resolved, original: target, profile: profile), resolved.address)
+    }
+
     /// Pure collapse of a `ResolvedWindowTarget` into a concrete
     /// `TargetDocument`. Prefers the identity-anchored `.resolvedTab`
     /// (#79) — stable window id + concrete tab, carrying the original
@@ -3367,6 +3379,8 @@ enum SafariBridge {
         /// index; without it the ref would track the user's tab
         /// switching via `current tab`.
         let anchorTabIndex: Int?
+        /// The address of the tab a URL target matched, as this resolution read it (#241).
+        let address: String?
 
         /// Backwards-compatible initializer — existing construction
         /// sites and test fixtures that don't carry identity fields
@@ -3375,12 +3389,14 @@ enum SafariBridge {
             windowIndex: Int,
             tabIndexInWindow: Int?,
             windowID: Int? = nil,
-            anchorTabIndex: Int? = nil
+            anchorTabIndex: Int? = nil,
+            address: String? = nil
         ) {
             self.windowIndex = windowIndex
             self.tabIndexInWindow = tabIndexInWindow
             self.windowID = windowID
             self.anchorTabIndex = anchorTabIndex
+            self.address = address
         }
     }
 
@@ -3741,7 +3757,8 @@ enum SafariBridge {
                 windowIndex: match.windowIndex,
                 tabIndexInWindow: match.isCurrent ? nil : match.tabIndex,
                 windowID: windows.first(where: { $0.windowIndex == match.windowIndex })?.windowID,
-                anchorTabIndex: match.tabIndex
+                anchorTabIndex: match.tabIndex,
+                address: match.url
             )
 
         case .windowTab(let w, let t):
@@ -3909,7 +3926,8 @@ enum SafariBridge {
             windowIndex: first.windowIndex,
             tabIndexInWindow: first.tab.isCurrent ? nil : first.tab.tabIndex,
             windowID: candidates.first(where: { $0.windowIndex == first.windowIndex })?.windowID,
-            anchorTabIndex: first.tab.tabIndex
+            anchorTabIndex: first.tab.tabIndex,
+            address: first.tab.url
         )
     }
 

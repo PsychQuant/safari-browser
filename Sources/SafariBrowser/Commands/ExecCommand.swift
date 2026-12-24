@@ -141,6 +141,8 @@ struct ExecCommand: AsyncParsableCommand {
             // already run and cannot fall back — so such a step is not sent to the daemon (#220).
             // A reference after the first character cannot change the shape.
             if step.args.contains(where: VariableStore.beginsWithReference) { return false }
+            // The same for the text a script inserts into its code as it is (#286).
+            if step.cmd == "js", step.args.contains(where: { ScriptCode.rawReference(in: Array($0), at: 0) != nil }) { return false }
             // The key of a `press` has a name only if some character of it is not `+`, so its shape depends on
             // every character: a reference anywhere in it (`+$k` with `$k` empty) can leave it nameless (#219).
             if step.cmd == "press", step.args.contains(where: VariableStore.containsReference) { return false }
@@ -149,6 +151,14 @@ struct ExecCommand: AsyncParsableCommand {
             }
         }
         return true
+    }
+
+    static func hasReferenceInCode(_ steps: [ScriptStep]) -> Bool {
+        steps.contains { step in
+            step.cmd == "js" && ScriptCode.positions(in: step.args).contains { position in
+                VariableStore.containsReference(step.args[position]) || step.args[position].contains("${raw:")
+            }
+        }
     }
 
     /// Send the script to the daemon's `exec.runScript` handler. Returns
@@ -183,7 +193,8 @@ struct ExecCommand: AsyncParsableCommand {
                 params: envelopeData,
                 requestId: Int.random(in: 1...Int.max),
                 timeout: 60.0,
-                requiredCapability: .sourceForm
+                // An older daemon would insert a captured value into the code of a `js` step as it is (#286).
+                requiredCapability: Self.hasReferenceInCode(steps) ? .valuesInCode : .sourceForm
             )
             return try Self.daemonResults(from: resultData)
         } catch let err as DaemonClient.Error {

@@ -1619,6 +1619,17 @@ JSON
 safari-browser exec --script /tmp/login.json --url plaud
 ```
 
+In the code of a `js` step, `$name` is a string of JavaScript, quotes included, so the text of a page cannot become code:
+
+```json
+[
+  {"cmd": "get title", "var": "title"},
+  {"cmd": "js", "args": ["return 'Title: ' + $title"]}
+]
+```
+
+`'Title: $title'`, with the reference inside a string, is an error that says how to write it. A captured number is a string too: `Number($n) + 1`. `${raw:name}` inserts the text as it is, for a script that builds code on purpose; do not use it for text that comes from a page. Every other argument gets the text itself.
+
 Both exec paths preserve diagnostics on stderr while stdout remains a single JSON
 array. Daemon exec uses a request-local dialog gate and the internal compiled script
 runner; it does not open a nested connection to itself. Every new request gets fresh
@@ -1633,7 +1644,7 @@ restart each existing daemon namespace with `daemon stop` followed by `daemon st
 before relying on these settings: a daemon still running the older executable
 ignores the new options.
 
-Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it and reused after a check, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it and reused while the tab shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
 
 ### Tab ownership marker (opt-in)
 
