@@ -175,12 +175,13 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             XCTFail("reported success")
         } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
         XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
-        let last = try XCTUnwrap(marks.value.last)
-        XCTAssertTrue(last.0.contains("delete window.__sbr_"), last.0)
-        // The removal looks the window up first, which belongs to it.
         let failed = try XCTUnwrap(marks.value.lastIndex { Self.isChunk($0.0) })
         XCTAssertEqual(marks.value[...failed].filter { $0.1 }.map(\.0), [], "the upload itself is not owed to the page")
-        XCTAssertEqual(marks.value[(failed + 1)...].filter { !$0.1 }.map(\.0), [], "the removal is not marked")
+        // Without a target the front window is asked for once, which belongs to the removal.
+        let after = marks.value[(failed + 1)...]
+        XCTAssertEqual(after.map(\.1), [true, true], "\(after)")
+        XCTAssertEqual(after.first?.0, "tell application \"Safari\" to get id of window 1")
+        XCTAssertTrue(after.last?.0.contains("delete window.__sbr_") == true, "\(after)")
     }
 
     /// A lookup before the removal can wait in the daemon for longer than this command does; the removal would then never
@@ -190,7 +191,7 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         let file = try file("one.txt", "A", 300_000)
         let windows = FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://other.example/", "https://w1.example/form"], currentTab: 2)])
         for target in [["--url", "w1.example"], ["--url", "w1.example", "--first-match"], ["--url-exact", "https://w1.example/form"], ["--url-endswith", "/form"],
-                       ["--url-regex", "w1.*form"], ["--url-regex", "w1.*form", "--profile", "Work"], ["--document", "1"], ["--window-id", "7"], ["--window-id", "7", "--tab-in-window", "2"]] {
+                       ["--url-regex", "w1.*form"], ["--url-regex", "w1.*form", "--profile", "Work"], ["--document", "2"], ["--window-id", "7"], ["--window-id", "7", "--tab-in-window", "2"]] {
             let page = makePage()
             page.url = "https://w1.example/form"
             final class Sent: @unchecked Sendable { private let lock = NSLock(); private var all: [String] = []
@@ -212,6 +213,8 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             let after = sent.scripts.lastIndex(where: Self.isChunk).map { Array(sent.scripts[($0 + 1)...]) } ?? []
             XCTAssertEqual(after.count, 1, "\(target): \(after)")
             XCTAssertTrue(after.last?.contains("delete window.__sbr_") == true, "\(target)")
+            let place = target == ["--window-id", "7"] ? "in document of window id 7" : "in tab 2 of window id 7"
+            XCTAssertTrue(after.last?.contains(place) == true, "\(target): \(after)")
             XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "\(target)")
         }
     }

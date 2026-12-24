@@ -317,6 +317,36 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
     }
 
+    /// The command itself: the removal goes to the tab the chunks went to, without a lookup.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / a field in a frame of a tab named by its address
+    func testTheRemovalInAFrameNeedsNoLookup() async throws {
+        final class Sent: @unchecked Sendable { private let lock = NSLock(); private var all: [String] = []
+            var scripts: [String] { lock.withLock { all } }; func add(_ s: String) { lock.withLock { all.append(s) } } }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("a.pdf"), page = page(), sent = Sent()
+        try Data(repeating: 7, count: 5).write(to: file)
+        let windows = FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://other.example/", "https://forms.example/a"], currentTab: 1)])
+        do {
+            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    sent.add(script)
+                    if script.contains("set windowCount to count of windows") { return windows }
+                    guard script.contains("do JavaScript") else { return "https://forms.example/a" }
+                    let answer = try page.respond(script)
+                    if script.contains(".parts.push(") { throw SafariBrowserError.appleScriptFailed("lost") }
+                    return answer
+                }) { try await UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker", "--url", "forms.example"]).run() }
+            }
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+        let failed = try XCTUnwrap(sent.scripts.lastIndex { $0.contains(".parts.push(") }), after = Array(sent.scripts[(failed + 1)...])
+        XCTAssertEqual(after.count, 1, "\(after)")
+        XCTAssertTrue(after.last?.contains("in tab 2 of window id 7") == true, "\(after)")
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+    }
+
     func testChunksThatDoNotAllArriveAndAFailingCallLeaveNothingBehind() async throws {
         let page = page()
         let frame = UploadFrame(selector: "input[type=file]", frame: "iframe.picker", fileName: "a", mimeType: "t/a")
