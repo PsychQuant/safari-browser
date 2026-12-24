@@ -604,14 +604,29 @@ final class URLTextTests: XCTestCase {
     }
 
     /// The lines of a source that use the address of something (`.url`) without `URLText`: put into text (`shown`), or
-    /// taken in another way (`taken`), after which a check of lines cannot follow it. Comment lines are skipped.
+    /// taken in another way (`taken`), after which a check of lines cannot follow it. Comment lines are skipped, and so is
+    /// what stands inside a call of `URLText.redactURL`, not the rest of its line.
     private func addressesWithoutRedaction(in source: String) -> (shown: [String], taken: [String]) {
         var shown: [String] = [], taken: [String] = []
         for line in source.components(separatedBy: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }) {
-            guard !line.hasPrefix("//"), !line.contains("URLText.redactURL"), line.range(of: #"\.url\b"#, options: .regularExpression) != nil else { continue }
-            if line.range(of: #"\\\(.*\.url\b"#, options: .regularExpression) != nil { shown.append(line) } else { taken.append(line) }
+            let rest = Self.withoutRedactions(line)
+            guard !line.hasPrefix("//"), rest.range(of: #"\.url\b"#, options: .regularExpression) != nil else { continue }
+            if rest.range(of: #"\\\(.*\.url\b"#, options: .regularExpression) != nil { shown.append(line) } else { taken.append(line) }
         }
         return (shown, taken)
+    }
+
+    private static func withoutRedactions(_ line: String) -> String {
+        var rest = line
+        while let call = rest.range(of: "URLText.redactURL(") {
+            var depth = 1, end = call.upperBound
+            while depth > 0, end < rest.endIndex {
+                if rest[end] == "(" { depth += 1 } else if rest[end] == ")" { depth -= 1 }
+                end = rest.index(after: end)
+            }
+            rest.replaceSubrange(call.lowerBound..<end, with: "_")
+        }
+        return rest
     }
 
     private func allSources() throws -> [String: String] {
@@ -621,8 +636,8 @@ final class URLTextTests: XCTestCase {
     }
 
     /// Not a proof, and #234 decided that it is enough (no type of its own for a line of a listing): it fails when
-    /// someone puts an address into text, in any file, without going through `URLText`, so the omission is a visible
-    /// decision. The exceptions print addresses because that is what the user asked for.
+    /// someone interpolates `.url` into text on one line, in any file, without going through `URLText`, so the omission is
+    /// a visible decision. It sees no `+`, no variable and no address with another name. The exceptions print addresses because that is what the user asked for.
     func testEveryAddressThatIsPutIntoTextGoesThroughTheRedaction() throws {
         let asked = [
             "Commands/DocumentsCommand.swift": [#"let body = "\(doc.url) — \(LocalDataOutput.sanitizeTextField(doc.title))""#],
@@ -640,7 +655,8 @@ final class URLTextTests: XCTestCase {
     /// So in the files that build the two errors with listings each such line is reviewed, and so is the list of files.
     func testEveryAddressThatIsTakenAlongWhereTheErrorsAreBuiltWasReviewed() throws {
         let reviewed = [
-            // Compared, or kept in the value that a listing is made from: every place that shows it is above.
+            // Compared, or kept in the value that a listing is made from: every place that shows it is above. The two
+            // `address:` go to a script that compares them with the tab before its next step.
             "SafariBridge.swift": [
                 "let tabs = window.tabs.filter { $0.url == url }",
                 #"return .url(src, page: SourcePage(url: obj["page"] as? String ?? "", userAgent: obj["agent"] as? String ?? ""))"#,
@@ -662,13 +678,15 @@ final class URLTextTests: XCTestCase {
         let found = addressesWithoutRedaction(in: #"""
             let line = "tab \(tab.index): \(tab.url)"
             let line = "tab \(tab.index): \(URLText.redactURL(tab.url))"
+            let line = "\(URLText.redactURL(tab.url)) and \(tab.url)"
+            let line = "\(URLText.redactURL(f(tab.url)))"
             // the old one was "\(tab.url)"
             let address = tab.url
             lines.append(address)
             lines = tabs.map(\.url)
             XCTAssert(tab.urls.isEmpty)
             """#)
-        XCTAssertEqual(found.shown, [#"let line = "tab \(tab.index): \(tab.url)""#])
+        XCTAssertEqual(found.shown, [#"let line = "tab \(tab.index): \(tab.url)""#, #"let line = "\(URLText.redactURL(tab.url)) and \(tab.url)""#])
         XCTAssertEqual(found.taken, ["let address = tab.url", #"lines = tabs.map(\.url)"#])
     }
 
