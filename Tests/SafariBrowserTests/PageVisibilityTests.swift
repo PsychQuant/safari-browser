@@ -715,16 +715,42 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
     /// Whatever ended the command after the press: a window may be there, and the error says how to find it and what to
     /// give it. Taking one that was there before would replace the page of the person.
     // spectra-scenario: page-visibility / The new window cannot be told / how to find it
-    func testEveryErrorAfterThePressSaysHowToFindTheWindow() {
-        let none = ProfileWindow.Search(profile: "Work", before: [101, 102]), once = ProfileWindow.Search(profile: "Work", before: [101], seen: [300])
-        for failure in [ProfileWindow.Failure.notSeen(none), .several(none), .unreadNew(none), .notListed(none, "It timed out.")] {
-            let text = failure.description
-            XCTAssertTrue(text.contains("documents --profile \"Work\" --json") && text.contains("before the press: 101, 102.") && text.contains("--window-id <id>") && text.contains("https://"), text)
-        }
-        for failure in [ProfileWindow.Failure.notSeen(once), .unreadNew(once), .notListed(once, "It timed out.")] {
-            XCTAssertTrue(failure.description.contains("open <url> --window-id 300") && failure.description.contains("https://"), failure.description)
+    func testEveryErrorAfterThePressSaysHowToFindTheWindow() async throws {
+        typealias Window = FakeEnumeration.Window
+        func window(_ id: Int?) -> Window { .titledTabs(id: id, profile: "Work", urls: ["https://a.example/"]) }
+        let old = [window(101), window(102)], slow = SafariBrowserError.processTimedOut(command: "osascript", seconds: 15)
+        /// What each listing after the press shows, the last one again and again; nil is a listing that fails.
+        let cases: [(name: String, press: Bool, listings: [[Window]?], opens: Bool, seen: Int?)] = [
+            ("none is seen", true, [old], true, nil), ("several are seen", true, [old + [window(300), window(301)]], true, nil),
+            ("an id cannot be read", true, [old + [window(nil)]], true, nil), ("they cannot be listed", true, [nil], true, nil),
+            ("they cannot be listed any more", true, [old + [window(300)], nil], true, 300),
+            ("the menu does not answer", false, [old], true, nil), ("the page cannot be opened", true, [old + [window(300)]], false, 300),
+        ]
+        for (name, press, listings, opens, seen) in cases {
+            clock.now = 0
+            final class Count: @unchecked Sendable { var after = -1 }
+            let count = Count()
+            do {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    if script.contains("System Events") { count.after = 0; if press { return "PRESSED" }; throw slow }
+                    if script.contains("https://b.example/") { if opens { XCTFail("\(name): the page was opened") }; throw slow }
+                    guard script.contains("set windowCount to count of windows") else { return "" }
+                    guard count.after >= 0 else { return FakeEnumeration.sourceForm(old) }
+                    defer { count.after += 1 }
+                    guard let windows = listings[min(count.after, listings.count - 1)] else { throw slow }
+                    return FakeEnumeration.sourceForm(windows)
+                }) { try await open() }
+                XCTFail(name)
+            } catch {
+                let text = error.localizedDescription
+                XCTAssertTrue(error is ProfileWindow.Failure && text.contains("https://"), "\(name): \(text)")
+                for words in seen.map({ ["open <url> --window-id \($0)"] }) ?? ["documents --profile 'Work' --json", "before the press: 101, 102.", "--window-id <id>"] {
+                    XCTAssertTrue(text.contains(words), "\(name): \(text)")
+                }
+            }
         }
         XCTAssertTrue(ProfileWindow.Search(profile: "Work", before: []).advice.contains("None was open before the press"))
+        XCTAssertTrue(ProfileWindow.Search(profile: "Che's \"2\"", before: []).advice.contains(#"--profile 'Che'\''s "2"' --json"#))
     }
 
     /// Seen once, and after that the windows cannot be listed until the wait ends.
