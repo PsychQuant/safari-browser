@@ -1,0 +1,60 @@
+## MODIFIED Requirements
+
+### Requirement: A unit test run that says nothing is ended
+
+`scripts/run-unit-tests.py` SHALL end a run that has written no output for the silence limit, and SHALL exit with status 1. It SHALL write to stderr that there was no output for that time, and the last lines that were written. The processes of the run SHALL be ended with it, also those in a process group of their own. When they cannot be listed, stderr SHALL say that some of them may still run. The run SHALL be ended also when stderr cannot be written.
+
+When `swift` has ended, its output SHALL have 15 seconds, or the silence limit if that is shorter, to end as well. A process that has left the tree of the run SHALL NOT keep the runner waiting for longer, whether it writes or not: the exit status is 1 then.
+
+The limit is on silence, not on the length of the run; every piece of output counts, also without a line end. It SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LIMIT`. A value that is not a number above 0 and at most 86400 SHALL be refused with exit status 2 before the tests start.
+
+#### Scenario: A test never returns
+
+- **WHEN** a test does not return, and nothing is written for the silence limit
+- **THEN** the run is ended, stderr names the last lines, and the exit status is 1
+
+##### Example: a test process in a group of its own
+
+- **GIVEN** a test process that ignores SIGTERM and has a process group of its own
+- **WHEN** it has written "Test Case testStuck started." and nothing more for the limit
+- **THEN** it is ended, stderr contains that line, and the exit status is 1
+
+##### Example: a process that left the tree holds the output
+
+- **GIVEN** a `swift` that has ended, and a process it started that still holds the output open
+- **WHEN** the time for the output to end has passed, whether that process writes meanwhile or not
+- **THEN** the runner exits with status 1 while that process still runs, and stderr says that a process still holds the output
+
+#### Scenario: A long run that keeps writing
+
+- **WHEN** a run takes longer than the silence limit, and no pause in its output is as long
+- **THEN** it is not ended
+
+##### Example: dots without a line end
+
+- **GIVEN** a run that writes "." now and then, and no line end
+- **WHEN** each pause is shorter than the limit
+- **THEN** each "." counts as output
+
+#### Scenario: The processes cannot be listed
+
+- **WHEN** a run is ended and the list of processes cannot be read
+- **THEN** `swift` is ended, and stderr says that some processes of the run may still run
+
+#### Scenario: The limit is set
+
+- **WHEN** `UNIT_TEST_SILENCE_LIMIT` is set
+- **THEN** its value is the limit in seconds, or is refused before the tests start
+
+##### Example: values
+
+| `UNIT_TEST_SILENCE_LIMIT` | Result |
+| ------------------------- | ------ |
+| 86400 | the limit is one day |
+| 86401, 1e10, inf, nan, 0, -1, x, empty | refused, exit status 2 |
+
+##### Example: no value
+
+- **GIVEN** no `UNIT_TEST_SILENCE_LIMIT`
+- **WHEN** the tests are run
+- **THEN** the limit is 1800 seconds

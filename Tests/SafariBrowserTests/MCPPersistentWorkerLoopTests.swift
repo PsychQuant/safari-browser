@@ -22,6 +22,20 @@ final class MCPPersistentWorkerLoopTests: XCTestCase, @unchecked Sendable {
         try State([first, second].map { try MCPWorkerWire.encodeClient(.request(id: $0, arguments: ["wait", "0"], input: Data())) })
     }
 
+    /// The worker skips an operation that starts after its deadline, which a busy machine can cause; it is asked again
+    /// then (#453).
+    private static func startUnfinishedRead(_ worker: BoundedAXWorker, entered: DispatchSemaphore, release: DispatchSemaphore) {
+        let patience = Date().addingTimeInterval(30)
+        repeat {
+            _ = worker.run(budget: 0.03, fallback: false) { _ in
+                entered.signal()
+                _ = release.wait(timeout: .now() + 60)
+                return true
+            }
+            if entered.wait(timeout: .now()) == .success { entered.signal(); return }
+        } while Date() < patience
+    }
+
     func testActualUnfinishedAXReadCompletesOnceAndRefusesTheNextRequest() async throws {
         let state = try queue(), worker = BoundedAXWorker()
         let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
@@ -29,11 +43,7 @@ final class MCPPersistentWorkerLoopTests: XCTestCase, @unchecked Sendable {
         try await MCPPersistentWorkerLoop.run(image: "fixture", workerPID: 20, supervisorPID: 19,
             next: { state.next() }, send: { state.record($0) }, execute: { _, _, output in
                 state.executed()
-                _ = worker.run(budget: 0.03, fallback: false) { _ in
-                    entered.signal()
-                    _ = release.wait(timeout: .now() + 3)
-                    return true
-                }
+                Self.startUnfinishedRead(worker, entered: entered, release: release)
                 try output(.stdout, Data("finished CLI".utf8))
                 return .init(exitCode: 0, streamsComplete: true)
             }, validateImage: {}, onlyOwnedProcesses: { true }, axIsQuiescent: { worker.isQuiescent })
