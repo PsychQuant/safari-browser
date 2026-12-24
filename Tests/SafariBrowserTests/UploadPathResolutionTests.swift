@@ -101,6 +101,7 @@ final class UploadPathResolutionTests: XCTestCase {
 
     /// `run`'s existence check and its no-Accessibility fallback read the resolved path too: the command gets as
     /// far as the size cap (before any Safari call) instead of failing with "File not found".
+    // spectra-scenario: file-upload / A large file without --native is refused
     func testRunChecksTheResolvedPath() async throws {
         let (dir, name) = try sparseFile(bytes: 11 * 1_048_576)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -112,6 +113,7 @@ final class UploadPathResolutionTests: XCTestCase {
             XCTFail("expected the size cap")
         } catch {
             XCTAssertTrue(UploadCommand.message(for: error).contains("capped at 10 MB"), "\(error)")
+            XCTAssertTrue(UploadCommand.message(for: error).contains("--native"), "the error names the way for a larger file")
         }
         // And a name that is not in that folder is not found, whatever the process's own folder holds.
         let missing = try UploadCommand.parse(["input[type=file]", "absent-\(UUID().uuidString).bin"])

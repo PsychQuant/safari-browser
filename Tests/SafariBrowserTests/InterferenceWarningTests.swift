@@ -122,6 +122,7 @@ final class InterferenceWarningTests: XCTestCase {
 
     // MARK: - The real interpreter, not a description of it
 
+    // spectra-scenario: non-interference / HID warning before keyboard control
     func testInterpreterWarnsBeforeItInterferes() async throws {
         let r = Recorder()
         try await UploadCommand.runNativeUploadEffects(

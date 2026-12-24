@@ -77,6 +77,8 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     ]
 
     // spectra-scenario: non-interference / A page is opened behind what the person is looking at / every way to open one
+    // spectra-scenario: navigation / New tab in a window named by id
+    // spectra-scenario: tab-management / New tab in a window by id
     func testOpeningAPageChangesNothingThePersonSees() async throws {
         for (args, out) in Self.quiet {
             let fake = Fake(), ran = await run([args], on: fake)[0]
@@ -97,6 +99,8 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     }
 
     // spectra-scenario: non-interference / A page is opened behind what the person is looking at / open in another window
+    // spectra-scenario: human-emulation / Cross-principle conflict leaves the front window alone
+    // spectra-scenario: tab-management / Switch to tab in a window by id
     func testAPageInAnotherWindowIsShownThereAndTheWindowStaysBehind() async throws {
         for args in [["open", "https://work.example/2"], ["tab", "focus", "--url", "work.example/2"], ["tab", "2", "--window-id", "202"]] {
             let fake = Fake(), ran = await run([args], on: fake)[0]
