@@ -12,6 +12,17 @@ export function commandOutput(stdout, stderr) {
 }
 
 /**
+ * The result of the tool, from what `spawnSync` answers. A command that failed throws, with the reason as its message.
+ *
+ * @param {{ stdout: string, stderr: string, status?: number | null, signal?: string | null, error?: { code?: string } }} run
+ * @returns {{ content: { type: "text", text: string }[] }}
+ */
+export function commandResult(run) {
+  if (run.error || run.status !== 0) throw new Error(commandFailure(run));
+  return { content: [{ type: "text", text: commandOutput(run.stdout, run.stderr) }] };
+}
+
+/**
  * Why a command failed. One that ended by itself has said it on stderr, and else its exit code is all there is. One that
  * was stopped or did not start may have written a note before, so how it ended is said as well. The message of `error`
  * is not used: it has the path of the program.

@@ -1654,8 +1654,15 @@ enum SafariBridge {
     /// `open --new-window`. The window is made and, unless `foreground`, the one that was in front goes back there
     /// (#494). The new window is the one whose id was not there before.
     @discardableResult
-    static func openURLInNewWindow(_ url: String, foreground: Bool = false) async throws -> TabPlace? {
-        TabPlace(answer: try await runAppleScript(openURLInNewWindowScript(url, foreground: foreground)))
+    static func openURLInNewWindow(
+        _ url: String, foreground: Bool = false, warn: (String) -> Void = { TargetOptions.stderrWarnWriter($0) }
+    ) async throws -> TabPlace? {
+        var answer = try await runAppleScript(openURLInNewWindowScript(url, foreground: foreground)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if answer.hasSuffix(",left") {
+            answer.removeLast(5)
+            warn("note: Safari gave no id for the window that was in front, so it could not be put back there: the new window is in front of it.\n")
+        }
+        return TabPlace(answer: answer)
     }
 
     static func openURLInNewWindowScript(_ url: String, foreground: Bool) -> String {
@@ -1663,8 +1670,12 @@ enum SafariBridge {
         tell application "Safari"
             set _before to id of every window
             set _front to 0
+            set _left to ""
             if (count of windows) > 0 then set _front to id of front window
-            if _front is missing value then set _front to 0
+            if _front is missing value then
+                set _front to 0
+                set _left to "\(foreground ? "" : ",left")"
+            end if
             make new document with properties {URL:"\(url.escapedForAppleScript)"}
             set _new to 0
             repeat with _w in (id of every window)
@@ -1672,7 +1683,7 @@ enum SafariBridge {
                 if _id is not missing value and _before does not contain _id then set _new to _id
             end repeat
             \(foreground ? "activate" : "if _front is not 0 then set index of window id _front to 1")
-            return (_new as text) & ",1"
+            return (_new as text) & ",1" & _left
         end tell
         """
     }

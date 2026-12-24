@@ -713,10 +713,7 @@ enum SafariBrowserError: LocalizedError {
                 Without permission, a `screenshot` that has none of these flags, and
                 neither `--element` nor `--content-only`, still works
                 — it captures the current front Safari window via the legacy CG
-                name match path. `pdf --window N` and `upload --native --window N`
-                also still work because they intentionally raise window N before
-                their keystroke operations (keystrokes inherently target the
-                front window).
+                name match path.
                 """
         case .screenRecordingRequired(let postPreflight, let underlying):
             // Two structurally distinct messages (verify #70 rounds 1+2):

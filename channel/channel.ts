@@ -18,7 +18,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { execFileSync, spawnSync } from "child_process";
 import { unlinkSync, existsSync } from "fs";
-import { commandFailure, commandOutput } from "./command-output.js";
+import { commandResult } from "./command-output.js";
 
 // --- Configuration ---
 // Monitor loop is OFF by default (#10). Set SB_CHANNEL_MONITOR=1 to enable.
@@ -224,14 +224,10 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
 
     try {
       // stderr too: it says when a command that names no tab used the one in front (#494).
-      const run = spawnSync(SAFARI_BROWSER, [command, ...args], {
+      return commandResult(spawnSync(SAFARI_BROWSER, [command, ...args], {
         timeout: 30000,
         encoding: "utf-8",
-      });
-      if (run.error || run.status !== 0) throw new Error(commandFailure(run));
-      return {
-        content: [{ type: "text" as const, text: commandOutput(run.stdout, run.stderr) }],
-      };
+      }));
     } catch (e: any) {
       return {
         content: [

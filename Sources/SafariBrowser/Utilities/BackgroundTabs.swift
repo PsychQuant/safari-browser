@@ -118,6 +118,7 @@ enum BackgroundTabs {
             let windows = try await SafariBridge.listAllWindows().filter { $0.profile == profile }
             guard let noted = entries().last(where: { entry in windows.contains { $0.windowID == entry.window } }) else { return }
             last = noted
+            if windows.first?.tabs.isEmpty == true { return }
             inFront = windows.first.flatMap { window in window.windowID.map { ($0, window.currentTabIndex) } }
         } else {
             guard let newest = entries().last(where: { $0.past != true }) else { return }

@@ -182,11 +182,14 @@ final class WindowPinCommandTests: XCTestCase {
 
     // MARK: 2.4 upload --js
 
+    // spectra-scenario: document-targeting / A window raised mid-command does not redirect later steps / upload without a flag while a window is raised
     func testUploadOnTheJavaScriptPathAddressesTheID() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("pin-\(UUID().uuidString).txt")
         try Data("hello".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        await runRaised(UploadCommand.self, ["--js", "input[type=file]", file.path, "--window", "2"])
+        for flag in [["--js"], []] {
+            await runRaised(UploadCommand.self, flag + ["input[type=file]", file.path, "--window", "2"])
+        }
     }
 
     // MARK: 3 exec
