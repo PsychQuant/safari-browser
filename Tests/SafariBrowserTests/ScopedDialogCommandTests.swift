@@ -226,14 +226,22 @@ final class ScopedDialogCommandTests: XCTestCase {
             (observation(two), ["--window-id", "42"], "pressed; more than one dialog is now present in Safari window id 42; inspect Safari before another action\n", ""),
             (none, [], "pressed; no dialog remains\n", note),
             (none, ["--window-id", "42"], "inspection scope: Safari window id 42\npressed; no dialog remains\n", note),
+            (observation(two), ["--profile", "Work"], "pressed; more than one dialog is now present in the windows of profile \"Work\"; inspect Safari before another action\n", ""),
+            (none, ["--profile", "Work"], "inspection scope: the windows of profile \"Work\"\npressed; no dialog remains\n", note),
             (incomplete, [], "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.\n", note),
+            (incomplete, ["--window-id", "42"], "inspection scope: Safari window id 42\npressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.\n", note),
+            (incomplete, ["--profile", "Work"], "inspection scope: the windows of profile \"Work\"\npressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.\n", note),
+            (.unavailable(reason: "locked"), ["--profile", "Work"], "inspection scope: the windows of profile \"Work\"\npressed; could not re-check: \(SafariBrowserError.guiSessionLocked.localizedDescription)\n", ""),
+            (.unavailable(reason: "unavailable"), ["--profile", "Work"], "inspection scope: the windows of profile \"Work\"\npressed; could not re-check: \(SafariBrowserError.guiSessionUnavailable.localizedDescription)\n", ""),
+            (.unavailable(reason: "denied"), ["--profile", "Work"], "inspection scope: the windows of profile \"Work\"\npressed; could not re-check (Accessibility no longer available)\n", ""),
         ] as [(WindowDialogObservation, [String], String, String)] {
+            let scope: DialogScope? = args.isEmpty ? nil : args[0] == "--profile" ? .init(windowIDs: [42, 43], label: "the windows of profile \"Work\"") : .window(42)
             var reads = 0
             let command = try DialogDismissCommand.parse(["--button", "Continue"] + args)
             var errors = ""
             let output = try await captured {
                 errors = try await self.captured(STDERR_FILENO) {
-                    try command.execute(in: args.isEmpty ? nil : .window(42), inspect: { _ in reads += 1; return reads == 1 ? self.observation() : after }, press: { _, _, _ in .pressed })
+                    try command.execute(in: scope, inspect: { _ in reads += 1; return reads == 1 ? self.observation() : after }, press: { _, _, _ in .pressed })
                 }
             }
             XCTAssertTrue(output.hasSuffix(said), output)

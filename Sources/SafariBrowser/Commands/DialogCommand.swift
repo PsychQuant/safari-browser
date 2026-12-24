@@ -293,12 +293,15 @@ struct DialogDismissCommand: AsyncParsableCommand {
                 // next one up immediately. Say which happened rather than
                 // letting "pressed" imply "gone".
                 let after = inspect(scope)
+                // Several windows can be in it, so the window named above does not say what was looked at.
+                func sayScope() { if let scope { print("inspection scope: \(scope.label)") } }
                 switch after.scanResult {
                 case .inspectionIncomplete:
+                    sayScope()
                     print("pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.")
                     DialogListCommand.reportVisibilityLimit()
                 case .none:
-                    if let scope { print("inspection scope: \(scope.label)") }
+                    sayScope()
                     print("pressed; no dialog remains")
                     DialogListCommand.reportVisibilityLimit()
                 case .one(let still):
@@ -311,10 +314,13 @@ struct DialogDismissCommand: AsyncParsableCommand {
                         "pressed; more than one dialog is now present in \($0.label); inspect Safari before another action"
                     } ?? "pressed; more than one dialog is now present — run `dialog list`")
                 case .sessionLocked:
+                    sayScope()
                     print("pressed; could not re-check: " + SafariBrowserError.guiSessionLocked.localizedDescription)
                 case .sessionUnavailable:
+                    sayScope()
                     print("pressed; could not re-check: " + SafariBrowserError.guiSessionUnavailable.localizedDescription)
                 case .accessibilityDenied:
+                    sayScope()
                     print("pressed; could not re-check (Accessibility no longer available)")
                 }
             case .sessionLocked:

@@ -178,6 +178,13 @@ final class DialogScopeTests: XCTestCase {
         XCTAssertEqual(pressed.pressed, [7], "\(pressed)")
         XCTAssertTrue(pressed.out.hasPrefix("Safari window id 42\n"), pressed.out)
         XCTAssertTrue(pressed.out.hasSuffix("pressed; a dialog is still present in Safari window id 43: \"Second question\"\n"), pressed.out)
+        // The same dialog, but in the other window by the time of the press: it is not the one that was read.
+        var moved = windows()
+        moved.nodes[20]!.children = moved.nodes[1]!.children
+        moved.nodes[1]!.children = []
+        let refused = await run("dismiss", ["--profile", "Work"], beforePress: moved)
+        XCTAssertEqual(refused.pressed, [], "\(refused)")
+        XCTAssertTrue(refused.error?.contains("in another Safari window than the one it was read in") == true, "\(refused)")
         // None and two: all windows of the profile were looked at, and that is what is said.
         var none = after
         none.nodes[20]!.children = []
