@@ -10,9 +10,49 @@ Provide opt-in, bounded randomized spacing after CLI operations without requirin
 
 The CLI SHALL treat an absent, empty, or `off` value of `SAFARI_BROWSER_PACING` as disabled and `cauchy` as enabled. Other values SHALL fail before an eligible operation executes. Enabled policy SHALL accept optional numeric `SAFARI_BROWSER_PACING_MIN_MS`, `SAFARI_BROWSER_PACING_MAX_MS`, `SAFARI_BROWSER_PACING_MEDIAN_MS`, and `SAFARI_BROWSER_PACING_SCALE_MS`, using the existing truncated Cauchy defaults and adaptive scale. It SHALL reject nonfinite, invalid-distribution, nonrepresentable-nanosecond and max-above-3600000ms configurations before effects. Disabled policy SHALL ignore ancillary pacing parameters and perform no extra sleep. Global pacing SHALL NOT expose a seed.
 
+The CLI SHALL also take the policy from flags in front of the command (#289): `--pacing cauchy|off`, `--pacing-min-ms`, `--pacing-max-ms`, `--pacing-median-ms` and `--pacing-scale-ms`, each as `--flag value` or `--flag=value`. Each SHALL stand for its variable, for that one run only and for the processes of the steps that the run starts, and SHALL win over it; a number that no flag gives SHALL come from its variable. Only flags in front of the command are read: behind it the text can be something that the command was given, and an unknown option there that begins with `--pacing` SHALL be answered with where it goes. A flag without a value, another mode, a number that is not finite, a number flag while pacing is not `cauchy`, and a pacing flag for `mcp`, which starts its commands later, SHALL each fail before the command. The help of the program SHALL name the flags.
+
+A step of an `exec` script SHALL be able to have `pacing`, `"cauchy"` or `"off"`, which wins over the policy of the run for that step. The daemon does not wait between the steps that it runs, so a script with a `"cauchy"` step SHALL run each step as its own command, and the daemon SHALL refuse one that is sent to it, before its first step. A step with `"off"` SHALL NOT change where a script runs.
+
 #### Scenario: Explicit off overrides inherited parameters
 - **WHEN** pacing is `off` and inherited pacing numeric parameters are invalid
 - **THEN** the command SHALL retain its original execution behavior without pacing validation failure or additional sleep
+
+#### Scenario: A flag for one run
+- **WHEN** the user gives a pacing flag in front of a command, or a pacing to a step
+- **THEN** it is the policy of that run or step, whatever the variable says, and of nothing that comes later
+
+##### Example: the flag before the variable
+
+| Variables | Flags | Wait |
+| --------- | ----- | ---- |
+| none | `--pacing cauchy --pacing-min-ms 150 --pacing-median-ms=160 --pacing-max-ms 170` | 150 to 170 ms |
+| `cauchy`, an invalid minimum | `--pacing off` | none, and no error |
+| `off`, an invalid minimum | `--pacing cauchy` | an error that names the variable of the minimum |
+| `cauchy` | `--pacing-min-ms 150 --pacing-median-ms 160 --pacing-max-ms 170` | 150 to 170 ms |
+
+##### Example: flags that cannot be used
+
+| Command line | Error |
+| ------------ | ----- |
+| `--pacing fast history` | `--pacing must be cauchy or off` |
+| `--pacing cauchy --pacing-min-ms soon history` | `--pacing-min-ms must be a finite number of milliseconds` |
+| `--pacing-min-ms 5 history` | `--pacing-min-ms needs --pacing cauchy` |
+| `--pacing cauchy mcp` | names the variable `SAFARI_BROWSER_PACING` |
+| `history --pacing cauchy` | `--pacing goes before the command` |
+
+##### Example: a step with its own pacing
+
+- **GIVEN** a script of three steps: no `pacing`, `"cauchy"`, `"off"`
+- **WHEN** it runs without a pacing flag, and again with `--pacing cauchy`
+- **THEN** first only the second step waits, then the first two
+
+##### Example: where a script with a paced step runs
+
+- **GIVEN** a live daemon and a script of two `get url` steps
+- **WHEN** the second has no `pacing`, or `"off"`
+- **THEN** the script goes to the daemon
+- **AND** when it has `"cauchy"`, each step runs as its own command, and a daemon that gets the script refuses it
 
 #### Scenario: Invalid enabled settings do not execute
 - **WHEN** pacing is enabled with min greater than median or max above 3600000ms

@@ -48,6 +48,7 @@ Each step object SHALL support the following keys, all optional except `cmd`:
 | `var` | string | no | Name under which to bind this step's result for later reference |
 | `if` | string | no | Expression evaluated against captured variables; step skipped when false |
 | `onError` | string | no (default `"abort"`) | `"abort"` or `"continue"` |
+| `pacing` | string | no | `"cauchy"` or `"off"`: the pacing of this step (see `command-pacing`); any other value is `invalidStepSchema` |
 
 Unknown keys SHALL be rejected with error code `invalidStepSchema`. This is strict by design — typos like `"command"` for `"cmd"` fail loudly rather than being silently ignored.
 
@@ -61,13 +62,6 @@ Unknown keys SHALL be rejected with error code `invalidStepSchema`. This is stri
 - **WHEN** a step contains `{"cmd": "click", "command": "button"}`
 - **THEN** parsing SHALL fail with `{"error":{"code":"invalidStepSchema","message":"unknown key 'command' in step 0"}}`
 - **AND** no steps SHALL execute
-
-
-<!-- @trace
-source: script-exec-command
-updated: 2026-04-25
-code:
--->
 
 ---
 ### Requirement: Variable capture and substitution
