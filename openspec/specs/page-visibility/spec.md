@@ -48,12 +48,15 @@ Say when Safari does not draw a page, because its tab is in the background, its 
 - **GIVEN** the scripts of `js` for a tab named by its place, for one named by its address and for the current tab, and those of `get text`
 - **WHEN** the page is hidden, and the address after the question is the one of before the read, or `https://a.example/other`
 - **THEN** the answer names the state `hidden` in the first case and none in the second, and has what was read in both
+- **AND** each script notes the time and the address before it reads the page, and before a check that the read relies on
 
 ##### Example: behind a number
 
 - **GIVEN** a hidden page that `get count li`, `get value li` (a number) or `get count "["` (which throws) read
 - **WHEN** the question comes to that page half a second later, eleven seconds later, or to another page
 - **THEN** the answer is `hidden`, nothing, and nothing, and the mark is gone from the page that was read
+- **AND** the question does not read the address of the page, which a daemon would log
+- **AND** a mark that no question came for is removed as an abandoned result slot is, after ten minutes
 
 ##### Example: at the end of a wait
 
