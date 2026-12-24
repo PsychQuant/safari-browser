@@ -1518,3 +1518,21 @@ When a command without a targeting flag and without `--profile` asks Safari for 
 - **GIVEN** Safari without a window, or a front window without a tab
 - **WHEN** user runs `pdf --allow-hid out.pdf` or `upload --native "input" file` without a targeting flag
 - **THEN** the error says which of the two it is, and nothing else was asked of Safari
+
+---
+### Requirement: The error of a program that ran out of time names no script
+
+When a program that the CLI starts (`osascript`, `screencapture`, `killall` and the like) runs into its time limit, the error SHALL name the program and the number of seconds, and SHALL NOT contain what the program was given (#518): a script holds the address of a page, with its query, and hides what comes after it. This SHALL hold for the payload of the error as well, because a daemon's wire error and the `error` field of its log line print the payload. The hint about Console.app SHALL follow as before.
+
+#### Scenario: a program that runs out of time
+
+- **WHEN** `osascript` runs into its time limit with a script that sets the address of a tab
+- **THEN** the error gives the number of seconds and names `osascript`
+- **AND** neither the error nor its payload contains a line of the script or the address
+
+##### Example: a script with an address in it
+
+- **GIVEN** a script that takes 60 seconds and has `https://a.example/reset?token=SECRET` in it, and a limit of half a second
+- **WHEN** it is run
+- **THEN** the error begins with `Process timed out after 1 seconds: /usr/bin/osascript`, and the next line is the hint
+- **AND** it contains neither `SECRET`, `a.example` nor `delay`
