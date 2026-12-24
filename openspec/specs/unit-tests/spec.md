@@ -177,7 +177,7 @@ code:
 ---
 ### Requirement: A unit test run that says nothing is ended
 
-`scripts/run-unit-tests.py` SHALL end a run that has written no output for the silence limit, and SHALL exit with status 1. It SHALL write to stderr that there was no output for that time, and the last lines that were written, also one without a line end. The processes of the run SHALL be ended with it, also those in a process group of their own. When they cannot be listed, stderr SHALL say that some of them may still run. The run SHALL be ended also when stderr cannot be written.
+`scripts/run-unit-tests.py` SHALL end a run that has written no output for the silence limit, and SHALL exit with status 1. It SHALL write to stderr that there was no output for that time, and the last lines that were written, also one without a line end. It SHALL name every test that had started and not ended, or say that no test was running. So that the lines tell this, the tests SHALL be run with `NSUnbufferedIO=YES`: without it XCTest holds its lines back when it writes into a pipe, and the last one that comes is about a test of long ago. The processes of the run SHALL be ended with it, also those in a process group of their own. When they cannot be listed, stderr SHALL say that some of them may still run. The run SHALL be ended also when stderr cannot be written.
 
 When `swift` has ended, its output SHALL have 15 seconds, or the silence limit if that is shorter, to end as well. A process that has left the tree of the run SHALL NOT keep the runner waiting for longer, whether it writes or not: the exit status is 1 then.
 
@@ -197,6 +197,22 @@ The limit SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LI
 - **GIVEN** a test process that ignores SIGTERM, has a process group of its own, and was started by a process that `swift` started
 - **WHEN** it has written the line "Test Case testStuck started." and "HALF" without a line end, and nothing more for the limit
 - **THEN** it is ended, stdout and stderr contain both, and the exit status is 1
+
+##### Example: which test it was
+
+| Written before the silence | stderr says |
+| -------------------------- | ----------- |
+| tests that passed, failed and were skipped, then `testHung` started | `testHung` had not ended |
+| the same, with other output in front on the line that says so | `testHung` had not ended |
+| `testHung` and `testTwo` started | both had not ended |
+| `testAgain` started, passed and started again | `testAgain` had not ended |
+| only tests that ended, or nothing | no test was running |
+
+##### Example: each line is written at once
+
+- **GIVEN** no `NSUnbufferedIO` in the environment of the runner
+- **WHEN** it starts `swift test`
+- **THEN** `swift` finds `NSUnbufferedIO=YES`
 
 ##### Example: a process that left the tree holds the output
 
