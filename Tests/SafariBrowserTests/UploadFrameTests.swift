@@ -279,20 +279,24 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         let small = folder.appendingPathComponent("small"), large = folder.appendingPathComponent("large"), link = folder.appendingPathComponent("link")
         try Data(count: 5).write(to: small); try Data(count: 6 * 1_048_576).write(to: large)
         for (first, second, notes) in [(small, large, 1), (large, large, 1), (large, small, 0), (small, small, 0)] {
-            for frame in [["--frame", "#gone"], []] {
+            // The last one has no --js: without permission for the dialog the command takes the same way by itself.
+            for options in [["--js", "--frame", "#gone"], ["--js"], []] {
                 try? FileManager.default.removeItem(at: link)
                 try FileManager.default.createSymbolicLink(at: link, withDestinationURL: first)
                 let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
-                let page = page(); page.forced = { _ in "" }   // it stops at the first script, after the note
+                let page = page()
+                page.forced = { _ in FileHandle.standardError.write(Data("<script>".utf8)); return "" }   // nothing the command can go on with
                 do {
-                    let command = try UploadCommand.parse(["--js", "#top", link.path] + frame)
+                    let command = try UploadCommand.parse(["#top", link.path] + options)
                     try FileManager.default.removeItem(at: link)
                     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: second)
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) { try await command.run(accessibilityProbe: { false }) }
                     XCTFail("nothing answered")
                 } catch {}
                 let said = err.stop()
-                XCTAssertEqual(said.components(separatedBy: "File is 6.0 MB").count - 1, notes, "\(first.lastPathComponent), then \(second.lastPathComponent), \(frame): \(said)")
+                XCTAssertEqual(said.components(separatedBy: "File is 6.0 MB").count - 1, notes, "\(first.lastPathComponent), then \(second.lastPathComponent), \(options): \(said)")
+                XCTAssertTrue(said.contains("<script>"), said)
+                XCTAssertFalse(said.drop { $0 != "<" }.contains("File is"), "the note comes before anything is sent: \(said)")
             }
         }
     }
@@ -323,7 +327,12 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         let pipe = folder.appendingPathComponent("pipe"), secret = folder.appendingPathComponent("secret")
         XCTAssertEqual(mkfifo(pipe.path, 0o600), 0) // nobody writes to it: opening it the usual way waits for ever
         XCTAssertTrue(FileManager.default.createFile(atPath: secret.path, contents: Data([1]), attributes: [.posixPermissions: 0]))
-        for (path, says) in [(pipe.path, "is not a regular file"), (folder.path, "is not a regular file"), ("/dev/null", "is not a regular file"),
+        // The name of the folder is written as `--frame` writes names, with and without a frame.
+        // spectra-scenario: file-upload / A file that --js does not send / the name in the error
+        let named = folder.appendingPathComponent("a\nb\\u{a}c"), closed = folder.appendingPathComponent("d\ne")
+        try FileManager.default.createDirectory(at: named, withIntermediateDirectories: true)
+        XCTAssertTrue(FileManager.default.createFile(atPath: closed.path, contents: Data([1]), attributes: [.posixPermissions: 0]))
+        for (path, says) in [(named.path, #"/a\u{a}b\\u{a}c is not a regular file"#), (closed.path, #"/d\u{a}e cannot be read"#), (pipe.path, "is not a regular file"), (folder.path, "is not a regular file"), ("/dev/null", "is not a regular file"),
                              (secret.path, "cannot be read: Permission denied")] {
             for frame in [["--frame", "iframe.picker"], []] {
                 let page = page()
