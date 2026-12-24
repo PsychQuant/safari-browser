@@ -79,6 +79,7 @@ Dialog list and dismiss SHALL accept a positive `--window-id`, `--window` and `-
 - **GIVEN** those windows
 - **WHEN** a command is given `--profile Play`, `--window 9`, `--window 3 --profile Work` or `--window-id 99 --profile Work`
 - **THEN** it fails and says that this window, or a window of this profile, is not there, and names neither Home, a page, `--url` nor `--tab-in-window`
+- **AND** `--profile "Work "`, with a space, fails too, and the error has that name with its space
 - **AND** when a third window of Work has no ID, or is not among the enumerated ones, `--profile Work` is incomplete, and so is `--window 3 --profile Work` when it has none; nothing is pressed
 
 ##### Example: none and several in a profile
@@ -158,6 +159,13 @@ Listing and post-press reporting SHALL identify an explicitly selected scope. Wh
 - **GIVEN** a confirm that says "Source Body" in window 42, and a sheet in window 99
 - **WHEN** `dialog list` or `dialog dismiss --button Continue` runs without a scope
 - **THEN** the error counts two dialogs, names `--profile`, and does not contain "Source Body"
+
+##### Example: a second one before the press
+
+- **GIVEN** one dialog in the windows of Work, "Source Body", when they are read, and a second one, "Second question", when they are read again for the press
+- **WHEN** `dialog dismiss --button Continue` runs, with `--profile Work` and without a scope
+- **THEN** nothing is pressed, and the error counts two dialogs
+- **AND** with the profile it names the windows of Work and gives both texts, and without a scope it gives none
 
 #### Scenario: A warning about a known window
 - **WHEN** a command warns that a window has a dialog, or that a window could not be inspected
