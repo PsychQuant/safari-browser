@@ -237,10 +237,11 @@ class CommandPacingTests(unittest.TestCase):
                        SAFARI_BROWSER_PACING_MAX_MS=str(5 * mcp.WAIT * 1000))
             for mode in ['persistent', 'isolated']:
                 with self.subTest(mode=mode):
-                    # A busy machine can answer late, or reach the limit before the request is sent. A new server is
-                    # tried then; a product that does not keep the 0.3 s is late every time (#478, #505).
-                    for attempt in range(1, 21):
-                        client = mcp.Client('--timeout=.3', binary=BIN, worker_mode=mode, environment=env)
+                    # The pace is minutes, so the limit can be wide enough for a busy machine to start a worker in it.
+                    # That it reaches the runner unchanged is for MCPRunnerLimitTests to say (#505). When it runs out
+                    # before the request is sent all the same, a new server is tried (#478).
+                    for attempt in range(1, 6):
+                        client = mcp.Client('--timeout=10', binary=BIN, worker_mode=mode, environment=env)
                         try:
                             client.call('safari.wait', {'positionals': {'milliseconds': '0'}})   # the server is up
                             start = time.monotonic()
@@ -248,7 +249,7 @@ class CommandPacingTests(unittest.TestCase):
                             elapsed = time.monotonic() - start
                             self.assertTrue(result['isError'])
                             failure = result['structuredContent']['failure']
-                            if 'timed out' in failure and 'not executed' not in failure and elapsed < 2:
+                            if 'timed out' in failure and 'not executed' not in failure and elapsed < mcp.WAIT:
                                 break
                         except BaseException:
                             client.close()
@@ -257,7 +258,7 @@ class CommandPacingTests(unittest.TestCase):
                     else:
                         self.fail(f'Pacing must not extend the existing host deadline: {elapsed:.1f} s, {failure}')
                     try:
-                        # On a busy machine even a wait of 0 can need longer than the 0.3 s, or find the
+                        # On a busy machine even a wait of 0 can need longer than the limit, or find the
                         # last call still ending; the server has recovered when one gets through (#478).
                         # Only these three failures are of that kind; any other ends the test at once.
                         busy = ('timed out', 'cleanup is pending', 'is running or stopping')
