@@ -1,3 +1,4 @@
+import ArgumentParser
 import XCTest
 @testable import SafariBrowser
 
@@ -133,6 +134,109 @@ final class ZeroTabWindowGuardTests: XCTestCase {
                 XCTAssertTrue(script.contains("in document of window 1"), script)
                 XCTAssertFalse(script.contains("document 1") || script.contains("window 2") || script.contains("102"), script)
             }
+        }
+    }
+
+    /// #484: the error says what is missing and what to do. Safari is asked only after it could not find the page.
+    // spectra-scenario: document-targeting / No tab in front / what the error says
+    func testWithoutATabInFrontTheErrorSaysWhatIsMissing() async throws {
+        let raw = "execution error: Can\u{2019}t get document of window 1. (-1728)"
+        let cases: [(answer: String?, error: String, says: [String])] = [
+            ("0", raw, ["Safari has no window", "`safari-browser open <url>`"]),
+            ("1 0", raw, ["front window has no tab", "`safari-browser open <url>`", "`safari-browser documents --json`", "--url", "--window-id with --tab-in-window"]),
+            ("1 2", raw, [raw]), (nil, raw, [raw]), ("nonsense", raw, [raw]),
+            ("0", "execution error: Not authorized to send Apple events to Safari. (-1743)", ["(-1743)"]),
+        ]
+        for (answer, error, says) in cases {
+            // One of each command that reads or acts on the page by itself. Not `screenshot`: it does not go through
+            // the stand-in, and would capture the Safari window of whoever runs the tests.
+            for command in [["js", "1"], ["js", "--large", "1"], ["get", "url"], ["get", "title"], ["get", "text"], ["get", "source"], ["click", "a"],
+                            ["fill", "a", "b"], ["press", "Enter"], ["scroll", "down"], ["find", "text", "a", "click"], ["is", "exists", "a"], ["snapshot"],
+                            ["reload"], ["back"], ["forward"], ["wait", "--js", "1"], ["storage", "local", "get", "k"], ["cookies", "get"], ["set", "media", "dark"]] {
+                let sent = Sent()
+                var thrown: Error?
+                do {
+                    try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                            sent.add(script)
+                            if script == SafariBridge.frontTabCountScript {
+                                guard let answer else { throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2) }
+                                return answer
+                            }
+                            throw SafariBrowserError.appleScriptFailed(error)
+                        }) {
+                            var parsed = try SafariBrowser.parseAsRoot(command)
+                            if var parsed = parsed as? AsyncParsableCommand { try await parsed.run() } else { try parsed.run() }
+                        }
+                    }
+                } catch { thrown = error }
+                let text = try XCTUnwrap(thrown, "\(command)").localizedDescription
+                for words in says { XCTAssertTrue(text.contains(words), "\(command), \(answer ?? "no answer"): \(text)") }
+                XCTAssertEqual(says == [raw], text.contains("-1728"), text)
+                XCTAssertFalse(sent.all.contains(SafariBridge.listAllWindowsScript), "no tab of another window is read or listed")
+                for other in ["document 1", "window 2", "every window", "window id [0-9]"] {
+                    XCTAssertFalse(sent.all.contains { $0.range(of: other, options: .regularExpression) != nil }, "\(command): \(other)")
+                }
+                let asked = sent.all.filter { $0 == SafariBridge.frontTabCountScript }.count
+                if error != raw { XCTAssertEqual(asked, 0, "\(command)") }
+                else if says == [raw] { XCTAssertGreaterThan(asked, 0, "\(command)") }
+                else { XCTAssertEqual(asked, 1, "\(command): once it is known that nothing is there, nothing is asked again") }
+            }
+        }
+    }
+
+    /// What Safari is asked: the answers above are written by the test, so the question is held here.
+    func testTheQuestionCountsTheTabsOfTheFrontWindow() {
+        let lines = SafariBridge.frontTabCountScript.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        XCTAssertEqual(lines, ["tell application \"Safari\"", "if (count of windows) is 0 then return \"0\"",
+                               "return \"1 \" & (count of tabs of window 1)", "end tell"])
+    }
+
+    /// `pdf` and the file dialog of `upload` work on the front window by its position. They look before they announce
+    /// or do anything. The export has 50 ms and each answer takes 100, so that it could not go on to the keyboard without the look.
+    // spectra-scenario: document-targeting / No tab in front / the two that drive a dialog
+    func testPdfAndTheUploadDialogLookBeforeTheyStart() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("no-tab-\(UUID().uuidString).txt")
+        try Data("x".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for (answer, says) in [("0", "Safari has no window"), ("1 0", "front window has no tab")] {
+            for command in ["pdf", "upload"] {
+                let sent = Sent()
+                var thrown: Error?
+                do {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        sent.add(script)
+                        try await Task.sleep(for: .milliseconds(100))
+                        if script == SafariBridge.frontTabCountScript { return answer }
+                        throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)")
+                    }) {
+                        if command == "pdf" { try await PdfCommand.parse(["--allow-hid", "x.pdf"]).exportNative(to: file.path, deadline: .init(timeout: 0.05)) }
+                        else { try await UploadCommand.parse(["--native", "input", file.path]).run(accessibilityProbe: { true }) }
+                    }
+                } catch { thrown = error }
+                XCTAssertTrue(thrown?.localizedDescription.contains(says) == true, "\(command): \(String(describing: thrown))")
+                XCTAssertEqual(sent.all, [SafariBridge.frontTabCountScript], command)
+            }
+        }
+    }
+
+    /// `open --replace-tab` sets the page of a window without a tab; what Safari answers to a `set` of nothing is -10006.
+    /// With `--profile` the window is one of that profile, and the front one says nothing about it.
+    func testASetThatFindsNoPageIsExplainedAndAProfileIsNot() async throws {
+        for (command, code, says) in [(["open", "https://a.example/", "--replace-tab"], -10006, "front window has no tab"),
+                                      (["get", "url", "--profile", "Work"], -1728, "-1728")] {
+            var thrown: Error?
+            do {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    if script == SafariBridge.frontTabCountScript { return "1 0" }
+                    if script.contains("set windowCount to count of windows") { return FakeEnumeration.sourceForm([.titledTabs(id: nil, profile: "Work", urls: ["https://w.example/"])]) }
+                    throw SafariBrowserError.appleScriptFailed("execution error: x (\(code))")
+                }) {
+                    var parsed = try SafariBrowser.parseAsRoot(command)
+                    if var parsed = parsed as? AsyncParsableCommand { try await parsed.run() } else { try parsed.run() }
+                }
+            } catch { thrown = error }
+            XCTAssertTrue(thrown?.localizedDescription.contains(says) == true, "\(command): \(String(describing: thrown))")
         }
     }
 

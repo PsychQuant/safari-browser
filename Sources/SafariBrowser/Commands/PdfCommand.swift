@@ -64,7 +64,7 @@ struct PdfCommand: AsyncParsableCommand {
         return destination
     }
 
-    private func exportNative(to stagingPath: String, deadline: PDFExportDeadline) async throws {
+    func exportNative(to stagingPath: String, deadline: PDFExportDeadline) async throws {
         try deadline.check()
         // #26: route through the native-path resolver. The resolver
         // short-circuits for .frontWindow / .windowIndex (preserving the
@@ -75,6 +75,7 @@ struct PdfCommand: AsyncParsableCommand {
         // warning, so users with a typo never see the misleading
         // "Controlling keyboard..." message for a run that fails
         // immediately without touching the keyboard.
+        try await SafariBridge.requireTabInFront(named: target.hasExplicitTarget || target.resolveProfile() != nil)
         let resolved = try await SafariBridge.resolveNativeTarget(from: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile())
 
         // Tab switch is a passively interfering side effect transitively
