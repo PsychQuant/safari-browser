@@ -205,10 +205,16 @@ When the screenshot command resolves a target via `--url`, `--tab`, or `--docume
 - **WHEN** the user is typing in a non-Safari application
 - **AND** user runs `safari-browser screenshot --url plaud /tmp/plaud.png` while the plaud window is a Safari background window
 - **AND** Accessibility permission is granted
-- **THEN** the screenshot SHALL be captured silently via `screencapture -x -R`
+- **THEN** the screenshot SHALL be captured silently, by the number of the window (`screencapture -x -l`)
 - **AND** the user's typing in the other application SHALL be uninterrupted
 - **AND** no window SHALL be raised, focused, or moved between Spaces
 - **AND** no stderr warning SHALL be emitted
+
+##### Example: no sound
+
+- **GIVEN** a window that was found and has the window number 4242
+- **WHEN** it is captured
+- **THEN** the first argument of `screencapture` is `-x`, which makes no sound
 
 ---
 ### Requirement: Spatial interference gradient for focus-existing

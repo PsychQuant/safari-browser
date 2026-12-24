@@ -101,7 +101,7 @@ The check and the step are separate Apple events, so a tab switch that lands bet
 ---
 ### Requirement: Hidden window capture via Accessibility bounds does not raise
 
-When the system has Accessibility permission (`AXIsProcessTrusted()` returns true) and the user supplies a targeting flag that resolves to a window that is not currently frontmost, the screenshot command SHALL capture that window using the Accessibility bounds path (`_AXUIElementGetWindow` + `kAXPositionAttribute` + `kAXSizeAttribute` + `screencapture -R`) WITHOUT raising the window to the front. This SHALL apply to background windows, minimized windows, and windows on non-active Spaces.
+When the system has Accessibility permission (`AXIsProcessTrusted()` returns true) and the user supplies a targeting flag that resolves to a window that is not currently frontmost, the screenshot command SHALL find that window among the Accessibility windows by its bounds and name, read its window number (`_AXUIElementGetWindow`), and capture it by that number (`screencapture -x -l <number>`) WITHOUT raising the window to the front. A capture by number shows the window itself, not what lies over it. Whether macOS gives the picture of a minimized window, or of a window on another Space, was not tried and is not promised.
 
 When Accessibility permission is NOT granted, a screenshot with a targeting flag that finds its tab or window SHALL fail with `accessibilityNotGranted`, whose message names the targeting flags and says how to grant the permission, and SHALL capture nothing: without Accessibility the window cannot be told from another one. A target that is not found, is ambiguous or is a background tab fails with its own error first, except a `--window N` that does not exist, given without `--profile` and `--tab-in-window`: there the permission is looked at first. `--element` and `--content-only` need the permission with and without a targeting flag; without it they SHALL fail with `accessibilityRequired`, which names the flag, before a window is looked for. Any other screenshot without a targeting flag needs no Accessibility permission: it finds the front window by its Core Graphics name.
 
@@ -113,6 +113,12 @@ When Accessibility permission is NOT granted, a screenshot with a targeting flag
 - **THEN** the system SHALL capture window 2's content into `/tmp/plaud.png`
 - **AND** window 1 SHALL remain the frontmost window
 - **AND** window 2 SHALL NOT be raised or brought to the active Space
+
+##### Example: how the window is captured
+
+- **GIVEN** a window that was found and has the window number 4242
+- **WHEN** it is captured into `/tmp/plaud.png`
+- **THEN** `screencapture` gets `-x -l 4242 /tmp/plaud.png`, and no rectangle
 
 #### Scenario: A targeted screenshot without Accessibility fails
 
