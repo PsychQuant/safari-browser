@@ -691,7 +691,7 @@ suspended the tab, and what to try before following the error's Console.app hint
 their original error. Unknown/stale observations produce no background claim.
 
 A dialog in one Safari window can also keep the pages of all the others from
-answering. After a timeout, and when Accessibility is granted and the probe is
+answering. After a timeout of a command (not of a whole `exec` script that the daemon runs, nor of `get source`), and when Accessibility is granted and the probe is
 not switched off, stderr names each window that has a dialog, by its id only: `safari-browser dialog list --window-id <id>` shows what it says (#489).
 
 Recheck the target, run `safari-browser tab focus` with the same target flags
@@ -832,7 +832,8 @@ the warning, the fast-fail, and the "probe unavailable" notice — for scripts
 that accept going back to the pre-#126 behaviour; `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1`
 prints the probe's cost and verdict. A dialog that opens during an operation
 cannot be predicted by the entry probe. Target-aware timeout paths recheck
-only that window when both probe time and invocation allowance remain; otherwise the original error stays. Safari only renders a dialog in a window's
+that window when both probe time and invocation allowance remain, and when it has no dialog, look at all
+windows once (#489); the original error stays. Safari only renders a dialog in a window's
 *active* tab: an alert pending in a background tab freezes that tab's JavaScript
 without any dialog to find — `tab focus` the tab first (#131). Without the Accessibility grant the probe cannot run, and it
 says so once rather than staying quiet — no permission means no information,

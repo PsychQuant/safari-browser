@@ -172,6 +172,8 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         let calls: [(String, @Sendable (SafariBridge.TargetDocument) async throws -> String)] = [
             ("get text", { try await SafariBridge.getCurrentText(target: $0) }),
             ("open", { try await SafariBridge.openURL("https://n.example/", target: $0); return "" }),
+            // A window without an id to name it by has a script of its own.
+            ("open, by position", { _ in try await SafariBridge.openURL("https://n.example/", target: .frontWindow); return "" }),
         ]
         for (name, call) in calls {
             for daemon in [false, true] {
@@ -191,10 +193,13 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         var windows: [Int], withDialog: Set<Int>, stuck: Int?
         /// The window whose list of children takes this many seconds, and is not read in less.
         var slow: (window: Int, seconds: Double)?
+        /// The window whose dialog is seen beside a part that cannot be read, and that does not answer the second time.
+        var fades: (window: Int, looks: Counter)?
         // A node is a window, or its sheet: the negative number.
         func windows(timeout: Float) throws -> [Int] { windows }
         func windowID(_ node: Int, timeout: Float) throws -> Int { node }
         func role(_ node: Int, timeout: Float) throws -> String {
+            if node == -9999 { throw DialogProbeReadError.unavailable }
             if node == stuck { Thread.sleep(forTimeInterval: Double(timeout)); throw DialogProbeReadError.unavailable }
             return node < 0 ? "AXSheet" : "AXWindow"
         }
@@ -203,6 +208,11 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             if let slow, slow.window == node {
                 Thread.sleep(forTimeInterval: min(slow.seconds, Double(timeout)))
                 if Double(timeout) < slow.seconds { throw DialogProbeReadError.unavailable }
+            }
+            if let fades, fades.window == node {
+                fades.looks.next()
+                if fades.looks.count > 1 { throw DialogProbeReadError.unavailable }
+                return [-node, -9999]
             }
             return withDialog.contains(node) ? [-node] : []
         }
@@ -234,18 +244,29 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         XCTAssertNil(line([71], stuck: nil))
     }
 
-    /// With twenty windows the share of each is 0.225 s here. One that needs more is looked at again with what is left.
+    /// With twenty windows the first one's share is 36 ms. One that needs more is looked at again with what is left.
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / many windows, and a slow one
     func testTheTimeThatIsLeftGoesToTheWindowsThatWereNotRead() {
         for place in [0, 19] {
             var ids = Array(1...19); ids.insert(202, at: place)
-            for (seconds, complete) in [(0.5, true), (60, false)] {
+            for (seconds, complete) in [(0.2, true), (60, false)] {
                 let desktop = Desktop(windows: ids, withDialog: [202, 7], stuck: nil, slow: (202, seconds))
-                let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs(budget: 5)
+                let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs()
                 XCTAssertEqual(seen.windowIDsWithDialog.sorted(), complete ? [7, 202] : [7], "\(place) \(seconds)")
                 XCTAssertEqual(!seen.isIncomplete, complete, "\(place) \(seconds)")
             }
         }
+    }
+
+    /// What the first look saw stays, when the second one sees less.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / a window that stops answering
+    func testADialogThatWasSeenStaysWhenItsWindowStopsAnswering() {
+        let looks = Counter()
+        let desktop = Desktop(windows: [71, 202], withDialog: [], stuck: nil, fades: (202, looks))
+        let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs()
+        XCTAssertEqual(looks.count, 2, "looked at twice")
+        XCTAssertEqual(seen.windowIDsWithDialog, [202])
+        XCTAssertTrue(seen.isIncomplete)
     }
 
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / when nothing is looked at
