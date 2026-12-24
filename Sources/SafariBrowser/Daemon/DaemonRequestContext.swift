@@ -11,15 +11,36 @@ final class DaemonRequestContext: @unchecked Sendable {
     /// that runner is asked instead and must answer with source form text itself.
     @TaskLocal static var appleScriptSourceFormRunner: AppleScriptRunner?
 
+    /// Set around what puts a page back as it was (`cleaningUp`).
+    @TaskLocal private static var isCleaningUp = false
+
     let id = UUID()
+    private let clientIsGone: @Sendable () -> Bool
     private let probe: ((BlockingDialogGate.WindowKey) -> BlockingDialogState)?
     private var probeEnvironment: [String: String]
     init(
         probe: ((BlockingDialogGate.WindowKey) -> BlockingDialogState)? = nil,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        clientIsGone: @escaping @Sendable () -> Bool = { false }
     ) {
+        self.clientIsGone = clientIsGone
         self.probe = probe
         self.probeEnvironment = environment
+    }
+
+    /// #242: asked at the last moment before something starts, a step or a script that would go to Safari. A request
+    /// waits its turn there, and nobody may want it any more when the turn comes. The socket is asked as well, because
+    /// the watch of the connection only looks now and then.
+    static func checkStillWanted() throws {
+        guard !isCleaningUp else { return }
+        try Task.checkCancellation()
+        if current?.clientIsGone() == true { throw CancellationError() }
+    }
+
+    /// Runs what puts a page back as it was: a marked title, a slot with a result. It is owed to the page, not to the
+    /// client, so it also runs for a request that nobody waits for.
+    static func cleaningUp<T>(_ body: () async throws -> T) async rethrows -> T {
+        try await $isCleaningUp.withValue(true, operation: body)
     }
 
     /// Envelope options must be installed before a command creates its gate.

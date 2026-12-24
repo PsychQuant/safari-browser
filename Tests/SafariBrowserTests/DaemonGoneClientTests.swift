@@ -13,7 +13,7 @@ final class DaemonGoneClientTests: XCTestCase {
         func open() { isOpen = true; waiting.forEach { $0.resume() }; waiting = [] }
     }
 
-    /// Records the steps; the first one waits for the gate, and then says whether its request was cancelled by then.
+    /// Records the steps; the first one waits for the gate and then fails, which `onError: continue` allows.
     private final class Steps: StepDispatcher, @unchecked Sendable {
         private let lock = NSLock()
         private var _started: [String] = []
@@ -22,7 +22,12 @@ final class DaemonGoneClientTests: XCTestCase {
         var started: [String] { lock.withLock { _started } }
         func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
             let first = lock.withLock { _started.append(args.first ?? cmd); return _started.count == 1 }
-            if first { entered.fulfill(); await gate.wait() }
+            if first {
+                entered.fulfill()
+                await gate.wait()
+                // The script goes on after a failed step here; only the cancellation can stop it.
+                throw ScriptDispatchError.invalidCondition("the first step fails")
+            }
             return ""
         }
     }
@@ -46,14 +51,14 @@ final class DaemonGoneClientTests: XCTestCase {
     }
 
     /// Runs three steps, of which the first is still running when `leave` is called with the client's socket.
-    private func run(_ leave: (Int32) -> Void, then check: (DaemonServer.Instance, String, Gate, Steps, Finished) async throws -> Void) async throws {
+    private func run(_ leave: (Int32, Gate) async -> Void, then check: (DaemonServer.Instance, String, Gate, Steps, Finished) async throws -> Void) async throws {
         try await withServer { server, path in
             let gate = Gate(), entered = expectation(description: "the first step runs"), finished = Finished()
             let steps = Steps(gate: gate, entered: entered)
             await server.register("fixture.script") { _ in
                 do {
                     let results = try await ScriptInterpreter(dispatcher: steps).run(
-                        source: #"[{"cmd":"js","args":["1"]},{"cmd":"js","args":["2"],"onError":"continue"},{"cmd":"js","args":["3"]}]"#,
+                        source: #"[{"cmd":"js","args":["1"],"onError":"continue"},{"cmd":"js","args":["2"]},{"cmd":"js","args":["3"]}]"#,
                         target: try TargetOptions.parse([]))
                     finished.set("\(results.count) results")
                 } catch is CancellationError { finished.set("cancelled"); throw CancellationError() }
@@ -62,7 +67,7 @@ final class DaemonGoneClientTests: XCTestCase {
             let client = try TestUnixSocket.connect(path: path)
             try TestUnixSocket.writeLine(fd: client, line: #"{"method":"fixture.script","params":{},"requestId":1}"#)
             await fulfillment(of: [entered], timeout: 30)
-            leave(client)
+            await leave(client, gate)
             try await check(server, path, gate, steps, finished)
         }
     }
@@ -77,7 +82,7 @@ final class DaemonGoneClientTests: XCTestCase {
     // spectra-scenario: script-exec / The client of the request goes away / the client closes during the first of three steps
     // spectra-scenario: script-exec / The client reaches its limit / two of three steps do not run
     func testNoFurtherStepStartsWhenTheClientClosed() async throws {
-        try await run({ close($0) }) { server, path, gate, steps, finished in
+        try await run({ client, _ in close(client) }) { server, path, gate, steps, finished in
             let retired = await eventually { await server.snapshotInFlight().isEmpty }
             XCTAssertTrue(retired, "the connection is given up while the step still runs")
             XCTAssertNil(finished.how, "the running step is not interrupted")
@@ -94,9 +99,111 @@ final class DaemonGoneClientTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: persistent-daemon / The client of a running request is gone / a step that ends at once
+    func testNoFurtherStepStartsWhenTheStepEndsBeforeTheNextLook() async throws {
+        // The client closes and the step ends in the same moment: the next step asks for itself.
+        try await run({ client, gate in close(client); await gate.open() }) { _, _, _, steps, finished in
+            let ended = await eventually { finished.how != nil }
+            XCTAssertTrue(ended)
+            XCTAssertEqual(finished.how, "cancelled")
+            XCTAssertEqual(steps.started, ["1"])
+        }
+    }
+
+    // spectra-scenario: persistent-daemon / The client of a request that waits its turn is gone / a script behind another
+    func testAScriptThatWaitsBehindAnotherDoesNotRunForAClientThatIsGone() async throws {
+        let mark = FileManager.default.temporaryDirectory.appendingPathComponent("gone-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: mark) }
+        let cache = await MainActor.run { PreCompiledScripts.CompileCache() }
+        try await withServer { server, path in
+            await DaemonDispatch.registerPhase1Handlers(on: server, cache: cache)
+            func send(_ source: String, id: Int) throws -> Int32 {
+                let client = try TestUnixSocket.connect(path: path)
+                let params = String(decoding: try JSONSerialization.data(withJSONObject: ["source": source]), as: UTF8.self)
+                try TestUnixSocket.writeLine(fd: client, line: #"{"method":"applescript.execute","params":\#(params),"requestId":\#(id)}"#)
+                return client
+            }
+            // None of these scripts names Safari. The first one holds the main thread.
+            let first = try send("delay 1.5\nreturn 1", id: 1)
+            defer { close(first) }
+            try await Task.sleep(for: .milliseconds(300))
+            let second = try send("do shell script \"touch \(mark.path)\"", id: 2)
+            let third = try send("return 3", id: 3)
+            defer { close(third) }
+            try await Task.sleep(for: .milliseconds(100))
+            close(second)
+            XCTAssertTrue(try TestUnixSocket.readLine(fd: first).contains(#""requestId":1"#))
+            XCTAssertTrue(try TestUnixSocket.readLine(fd: third).contains(#""requestId":3"#))
+            let done = await eventually { await server.activeOperationCount == 0 }
+            XCTAssertTrue(done)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: mark.path), "the script of the client that left ran")
+        }
+    }
+
+    // spectra-scenario: persistent-daemon / What is owed to the page still runs / a marked title
+    func testAMarkedTitleIsRestoredForAClientThatIsGone() async throws {
+        final class Page: @unchecked Sendable {
+            private let lock = NSLock(); private var _title = "Title", _gone = false
+            var title: String { get { lock.withLock { _title } } set { lock.withLock { _title = newValue } } }
+            var gone: Bool { get { lock.withLock { _gone } } set { lock.withLock { _gone = newValue } } }
+        }
+        let page = Page()
+        // As the cache does: asks before each script.
+        let runner: DaemonRequestContext.AppleScriptRunner = { script in
+            try DaemonRequestContext.checkStillWanted()
+            if script.contains("document.title =") {
+                page.title = script.contains(MarkerConstants.wrap(title: "Title")) ? MarkerConstants.wrap(title: "Title") : "Title"
+                return ""
+            }
+            return SafariBridge.documentTitleFramePrefix + page.title + "\u{1E}"
+        }
+        for (mode, leavesDuring) in [(TargetOptions.MarkTabMode.ephemeral, true), (.persist, false)] {
+            page.title = "Title"; page.gone = !leavesDuring
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:], clientIsGone: { page.gone })
+            var marked = false
+            do {
+                try await DaemonRequestContext.$current.withValue(context) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue(runner) {
+                        try await SafariBridge.markTabIfRequested(target: .windowID(7), mode: mode) {
+                            marked = page.title != "Title"
+                            page.gone = true
+                            try DaemonRequestContext.checkStillWanted()
+                        }
+                    }
+                }
+                XCTFail("\(mode): nobody waits for this")
+            } catch is CancellationError {}
+            XCTAssertEqual(marked, leavesDuring, "\(mode)")
+            XCTAssertEqual(page.title, "Title", "\(mode)")
+        }
+    }
+
+    // spectra-scenario: persistent-daemon / The lifecycle methods go on without their client / a shutdown
+    func testAShutdownGoesOnWhenItsClientLeaves() async throws {
+        let path = "/tmp/gone-\(UUID().uuidString.prefix(8)).sock"
+        defer { unlink(path) }
+        let gate = Gate(), entered = expectation(description: "the shutdown is admitted")
+        let server = DaemonServer.Instance(connectionObservation: .init(beforeOperation: { entered.fulfill(); await gate.wait() }))
+        try await server.start(socketPath: path)
+        let client = try TestUnixSocket.connect(path: path)
+        try TestUnixSocket.writeLine(fd: client, line: #"{"method":"daemon.shutdown","params":{},"requestId":1}"#)
+        await fulfillment(of: [entered], timeout: 30)
+        close(client)
+        try await Task.sleep(for: DaemonServer.Instance.clientCheckInterval * 4)
+        await gate.open()
+        let stopped = await eventually { access(path, F_OK) != 0 }
+        XCTAssertTrue(stopped, "the socket is still there")
+        await server.stop()
+    }
+
+    func testTheDaemonLooksEvery200Milliseconds() {
+        XCTAssertEqual(DaemonServer.Instance.clientCheckInterval, .milliseconds(200), "the specification says so")
+    }
+
     // spectra-scenario: persistent-daemon / The client of a running request is gone / a client that only stops writing
     func testAClientThatOnlyStopsWritingGetsItsReply() async throws {
-        try await run({ shutdown($0, SHUT_WR) }) { server, _, gate, steps, finished in
+        let kept = Finished()
+        try await run({ client, _ in shutdown(client, SHUT_WR); kept.set("\(client)") }) { server, _, gate, steps, finished in
             try await Task.sleep(for: DaemonServer.Instance.clientCheckInterval * 4)
             let running = await server.snapshotInFlight().count
             XCTAssertEqual(running, 1)
@@ -105,6 +212,9 @@ final class DaemonGoneClientTests: XCTestCase {
             XCTAssertTrue(ended)
             XCTAssertEqual(finished.how, "3 results")
             XCTAssertEqual(steps.started, ["1", "2", "3"])
+            let client = try XCTUnwrap(kept.how.flatMap { Int32($0) })
+            defer { close(client) }
+            XCTAssertTrue(try TestUnixSocket.readLine(fd: client).contains(#""requestId":1"#))
         }
     }
 

@@ -884,7 +884,7 @@ enum DaemonServer {
             // The authority check, activity change, handler selection and work
             // admission are one actor turn. Stop cannot interleave between them.
             recordActivity()
-            let work = RequestWork(connectionID: connectionID, request: request,
+            let work = RequestWork(connectionID: connectionID, connection: record.connection, request: request,
                                    log: LogSnapshot(writer: logWriter, full: logFull))
             record.request = work
             let handler = handlers[request.method]
@@ -1186,13 +1186,15 @@ enum DaemonServer {
         private final class RequestWork: Sendable {
             let id = UUID()
             let connectionID: UUID
+            let connection: DaemonConnection
             let request: ParsedRequest
             let log: LogSnapshot
             let result = DaemonRequestCompletion<Reply>()
             let replyFinished = DaemonRequestCompletion<Bool>()
             let handoff = HandoffObservation()
-            init(connectionID: UUID, request: ParsedRequest, log: LogSnapshot) {
+            init(connectionID: UUID, connection: DaemonConnection, request: ParsedRequest, log: LogSnapshot) {
                 self.connectionID = connectionID
+                self.connection = connection
                 self.request = request
                 self.log = log
             }
@@ -1264,6 +1266,8 @@ enum DaemonServer {
         // MARK: - A client that goes away (#242)
 
         /// How often a running request looks whether its client is still there. Most requests end before the first look.
+        /// What a request starts asks for itself (`DaemonRequestContext.checkStillWanted`); this ends the wait of one
+        /// that starts nothing.
         static let clientCheckInterval: Duration = .milliseconds(200)
 
         /// The lifecycle methods are not watched: an authorized shutdown goes on without its client.
@@ -1333,11 +1337,11 @@ enum DaemonServer {
                 return Reply(bytes: encodeError(requestId: requestId, code: .methodNotFound,
                                                 message: "no handler: \(request.method)"), outcome: .methodNotFound)
             }
-            let context = DaemonRequestContext()
+            let context = DaemonRequestContext(clientIsGone: { work.connection.clientIsGone })
             do {
                 let result = try await DaemonRequestContext.$current.withValue(context) {
                     try await PerformanceTrace.$daemonErrorTimingSink.withValue({ context.recordErrorTiming($0) }) {
-                        try Task.checkCancellation()
+                        try DaemonRequestContext.checkStillWanted()
                         return try await handler(request.params)
                     }
                 }

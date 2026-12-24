@@ -40,7 +40,7 @@ struct ScriptInterpreter {
             // A cancelled run starts no further step: a step with side effects must not run for a
             // caller that has gone. The daemon cancels an in-flight request when it shuts down, when its
             // listener fails, and when the client of that request is gone (#242).
-            try Task.checkCancellation()
+            try DaemonRequestContext.checkStillWanted()
             // Evaluate `if:` first — skipped steps never substitute or run.
             if let condition = step.ifExpression {
                 do {
