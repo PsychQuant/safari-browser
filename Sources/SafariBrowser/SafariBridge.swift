@@ -1077,6 +1077,32 @@ enum SafariBridge {
         }
     }
 
+    /// How many tabs the front window has, for a command without a target that found no page: `0` without a window,
+    /// `1` and the number otherwise.
+    static let frontTabCountScript = """
+        tell application "Safari"
+            if (count of windows) is 0 then return "0"
+            return "1 " & (count of tabs of window 1)
+        end tell
+        """
+
+    /// The error that says what is missing in front; nil when a tab is there or Safari does not say (#484).
+    private static func noTabInFront() async throws -> SafariBrowserError? {
+        let answer = try? await runAppleScript(frontTabCountScript, timeout: 2)
+        try Task.checkCancellation()
+        switch answer?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "0": return .noTabInFront(windowIsOpen: false)
+        case "1 0": return .noTabInFront(windowIsOpen: true)
+        default: return nil
+        }
+    }
+
+    /// For a command that works on the front window by its position (`pdf`, the file dialog of `upload`): asked before it
+    /// announces or does anything. `named` is whether a target was given.
+    static func requireTabInFront(named: Bool) async throws {
+        if !named, let missing = try await noTabInFront() { throw missing }
+    }
+
     /// Run an AppleScript against a target document, translating "not found"
     /// errors from `.urlContains` / `.windowIndex` / `.documentIndex` into
     /// the user-friendly `documentNotFound` error that lists all available
@@ -1111,7 +1137,10 @@ enum SafariBridge {
             // message, decides (#218): `osascript` always ends its text with
             // it, the daemon runner when NSAppleScript supplies a number.
             if case .frontWindow = target {
-                // Default target: propagate as-is (backward compat).
+                // Default target: propagate as-is (backward compat), except where nothing is there to read (#484).
+                // With a profile it is that profile's window, not the front one. -10006: what a `set` of `open` answers.
+                if profile == nil, case .appleScriptFailed(let message) = error, isObjectNotFound(message) || message.hasSuffix("(-10006)"),
+                   let missing = try await noTabInFront() { throw missing }
                 throw error
             }
             if case .anchoredCurrentTab = target {
