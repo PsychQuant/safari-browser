@@ -947,7 +947,9 @@ with or without `--force`. The destination is resolved the way `cp` resolves it
 Only the **default profile's** network cache is read: a named profile keeps its own
 store, so `pdf-cache get` refuses `--profile`. That flag is the only way the command is
 told about a profile: a tab chosen with `--url` or `--window` can still be a tab of a
-named profile, whose URL is then looked up in the default profile's cache (#243).
+named profile, whose URL is then looked up in the default profile's cache. When the name
+of the tab's window begins as a named profile's does, the command warns on stderr and goes
+on: that name is no proof, because a page title can look the same (#243).
 
 URLs this command prints are shown without their query and fragment, because the
 query of a signed URL can be a credential. (When a tab flag matches no tab, the
@@ -1045,7 +1047,7 @@ safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, 
 
 ```bash
 safari-browser setup                  # show status, then request what is missing
-safari-browser setup --check          # status only, never raises a dialog (exit 1 if incomplete)
+safari-browser setup --check          # status, signature and what started this run; never raises a dialog (exit 1 if incomplete)
 safari-browser setup --open-settings  # also open the relevant System Settings panes
 ```
 
@@ -1376,16 +1378,17 @@ read/write also go through AX (`kAXPositionAttribute` /
 capture — eliminating the R6 cross-API mismatch where resize could
 hit a different window than the capture.
 
-Ambiguity is fail-closed: if AX bounds matching can't uniquely
-identify the requested window, the command throws `noSafariWindow`
-instead of silently guessing. Previous rounds silently fell back to
+Ambiguity is fail-closed: when several AX windows have the bounds of the
+requested one and their names do not tell them apart, the command throws
+`windowIdentityAmbiguous`; when none has them, it throws `noSafariWindow`.
+It does not guess. Previous rounds silently fell back to
 "guess by AS-index = AX-index" — R7 removes that path entirely.
 
 ```bash
 # Grant once via System Settings → Privacy & Security → Accessibility,
-# then `screenshot --window N` works for all Safari windows including
-# off-Space, unminimized, and arbitrarily-sized windows — no z-order
-# disruption, no race conditions.
+# then `screenshot --window N` captures that window by its number, without
+# bringing it to the front. What macOS gives for a minimized window, or one
+# on another Space, was not tried.
 safari-browser screenshot --window 2 background.png
 ```
 

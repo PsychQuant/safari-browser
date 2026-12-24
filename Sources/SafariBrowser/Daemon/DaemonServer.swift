@@ -396,11 +396,10 @@ enum DaemonServer {
         /// not require the cache actor — otherwise `daemon.status`
         /// queues behind a long-running AppleScript and the bypass is
         /// defeated. We capture `startedAt` directly on Instance and
-        /// expose it via a synchronous actor property; pre-compiled
-        /// count in the bypass path is read from a separate snapshot
-        /// updated by handlers AFTER they return from cache.execute.
+        /// expose it via a synchronous actor property; the pre-compiled
+        /// count is read from the cache without entering its actor.
         private var startedAt: Date = Date()
-        private var preCompiledCountSnapshot: Int = 0
+        private var preCompiledCount: PreCompiledScripts.CompileCache.Count?
 
         /// Section 6 of `daemon-security-hardening`. Optional callback
         /// fired by the lifecycle bypass when `daemon.shutdown` arrives.
@@ -578,18 +577,9 @@ enum DaemonServer {
         /// than on the Server wrapper actor.
         var currentUptimeSeconds: TimeInterval { Date().timeIntervalSince(startedAt) }
 
-        /// Snapshot of pre-compiled cache size, refreshed by handlers
-        /// after they complete `cache.execute(...)`. May lag the real
-        /// cache count by one update; that staleness is acceptable for
-        /// a status read because the cache count is informational only.
-        var currentPreCompiledCountSnapshot: Int { preCompiledCountSnapshot }
-
-        /// Update the pre-compiled count snapshot. Handlers SHOULD call
-        /// this with the latest value from the cache after each
-        /// successful execute, so the bypass status path can answer
-        /// without entering the cache actor.
-        func recordPreCompiledCountSnapshot(_ n: Int) {
-            preCompiledCountSnapshot = n
+        /// Where `daemon.status` reads the number of compiled scripts. Set with the handlers that use the cache.
+        func setPreCompiledCount(_ count: PreCompiledScripts.CompileCache.Count) {
+            preCompiledCount = count
         }
 
         /// Set the recorded daemon-start timestamp. Called once at
@@ -953,7 +943,7 @@ enum DaemonServer {
             guard !Task.isCancelled, isCurrent(work) else { return nil }
             let payload: [String: Any] = [
                 "pid": Int(getpid()), "uptimeSeconds": currentUptimeSeconds,
-                "requestCount": currentRequestCount, "preCompiledCount": currentPreCompiledCountSnapshot,
+                "requestCount": currentRequestCount, "preCompiledCount": preCompiledCount?.value ?? 0,
                 "lastActivityEpoch": currentLastActivityEpoch,
             ]
             return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)

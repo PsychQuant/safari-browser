@@ -64,7 +64,8 @@ struct ResultSlot: Equatable, Sendable {
     private static let nowExpression =
         "(function(){ try { var n = Date.now(); return typeof n === 'number' && n - n === 0 ? n : undefined; } catch (x) { return undefined; } })()"
 
-    /// The time stamp of a new slot: the clock, or nothing when it cannot be read (such a slot is never removed).
+    /// The time stamp of a new slot: the clock, or nothing when it cannot be read. Such a slot is not removed until a
+    /// read of it finds the clock again and stamps it (`touchStatement`).
     static let stampExpression = nowExpression
 
     /// Record a use of the slot `s`, which must be in scope. A clock that cannot be read leaves the stamp as it was.
@@ -75,7 +76,8 @@ struct ResultSlot: Equatable, Sendable {
     /// object, and its stamp `u` is a number older than `retentionMilliseconds`. A slot without a stamp (made by a
     /// CLI that did not stamp), a stamp that is not a number, and any other property are left alone, and so is
     /// everything when the clock cannot be read. The whole walk is in a `try`: a page that makes it fail loses
-    /// nothing but the removal. It declares nothing in the scope of the user's code (it is a function of its own).
+    /// nothing but the removal. A page that replaced `Object.keys` or `String.prototype.indexOf` can make it remove
+    /// another property of that page, which the page could remove itself. It declares nothing in the scope of the user's code (it is a function of its own).
     static let sweepExpression = """
         (function(){ try { var q = \(nowExpression); if (q === undefined) { return; } var names = Object.keys(window); \
         for (var i = 0; i < names.length; i++) { if (names[i].indexOf('\(keyPrefix)') === 0) { var v = window[names[i]]; \

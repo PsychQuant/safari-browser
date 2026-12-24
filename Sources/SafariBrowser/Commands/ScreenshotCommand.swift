@@ -54,13 +54,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
     /// maps each targeting flag to a window index. Unlike upload / pdf
     /// / close, screenshot **does NOT** tab-switch — per the #26
     /// non-interference spec, screenshot observes without interfering.
-    /// If the resolver points at a background tab, the AX path captures
-    /// the window's current visible content (which may differ from the
-    /// targeted tab). For users who need DOM-level content of a
-    /// background tab, the `--full` flag reads page dimensions through
-    /// `doJavaScript` on the target document directly and computes a
-    /// scrolled capture — but the captured pixels are still window-
-    /// level and limited to whatever tab is foregrounded in that window.
+    /// A target that is a background tab is refused: a capture shows the tab in front, not that one.
     @OptionGroup var target: TargetOptions
 
     /// #75: `SAFARI_BROWSER_SKIP_SR_PREFLIGHT=1` skips the Screen Recording
@@ -432,9 +426,13 @@ struct ScreenshotCommand: AsyncParsableCommand {
     /// `screencapture -l 999999999`). The error message presents both
     /// hypotheses and carries the original stderr so the user can
     /// disambiguate. Unrelated failures propagate unchanged.
-    static func runCapture(windowID: String, path: String) async throws {
+    static func runCapture(
+        windowID: String, path: String,
+        run: (_ executable: String, _ arguments: [String]) async throws -> Void = { _ = try await SafariBridge.runShell($0, $1) }
+    ) async throws {
         do {
-            try await SafariBridge.runShell("/usr/sbin/screencapture", ["-x", "-l", windowID, path])
+            // By its number (`-l`) and without a sound (`-x`). A rectangle (`-R`) would show what lies over the window.
+            try await run("/usr/sbin/screencapture", ["-x", "-l", windowID, path])
         } catch {
             if isScreenRecordingDenial(errorText: "\(error)") {
                 throw SafariBrowserError.screenRecordingRequired(
