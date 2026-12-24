@@ -626,8 +626,8 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: page-visibility / The new window cannot be told / no item, no window, two windows
     func testWhenTheWindowIsNotCertainThePageIsNotOpened() async throws {
         let cases: [(String, [(id: Int, profile: String)], ProfileWindow.Failure)] = [
-            ("NO_MENU", [], .noMenu), ("NO_ITEM", [], .noItem("Work")), ("PRESSED", [(300, "Home")], .notSeen("Work", nil)),
-            ("PRESSED", [(300, "Work"), (301, "Work")], .several("Work")),
+            ("NO_MENU", [], .noMenu), ("NO_ITEM", [], .noItem("Work")), ("PRESSED", [(300, "Home")], .notSeen(.init(profile: "Work", before: [101]))),
+            ("PRESSED", [(300, "Work"), (301, "Work")], .several(.init(profile: "Work", before: [101], seen: [300, 301]))),
         ]
         var messages: Set<String> = []
         for (menu, opens, expected) in cases {
@@ -656,7 +656,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
                 try await open()
             }
             XCTFail("two windows")
-        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .several("Work")) }
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .several(.init(profile: "Work", before: [], seen: [300, 301]))) }
         XCTAssertFalse(count.opened)
     }
 
@@ -675,7 +675,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
                 try await open()
             }
             XCTFail("two windows")
-        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .several("Work")) }
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .several(.init(profile: "Work", before: [], seen: [300, 301]))) }
     }
 
     /// A machine that is busy shows the window late. The wait lasts for it, and not longer.
@@ -706,12 +706,56 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
             }) { try await open() }
             XCTFail("too late")
         } catch {
-            XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen("Work", 300))
+            XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen(.init(profile: "Work", before: [], seen: [300])))
             let text = error.localizedDescription
             XCTAssertTrue(text.contains("--window-id 300"), text)
         }
-        let unseen = ProfileWindow.Failure.notSeen("Work", nil).description
-        XCTAssertTrue(unseen.contains("documents --profile \"Work\" --json") && unseen.contains("--window-id"), unseen)
+    }
+
+    /// Whatever ended the command after the press: a window may be there, and the error says how to find it and what to
+    /// give it. Taking one that was there before would replace the page of the person.
+    // spectra-scenario: page-visibility / The new window cannot be told / how to find it
+    func testEveryErrorAfterThePressSaysHowToFindTheWindow() {
+        let none = ProfileWindow.Search(profile: "Work", before: [101, 102]), once = ProfileWindow.Search(profile: "Work", before: [101], seen: [300])
+        for failure in [ProfileWindow.Failure.notSeen(none), .several(none), .unreadNew(none), .notListed(none, "It timed out.")] {
+            let text = failure.description
+            XCTAssertTrue(text.contains("documents --profile \"Work\" --json") && text.contains("before the press: 101, 102.") && text.contains("--window-id <id>") && text.contains("https://"), text)
+        }
+        for failure in [ProfileWindow.Failure.notSeen(once), .unreadNew(once), .notListed(once, "It timed out.")] {
+            XCTAssertTrue(failure.description.contains("open <url> --window-id 300") && failure.description.contains("https://"), failure.description)
+        }
+        XCTAssertTrue(ProfileWindow.Search(profile: "Work", before: []).advice.contains("None was open before the press"))
+    }
+
+    /// Seen once, and after that the windows cannot be listed until the wait ends.
+    func testAWindowThatWasSeenOnceIsStillNamedWhenLaterListingsFail() async throws {
+        let clock = clock
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                if script.contains("System Events") { return "PRESSED" }
+                XCTAssertFalse(script.contains("https://b.example/"))
+                guard script.contains("set windowCount to count of windows") else { return "" }
+                if clock.now > 1 { throw SafariBrowserError.windowEnumerationCorrupt(reason: "x", kind: .windowsChanged) }
+                return FakeEnumeration.sourceForm(clock.now < 0.9 ? [] : [.titledTabs(id: 300, profile: "Work", urls: ["https://a.example/"])])
+            }) { try await open() }
+            XCTFail("too late")
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen(.init(profile: "Work", before: [], seen: [300]))) }
+    }
+
+    /// The first listing that shows the window ends after the wait: no page is opened in it, and the error names it.
+    func testAWindowFirstSeenByAListingThatEndsTooLateIsNamed() async throws {
+        let clock = clock
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                if script.contains("System Events") { return "PRESSED" }
+                XCTAssertFalse(script.contains("https://b.example/"))
+                guard script.contains("set windowCount to count of windows") else { return "" }
+                guard clock.now > 0 else { return FakeEnumeration.sourceForm([.titledTabs(id: 101, profile: "Work", urls: [])]) }
+                clock.now += ProfileWindow.longestWait
+                return FakeEnumeration.sourceForm([.titledTabs(id: 300, profile: "Work", urls: []), .titledTabs(id: 101, profile: "Work", urls: [])])
+            }) { try await open() }
+            XCTFail("too late")
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen(.init(profile: "Work", before: [101], seen: [300]))) }
     }
 
     func testTheWaitIsWhatTheSpecificationSays() { XCTAssertEqual(ProfileWindow.longestWait, 30) }
@@ -731,7 +775,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
                 try await open()
             }
             XCTFail("too late")
-        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen("Work", 300)) }
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen(.init(profile: "Work", before: [], seen: [300]))) }
         XCTAssertFalse(log.opened)
     }
 
@@ -750,7 +794,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
                 try await open()
             }
             XCTFail("no window")
-        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen("Work", nil)) }
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen(.init(profile: "Work", before: [101]))) }
         XCTAssertEqual(count.late, 0)
     }
 
@@ -764,7 +808,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
                 try await open()
             }
             XCTFail("two windows")
-        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .unreadNew("Work")) }
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .unreadNew(.init(profile: "Work", before: [], seen: [300]))) }
     }
 
     func testAnOpenWindowWithoutAnIdStopsBeforeThePress() async throws {
