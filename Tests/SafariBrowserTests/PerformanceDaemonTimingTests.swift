@@ -11,6 +11,22 @@ final class PerformanceDaemonTimingTests: XCTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: response) as? [String: Any])
     }
 
+    // spectra-scenario: persistent-daemon / Repeated commands do not re-compile AppleScript / the same source again
+    func testARequestWithASourceTheDaemonHasRunBeforeCompilesNothing() async throws {
+        let cache = PreCompiledScripts.CompileCache()
+        let before = await cache.cacheCount
+        XCTAssertEqual(before, 0)
+        for (run, phase) in [(1, "daemon.compile"), (2, "daemon.cache_hit")] {
+            let reply = try await execute("return 6 * 7", timing: true, cache: cache)
+            XCTAssertEqual(reply["output"] as? String, "42")
+            let trace = try XCTUnwrap(reply["timing"] as? [String: Any])
+            let phases = try XCTUnwrap(trace["spans"] as? [[String: Any]]).compactMap { $0["phase"] as? String }
+            XCTAssertEqual(phases.filter { ["daemon.compile", "daemon.cache_hit"].contains($0) }, [phase], "run \(run): \(phases)")
+        }
+        let after = await cache.cacheCount
+        XCTAssertEqual(after, 1)
+    }
+
     func testColdAndWarmCacheHaveOwnBoundedTiming() async throws {
         let cache = PreCompiledScripts.CompileCache()
         let cold = try await execute("return 167", timing: true, cache: cache)

@@ -1,165 +1,22 @@
 import Foundation
 
-/// Catalog of AppleScript source blocks that the daemon pre-compiles into
-/// `NSAppleScript` objects and holds in memory, up to `CompileCache`'s bound
-/// (256 sources, least recently used evicted; #170). This is the main latency
-/// win of the persistent-daemon change: a warm request path reuses the
-/// already-compiled handle instead of spawning a fresh `osascript`
-/// subprocess.
+/// The compiled scripts that the daemon holds in memory, up to `CompileCache`'s bound (256 sources, least recently used
+/// evicted; #170). The daemon gets rendered AppleScript text through `applescript.execute` and compiles it by its
+/// source: a request that sends a source again reuses the compiled handle instead of starting `osascript`.
 ///
-/// Task 3.1 scope (infrastructure + seed templates):
-///
-/// - `Template.parse(...)` extracts `{{placeholder}}` tokens from source.
-/// - `render(template:params:)` substitutes placeholders; missing params
-///   throw `.missingPlaceholder` so callers fail loudly instead of leaving
-///   a raw `{{TOKEN}}` in the AppleScript.
-/// - `CompileCache` compiles on miss on the main actor and caches by source
-///   string, at most 256 of them. Identical rendered sources reuse the same
-///   handle.
-/// - `known` registers the seed templates (`activateWindow`, `runJSInCurrentTab`,
-///   and the four read-path templates below). It once held an `enumerateWindows`
-///   template as well; it read `URL of` and `name of` once per tab, nothing ran it, and
-///   it was removed (#262) so wiring it up later could not bring back the per-tab cost
-///   #180 took out of `SafariBridge.listAllWindowsScript`. The daemon enumerates windows
-///   by receiving that script's already rendered text through `applescript.execute`.
-///
-/// Nothing in `Sources/` reads `known` (#266). The daemon dispatch layer receives already rendered
-/// AppleScript text through `applescript.execute` and compiles it by source string; the catalog is read
-/// only by tests.
+/// It once held a catalog of named templates as well, which no command used. It was removed (#266).
 enum PreCompiledScripts {
 
     enum Error: Swift.Error, CustomStringConvertible {
-        case missingPlaceholder(String)
         case compilationFailed(String)
         case executionFailed(String)
 
         var description: String {
             switch self {
-            case .missingPlaceholder(let n): return "missing placeholder: {{\(n)}}"
             case .compilationFailed(let m):  return "AppleScript compile failed: \(m)"
             case .executionFailed(let m):    return "AppleScript execute failed: \(m)"
             }
         }
-    }
-
-    /// A template whose source contains literal `{{NAME}}` tokens that are
-    /// replaced with caller-supplied parameter values at render time.
-    struct Template: Sendable, Equatable {
-        let name: String
-        let source: String
-        let placeholders: Set<String>
-
-        /// Parse the source to derive placeholder names. Tokens look like
-        /// `{{NAME}}` and must contain only ASCII letters, digits, or `_`.
-        static func parse(name: String, source: String) -> Template {
-            var found: Set<String> = []
-            // Match {{IDENTIFIER}}
-            let pattern = #"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}"#
-            let regex = try? NSRegularExpression(pattern: pattern)
-            let nsSource = source as NSString
-            regex?.enumerateMatches(
-                in: source,
-                range: NSRange(location: 0, length: nsSource.length)
-            ) { match, _, _ in
-                guard let match, match.numberOfRanges > 1 else { return }
-                let name = nsSource.substring(with: match.range(at: 1))
-                found.insert(name)
-            }
-            return Template(name: name, source: source, placeholders: found)
-        }
-    }
-
-    /// Phase 1 seed templates. The command paths did not switch to them as
-    /// planned (#266 records the open question); no template loops
-    /// (`PreCompiledScriptsTests.testNoCatalogTemplateLoopsUnlessItIsListed`).
-    static let known: [String: Template] = [
-        "activateWindow": Template.parse(
-            name: "activateWindow",
-            source: """
-                tell application "Safari"
-                    set index of window {{WINDOW_INDEX}} to 1
-                    activate
-                end tell
-                """
-        ),
-        "runJSInCurrentTab": Template.parse(
-            name: "runJSInCurrentTab",
-            // Caller-supplied JS source is injected as a single-line
-            // AppleScript string literal. The caller is responsible for
-            // escaping embedded quotes / backslashes before rendering —
-            // see `String.escapedForAppleScript` in `SafariBridge.swift`.
-            //
-            // #87: a 0-tab front window has no `current tab`; the bare
-            // `do JavaScript ... in current tab of front window` would raise
-            // a raw -1728. Guard with an explicit, actionable error first.
-            // The zero-windows guard MUST come first — with no windows,
-            // `front window` itself doesn't exist, so `count of tabs of
-            // front window` would raise the same raw -1728 (#88 verify M1).
-            source: """
-                tell application "Safari"
-                    if (count of windows) = 0 then
-                        error "Safari has no windows — open a window or target a specific window/url"
-                    end if
-                    if (count of tabs of front window) = 0 then
-                        error "front window has no tabs — open a tab or target a specific window/url"
-                    end if
-                    do JavaScript "{{JS_SOURCE}}" in current tab of front window
-                end tell
-                """
-        ),
-        // #37 Batch 2 (task 7.1) — read-path templates for Phase 1
-        // `get url` / `get title` / `get text` / `get source` commands.
-        // `{{DOC_REF}}` is pre-rendered by the caller via
-        // `SafariBridge.resolveDocumentReference` / `resolveToAppleScript`;
-        // it already passes through `escapedForAppleScript` for any user
-        // substring content, so substitution is safe.
-        "getDocumentURL": Template.parse(
-            name: "getDocumentURL",
-            source: """
-                tell application "Safari"
-                    get URL of {{DOC_REF}}
-                end tell
-                """
-        ),
-        "getDocumentTitle": Template.parse(
-            name: "getDocumentTitle",
-            source: """
-                tell application "Safari"
-                    get name of {{DOC_REF}}
-                end tell
-                """
-        ),
-        "getDocumentText": Template.parse(
-            name: "getDocumentText",
-            source: """
-                tell application "Safari"
-                    get text of {{DOC_REF}}
-                end tell
-                """
-        ),
-        "getDocumentSource": Template.parse(
-            name: "getDocumentSource",
-            source: """
-                tell application "Safari"
-                    get source of {{DOC_REF}}
-                end tell
-                """
-        ),
-    ]
-
-    /// Substitute every `{{NAME}}` token in `template.source` with the matching
-    /// value from `params`. Throws `.missingPlaceholder` if a token declared
-    /// in `template.placeholders` is absent from `params`. Extra entries in
-    /// `params` are silently ignored.
-    static func render(template: Template, params: [String: String]) throws -> String {
-        var out = template.source
-        for placeholder in template.placeholders {
-            guard let value = params[placeholder] else {
-                throw Error.missingPlaceholder(placeholder)
-            }
-            out = out.replacingOccurrences(of: "{{\(placeholder)}}", with: value)
-        }
-        return out
     }
 
     /// Sendable snapshot of a descriptor's common primitive extractions.
@@ -203,7 +60,18 @@ enum PreCompiledScripts {
         /// Keyed by the source's UTF-8 bytes: `String` equality treats canonically equivalent text
         /// (an NFC and an NFD spelling of the same literal) as equal, and the cache would then run one
         /// request's compiled script for another's, though NSAppleScript tells the two apart.
-        private var cache: [[UInt8]: Entry] = [:]
+        private var cache: [[UInt8]: Entry] = [:] { didSet { count.set(cache.count) } }
+
+        /// The number of handles, for a reader that must not wait for a script that is running here (`daemon status`).
+        nonisolated let count = Count()
+
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var number = 0
+            var value: Int { lock.withLock { number } }
+            fileprivate func set(_ new: Int) { lock.withLock { number = new } }
+        }
+
         private var useClock: UInt64 = 0
 
         // No NSAppleScript work occurs until an isolated method is called.

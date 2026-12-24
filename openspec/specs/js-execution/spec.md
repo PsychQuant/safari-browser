@@ -83,7 +83,7 @@ code:
 
 A result that is not returned inline, whether from `js --large`, `js --output`, a `js` result over the inline limit, `get text`, `get html`, `snapshot`, or an `exec` step, SHALL be parked in the page in a slot named for that call alone and read back from it. Two calls on one page SHALL NOT read each other's result. When the call ends, whether it succeeded, found nothing, or failed, it SHALL try to remove the slot it made. The removal is best effort: a failed removal SHALL NOT change what the call reports, and none is tried after a timeout. The call SHALL remove nothing it did not make, except an abandoned slot as described below.
 
-A slot SHALL carry the time of its last use as a number of milliseconds in a property `u`, written when the slot is made and rewritten by every read of it (its length, its recorded error, its progress, each chunk). A call that makes a slot SHALL, in the same script and without an extra round trip, remove every property of `window` whose name starts with `__sbr_`, whose value is an object, and whose `u` is a finite number older than 600000 milliseconds before the time the page's `Date.now` reports. A page whose `Date.now` throws or answers anything but a finite number SHALL make the call remove nothing and stamp nothing. Nothing else SHALL be removed: a slot without `u`, a `u` that is not a number, and a property whose name does not start with `__sbr_` SHALL be left alone. The reclaiming is bounded, not guaranteed: it happens when a later call makes a slot, not on a timer, so abandoned slots stay until then or until the page is left. It also depends on the page's clock: a slot SHALL be treated as unused when the page's clock says so, so a clock moved forward by more than 600000 milliseconds, or a call that stalls that long between two of its round trips, lets another call remove a slot that is still in use.
+A slot SHALL carry the time of its last use as a number of milliseconds in a property `u`, written when the slot is made and rewritten by every read of it (its length, its recorded error, its progress, each chunk). A call that makes a slot SHALL, in the same script and without an extra round trip, remove every property of `window` whose name starts with `__sbr_`, whose value is an object, and whose `u` is a number older than 600000 milliseconds before the time the page's `Date.now` reports. A page whose `Date.now` throws or answers anything but a finite number SHALL make the call remove nothing and stamp nothing. Nothing else SHALL be removed: a slot without `u`, a `u` that is not a number, and a property whose name does not start with `__sbr_` SHALL be left alone, as long as the page has not replaced `Object.keys` or `String.prototype.indexOf`: a page that did can make the call remove another property of that page, which the page could remove itself. The reclaiming is bounded, not guaranteed: it happens when a later call makes a slot, not on a timer, so abandoned slots stay until then or until the page is left. It also depends on the page's clock: a slot SHALL be treated as unused when the page's clock says so, so a clock moved forward by more than 600000 milliseconds, or a call that stalls that long between two of its round trips, lets another call remove a slot that is still in use.
 
 #### Scenario: Another call stores in the middle of a read
 - **GIVEN** call A has stored its result and is reading it back in chunks
@@ -108,7 +108,7 @@ A slot SHALL carry the time of its last use as a number of milliseconds in a pro
 #### Scenario: A call that is killed
 - **WHEN** the process is killed, or a call is cancelled, before it removes its slot
 - **THEN** the slot SHALL stay in the page
-- **AND** the next call that makes a slot, once the abandoned slot has not been used for more than 600000 milliseconds, SHALL remove it
+- **AND** when the slot has a stamp, the next call that makes a slot, once the abandoned slot has not been used for more than 600000 milliseconds, SHALL remove it
 
 #### Scenario: An abandoned slot that is still young
 - **GIVEN** a slot whose last use was less than 600000 milliseconds ago
@@ -129,11 +129,24 @@ A slot SHALL carry the time of its last use as a number of milliseconds in a pro
 - **WHEN** a call reclaims abandoned slots in a page that has a slot without `u`, a slot whose `u` is not a number, and a property `other_x` with an old numeric `u`
 - **THEN** none of the three SHALL be removed
 
+##### Example: an infinite stamp
+
+- **GIVEN** three slots whose `u` is `-Infinity`, `Infinity` and `NaN`
+- **WHEN** another call makes a slot
+- **THEN** the first is removed, since it is a number that is old, and the other two remain
+
 #### Scenario: A page whose clock cannot be read
 - **WHEN** the page's `Date.now` throws, or returns something that is not a finite number (a string, `NaN`, `Infinity`, `null`)
 - **THEN** the call SHALL complete as usual
 - **AND** no slot SHALL be removed because of it
-- **AND** a slot made under that clock SHALL carry no stamp, so it is never reclaimed
+- **AND** a slot made under that clock SHALL carry no stamp, so it is not reclaimed as long as it has none
+- **AND** the first read of it after the clock can be read again SHALL stamp it, and from then on it is as any other slot
+
+##### Example: the clock comes back
+
+- **GIVEN** two slots that were made while `Date.now` answered `Infinity`, and a clock that works again
+- **WHEN** one of them is read, more than 600000 milliseconds pass, and another call makes a slot
+- **THEN** the slot that was read is removed, and the other one remains
 
 #### Scenario: A clock that stands still or runs behind
 - **WHEN** the page's `Date.now` is replaced by a constant that is not later than the stamps of the slots in the page
