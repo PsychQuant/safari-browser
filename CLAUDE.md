@@ -415,6 +415,8 @@ safari-browser tab unmark --url plaud
 
 如果 page 在 operation 中途 navigate 或 JS 改寫 `document.title`，cleanup 偵測到 expected wrapped title 不見就印一行 `[mark-tab: title changed during operation; original not restored]\n` to stderr 然後 no-op。**不重試、不強制 force-set**（避免 Layer 3 oscillation）。
 
+標題不傳進傳出（#476）：`osascript` 會把參數裡的字元分解成 NFD，傳過去比對的 `Café` 對不上頁面裡的。包標題的那一步把原標題與包好的標題留在頁面的一個 `ResultSlot` 名稱下，拆的時候以那個名稱認出是哪一個分頁（先看原位置，再看同視窗裡網址相同或符合樣式的分頁），在同一步比對、寫回並收走名稱。沒有名稱的頁面不是那一個，不論位置、網址或標題像不像。
+
 ### v1 scope
 
 V1 wires marker 到 `ClickCommand` 作為 reference integration。其他 30+ commands 的批量 wiring + daemon-protocol-level 整合是 v2。`tab is-marked` / `tab unmark` 已可用，可作為 manual probe 起點。

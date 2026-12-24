@@ -90,7 +90,7 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isEnumeration).count, 1, fake.transcript)
         let targeted = fake.scripts.filter { !PinFakeSafari.isEnumeration($0) }
         XCTAssertGreaterThanOrEqual(targeted.count, 3, "title read, click, title read back:\n\(fake.transcript)")
-        XCTAssertTrue(targeted.allSatisfy { $0.contains("window id 5822") }, fake.transcript)
+        XCTAssertTrue(targeted.allSatisfy { $0.contains("window id 5822") || $0 == SafariBridge.windowAnchorScript(windowID: 5822) }, fake.transcript)
         XCTAssertFalse(targeted.contains(where: namesAPosition), fake.transcript)
     }
 

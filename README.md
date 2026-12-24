@@ -1384,7 +1384,7 @@ interfering. A target that resolves to a background tab is refused: the
 capture would show the window's current tab, another page. Users who need
 DOM-level content of a background tab should
 switch tabs first, or use document-scoped commands (`snapshot --url`,
-`get text --url`, `get source --url`) that read via JavaScript without
+`get text --url`, `get source --url`) that read the page without
 touching window focus.
 
 `screenshot` (R7) uses the **AXUIElement private SPI**
@@ -1422,8 +1422,8 @@ safari-browser screenshot --window 2 background.png
 
 If you don't want to grant Accessibility, use document-scoped commands
 that don't need a CG window ID: `snapshot --url <pattern>`, `get text
---url <pattern>`, `get source --url <pattern>`, etc. — these read DOM
-content via JavaScript without crossing the window-ID boundary.
+--url <pattern>`, `get source --url <pattern>`, etc. — these read the
+page itself without crossing the window-ID boundary.
 
 `screenshot` without a targeting flag (`--window`, `--window-id`, `--url`
 and its variants, `--document`, `--tab`, `--profile`), `--element` or
