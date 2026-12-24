@@ -7,7 +7,7 @@ Allow explicit native dialog inspection and dismissal within one stable Safari w
 ## Requirements
 
 ### Requirement: Stable scoped inspection
-Dialog list and dismiss SHALL accept a positive `--window-id`. Paired dismissal expectations SHALL select the same scope; conflicting IDs SHALL fail validation. The scanner SHALL completely enumerate bounded unique positive window IDs before traversing only the selected window. Missing, duplicate, unreadable or changed target identity SHALL remain incomplete. It SHALL NOT fall back to another window or a positional index.
+Dialog list and dismiss SHALL accept a positive `--window-id`, `--window` and `--profile`, and no option that names a tab. `--window-id` and `--window` exclude each other. `--profile` alone SHALL select the windows of that profile, and with `--window N` the N-th of them. The command SHALL look the windows up once and use their IDs from then on: each scan it makes, the one that the press is decided on included, SHALL be confined to these IDs. When no window is found for the options the command SHALL fail, SHALL NOT answer that there is no dialog, and with `--profile` SHALL NOT name a window or a page of another profile. Paired dismissal expectations SHALL select the window they name, which has to be in the scope of the options; conflicting IDs SHALL fail. The scanner SHALL completely enumerate bounded unique positive window IDs before traversing only the selected windows, and SHALL be incomplete when one of them is not among those it enumerated. Missing, duplicate, unreadable or changed target identity SHALL remain incomplete. It SHALL NOT fall back to another window or a positional index.
 
 #### Scenario: Unrelated window traversal fails
 - **WHEN** window 42 has a complete native confirm and window 99 has unreadable descendants or an unrelated AXDialog
@@ -49,6 +49,36 @@ Dialog list and dismiss SHALL accept a positive `--window-id`. Paired dismissal 
 - **WHEN** `dialog dismiss --window-id 42 --button Continue` runs, or the same with `--expect-window-id 42 --expect-message "Source Body"` in place of `--window-id`
 - **THEN** the read that the press is decided on is confined to window 42
 
+#### Scenario: A profile or a numbered window
+- **WHEN** a command is given `--profile` or `--window`
+- **THEN** it looks only at the windows that these select, and fails when they select none
+
+##### Example: what each option looks at
+
+- **GIVEN** window 99 (Home) in front, which cannot be read, then window 42 (Work) with a confirm that has "Cancel" and "Continue", and window 43 (Work)
+- **WHEN** `dialog list` and `dialog dismiss --button Continue` run with `--profile Work`, `--window 2`, `--window 1 --profile Work` or `--window-id 42 --profile Work`
+- **THEN** the first prints the dialog and suggests `dialog dismiss --window-id 42`, and the second presses "Continue"
+- **AND** without an option, with `--window 1` or with `--profile Home`, both are incomplete and nothing is pressed
+
+##### Example: nothing to look at
+
+- **GIVEN** those windows
+- **WHEN** a command is given `--profile Play`, `--window 9`, `--window 3 --profile Work` or `--window-id 99 --profile Work`
+- **THEN** it fails and says that this window, or a window of this profile, is not there, and with `--profile` does not name Home or its page
+- **AND** when a window of Work has no ID, or is not among the enumerated ones, `--profile Work` is incomplete
+
+##### Example: none and several in a profile
+
+- **GIVEN** no dialog in the windows of Work, or one in each of the two
+- **WHEN** a command is given `--profile Work`
+- **THEN** the answer is "no blocking dialog found" after the line `the windows of profile "Work"`, or an error that counts two dialogs in these windows and gives their text
+
+##### Example: the expected window is outside
+
+- **GIVEN** those windows
+- **WHEN** `dialog dismiss --button Continue --expect-window-id 42 --expect-message "Source Body"` runs with `--profile Work`, and with `--profile Home` or `--window 1`
+- **THEN** the first presses "Continue", and the others press nothing
+
 ---
 ### Requirement: Complete target evidence
 Scoped inspection SHALL preserve native-dialog classification, WebArea exclusion, traversal limits, multiple-candidate refusal, and complete message/button details. Exhausted time or node budgets SHALL NOT authorize pressing an already discovered candidate.
@@ -69,7 +99,7 @@ Scoped inspection SHALL preserve native-dialog classification, WebArea exclusion
 
 ---
 ### Requirement: Scoped reporting and handoff
-Listing and post-press reporting SHALL identify an explicitly selected scope. Incomplete and no-candidate diagnostics SHALL explain the native AX visibility boundary and human handoff when a visible dialog remains. They SHALL NOT recommend repeated identical inspection or replaying the page action as recovery. Without a scope, listing and dismissal SHALL print no window id and SHALL NOT suggest a scoped dismissal, which would drop the check that no other window has a dialog. An error about several dialogs SHALL name the scope, when there is one, and SHALL then not suggest closing another window. The two warnings that a window has a dialog, or could not be inspected, SHALL give the listing command with the window's id when it is known. An error or a report after a press that several dialogs are there, or that none was found, SHALL name the scope when there is one. Other messages that say to run `dialog list` SHALL say to give the same `--window-id`, if one was given. A dialog that was found in one window and is in another one when it is read for the press SHALL be reported as such.
+Listing and post-press reporting SHALL identify an explicitly selected scope. Incomplete and no-candidate diagnostics SHALL explain the native AX visibility boundary and human handoff when a visible dialog remains. They SHALL NOT recommend repeated identical inspection or replaying the page action as recovery. Without a scope, listing and dismissal SHALL print no window id and SHALL NOT suggest a scoped dismissal, which would drop the check that no other window has a dialog. An error about several dialogs SHALL name the scope and give the text of each, when there is a scope, and SHALL then not suggest closing another window; without one it SHALL give no text, which can come from the windows of any profile, and name the options that select a scope. The two warnings that a window has a dialog, or could not be inspected, SHALL give the listing command with the window's id when it is known. An error or a report after a press that several dialogs are there, or that none was found, SHALL name the scope when there is one. Other messages of the two commands that say to run `dialog list` SHALL say to give the same `--window-id`, `--window` or `--profile`, if one was given. The hint about a background tab, and the refusal to navigate a page under a dialog, SHALL give the listing command with the window's id when it is known. A dialog that was found in one window and is in another one when it is read for the press SHALL be reported as such.
 
 #### Scenario: Visible but unexposed card
 - **WHEN** Safari displays a card that the supported native AX traversal cannot identify
@@ -82,7 +112,7 @@ Listing and post-press reporting SHALL identify an explicitly selected scope. In
 - **THEN** it names `--window-id` and handling the dialog manually, and does not say to run `dialog list` again
 
 #### Scenario: No scope was given
-- **WHEN** `dialog list` or `dialog dismiss` runs without `--window-id` and `--expect-window-id`, and one window has a dialog
+- **WHEN** `dialog list` or `dialog dismiss` runs without `--window-id`, `--window`, `--profile` and `--expect-window-id`, and one window has a dialog
 - **THEN** its output names no window, and the command it suggests has no `--window-id`
 
 ##### Example: list and dismiss of all windows
@@ -101,6 +131,12 @@ Listing and post-press reporting SHALL identify an explicitly selected scope. In
 | ----- | ---------------- | --------------------------------- |
 | window 42 | yes | no |
 | none | no | yes |
+
+##### Example: no text without a scope
+
+- **GIVEN** a confirm that says "Source Body" in window 42, and a sheet in window 99
+- **WHEN** `dialog list` or `dialog dismiss --button Continue` runs without a scope
+- **THEN** the error counts two dialogs, names `--profile`, and does not contain "Source Body"
 
 #### Scenario: A warning about a known window
 - **WHEN** a command warns that a window has a dialog, or that a window could not be inspected
