@@ -55,10 +55,10 @@ The `description` MAY contain trigger phrases or use-case phrases after the init
 The `allowed-tools` value SHALL include the tool invocations required by the playbook's declared backend, except the Bash commands that this requirement does not pre-approve. A rule in `allowed-tools` lets Claude run a command without asking the user, so the Bash rules SHALL be as follows:
 
 - There SHALL be one rule `Bash(safari-browser <subcommand> *)` for each `safari-browser` subcommand that the playbook uses, in any section of its body, apart from those in the next item. `<subcommand>` MAY name a nested subcommand, as in `dialog list`.
-- No rule SHALL match `js`, `exec`, `screenshot`, `save-image`, `save-pdf`, `pdf`, `pdf-cache get`, `self-update`, `setup`, `daemon` or `mcp`. Each of them is there to run a script, to write a file, or to change something other than a page. This rules out `Bash(safari-browser:*)` and `Bash(safari-browser *)`, which match every subcommand, and `Bash(safari-browser pdf-cache *)`, which also matches `pdf-cache get`. A subcommand that is added later for such a purpose SHALL be treated in the same way.
+- No rule SHALL match `js`, `exec`, `screenshot`, `save-image`, `save-pdf`, `pdf`, `pdf-cache get`, `self-update`, `setup`, `daemon` or `mcp`. Each of them is there to run a script, to write a file, or to change or run something outside Safari. This rules out `Bash(safari-browser:*)` and `Bash(safari-browser *)`, which match every subcommand, and `Bash(safari-browser pdf-cache *)`, which also matches `pdf-cache get`. A subcommand that is added later for such a purpose SHALL be treated in the same way.
 - Whatever the `backend`, there SHALL be no other Bash rule.
 
-A playbook MAY use a command that has no rule. Such a command is not pre-approved: Claude Code asks the user before it runs, unless the user's own settings allow it or Claude Code knows it as read-only.
+A playbook MAY use a command that has no rule. Such a command is not pre-approved: Claude Code decides as it does without the playbook, and asks the user unless their settings or permission mode, or its own list of read-only commands, let it run.
 
 The optional `backend` value SHALL be either a single string or an array of strings drawn from the closed set `safari`, `chrome`, `playwright`, `any`. When provided as an array, the order SHALL indicate preference, with the first entry being the most preferred backend. When `backend` is omitted, the playbook SHALL be interpreted exactly as if `backend: safari` had been declared (backward-compatibility default).
 
@@ -124,7 +124,7 @@ The optional `backend_reason` value SHALL be a human-readable string explaining 
 #### Scenario: Backend declared as a single string
 
 - **WHEN** a playbook declares `backend: chrome`
-- **THEN** the playbook is valid provided its description mentions "Chrome" and its `allowed-tools` includes the Chrome-backend tool invocations required by its steps, other than Bash commands, which have no rule
+- **THEN** the playbook is valid provided its description mentions "Chrome" and its `allowed-tools` includes the Chrome-backend tool invocations required by its steps; its Bash rules follow the same limits as those of any other playbook
 
 #### Scenario: Backend declared as a preference list
 
