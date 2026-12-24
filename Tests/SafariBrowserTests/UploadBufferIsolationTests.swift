@@ -153,6 +153,36 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
     }
 
+    /// The removal may wait in the daemon for longer than this command does. It is marked as owed to the page, so that
+    /// the daemon runs it all the same; nothing else of the upload is.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / the removal waits in the daemon
+    func testOnlyTheRemovalOfTheBufferIsOwedToThePage() async throws {
+        final class Marks: @unchecked Sendable { private let lock = NSLock(); private var all: [(String, Bool)] = []
+            var value: [(String, Bool)] { lock.withLock { all } }
+            func add(_ script: String) { lock.withLock { all.append((script, DaemonRequestContext.isCleaningUp)) } } }
+        let page = makePage(), file = try file("one.txt", "A", 300_000), marks = Marks()
+        let command = try UploadCommand.parse(["--js", "#a", file.path])
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        do {
+            try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    marks.add(script)
+                    let answer = try page.respond(script)
+                    if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
+                    return answer
+                }) { try await command.run() }
+            }
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+        let last = try XCTUnwrap(marks.value.last)
+        XCTAssertTrue(last.0.contains("delete window.__sbr_"), last.0)
+        // The removal looks the window up first, which belongs to it.
+        let failed = try XCTUnwrap(marks.value.lastIndex { Self.isChunk($0.0) })
+        XCTAssertEqual(marks.value[...failed].filter { $0.1 }.map(\.0), [], "the upload itself is not owed to the page")
+        XCTAssertEqual(marks.value[(failed + 1)...].filter { !$0.1 }.map(\.0), [], "the removal is not marked")
+    }
+
     /// Three chunks of the same length: the first one runs twice and the second one is lost.
     // spectra-scenario: file-upload / A part of the file did not reach the page / The second chunk is lost and the first one runs twice
     func testAChunkThatRunsTwiceDoesNotStandInForAMissingOne() async throws {

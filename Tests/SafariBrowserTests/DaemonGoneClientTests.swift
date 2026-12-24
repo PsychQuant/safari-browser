@@ -202,6 +202,77 @@ final class DaemonGoneClientTests: XCTestCase {
         }
     }
 
+    /// The operation is held back until the daemon has seen that the client is gone, then let go.
+    // spectra-scenario: persistent-daemon / What is owed to the page still runs / a clean-up that had not begun
+    func testACleanUpThatHadNotBegunRunsForAClientThatIsGone() async throws {
+        for (parameters, runs) in [(["cleanup": true], true), (["cleanup": false], false), ([:], false)] as [([String: Any], Bool)] {
+            let mark = FileManager.default.temporaryDirectory.appendingPathComponent("gone-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: mark) }
+            let path = "/tmp/gone-\(UUID().uuidString.prefix(8)).sock"
+            defer { unlink(path) }
+            let gate = Gate(), entered = expectation(description: "the request is there"), cache = await MainActor.run { PreCompiledScripts.CompileCache() }
+            let server = DaemonServer.Instance(connectionObservation: .init(beforeOperation: { entered.fulfill(); await gate.wait() }))
+            await DaemonDispatch.registerPhase1Handlers(on: server, cache: cache)
+            try await server.start(socketPath: path)
+            var sent = parameters
+            sent["source"] = "do shell script \"touch \(mark.path)\""
+            let client = try TestUnixSocket.connect(path: path)
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: sent), as: UTF8.self)
+            try TestUnixSocket.writeLine(fd: client, line: #"{"method":"applescript.execute","params":\#(text),"requestId":1}"#)
+            await fulfillment(of: [entered], timeout: 30)
+            close(client)
+            let seen = await eventually { await server.snapshotInFlight().isEmpty }
+            XCTAssertTrue(seen, "the daemon did not notice that the client left")
+            await gate.open()
+            if runs {
+                let ran = await eventually { FileManager.default.fileExists(atPath: mark.path) }
+                XCTAssertTrue(ran, "what is owed to the page did not run")
+            } else {
+                try await Task.sleep(for: .milliseconds(500))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: mark.path), "\(parameters): nobody waits for this")
+            }
+            await server.stop()
+        }
+    }
+
+    /// A daemon that ends takes nothing new, also not what is owed to the page.
+    // spectra-scenario: persistent-daemon / What is owed to the page still runs / a daemon that ends
+    func testADaemonThatEndsDoesNotBeginACleanUp() async throws {
+        let mark = FileManager.default.temporaryDirectory.appendingPathComponent("gone-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: mark) }
+        let path = "/tmp/gone-\(UUID().uuidString.prefix(8)).sock"
+        defer { unlink(path) }
+        let gate = Gate(), entered = expectation(description: "the request is there"), cache = await MainActor.run { PreCompiledScripts.CompileCache() }
+        let server = DaemonServer.Instance(connectionObservation: .init(beforeOperation: { entered.fulfill(); await gate.wait() }))
+        await DaemonDispatch.registerPhase1Handlers(on: server, cache: cache)
+        try await server.start(socketPath: path)
+        let client = try TestUnixSocket.connect(path: path)
+        try TestUnixSocket.writeLine(fd: client, line: #"{"method":"applescript.execute","params":{"cleanup":true,"source":"do shell script \"touch \#(mark.path)\""},"requestId":1}"#)
+        await fulfillment(of: [entered], timeout: 30)
+        close(client)
+        _ = await eventually { await server.snapshotInFlight().isEmpty }
+        await server.stop()
+        await gate.open()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mark.path))
+    }
+
+    /// The look at a tab in the background runs a process of its own, which nobody needs any more.
+    func testTheLookAtABackgroundTabIsNotMadeForAClientThatIsGone() async throws {
+        final class Count: @unchecked Sendable { private let lock = NSLock(); private var n = 0
+            var value: Int { lock.withLock { n } }; func add() { lock.withLock { n += 1 } } }
+        for gone in [false, true] {
+            let asked = Count(), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:], clientIsGone: { gone })
+            let seen = await DaemonRequestContext.$current.withValue(context) {
+                await BackgroundTabDiagnostics.$query.withValue({ _ in asked.add(); return "1\u{1D}2\u{1D}https://example.com/" }) {
+                    await BackgroundTabDiagnostics.inspect(.init(windowID: 7, tabIndex: 2, matcher: nil))
+                }
+            }
+            XCTAssertEqual(asked.value, gone ? 0 : 1)
+            XCTAssertEqual(seen, gone ? .unknown : .background)
+        }
+    }
+
     // spectra-scenario: persistent-daemon / What is owed to the page still runs / a slot with a result
     func testTheSlotOfAResultIsRemovedForAClientThatIsGone() async throws {
         final class Client: @unchecked Sendable { private let lock = NSLock(); private var _gone = false
@@ -325,7 +396,7 @@ final class DaemonGoneClientTests: XCTestCase {
             leave(pair[1])
             XCTAssertEqual(connection.clientIsGone, gone)
             connection.revoke()
-            XCTAssertFalse(connection.clientIsGone, "a revoked connection has nothing to ask")
+            XCTAssertTrue(connection.clientIsGone, "the daemon gave the connection up: nobody can get the reply")
             if !gone { close(pair[1]) }
         }
     }

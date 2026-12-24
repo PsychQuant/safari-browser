@@ -862,7 +862,7 @@ enum DaemonServer {
             if let work = record.request {
                 work.result.cancel()
                 work.replyFinished.cancel()
-                operations[work.id]?.cancel()
+                if !work.request.isCleanUp { operations[work.id]?.cancel() }
             }
             return emission
         }
@@ -904,11 +904,12 @@ enum DaemonServer {
         }
 
         /// #242: nobody waits for the reply. The request is cancelled as at a shutdown, without a reply: what runs in
-        /// Safari is not interrupted, and no further step starts.
+        /// Safari is not interrupted, and no further step starts. What is owed to the page goes on (#496); only the end of
+        /// the daemon cancels it.
         private func cancelForGoneClient(_ work: RequestWork) {
             guard isCurrent(work) else { return }
             work.result.cancel()
-            operations[work.id]?.cancel()
+            if !work.request.isCleanUp { operations[work.id]?.cancel() }
         }
 
         private func finishOperation(_ id: UUID) { operations.removeValue(forKey: id) }
@@ -1074,6 +1075,9 @@ enum DaemonServer {
             let requestIdJSON: Data
             let started: Date
             let rejection: Rejection?
+            /// #242: the command says that this script puts the page back as it was. It runs also for a client that is
+            /// gone, so this is known before anything asks for the client.
+            var isCleanUp = false
             struct Rejection: Sendable { let code: ErrorCode; let message: String }
 
             private static func malformedLogParams(_ byteCount: Int) -> Data {
@@ -1114,7 +1118,9 @@ enum DaemonServer {
                 }
                 do {
                     let params = try JSONSerialization.data(withJSONObject: paramsValue)
-                    return Self(method: method, params: params, requestIdJSON: id, started: started, rejection: nil)
+                    let cleanUp = method == "applescript.execute" && (paramsValue as? [String: Any])?["cleanup"] as? Bool == true
+                    return Self(method: method, params: params, requestIdJSON: id, started: started, rejection: nil,
+                                isCleanUp: cleanUp)
                 } catch {
                     return Self(method: method, params: Data("{}".utf8), requestIdJSON: id,
                                 started: started, rejection: .init(code: .parseError, message: "unserialisable params"))
@@ -1331,8 +1337,10 @@ enum DaemonServer {
             do {
                 let result = try await DaemonRequestContext.$current.withValue(context) {
                     try await PerformanceTrace.$daemonErrorTimingSink.withValue({ context.recordErrorTiming($0) }) {
-                        try DaemonRequestContext.checkStillWanted()
-                        return try await handler(request.params)
+                        try await DaemonRequestContext.$isCleaningUp.withValue(request.isCleanUp) {
+                            try DaemonRequestContext.checkStillWanted()
+                            return try await handler(request.params)
+                        }
                     }
                 }
                 let response = encodeResult(requestId: requestId, resultData: result, diagnostics: context.diagnostics)

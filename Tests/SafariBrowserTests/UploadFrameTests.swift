@@ -300,6 +300,23 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.evaluate("log.length"), "2")
     }
 
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / a field in a frame
+    func testOnlyTheRemovalOfTheChunksIsOwedToThePage() async throws {
+        let page = page(), frame = UploadFrame(selector: "input[type=file]", frame: "iframe.picker", fileName: "a", mimeType: "t/a")
+        var marked: [String] = [], unmarked = 0
+        do {
+            try await frame.upload("AAAABBBB", chunkSize: 4) {
+                if DaemonRequestContext.isCleaningUp { marked.append($0) } else { unmarked += 1 }
+                if $0.contains("'BBBB'") { throw SafariBrowserError.appleScriptFailed("lost") }
+                return page.evaluate($0) ?? ""
+            }
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+        XCTAssertEqual(marked, [frame.removeScript])
+        XCTAssertEqual(unmarked, 3, "the slot and the two chunks")
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+    }
+
     func testChunksThatDoNotAllArriveAndAFailingCallLeaveNothingBehind() async throws {
         let page = page()
         let frame = UploadFrame(selector: "input[type=file]", frame: "iframe.picker", fileName: "a", mimeType: "t/a")

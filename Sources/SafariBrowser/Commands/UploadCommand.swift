@@ -627,7 +627,9 @@ struct UploadCommand: AsyncParsableCommand {
             // #454: a round trip that failed leaves the slot in the page. After a timeout the page is busy, and the
             // removal would wait for the same time again; a later call reclaims the slot then.
             guard ResultSlot.removalIsWorthTrying(after: error) else { throw error }
-            _ = try? await SafariBridge.doJavaScript(buffer.delete, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            _ = try? await DaemonRequestContext.cleaningUp {
+                try await SafariBridge.doJavaScript(buffer.delete, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            }
             throw error
         }
     }
