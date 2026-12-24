@@ -63,11 +63,20 @@ struct ScriptInterpreter {
                 collected.reserveCapacity(step.args.count)
                 let code = ScriptCode.positions(cmd: step.cmd, args: step.args)
                 for (position, arg) in step.args.enumerated() {
+                    let value: String
                     if let front = code[position] {
-                        collected.append(String(arg.prefix(front)) + (try await store.substitute(inCode: String(arg.dropFirst(front)))))
+                        value = String(arg.prefix(front)) + (try await store.substitute(
+                            inCode: String(arg.dropFirst(front)), expressionOnly: step.cmd.split(separator: " ").first == "wait"))
                     } else {
-                        collected.append(try await store.substitute(arg))
+                        value = try await store.substitute(arg)
                     }
+                    // The words of a page must not become an option of the step's command (#492). The script's own
+                    // `-` and what follows its `--` are its business; one `-` alone is a value for the parser.
+                    if value.unicodeScalars.first == "-", value != "-", arg.unicodeScalars.first != "-",
+                       !step.args.prefix(position).contains("--") {
+                        throw ScriptDispatchError.valueReadAsOption(arg)
+                    }
+                    collected.append(value)
                 }
                 substitutedArgs = collected
             } catch let err as ScriptDispatchError {

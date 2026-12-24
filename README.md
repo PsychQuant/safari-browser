@@ -1640,7 +1640,9 @@ In the code of a `js` step and in the condition of `wait --js`, `$name` is a str
 ]
 ```
 
-`'Title: $title'`, with the reference inside a string, is an error that says how to write it. A captured number is a string too: `Number($n) + 1`; so is a captured `false`, which counts as true: compare it, `$ok === 'true'`. As the key of an object write `{[$k]: 1}`. Code that is only `$name` is that text and does not run it. `${raw:name}` inserts the text as it is, for a script that builds code on purpose; do not use it for text that comes from a page. Every other argument gets the text itself.
+`'Title: $title'`, with the reference inside a string, is an error that says how to write it. A captured number is a string too: `Number($n) + 1`; so is a captured `false`, which counts as true: compare it, `$ok === 'true'`. As the key of an object write `{[$k]: 1}`. Code that is only `$name` is that text and does not run it. `${raw:name}` inserts the text as it is, for a script that builds code on purpose; do not use it for text that comes from a page. The condition of `wait --js` has to be an expression, without `return` or `;`. Every other argument gets the text itself.
+
+A captured text that begins with `-` would be read as an option of the step's command, so such a step stops with `valueReadAsOption` when the argument begins with the reference. Where the text may begin with `-`, a negative number for example, put `"--"` in front of the arguments that are not options: `{"cmd": "fill", "args": ["--", "#amount", "$n"]}`.
 
 Both exec paths preserve diagnostics on stderr while stdout remains a single JSON
 array. Daemon exec uses a request-local dialog gate and the internal compiled script
@@ -1656,7 +1658,7 @@ restart each existing daemon namespace with `daemon stop` followed by `daemon st
 before relying on these settings: a daemon still running the older executable
 ignores the new options.
 
-Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it and reused while the tab shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its position is reused while the tab there shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
 
 ### Tab ownership marker (opt-in)
 

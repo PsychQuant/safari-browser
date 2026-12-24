@@ -63,7 +63,9 @@ enum CommandDispatch {
         let targetArgs = stepHasTargetFlag ? [] : sharedTargetArgs
         var stepArgs = args
         if cmdParts == ["documents"], !stepArgs.contains("--json") { stepArgs.append("--json") }
-        return cmdParts + stepArgs + targetArgs
+        // After `--` everything is text, so the target goes in front of it (#492).
+        let end = stepArgs.firstIndex(of: "--") ?? stepArgs.endIndex
+        return cmdParts + stepArgs[..<end] + targetArgs + stepArgs[end...]
     }
 
     /// Executes the running `safari-browser` binary with the given
