@@ -691,8 +691,9 @@ suspended the tab, and what to try before following the error's Console.app hint
 their original error. Unknown/stale observations produce no background claim.
 
 A dialog in one Safari window can also keep the pages of all the others from
-answering. After a timeout of a command (not of a whole `exec` script that the daemon runs, nor of `get source`), and when Accessibility is granted and the probe is
-not switched off, stderr names each window that has a dialog, by its id only: `safari-browser dialog list --window-id <id>` shows what it says (#489).
+answering. After a timeout of a command that runs JavaScript in a tab, reads its text or navigates it with `open`, or of a whole `exec` script that
+the daemon runs (not of `get source`, `get title` or a list of the tabs), and when Accessibility is granted and the probe is
+not switched off, stderr names each window in which it saw a dialog, by its id only, and says when not every window could be read: `safari-browser dialog list --window-id <id>` shows what it says (#489).
 
 Recheck the target, run `safari-browser tab focus` with the same target flags
 and inspect `safari-browser dialog list`. These steps are not performed

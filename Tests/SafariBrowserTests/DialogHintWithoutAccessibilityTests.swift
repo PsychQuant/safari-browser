@@ -166,6 +166,33 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         XCTAssertTrue(printed.contains("BLOCKING DIALOG in window id 71") && printed.contains("Sure?"), "said as the check at the start says it: \(printed)")
     }
 
+    /// The steps have no time limit of their own in the daemon, so only the wait for the whole script ends.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / a whole script in the daemon
+    func testATimeoutOfAWholeScriptInTheDaemonNamesTheWindow() async throws {
+        let timedOut = DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.timedOut)
+        let cases: [(DaemonClient.Error, WindowDialogObservation, String?)] = [
+            (timedOut, windows(withDialog: [202]), "the script did not answer, and a dialog is open in window id 202:"),
+            (timedOut, windows(withDialog: []), nil),
+            (timedOut, .unavailable(reason: "denied"), "the script did not answer, and the dialog probe is unavailable (Accessibility not granted): a page dialog (alert, confirm, prompt) may be blocking a tab"),
+            (.requestOutcomeUnknown("connection lost"), windows(withDialog: [202]), nil),
+        ]
+        for (error, windows, says) in cases {
+            var notes = ""
+            do {
+                _ = try await WindowDialogObservation.$provider.withValue({ windows }) {
+                    try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                        try await ExecCommand.parse([]).runViaDaemon(steps: [.init(cmd: "js", args: ["1"])], note: { notes += $0 }, send: { _, _ in throw error })
+                    }
+                }
+                XCTFail("expected \(error)")
+            } catch let thrown as DaemonClient.Error {
+                XCTAssertEqual(thrown.description, error.description)
+            }
+            if let says { XCTAssertTrue(notes.contains(says), notes) } else { XCTAssertEqual(notes, "") }
+            XCTAssertFalse(notes.contains("SECRET"), notes)
+        }
+    }
+
     /// `get text` runs no JavaScript, and `open` runs its own script.
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / the text of a page, and a navigation
     func testReadingTheTextAndOpeningAPageNameTheWindowAsWell() async {
@@ -246,6 +273,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
 
     /// With twenty windows the first one's share is 36 ms. One that needs more is looked at again with what is left.
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / many windows, and a slow one
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / a slow window and one that does not answer
     func testTheTimeThatIsLeftGoesToTheWindowsThatWereNotRead() {
         for place in [0, 19] {
             var ids = Array(1...19); ids.insert(202, at: place)
@@ -254,6 +282,14 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
                 let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs()
                 XCTAssertEqual(seen.windowIDsWithDialog.sorted(), complete ? [7, 202] : [7], "\(place) \(seconds)")
                 XCTAssertEqual(!seen.isIncomplete, complete, "\(place) \(seconds)")
+                let said = BlockingDialogWarning.otherWindowLine(windowKey: .id(71), observation: seen)
+                XCTAssertEqual(said?.contains("a dialog may be open in window id 7 (not every Safari window could be read)"), !complete, said ?? "nothing")
+            }
+            // One that does not answer takes no more than its share, the last one either, and leaves time for the slow one.
+            for order in [[303, 202], [202, 303]] {
+                var many = Array(1...18); many.insert(order[0], at: place == 0 ? 0 : 18); many.append(order[1])
+                let desktop = Desktop(windows: many, withDialog: [202], stuck: 303, slow: (202, 0.2))
+                XCTAssertEqual(GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs().windowIDsWithDialog, [202], "\(order) \(place)")
             }
         }
     }
@@ -266,7 +302,8 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs()
         XCTAssertEqual(looks.count, 2, "looked at twice")
         XCTAssertEqual(seen.windowIDsWithDialog, [202])
-        XCTAssertTrue(seen.isIncomplete)
+        let said = BlockingDialogWarning.otherWindowLine(windowKey: .id(71), observation: seen)
+        XCTAssertTrue(said?.contains("a dialog may be open in window id 202 (not every Safari window could be read)") == true, said ?? "nothing")
     }
 
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / when nothing is looked at

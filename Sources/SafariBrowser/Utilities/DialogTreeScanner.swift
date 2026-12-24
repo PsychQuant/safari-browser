@@ -120,21 +120,24 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         return snapshot
     }
 
-    /// #489: twenty windows leave 36 ms for each, and a window can need more. So this goes over them twice.
+    /// #489: twenty windows leave 36 ms for each, and a window can need more. So this goes over them twice. The first
+    /// time each has the same share, also the last one, and what the others left is for the second time.
     private func scanInShares(_ windows: [P.Node], provider: P, deadline: DispatchTime, snapshot: inout DialogTreeSnapshot<P.Node>) {
         var found: [P.Node: DialogTreeSnapshot<P.Node>] = [:]
         var todo = windows
-        for _ in 0..<2 {
+        let share = Double((try? remaining(deadline)) ?? 0) / Double(max(windows.count, 1))
+        for second in [false, true] {
             for (index, window) in todo.enumerated() {
                 var seen = DialogTreeSnapshot<P.Node>()
                 do {
-                    let share = DispatchTime.now() + Double(try remaining(deadline)) / Double(todo.count - index)
-                    let id = try provider.windowID(window, timeout: remaining(share))
+                    let left = Double(try remaining(deadline))
+                    let end = DispatchTime.now() + (second ? left / Double(todo.count - index) : min(share, left))
+                    let id = try provider.windowID(window, timeout: remaining(end))
                     guard id > 0 else { throw DialogProbeReadError.unavailable }
                     seen.observedWindowIDs.insert(id)
                     // A failed read is kept, so each time over has reads of its own.
                     var visited = Set<P.Node>()
-                    inspectWindow(window, id: id, reads: ReadOnce(provider), deadline: share, snapshot: &seen, visited: &visited)
+                    inspectWindow(window, id: id, reads: ReadOnce(provider), deadline: end, snapshot: &seen, visited: &visited)
                 } catch { seen.isComplete = false }
                 // What was seen the first time stays when the second one sees less.
                 if seen.isComplete || (found[window]?.candidates.count ?? 0) <= seen.candidates.count { found[window] = seen }

@@ -41,6 +41,8 @@ struct WindowDialogObservation: Sendable {
     let windowIDsWithDialog: [Int]
     /// Whether windows were looked at but not all of them could be read.
     var isIncomplete: Bool { reason == "incomplete" }
+    /// Whether the windows could not be looked at because Accessibility is not granted.
+    var isDenied: Bool { reason == "denied" }
     private let observedWindowIDs: Set<Int>
     private let dialogsByWindowID: [Int: [SafariBridge.BlockingDialog]]
     private let reason: String?
