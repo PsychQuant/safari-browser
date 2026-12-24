@@ -804,15 +804,12 @@ enum SafariBridge {
         case .resolvedTab, .anchoredCurrentTab, .urlMatch, .documentIndex:
             return concrete
         case .windowTab(let window, let tab):
-            // #255: one small read (window id + tab count) anchors the target. Never with
-            // `--profile`: there the window index counts only that profile's windows, which only
-            // the enumeration knows, so anchoring by Safari's own window index could pick another
-            // profile's window. `resolveToConcreteTarget` usually sends such a target through the
-            // enumeration already, but a record without a window id (`missing value`) can still
-            // hand a positional target back, so this guard is what keeps the cheap read from ever
-            // running with a profile. `JSCommandRoundTripTests` pins both.
-            if (profile ?? "").isEmpty,
-               let anchored = anchoredWindowTab(
+            // With a profile the lookup above found the tab among that profile's windows, and Safari gave no id for
+            // its window. The number is Safari's own now: looked up within the profile once more, it is counted a
+            // second time and names another window (#482).
+            guard (profile ?? "").isEmpty else { return concrete }
+            // #255: one small read (window id + tab count) anchors the target. `JSCommandRoundTripTests` pins it.
+            if let anchored = anchoredWindowTab(
                 tab: tab, anchor: await readTabAnchor(windowIndex: window), profile: profile) {
                 return anchored
             }
