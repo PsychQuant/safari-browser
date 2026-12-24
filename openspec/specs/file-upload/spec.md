@@ -18,7 +18,7 @@ The native file dialog path SHALL:
 
 The `--js` flag SHALL force JS DataTransfer regardless of permission state. The `--native` and `--allow-hid` flags SHALL be kept for backward compatibility.
 
-A `--js` upload SHALL send only a regular file, also when it is reached through a symbolic link, with and without `--frame`. A pipe, a device or a folder, and a file that cannot be read, SHALL be refused with an error that says which it is and exit status 1, as for a file that does not exist (one above the 10 MB limit is refused for its size first, as a usage error), without waiting for a pipe that nobody writes to, and nothing SHALL be sent to the page.
+A `--js` upload SHALL send only a regular file, also when it is reached through a symbolic link, with and without `--frame`. A pipe, a device or a folder, and a file that cannot be read, SHALL be refused with an error that says which it is and exit status 1, as for a file that does not exist (one above the 10 MB limit is refused for its size first, as a usage error), without waiting for a pipe that nobody writes to, and nothing SHALL be sent to the page. The path in such an error SHALL be written as the requirement "Upload into a file field inside a frame of the page" says for the lines of `--frame`, with and without `--frame`: a control character as `\u{…}`, and a `\u{` of the path itself with its backslashes doubled.
 
 When using the `--js` path without `--frame`, the system SHALL check `window.location.href` every 10 chunks (not every chunk) to detect page navigation, comparing only the portion before the `#` fragment. On navigation detection, the system SHALL try to remove the chunk buffer before aborting. The error SHALL show the old and new URLs redacted as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, and SHALL say so when the two look the same once redacted. With `--frame` the address is not compared: the field and its document, which the buffer holds, take the place of the check ("Upload into a file field inside a frame of the page"), and the error shows no URL.
 
@@ -34,6 +34,12 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **GIVEN** a pipe that nobody writes to, a folder, `/dev/null`, and a file without permission to read it
 - **WHEN** `safari-browser upload --js "input[type=file]" <path>` runs with each, with and without `--frame`
 - **THEN** the first three are refused as not a regular file, the last one with the reason of the system, and no script is run in the page
+
+##### Example: the name in the error
+
+- **GIVEN** a folder whose name is `a`, a line break, and `b\u{a}c`, and a file without permission to read it whose name is `d`, a line break, and `e`
+- **WHEN** `safari-browser upload --js "input[type=file]" <path>` runs with each, with and without `--frame`
+- **THEN** the errors have `a\u{a}b\\u{a}c` and `d\u{a}e`
 
 #### Scenario: Upload with Accessibility permission
 
@@ -182,6 +188,8 @@ The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit,
 | 6 MB | 6 MB | once |
 | 6 MB | 5 bytes | not at all |
 
+The same holds without `--js`, when there is no permission for the file dialog, and the note is written before the first script runs in the page.
+
 ##### Example: closed when it was read
 
 - **GIVEN** a file of 5 bytes
@@ -190,7 +198,7 @@ The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit,
 
 #### Scenario: A line that names a file or a selector
 
-- **WHEN** a text with a line break and a text with the characters `\u{a}` are written into such a line
+- **WHEN** a text with a line break and a text with the characters `\u{a}` are written into the line that says what was given to the field, into an error that `--frame` brings, or into the error for a file that `--js` does not send
 - **THEN** the two lines differ, and neither has a line break in it
 
 ##### Example: a line break and its written form
