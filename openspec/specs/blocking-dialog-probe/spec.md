@@ -126,7 +126,7 @@ The test harness SHALL reject unavailable timing dependencies and malformed timi
 macOS answers a permission check for the process it holds responsible, usually the app a run was started from. Two runs of one binary can therefore get two answers, and a single answer says little without the process it was given to (#402). `safari-browser setup --check` SHALL print, besides the path of the binary and the state of each permission:
 
 - the signature of the running code: its team and identifier, or that it is ad hoc, and its code hash;
-- the processes that started it, nearest first, each with its name and process id, as far as macOS tells. When the list ends before process 1, the output SHALL say so.
+- the processes that started it, nearest first, each with its name and process id, as far as macOS tells. When the list ends before process 1, the output SHALL say so. When process 1 itself is what started it, the output SHALL say that a starter which has ended may be missing.
 
 It SHALL NOT print the arguments of any process. A name SHALL be printed with its control characters escaped. No private interface of macOS SHALL be used: which of the listed processes macOS holds responsible is not claimed. The exit status SHALL NOT depend on this output.
 
@@ -146,3 +146,9 @@ It SHALL NOT print the arguments of any process. A name SHALL be printed with it
 - **GIVEN** a process whose parent cannot be read
 - **WHEN** the report is made
 - **THEN** it lists what could be read and says that macOS does not tell the rest
+
+##### Example: a starter that has ended
+
+- **GIVEN** a process whose parent is process 1
+- **WHEN** the report is made
+- **THEN** it says that launchd takes over a process whose starter has ended; for a process that another one started it does not say so

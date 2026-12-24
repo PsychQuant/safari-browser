@@ -165,20 +165,13 @@ The transfer SHALL be kept in a page slot of the call's own (`ResultSlot`, #190)
 #### Scenario: A --with-cookies transfer whose page does not answer in time
 
 - **WHEN** a step of the transfer times out, reported by a daemon or by the command's own process
-- **THEN** the command fails with that timeout and sends the page nothing more
+- **THEN** the command fails with `downloadFailed`, whose reason says that Safari did not answer in time, and sends the page nothing more
 
 ##### Example: a daemon and none
 
 - **GIVEN** a transfer that was started in the page
 - **WHEN** the next step times out, or fails for another reason
 - **THEN** after the timeout no script follows, and after the other failure one that removes the transfer
-
-
-<!-- @trace
-source: save-image-subcommand
-updated: 2026-04-24
-code:
--->
 
 ---
 ### Requirement: Output path is trusted verbatim with no MIME inference
@@ -274,7 +267,7 @@ The subcommand SHALL define three additional fail-closed error paths specific to
 - When the resolved element's tagName is NOT in the supported list (e.g., `div`, `canvas`, `iframe`, `object`, `embed`), the subcommand SHALL throw `unsupportedElement(selector:, tagName:)`.
 - When an HTTP request fails (non-2xx status code, network error, or timeout), the subcommand SHALL throw `downloadFailed(url:, statusCode:, reason:)` where `statusCode` is nil for network errors and `reason` captures the specific failure.
 
-The address of a resource is chosen by the page and can carry a credential, so every error of the subcommand that names one (`downloadFailed`, `downloadSizeCapExceeded`, `unsupportedURLScheme`) SHALL carry it only in the shortened form that `document-targeting` defines for the addresses of tabs: without query, fragment, credentials and path parameters, and a `data:` address without its content. This holds for the message and for the value of the error, which a log prints. Any error of the network layer, whatever its type, and a script of `--with-cookies` that runs out of time SHALL be turned into `downloadFailed`, because their own text can hold the whole address; a download that was cancelled is not a failure and stays a cancellation. When the text of an error that the page raised holds the address, it SHALL be shortened there too. When something was left out of the address, the message SHALL say that `--show-url` prints it whole; for a `data:` address it SHALL NOT.
+The address of a resource is chosen by the page and can carry a credential, so every error of the subcommand that names one (`downloadFailed`, `downloadSizeCapExceeded`, `unsupportedURLScheme`) SHALL carry it only in the shortened form that `document-targeting` defines for the addresses of tabs: without query, fragment, credentials and path parameters, and a `data:` address without its content. This holds for the message and for the value of the error, which a log prints. Any error of the network layer, whatever its type, and a script of `--with-cookies` that runs out of time, with and without the daemon, SHALL be turned into `downloadFailed`, because their own text can hold the whole address; a download that was cancelled is not a failure and stays a cancellation. When the text of an error that the page raised holds the address, it SHALL be shortened there too. When something was left out of the address, the message SHALL say that `--show-url` prints it whole; for a `data:` address it SHALL NOT.
 
 With `--show-url`, a failed download (not a file that cannot be written after it) SHALL also print the whole address on stderr, with control characters escaped, and a `data:` address SHALL NOT be printed. The error itself stays the same.
 
@@ -341,3 +334,5 @@ Each of these errors SHALL NOT leave a partial file at the output path.
 - **GIVEN** an address with a query and an escape character, and a `data:` address
 - **WHEN** the line for each is made
 - **THEN** the first has the whole address with the escape character escaped, and there is none for the second
+
+---
