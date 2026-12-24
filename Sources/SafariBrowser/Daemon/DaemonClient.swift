@@ -80,6 +80,7 @@ enum DaemonClient {
             "unsupportedElement",
             "backgroundTabNotCapturable",
             "noSafariWindow",
+            "noTabInFront",
             "invalidTabIndex",
             "windowIdentityAmbiguous",
             "accessibilityRequired",
