@@ -98,7 +98,7 @@ final class DialogScopeTests: XCTestCase {
                 XCTAssertTrue(error?.contains(says) == true, "\(args): \(error ?? "none")")
                 XCTAssertEqual(out, "", "\(args)")
                 XCTAssertEqual(pressed, [])
-                for other in ["private.example", "Home", "--url", "--tab-in-window", "--document"] { XCTAssertFalse(error?.contains(other) == true, "\(args): \(error ?? "")") }
+                for other in ["https://", ".example", "Home", "--url", "--tab-in-window", "--document"] { XCTAssertFalse(error?.contains(other) == true, "\(args): \(error ?? "")") }
             }
         }
         // One window of the profile has no id, or is not among the ones Accessibility shows: it was not looked at. No
@@ -167,6 +167,7 @@ final class DialogScopeTests: XCTestCase {
 
     /// A profile has several windows, so the one that still has a dialog is named.
     // spectra-scenario: scoped-dialog-inspection / After the press / another window of the profile
+    // spectra-scenario: scoped-dialog-inspection / After the press / what is said
     func testTheWindowThatHasADialogAfterThePressIsNamed() async {
         var after = windows()
         after.nodes[1]!.children = []
@@ -177,6 +178,16 @@ final class DialogScopeTests: XCTestCase {
         XCTAssertEqual(pressed.pressed, [7], "\(pressed)")
         XCTAssertTrue(pressed.out.hasPrefix("Safari window id 42\n"), pressed.out)
         XCTAssertTrue(pressed.out.hasSuffix("pressed; a dialog is still present in Safari window id 43: \"Second question\"\n"), pressed.out)
+        // None and two: all windows of the profile were looked at, and that is what is said.
+        var none = after
+        none.nodes[20]!.children = []
+        let gone = await run("dismiss", ["--profile", "Work"], after: none)
+        XCTAssertTrue(gone.out.hasSuffix("inspection scope: the windows of profile \"Work\"\npressed; no dialog remains\n"), gone.out)
+        var two = after
+        two.nodes[1]!.children = [23]
+        two.nodes[23] = .init(role: "AXSheet")
+        let several = await run("dismiss", ["--profile", "Work"], after: two)
+        XCTAssertTrue(several.out.hasSuffix("pressed; more than one dialog is now present in the windows of profile \"Work\"; inspect Safari before another action\n"), several.out)
     }
 
     // spectra-scenario: scoped-dialog-inspection / Two dialogs in the scope / no text without a scope

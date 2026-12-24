@@ -361,7 +361,7 @@ enum SafariBrowserError: LocalizedError {
                 + "Do not repeat the page action or guess a button."
         case .dialogScopeNotFound(let scope):
             return "No open Safari window is \(scope), so nothing was looked at for a dialog. "
-                + "`safari-browser documents` lists the open windows and the profile of each, and with `--json` the `window_id` that `--window-id` takes. "
+                + "`safari-browser documents` lists the open windows and the profile of each, with `--profile` only those of that profile, and with `--json` the `window_id` that `--window-id` takes. "
                 + "With `--profile`, `--window N` counts only the windows of that profile."
         case .noBlockingDialog(let scope):
             return DialogListCommand.noDialogMessage + (scope.map { " in \($0)" } ?? "") + ". " + DialogListCommand.undetectedDialogGuidance
