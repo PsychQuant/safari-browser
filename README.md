@@ -697,21 +697,30 @@ target was in the background. Normal non-empty results add no activity query.
 The diagnostic uses a direct osascript call with a 0.3-second timeout plus the
 existing maximum one-second termination grace, without requiring AX permission.
 
-`dialog list` waits up to 800 ms for a complete global inspection. Unresponsive windows, failed reads or traversal limits produce a nonzero incomplete-inspection error, never a successful “no dialog” answer. Entry and global probes share one worker; retry after an in-flight inspection finishes. Dismissal re-reads synchronously and refuses an incomplete or expired observation before pressing a named button.
+`dialog list` waits up to 800 ms for a complete inspection of all windows. Unresponsive windows, failed reads or traversal limits produce a nonzero incomplete-inspection error, never a successful “no dialog” answer. Entry and global probes share one worker; retry after an in-flight inspection finishes. Dismissal re-reads synchronously and refuses an incomplete or expired observation before pressing a named button.
 
 Dialog messages include Safari’s read-only alert body as well as its source heading. Editable prompt fields are excluded; unreadable or incomplete AX details can still limit the message. Text output escapes control characters and marks truncation.
 
 ```bash
 safari-browser dialog list                     # show the dialog's text and buttons
 safari-browser dialog dismiss --button "取消"   # press the button you named
+safari-browser dialog list --window-id 2838    # look at one window only
+safari-browser dialog dismiss --window-id 2838 --button "取消"
 ```
+
+`--window-id` takes Safari's stable window ID, which the warning below and
+`blocking_dialog.window_id` of `documents --json` give, not the index of
+`--window`. Only that window is inspected, so another window that does not
+answer, or that has a dialog of its own, no longer stops the command. The IDs
+of all windows are still read.
 
 For an automated handoff, supply `--expect-window-id` and `--expect-message`
 together when dismissing. The ID is Safari’s stable window ID, not the index
 used by `--window`; the message is the exact raw text, not a truncated or
 escaped display string. The command rejects an initial message mismatch and
 checks the expected window on the fresh snapshot used to press the named
-button. Its existing message/button fingerprint check still applies. Omit both
+button. Like `--window-id`, `--expect-window-id` confines the inspection to that
+window. Its existing message/button fingerprint check still applies. Omit both
 flags to keep the ordinary named-button workflow.
 
 Commands that resolve a target document or native window check that window
@@ -721,7 +730,7 @@ for a blocking dialog before acting. This includes `get`, `js`, `click`,
 on stderr; stdout keeps its normal format:
 
 ```
-⚠ BLOCKING DIALOG in window id 2838: "Failed to add criteria, not all criteria has been entered." — buttons: "關閉". Run: safari-browser dialog list
+⚠ BLOCKING DIALOG in window id 2838: "Failed to add criteria, not all criteria has been entered." — buttons: "關閉". Run: safari-browser dialog list --window-id 2838
 ```
 
 Read-only AppleScript commands (`get title`, `get url`) still succeed — the
