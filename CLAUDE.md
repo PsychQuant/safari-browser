@@ -90,7 +90,7 @@ Key decision: **`browser-harness` is cited by URL, not bundled locally** (#36). 
 
 **到前景一律要旗標**（#494）：`--foreground`（`open`、`tab`）、`--native`／`--allow-hid`（`upload`、`pdf`、`open --new-window --profile`）。旗標可能是程式給的，不等於在螢幕前的人同意，所以 `--foreground` 與 `--native` 的 help 都寫著 agent 要先問人；系統設定裡給過的 Accessibility 授權不算這種旗標。`ForegroundTests` 有一份原始碼允許清單（哪個檔案、幾處會 `activate`／`set index`／`set current tab`），多一處就紅，加進清單要寫理由。
 
-`open`／`tab new` 開在背景的分頁：stdout 印一行 `--window-id W --tab-in-window T`（`OpenedTab.report`），並在 `$TMPDIR/safari-browser-background-tabs.json` 留一筆視窗 id、分頁序號與時間（`BackgroundTabs`，30 分鐘內有效，每個視窗只留最後一筆）。之後沒指定分頁的指令（只有 `--profile` 也算沒指定），除非 Safari 說前面的目前分頁就是**最後開的那一頁**：會改動頁面的失敗，只讀的在 stderr 說明。Safari 沒回答也算不是；不問那個分頁還在不在（不在的話前面那一頁更是人的）。`close` 之後那個視窗的紀錄跟著移位或標成已關閉。以前的版本記 20 筆、任一筆在前面就放行，會打在人原本就開著、又被 `open` 用過的頁面上。**每個指令以 `target.pinWindowAtStart(for: .changes / .reads / .stepsDecide)` 宣告自己是哪一種**，參數沒有預設值；不釘的指令（`js`、`wait`（`--js` 算改動）、`close`、`screenshot`、`pdf`、native `upload`）自己呼叫 `BackgroundTabs.check(target, for:)`；daemon 裡的 `exec` 每一步由 `InProcessStepDispatcher.changesThePage` 判斷，有分頁標記時在寫標記之前先檢查一次。會改動頁面的指令是 `non-interference` 規格裡的封閉列舉。XCTest 裡 `BackgroundTabs.file` 是 nil，測試不會讀到使用者自己的紀錄。
+`open`／`tab new` 開在背景的分頁：stdout 印一行 `--window-id W --tab-in-window T`（`OpenedTab.report`），並在使用者的暫存資料夾（`confstr` 的 `_CS_DARWIN_USER_TEMP_DIR`，不用 `$TMPDIR`：它會隨環境不同）的 `safari-browser-background-tabs.json` 留一筆視窗 id、分頁序號與時間（`BackgroundTabs`，30 分鐘內有效，每個視窗只留最後一筆）。之後沒指定分頁的指令（只有 `--profile` 也算沒指定），除非 Safari 說前面的目前分頁就是**最後開的那一頁**：會改動頁面的失敗，只讀的在 stderr 說明。Safari 沒回答也算不是；不問那個分頁還在不在（不在的話前面那一頁更是人的）。`close` 之後那個視窗的紀錄跟著移位或標成已關閉。紀錄的讀改寫以旁邊的 `.lock` 鎖住（沒有鎖時同時結束的 `open` 會互相蓋掉），寫不進去時 `open` 在 stderr 說明。以前的版本記 20 筆、任一筆在前面就放行，會打在人原本就開著、又被 `open` 用過的頁面上。**每個指令以 `target.pinWindowAtStart(for: .changes / .reads / .stepsDecide)` 宣告自己是哪一種**，參數沒有預設值；不釘的指令（`js`、`wait`（`--js` 算改動）、`close`、`screenshot`、`pdf`、native `upload`）自己呼叫 `BackgroundTabs.check(target, for:)`；daemon 裡的 `exec` 每一步由 `InProcessStepDispatcher.changesThePage` 判斷，有分頁標記時在寫標記之前先檢查一次。會改動頁面的指令是 `non-interference` 規格裡的封閉列舉。XCTest 裡 `BackgroundTabs.file` 是 nil，測試不會讀到使用者自己的紀錄。
 
 新增指令前須分類 interference level（Non-interfering / Passively interfering / Actively interfering）。
 完整規範：`openspec/specs/non-interference/spec.md`
@@ -366,7 +366,7 @@ Multi-step automation in single invocation。Agents 用 JSON 描述 step sequenc
 
 ### Error codes
 
-`invalidScriptFormat` `invalidStepSchema` `undefinedVariable` `invalidCondition` `maxStepsExceeded` `unsupportedInExec` `unsupportedArguments`（#220：指令 in-process 支援、但參數不是它認得的形狀，含沒有程式碼的 `js`；daemon 端的 dispatcher 才會丟，client 預檢會先把這樣的腳本送到 subprocess 路徑）— 加上每 step 自己 dispatch 出來的標準 error codes（`elementNotFound`, `documentNotFound`, `ambiguousWindowMatch`, ...）。
+`invalidScriptFormat` `invalidStepSchema` `undefinedVariable` `invalidCondition` `maxStepsExceeded` `unsupportedInExec` `tabNotNamed`（#494：步驟沒指定分頁，而剛開的那一頁在背景；只有 daemon 路徑用這個代碼） `unsupportedArguments`（#220：指令 in-process 支援、但參數不是它認得的形狀，含沒有程式碼的 `js`；daemon 端的 dispatcher 才會丟，client 預檢會先把這樣的腳本送到 subprocess 路徑）— 加上每 step 自己 dispatch 出來的標準 error codes（`elementNotFound`, `documentNotFound`, `ambiguousWindowMatch`, ...）。
 
 ### v1 implementation note
 

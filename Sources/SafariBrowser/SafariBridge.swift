@@ -1040,10 +1040,10 @@ enum SafariBridge {
     static func useExistingTab(_ match: TabMatch) async throws -> String {
         if match.isCurrent { return "note: the page is open already, in the current tab of window \(match.window).\n" }
         guard match.window != 1 else {
-            return "note: the page is open already, in tab \(match.tabInWindow) of the front window. The window was not switched to it; --foreground does that.\n"
+            return "note: the page is open already, in tab \(match.tabInWindow) of the front window. The window was not switched to it; --foreground does that, and an agent should ask the person first.\n"
         }
         try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
-        return "note: the page is open already, in window \(match.window). Its tab is the current one there now, and the window was not raised; --foreground does that.\n"
+        return "note: the page is open already, in window \(match.window). Its tab is the current one there now, and the window was not raised; --foreground does that, and an agent should ask the person first.\n"
     }
 
     /// Focus an existing tab by executing the action that

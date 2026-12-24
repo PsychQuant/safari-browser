@@ -476,13 +476,14 @@ front nor puts another tab in place of the one the front window shows:
   window, which stays where it is; in the front window nothing is switched.
 
 `open` and `tab new` print the flags that name the tab, `--window-id <id>
---tab-in-window <n>`, as the one line on stdout. Give them to the commands that
+--tab-in-window <n>`, as the one line on stdout. `open` prints nothing there when
+a flag of yours named the tab it goes to: use that flag again. Give them to the commands that
 follow, as in the Quick Start, or name the tab with `--url`. A command that names no tab still acts on the
 tab in front, which is then not the page that was opened. So for 30 minutes after
 that, a command that would change a page (`click`, `fill`, `js`, `reload`, `close`,
 `upload` and the like) and names no tab fails and says which flags to add, and one
 that only reads says on stderr which tab it reads. `--window 1` means the tab in
-front all the same. The note that this needs is a file in `$TMPDIR` with window
+front all the same. The note that this needs is a file in your temporary folder with window
 ids, tab numbers and times, and nothing about the pages.
 
 The tab number is a position: when a tab to its left is closed or moved, it names

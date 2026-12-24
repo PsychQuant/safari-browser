@@ -311,7 +311,7 @@ struct UploadCommand: AsyncParsableCommand {
         // #20: probe System Events before sending any keystrokes. A silent hang
         // inside the combined osascript is the single worst failure mode of this
         // command, and System Events being down is by far the most common cause.
-        try await SafariBridge.ensureSystemEventsLive()
+        try await Self.fileDialog.prepare()
 
         // Everything below is the injectable interpreter, wired to its real
         // implementations. The wiring is the only part a test cannot reach.
@@ -326,9 +326,16 @@ struct UploadCommand: AsyncParsableCommand {
             // System Events or Safari's Apple Event dispatcher is blocked and
             // the inner `maxWait to 10` loops never progress.
             runScript: { script in
-                try await SafariBridge.runFileDialogScript(script, timeout: timeout)
+                try await Self.fileDialog.run(script, timeout)
             })
     }
+
+    /// Test seam: these two go to System Events themselves, not through the runner of the other scripts.
+    struct FileDialog: Sendable {
+        var prepare: @Sendable () async throws -> Void = { try await SafariBridge.ensureSystemEventsLive() }
+        var run: @Sendable (String, Double) async throws -> Void = { _ = try await SafariBridge.runFileDialogScript($0, timeout: $1) }
+    }
+    @TaskLocal static var fileDialog = FileDialog()
 
     static let warnOnStderr: @Sendable (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
 

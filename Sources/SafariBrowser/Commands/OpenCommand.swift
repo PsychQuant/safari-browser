@@ -231,7 +231,9 @@ enum OpenedTab {
         }
         print(place.flags)
         guard !foreground else { return BackgroundTabs.forget() }
-        if isNew { TargetOptions.stderrWarnWriter("note: opened in the background. Give the flags above to the next command, or use --foreground to show the page.\n") }
-        BackgroundTabs.add(place)
+        if isNew { TargetOptions.stderrWarnWriter("note: opened in the background. Give the flags above to the next command. --foreground shows the page; an agent should ask the person first.\n") }
+        if !BackgroundTabs.add(place) {
+            TargetOptions.stderrWarnWriter("note: this could not be noted, so a later command that names no tab is not stopped and acts on the tab in front. Give it the flags above.\n")
+        }
     }
 }

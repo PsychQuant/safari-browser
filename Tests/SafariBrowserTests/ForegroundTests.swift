@@ -1,4 +1,5 @@
 import ArgumentParser
+import JavaScriptCore
 import XCTest
 @testable import SafariBrowser
 
@@ -17,6 +18,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
                 guard let shown else { throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2) }
                 return "101\u{1D}\(shown)"
             }
+            if script.contains("set _id to id of window 2") { return "202\u{1D}1" }
             if script.contains("return _place") { return "101,\(Fake.int(after: "close tab ", in: script) ?? 1)\n" }
             guard script.contains("make new ") else { return reply }
             return script.contains("window id 202") ? "202,2\n" : "101,3\n"
@@ -28,7 +30,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     /// Runs one command after another with one file of notes, as processes of their own would.
     private func run(_ commands: [[String]], on fake: Fake = Fake(), at minutes: [Double] = [], shown: [Int?] = [], file: String? = nil) async -> [Ran] {
         let notes = file ?? NSTemporaryDirectory() + "sb-notes-\(UUID().uuidString).json"
-        defer { if file == nil { try? FileManager.default.removeItem(atPath: notes) } }
+        defer { if file == nil { Self.remove(notes) } }
         var all: [Ran] = []
         for (i, args) in commands.enumerated() {
             let time = (minutes.count > i ? minutes[i] : 0) * 60 + 1_000_000
@@ -54,6 +56,10 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             all.append(ran)
         }
         return all
+    }
+
+    private static func remove(_ notes: String) {
+        for path in [notes, notes + ".lock"] { try? FileManager.default.removeItem(atPath: path) }
     }
 
     private static let forward = ["activate", "set index", "set current tab"]
@@ -93,6 +99,21 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: non-interference / A page is opened behind what the person is looking at / the place that is printed
+    /// The place is asked of the tab that was made. That of the current tab would be the person's page, and a command
+    /// that is given it would act there.
+    func testThePlaceThatIsPrintedIsThatOfTheNewTab() throws {
+        let scripts = [(SafariBridge.openURLInNewTabScript(Self.page, window: .id(202)), "202"), (SafariBridge.openURLInNewTabScript(Self.page, window: .front), "_w"),
+                       (SafariBridge.openNewTabScript(window: .index(2)), "_w")]
+        for (script, window) in scripts {
+            let lines = script.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            let made = try XCTUnwrap(lines.firstIndex { $0.hasPrefix("set newTab to make new tab") }, script)
+            XCTAssertEqual(Array(lines[(made + 1)...].prefix(4)), ["set _n to count of tabs", "try", "set _n to index of newTab", "end try"], script)
+            XCTAssertEqual(lines.filter { $0.hasPrefix("set _n to") }.count, 2, script)
+            XCTAssertEqual(lines.last { $0.hasPrefix("return") }, "return (\(window) as text) & \",\" & (_n as text)", script)
+        }
+    }
+
     // spectra-scenario: non-interference / A page is opened behind what the person is looking at / a new window
     /// Safari puts a new window in front of its others. The one that was there goes back; Safari itself is not activated.
     func testANewWindowGoesBehindTheOneThatWasInFront() async throws {
@@ -128,7 +149,18 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             XCTAssertNil(ran.error, "\(args): \(String(describing: ran.error))")
             XCTAssertEqual(forward(fake).filter { $0.contains("activate") }.count, 1, "\(args): \(forward(fake))")
             XCTAssertEqual(ran.out, out, "\(args): the flags are for the next command here too")
+            let last = try XCTUnwrap(forward(fake).last), activate = try XCTUnwrap(last.range(of: "activate", options: .backwards))
+            for earlier in ["set index", "set current tab", "set URL"] {
+                if let found = last.range(of: earlier, options: .backwards) { XCTAssertTrue(found.lowerBound < activate.lowerBound, "\(args): \(last)") }
+            }
+            if let made = fake.scripts.first(where: { $0.contains("make new tab") }) {
+                XCTAssertTrue(made.contains("set current tab to newTab") && made.contains("set index of window id") && made.contains("activate"), "\(args): \(made)")
+            }
         }
+        let other = Fake()
+        _ = await run([["open", "https://own.example/2", "--foreground"]], on: other)
+        XCTAssertTrue(forward(other).contains { $0.contains("set current tab of window id 101 to tab 2") }, "\(forward(other))")
+        XCTAssertFalse(other.scripts.contains { $0.contains("make new") || $0.contains("set URL") }, "\(other.scripts)")
         XCTAssertTrue(SafariBridge.openURLInNewWindowScript(Self.page, foreground: true).contains("activate"))
         let fake = Fake()
         _ = await run([["tab", "focus", "--url", "work.example/1", "--foreground"]], on: fake)
@@ -136,6 +168,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     }
 
     // spectra-scenario: navigation / Close tab / one behind the current tab
+    // spectra-scenario: document-targeting / Keystroke operations resolve target when flag given / close sends no keys
     func testATabBehindTheCurrentOneIsClosedWhereItIs() async throws {
         for (args, place) in [(["--url", "own.example/2"], "close tab 2 of window 1"), (["--url", "work.example/1"], "close current tab of window 2"), (["--window", "2"], "close current tab of window 2")] {
             let fake = Fake(), ran = await run([["close"] + args], on: fake)[0]
@@ -143,17 +176,38 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             let closing = fake.scripts.filter { $0.contains(" close ") }
             XCTAssertEqual(closing.count, 1, "\(args)")
             XCTAssertTrue(closing.allSatisfy { $0.contains(place + "\n") }, "\(args): \(closing)")
+            XCTAssertEqual(forward(fake), [], "\(args)")
         }
+    }
+
+    /// A tab was opened while the windows were listed: the current tab of the window is not known.
+    // spectra-scenario: window-enumeration / a tab opened during the enumeration / close
+    func testATabIsClosedWhereItIsWhenTheCurrentOneIsNotKnown() async throws {
+        final class Scripts: @unchecked Sendable { var all: [String] = [] }
+        let scripts = Scripts(), out = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO)
+        out.start()
+        defer { _ = out.stop() }
+        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                scripts.all.append(script)
+                return script.contains("set windowCount to count of windows") ? #"{{1, 101, "w", 3, {"https://a.example/", "https://b.example/"}, {"a", "b"}}}"# : "101,1\n"
+            }) { try await CloseCommand.parse(["--window-id", "101", "--tab-in-window", "1"]).run() }
+        }
+        XCTAssertEqual(scripts.all.filter { $0.contains("close tab 1 of window 1") }.count, 1, "\(scripts.all)")
+        XCTAssertFalse(scripts.all.contains { s in Self.forward.contains { s.contains($0) } }, "\(scripts.all)")
     }
 
     /// The places in the source that can bring something forward. A new one has to be added here, with its reason.
     // spectra-scenario: non-interference / Only what a flag asks for can bring Safari forward / the places in the source
     func testNoOtherPlaceInTheSourceBringsAnythingForward() throws {
         let allowed: [String: Int] = [
+            // The calls that ask one of these to do it count as well: a new one would else pass here. They are
             // focusTabScript 3, showScript 3, openURL without a window 1, new tab 4, new window 2, the tab switch of the
             // native commands 1, tab N 1, the file dialog 1, and `make new document` 3: without a window, and in
-            // `--new-window`, which puts the first window back
-            "SafariBridge.swift": 19,
+            // `--new-window`, which puts the first window back. Calls: focusExistingTab, which only `--foreground` runs, 2
+            // and 1 for a new tab; showScript for `open` and for `tab N`; and the two functions themselves
+            "SafariBridge.swift": 26,
+            "OpenCommand.swift": 3, // `--foreground`: the page that is open already 1, a new tab 1; a window made through the menu 1
             "DaemonConnection.swift": 1, // a dispatch source, nothing of Safari
             "ProfileWindow.swift": 1, // `--new-window --profile --allow-hid`
             "UploadCommand.swift": 3, // `--native`: two, and the text of an error
@@ -161,7 +215,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         ]
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         var found: [String: Int] = [:]
-        let word = try NSRegularExpression(pattern: #"\bactivate(?![\w ]*[:?])\b|set index of |set current tab |set frontmost|make new document|AXRaise"#)
+        let word = try NSRegularExpression(pattern: #"\bactivate(?![\w ]*[:?])\b|set index of |set current tab |set frontmost|make new document|AXRaise|(?:foreground|raise): true|\b(?:showScript|focusExistingTab)\("#)
         for case let url as URL in try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)) where url.pathExtension == "swift" {
             for line in try String(contentsOf: url, encoding: .utf8).split(separator: "\n") {
                 let code = line.trimmingCharacters(in: .whitespaces)
@@ -277,7 +331,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     /// A window that is opened through Safari's menu is in front, so the notes are over; its flags are printed.
     func testAWindowOpenedThroughTheMenuIsNamedAndEndsTheNotes() async throws {
         let file = NSTemporaryDirectory() + "sb-notes-\(UUID().uuidString).json"
-        defer { try? FileManager.default.removeItem(atPath: file) }
+        defer { Self.remove(file) }
         _ = await run([["open", Self.page]], file: file)
         final class Pressed: @unchecked Sendable { var now = false }
         let pressed = Pressed(), out = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO)
@@ -299,7 +353,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     /// Without a note no question goes to Safari, and the notes hold nothing about the page.
     func testTheNotesHoldOnlyWhereTheTabIs() async throws {
         let file = NSTemporaryDirectory() + "sb-notes-\(UUID().uuidString).json"
-        defer { try? FileManager.default.removeItem(atPath: file) }
+        defer { Self.remove(file) }
         let quiet = Fake()
         _ = await run([["reload"]], on: quiet, file: file)
         XCTAssertFalse(quiet.scripts.contains { $0.contains("set _id to id of window 1") }, "\(quiet.scripts)")
@@ -318,21 +372,10 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: non-interference / A command that names no tab after a page was opened behind / the steps of exec
     func testTheStepsOfExecAreStoppedOneByOne() async throws {
         let file = NSTemporaryDirectory() + "sb-notes-\(UUID().uuidString).json"
-        defer { try? FileManager.default.removeItem(atPath: file) }
+        defer { Self.remove(file) }
         _ = await run([["open", Self.page]], file: file)
         func inDaemon(_ body: @escaping @Sendable () async throws -> Void) async -> (error: Error?, scripts: [String], said: String) {
-            let fake = Fake(), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
-            var thrown: Error?
-            do {
-                try await BackgroundTabs.$file.withValue(file) {
-                    try await BackgroundTabs.$now.withValue({ 1_000_000 }) {
-                        try await DaemonRequestContext.$current.withValue(context) {
-                            try await DaemonRequestContext.$appleScriptRunner.withValue(respond(fake, shown: 1), operation: body)
-                        }
-                    }
-                }
-            } catch { thrown = error }
-            return (thrown, fake.scripts, context.diagnostics.joined())
+            await self.inDaemon(notes: file, body)
         }
         for (cmd, args, changes) in [("click", ["#a"], true), ("js", ["1"], true), ("press", ["Enter"], true), ("storage local set", ["get", "b"], true),
                                      ("storage local remove", ["get"], true), ("storage local get", ["set"], false), ("get url", [], false),
@@ -347,9 +390,103 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         let marked = await inDaemon { _ = try await DaemonDispatch.Handlers.execRunScript(paramsData: request) }
         XCTAssertTrue(marked.error is BackgroundTabNotNamed, String(describing: marked.error))
         XCTAssertFalse(marked.scripts.contains { $0.contains("document.title") }, "\(marked.scripts)")
+        XCTAssertEqual(marked.error.map { "\($0)" }, marked.error?.localizedDescription, "the daemon answers with this text")
+
+        // What the caller of `exec` gets for a step that was stopped.
+        final class Answer: @unchecked Sendable { var data = Data() }
+        let answer = Answer(), click = Data(##"{"steps":[{"cmd":"click","args":["#a"]}],"targetArgs":[],"maxSteps":5}"##.utf8)
+        _ = await inDaemon { answer.data = try await DaemonDispatch.Handlers.execRunScript(paramsData: click) }
+        let text = String(decoding: answer.data, as: UTF8.self)
+        XCTAssertTrue(text.contains("tabNotNamed") && text.contains("--window-id 101 --tab-in-window 3") && text.contains("--window 1"), text)
+    }
+
+    /// Runs a part of a daemon request with one file of notes.
+    private func inDaemon(notes: String?, _ body: @escaping @Sendable () async throws -> Void) async -> (error: Error?, scripts: [String], said: String) {
+        let fake = Fake(), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        var thrown: Error?
+        do {
+            try await BackgroundTabs.$file.withValue(notes) {
+                try await BackgroundTabs.$now.withValue({ 1_000_000 }) {
+                    try await DaemonRequestContext.$current.withValue(context) {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue(respond(fake, shown: 1), operation: body)
+                    }
+                }
+            }
+        } catch { thrown = error }
+        return (thrown, fake.scripts, context.diagnostics.joined())
+    }
+
+    // spectra-scenario: non-interference / Daemon respects Layer 1 noop / steps on the tab in front
+    func testStepsInTheDaemonOnTheTabInFrontBringNothingForward() async throws {
+        for target in [[], ["--window", "1"], ["--window-id", "101"], ["--url", "own.example/1"]] {
+            let ran = await inDaemon(notes: nil) {
+                for (cmd, args) in [("get url", []), ("js", ["1"]), ("click", ["#a"]), ("documents", [])] as [(String, [String])] {
+                    _ = try await InProcessStepDispatcher().dispatch(cmd: cmd, args: args, sharedTargetArgs: target)
+                }
+            }
+            XCTAssertNil(ran.error, "\(target)")
+            XCTAssertGreaterThan(ran.scripts.count, 3, "\(target)")
+            XCTAssertFalse(ran.scripts.contains { s in Self.forward.contains { s.contains($0) } }, "\(target): \(ran.scripts)")
+        }
+    }
+
+    // spectra-scenario: non-interference / A command that names no tab after a page was opened behind / two that open at once
+    func testNotesOfCommandsThatEndTogetherAreAllKept() async throws {
+        let file = NSTemporaryDirectory() + "sb-notes-\(UUID().uuidString).json"
+        defer { Self.remove(file) }
+        BackgroundTabs.$file.withValue(file) {
+            BackgroundTabs.$now.withValue({ 1_000_000 }) {
+                let context = BackgroundTabs.file
+                DispatchQueue.concurrentPerform(iterations: 40) { i in
+                    BackgroundTabs.$file.withValue(context) {
+                        BackgroundTabs.$now.withValue({ 1_000_000 }) { XCTAssertTrue(BackgroundTabs.add(.init(window: i + 1, tab: 2))) }
+                    }
+                }
+                XCTAssertEqual(Set(BackgroundTabs.entries().map(\.window)), Set(1...40))
+            }
+        }
+    }
+
+    // spectra-scenario: non-interference / A command that names no tab after a page was opened behind / the note cannot be written
+    func testANoteThatCannotBeWrittenIsSaid() async {
+        let ran = await run([["open", Self.page]], file: "/dev/null/notes.json")[0]
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.out, "--window-id 101 --tab-in-window 3\n")
+        XCTAssertTrue(ran.err.contains("could not be noted") && ran.err.contains("Give it the flags above"), ran.err)
+    }
+
+    // spectra-scenario: non-interference / Only what a flag asks for can bring Safari forward / a hint names the flag
+    func testAHintThatNamesTheFlagSaysToAskThePerson() async {
+        for page in [Self.page, "https://own.example/2", "https://work.example/2"] {
+            let ran = await run([["open", page]])[0]
+            XCTAssertTrue(ran.err.contains("--foreground") && ran.err.contains("agent should ask the person first"), "\(page): \(ran.err)")
+        }
+    }
+
+    // spectra-scenario: reply-tool / Get URL via reply tool / a note on stderr
+    func testTheChannelGivesWhatTheCommandSaid() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("channel/command-output.js")
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript(try String(contentsOf: file, encoding: .utf8).replacingOccurrences(of: "export function", with: "function"))
+        for (out, err, text) in [("https://a.example/\n", "", "https://a.example/"), ("https://a.example/\n", "note: x\n", "https://a.example/\n\n[stderr]\nnote: x"),
+                                 ("", "note: x\n", "[stderr]\nnote: x"), ("", "", "(no output)")] {
+            XCTAssertEqual(context.objectForKeyedSubscript("commandOutput").call(withArguments: [out, err]).toString(), text)
+        }
     }
 
     // MARK: upload
+
+    // spectra-scenario: document-targeting / A window raised mid-command does not redirect later steps / upload without a flag while a window is raised
+    // spectra-scenario: document-targeting / Current tab of a window by id / upload without a flag
+    func testAnUploadWithoutAFlagStaysInTheWindowItWasGiven() async {
+        for target in [["--window", "2"], ["--window-id", "202"]] {
+            let fake = Fake()
+            _ = await run([["upload", "input", #filePath] + target], on: fake)
+            let page = fake.scripts.filter { $0.contains("do JavaScript") }
+            XCTAssertFalse(page.isEmpty, "\(target)")
+            XCTAssertTrue(page.allSatisfy { $0.contains("window id 202") }, "\(target): \(page)")
+        }
+    }
 
     // spectra-scenario: file-upload / Upload without a flag goes through JavaScript / whatever permissions there are
     func testAnUploadWithoutAFlagOpensNoDialog() async throws {
@@ -369,18 +506,40 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// Runs `upload` with a file dialog that is only written down. "DIALOG" on stderr marks where it would open.
+    private func upload(_ args: [String], on fake: Fake) async -> (ran: Ran, dialogs: [String]) {
+        final class Dialogs: @unchecked Sendable { var scripts: [String] = [] }
+        let dialogs = Dialogs()
+        let ran = await UploadCommand.$fileDialog.withValue(.init(prepare: {}, run: { script, _ in
+            dialogs.scripts.append(script)
+            UploadCommand.warnOnStderr("DIALOG")
+        })) { await run([["upload", "input", #filePath] + args], on: fake)[0] }
+        return (ran, dialogs.scripts)
+    }
+
+    // spectra-scenario: non-interference / HID warning before keyboard control
+    func testEachFlagForTheFileDialogOpensItAndWarnsBefore() async throws {
+        for flag in ["--allow-hid", "--native"] {
+            let (ran, dialogs) = await upload([flag, "--window-id", "202"], on: Fake())
+            XCTAssertNil(ran.error, "\(flag): \(String(describing: ran.error))")
+            XCTAssertEqual(dialogs.count, 1, flag)
+            XCTAssertTrue(dialogs.allSatisfy { $0.contains("keystroke") }, flag)
+            let warning = try XCTUnwrap(ran.err.range(of: UploadCommand.keyboardControlWarning), ran.err), dialog = try XCTUnwrap(ran.err.range(of: "DIALOG"))
+            XCTAssertTrue(warning.lowerBound < dialog.lowerBound, ran.err)
+            XCTAssertEqual(ran.out, "", flag)
+        }
+        let (_, none) = await upload(["--window-id", "202"], on: Fake())
+        XCTAssertEqual(none, [], "without a flag there is no dialog")
+    }
+
     /// `upload --native` for a page that is shown already: no switch, and then the window is raised for the keys.
     // spectra-scenario: document-targeting / Target URL already in current tab
     func testATabThatIsShownIsNotSwitchedBeforeTheKeys() async throws {
-        let fake = Fake()
-        try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) {
-            let resolved = try await SafariBridge.resolveNativeTarget(from: .urlMatch(.contains("work.example/1")))
-            XCTAssertNil(resolved.tabIndexInWindow)
-            try await SafariBridge.performTabSwitchIfNeeded(window: resolved.windowIndex, tab: resolved.tabIndexInWindow)
-            XCTAssertEqual(forward(fake), [])
-            let script = UploadCommand.nativeDialogScript(path: "/tmp/f.mp3", window: resolved.windowIndex)
-            let raise = try XCTUnwrap(script.range(of: "set index of window 2 to 1")), keys = try XCTUnwrap(script.range(of: "keystroke"))
-            XCTAssertTrue(raise.lowerBound < keys.lowerBound)
-        }
+        let fake = Fake(), (ran, dialogs) = await upload(["--native", "--url", "own.example/1"], on: fake)
+        XCTAssertNil(ran.error, String(describing: ran.error))
+        XCTAssertEqual(forward(fake), [])
+        let script = try XCTUnwrap(dialogs.first)
+        let raise = try XCTUnwrap(script.range(of: "set index of window 1 to 1")), keys = try XCTUnwrap(script.range(of: "keystroke"))
+        XCTAssertTrue(raise.lowerBound < keys.lowerBound)
     }
 }

@@ -30,10 +30,17 @@ enum BackgroundTabs {
     /// How long a note counts. A choice: a run that opens a page and goes on with it is over by then, or names its tab.
     static let lifetime: TimeInterval = 30 * 60
 
-    /// The file of the notes, in the folder of the daemon's socket. nil under XCTest: a test must not read what the
-    /// person's own commands left, nor leave anything for them.
+    /// The file of the notes. nil under XCTest: a test must not read what the person's own commands left, nor leave
+    /// anything for them.
     @TaskLocal static var file: String? = ProcessInfo.processInfo.processName == "xctest" ? nil
-        : (ProcessInfo.processInfo.environment["TMPDIR"] ?? "/tmp") + "/safari-browser-background-tabs.json"
+        : folder() + "/safari-browser-background-tabs.json"
+    /// The temporary folder that macOS gives the user. Not `$TMPDIR`: it can differ from one command to the next, and
+    /// without it `/tmp` is a folder of everyone.
+    static func folder() -> String {
+        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &path, path.count) > 0 else { return NSTemporaryDirectory() }
+        return String(cString: path)
+    }
     @TaskLocal static var now: @Sendable () -> TimeInterval = { Date().timeIntervalSince1970 }
 
     /// The one that was opened last comes last.
@@ -44,32 +51,44 @@ enum BackgroundTabs {
         return all.filter { $0.time <= now && now - $0.time < lifetime }
     }
 
-    /// Notes that cannot be written are not an error of `open`, which has done its work.
-    static func add(_ place: SafariBridge.TabPlace) {
-        write(entries().filter { $0.window != place.window } + [Entry(window: place.window, tab: place.tab, time: now())])
+    /// false when the note could not be written. That is not an error of `open`, which has done its work.
+    static func add(_ place: SafariBridge.TabPlace) -> Bool {
+        change { $0.filter { $0.window != place.window } + [Entry(window: place.window, tab: place.tab, time: now())] }
     }
 
     /// After a command that chose what the front window shows (`--foreground`, or `tab N` there), a command without a
     /// target means that page again.
     static func forget() {
         guard let file, FileManager.default.fileExists(atPath: file) else { return }
-        write([])
+        _ = change { _ in [] }
     }
 
     /// `close` closed this tab: the tabs to its right have moved up by one.
     static func closed(_ place: SafariBridge.TabPlace) {
-        let all = entries()
-        guard all.contains(where: { $0.window == place.window }) else { return }
-        write(all.map { entry in
-            guard entry.window == place.window, let tab = entry.tab, tab >= place.tab else { return entry }
-            return Entry(window: entry.window, tab: tab == place.tab ? nil : tab - 1, time: entry.time)
-        })
+        guard entries().contains(where: { $0.window == place.window }) else { return }
+        _ = change { all in
+            all.map { entry in
+                guard entry.window == place.window, let tab = entry.tab, tab >= place.tab else { return entry }
+                return Entry(window: entry.window, tab: tab == place.tab ? nil : tab - 1, time: entry.time)
+            }
+        }
     }
 
-    private static func write(_ all: [Entry]) {
-        guard let file, let data = try? JSONEncoder().encode(all) else { return }
-        try? data.write(to: URL(fileURLWithPath: file), options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+    /// Reads, changes and writes while no other command does: two that end at the same moment would else lose one of
+    /// their notes. A lock that is held for a second is not waited for any longer.
+    private static func change(_ new: ([Entry]) -> [Entry]) -> Bool {
+        guard let file else { return true }
+        let lock = Darwin.open(file + ".lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        defer { if lock >= 0 { Darwin.close(lock) } }
+        for _ in 0..<100 where lock >= 0 {
+            if flock(lock, LOCK_EX | LOCK_NB) == 0 { break }
+            usleep(10_000)
+        }
+        do {
+            try JSONEncoder().encode(new(entries())).write(to: URL(fileURLWithPath: file), options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+            return true
+        } catch { return false }
     }
 
     /// Stops a command that changes a page and names no tab, unless the tab it would act on is the one that was opened
@@ -100,7 +119,7 @@ enum BackgroundTabs {
 }
 
 /// #494: a page was opened in the background, and a command that names no tab would act on the one in front.
-struct BackgroundTabNotNamed: LocalizedError, Equatable {
+struct BackgroundTabNotNamed: LocalizedError, CustomStringConvertible, Equatable {
     /// nil when it has been closed since.
     let place: SafariBridge.TabPlace?
     let use: PageUse
@@ -117,4 +136,6 @@ struct BackgroundTabNotNamed: LocalizedError, Equatable {
     }
 
     var errorDescription: String? { message }
+    /// The daemon and the steps of `exec` put an error into text this way.
+    var description: String { message }
 }

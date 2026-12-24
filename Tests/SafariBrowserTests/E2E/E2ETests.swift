@@ -73,7 +73,7 @@ final class E2ETests: XCTestCase {
 
     override func setUp() async throws {
         // Open test page before each test
-        try run(["open", Self.testPage])
+        try run(["open", Self.testPage, "--foreground"]) // the tests name no tab
         try await Task.sleep(nanoseconds: 2_000_000_000) // wait for page load
     }
 
