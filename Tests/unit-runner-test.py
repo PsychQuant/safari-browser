@@ -4,8 +4,10 @@ import faulthandler
 import importlib.util
 import io
 import os
+import re
 from pathlib import Path
 import select
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -147,6 +149,11 @@ class UnitRunnerTests(unittest.TestCase):
 
     # #453: a test that never returns must not hold the run for ever. The limit includes the launch of the stand-ins, so a
     # run that was ended before they had started says nothing about the runner; a longer limit is tried then.
+    def temporary(self):
+        folder=tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree,folder)
+        return folder
+
     def run_silent(self, stand_in):
         """`stand_in(pids, seconds)` is the code of a `swift` that writes a process id to `pids` once it is set up, and
         whose output stays open for `seconds`, longer than the runner may take."""
@@ -156,7 +163,7 @@ class UnitRunnerTests(unittest.TestCase):
                 fake=Path(tmp)/'swift'
                 fake.write_text('#!/usr/bin/env python3\nimport os,signal,subprocess,sys,time\n'+stand_in(str(pids),seconds))
                 fake.chmod(0o755)
-                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit),TMPDIR=self.temporary())
                 started=time.monotonic()
                 result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True)
                 if pids.exists():
@@ -194,12 +201,25 @@ class UnitRunnerTests(unittest.TestCase):
     # spectra-scenario: unit-tests / A test never returns / which test it was
     def test_a_run_that_hangs_names_the_tests_that_did_not_end(self):
         def case(name,rest): return f"Test Case '-[T.A {name}]' {rest}.\n"
+        # As Swift 6.4.4 writes them.
+        swift=('◇ Test run started.\n◇ Suite S started.\n◇ Test one() started.\n➜ Test off() skipped: "why"\n◇ Test two() started.\n'
+               '◇ Test each(_:) started.\n◇ Test case passing 1 argument n → 1 to each(_:) started.\n'
+               '✔ Test one() passed after 0.001 seconds.\n✘ Test two() recorded an issue at T.swift:7:24: Expectation failed: 1 == 2\n'
+               '✘ Test two() failed after 0.001 seconds with 1 issue.\n✔ Test each(_:) with 2 test cases passed after 0.001 seconds.\n')
         done=''.join(case(f'test{end}','started')+case(f'test{end}',f'{end} (0.001 seconds)') for end in ('passed','failed','skipped'))
         for written,said in (
             (done+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
             (done+'some output'+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
             (case('testHung','started')+case('testTwo','started'),'These tests had started and not ended: -[T.A testHung], -[T.A testTwo].'),
             (case('testAgain','started')+case('testAgain','passed (0.001 seconds)')+case('testAgain','started'),'These tests had started and not ended: -[T.A testAgain].'),
+            # The line is far behind the last ones that are shown.
+            (case('testHung','started')+'a line\n'*200,'These tests had started and not ended: -[T.A testHung].'),
+            (done+swift+'◇ Test hang() started.\n','These tests had started and not ended: hang().'),
+            (swift+'◇ Test "a "name" passed after" started.\n','These tests had started and not ended: "a "name" passed after".'),
+            ('◇ Test same() started.\n'*2+'✔ Test same() passed after 0.001 seconds.\n','These tests had started and not ended: same().'),
+            ('◇ Test each(_:) started.\n◇ Test case passing 1 argument n → 1 to each(_:) started.\n'
+             '✔ Test case passing 1 argument n → 1 to each(_:) passed after 0.001 seconds.\n','These tests had started and not ended: each(_:).'),
+            (done+swift,'No test was running.'),
             (done,'No test was running.'),
             ('','No test was running.'),
         ):
@@ -209,6 +229,18 @@ class UnitRunnerTests(unittest.TestCase):
                 self.assertEqual(result.returncode,1)
                 self.assertIn(said,result.stderr)
                 self.assert_gone(pid)
+                # What a filter behind `make test` threw away is still there.
+                kept=Path(re.search(r'The whole output is in (\S+)\.\n',result.stderr)[1])
+                self.assertEqual(kept.read_text(),written)
+                self.assertEqual(kept.stat().st_mode&0o777,0o600)
+
+    # spectra-scenario: unit-tests / A test never returns / the output cannot be kept
+    def test_an_output_that_cannot_be_kept_is_said(self):
+        runner=self.runner()
+        with unittest.mock.patch.object(runner.tempfile,'mkstemp',side_effect=OSError(28,'No space left on device')):
+            said=runner.keep('x')
+        self.assertIn('could not be kept',said)
+        self.assertIn('No space left on device',said)
 
     # spectra-scenario: unit-tests / A test never returns / each line is written at once
     def test_the_tests_are_told_not_to_hold_their_lines_back(self):
@@ -252,6 +284,7 @@ class UnitRunnerTests(unittest.TestCase):
             why,rest=runner.follow(child,.1,lambda _:None)
             real=subprocess.run
             with unittest.mock.patch.object(runner.sys,'stderr',written), \
+                 unittest.mock.patch.object(runner.tempfile,'tempdir',self.temporary()), \
                  unittest.mock.patch.object(runner.subprocess,'run',lambda command,**k: real(tree or command,**k)):
                 self.assertEqual(runner.end_run(child,why,['one\n'],rest,passer),1)
             return child.wait(timeout=60),None if stderr else written.getvalue()
@@ -316,7 +349,7 @@ class UnitRunnerTests(unittest.TestCase):
                 fake,done=Path(tmp)/'swift',Path(tmp)/'done'
                 fake.write_text(f'#!/usr/bin/env python3\nfor _ in range(3000): print("x"*70)\nprint({COMPLETE!r},flush=True)\nopen({str(done)!r},"w").close()\n')
                 fake.chmod(0o755)
-                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit),TMPDIR=tmp)
                 with open(Path(tmp)/'errors','w+') as errors:
                     child=subprocess.Popen(['python3',str(RUNNER)],env=env,text=True,stdout=subprocess.PIPE,stderr=errors)
                     until=time.monotonic()+limit+30
@@ -348,7 +381,7 @@ class UnitRunnerTests(unittest.TestCase):
                 fake,pids=Path(tmp)/'swift',Path(tmp)/'pids'
                 fake.write_text(f'#!/usr/bin/env python3\nimport os,time\nopen({str(pids)!r}+".new","w").write(str(os.getpid()))\nos.rename({str(pids)!r}+".new",{str(pids)!r})\nfor _ in range(3000): print("x"*70,flush=True)\ntime.sleep({3*limit+300})\n')
                 fake.chmod(0o755)
-                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit),TMPDIR=tmp)
                 child=subprocess.Popen(['python3',str(RUNNER)],env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
                 until=time.monotonic()+limit+60
                 while not pids.exists() and child.poll() is None and time.monotonic()<until: time.sleep(.05)
@@ -470,7 +503,7 @@ class UnitRunnerTests(unittest.TestCase):
                 fake=Path(tmp)/'swift'
                 fake.write_text(f'#!/usr/bin/env python3\nimport time\nfor _ in range(4):\n    print({piece!r},end="",flush=True); time.sleep({limit/2})\nprint("\\n"+{COMPLETE!r})\n')
                 fake.chmod(0o755)
-                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit),TMPDIR=tmp)
                 result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True)
             if result.returncode==0: return
         self.fail(result.stderr)

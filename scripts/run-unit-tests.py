@@ -11,6 +11,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -223,20 +224,33 @@ def end_processes(child):
 
 # #343: `started` can come behind what a test wrote without a line end.
 STARTED_OR_ENDED = re.compile(r"Test Case '(.+?)' (started\.|(?:passed|failed|skipped) \()")
+# Swift Testing, as Swift 6.4.4 writes it: a symbol, `Test`, the function or the name in quotes. The run and the cases of
+# a test with arguments have lines of the same form; a test that is skipped has no `started`.
+OF_SWIFT_TESTING = re.compile(r'[^\x00-\x7f] +Test (?!run |case )(.+?)(?: with \d+ test cases?)? (started\.|(?:passed|failed) after [\d.]+ seconds.*)$')
 
 
 def not_ended(lines):
     """What the lines say about the test that hangs."""
     running = {}
     for line in lines:
-        for name, what in STARTED_OR_ENDED.findall(line):
-            if what == 'started.':
-                running[name] = True
-            else:
-                running.pop(name, None)
+        for name, what in STARTED_OR_ENDED.findall(line) + OF_SWIFT_TESTING.findall(line.rstrip('\n')):
+            # Counted: two tests of Swift Testing can have one name, and run at the same time.
+            running[name] = running.get(name, 0) + (1 if what == 'started.' else -1)
+    running = [name for name, count in running.items() if count > 0]
     if not running:
         return 'No test was running.'
     return 'These tests had started and not ended: ' + ', '.join(running) + '.'
+
+
+def keep(output):
+    """Writes the whole output to a file, for whoever ran this behind a filter, and says where it is."""
+    try:
+        descriptor, path = tempfile.mkstemp(prefix='run-unit-tests-', suffix='.log')
+        with open(descriptor, 'wb') as file:
+            file.write(output.encode('utf-8', 'surrogateescape'))
+        return f'The whole output is in {path}.'
+    except OSError as error:
+        return f'The whole output could not be kept ({error}).'
 
 
 def end_run(child, why, lines, rest, passer):
@@ -246,7 +260,7 @@ def end_run(child, why, lines, rest, passer):
     passer.lines.put(rest)
     passer.lines.put(None)
     passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
-    say(f'FAIL: {why}.{left} {not_ended([*lines, rest])} The last lines:\n{last.rstrip()}')
+    say(f"FAIL: {why}.{left} {not_ended([*lines, rest])}\n{keep(''.join(lines) + rest)}\nThe last lines:\n{last.rstrip()}")
     passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
     if passer.failure is not None:
         say(NOT_PASSED_ON.format(passer.failure))
