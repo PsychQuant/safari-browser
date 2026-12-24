@@ -2774,7 +2774,9 @@ enum SafariBridge {
         after error: Error? = nil
     ) async {
         if let error, !ResultSlot.removalIsWorthTrying(after: error) { return }
-        _ = try? await doJavaScript(slot.cleanupScript, target: target, firstMatch: firstMatch)
+        _ = try? await DaemonRequestContext.cleaningUp {
+            try await doJavaScript(slot.cleanupScript, target: target, firstMatch: firstMatch)
+        }
     }
 
     /// Read a parked result back, one framed chunk per `do JavaScript`, and check every chunk.
@@ -3138,18 +3140,22 @@ enum SafariBridge {
             )
             do {
                 let result = try await operation()
-                try await unwrapEphemeral(
-                    expectedWrapped: wrapped, original: original,
-                    target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-                )
+                try await DaemonRequestContext.cleaningUp {
+                    try await unwrapEphemeral(
+                        expectedWrapped: wrapped, original: original,
+                        target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
+                    )
+                }
                 return result
             } catch {
                 // Cleanup runs even when the operation throws — preserve
                 // the original error after best-effort restore.
-                try? await unwrapEphemeral(
-                    expectedWrapped: wrapped, original: original,
-                    target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-                )
+                try? await DaemonRequestContext.cleaningUp {
+                    try await unwrapEphemeral(
+                        expectedWrapped: wrapped, original: original,
+                        target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
+                    )
+                }
                 throw error
             }
         }

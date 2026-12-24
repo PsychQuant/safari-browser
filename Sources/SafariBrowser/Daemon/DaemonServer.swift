@@ -874,7 +874,7 @@ enum DaemonServer {
             // The authority check, activity change, handler selection and work
             // admission are one actor turn. Stop cannot interleave between them.
             recordActivity()
-            let work = RequestWork(connectionID: connectionID, request: request,
+            let work = RequestWork(connectionID: connectionID, connection: record.connection, request: request,
                                    log: LogSnapshot(writer: logWriter, full: logFull))
             record.request = work
             let handler = handlers[request.method]
@@ -901,6 +901,14 @@ enum DaemonServer {
                 await self.finishOperation(work.id)
             }
             return work
+        }
+
+        /// #242: nobody waits for the reply. The request is cancelled as at a shutdown, without a reply: what runs in
+        /// Safari is not interrupted, and no further step starts.
+        private func cancelForGoneClient(_ work: RequestWork) {
+            guard isCurrent(work) else { return }
+            work.result.cancel()
+            operations[work.id]?.cancel()
         }
 
         private func finishOperation(_ id: UUID) { operations.removeValue(forKey: id) }
@@ -1168,13 +1176,15 @@ enum DaemonServer {
         private final class RequestWork: Sendable {
             let id = UUID()
             let connectionID: UUID
+            let connection: DaemonConnection
             let request: ParsedRequest
             let log: LogSnapshot
             let result = DaemonRequestCompletion<Reply>()
             let replyFinished = DaemonRequestCompletion<Bool>()
             let handoff = HandoffObservation()
-            init(connectionID: UUID, request: ParsedRequest, log: LogSnapshot) {
+            init(connectionID: UUID, connection: DaemonConnection, request: ParsedRequest, log: LogSnapshot) {
                 self.connectionID = connectionID
+                self.connection = connection
                 self.request = request
                 self.log = log
             }
@@ -1217,6 +1227,8 @@ enum DaemonServer {
                 let parsed = ParsedRequest.decode(line)
                 await instance.connectionObservation.beforeDispatch()
                 guard let work = await instance.beginRequest(parsed, connectionID: connection.id) else { return nil }
+                let watch = Self.watchClient(of: work, connection: connection, instance: instance)
+                defer { watch?.cancel() }
                 // Always consume this single-consumer gate, even if cancellation
                 // arrived while beginRequest returned, to release a winning value.
                 guard let reply = await work.result.wait() else {
@@ -1239,6 +1251,29 @@ enum DaemonServer {
                 if !sent || reply.closesConnection { return nil }
             }
             return nil
+        }
+
+        // MARK: - A client that goes away (#242)
+
+        /// How often a running request looks whether its client is still there. Most requests end before the first look.
+        /// What a request starts asks for itself (`DaemonRequestContext.checkStillWanted`); this ends the wait of one
+        /// that starts nothing.
+        static let clientCheckInterval: Duration = .milliseconds(200)
+
+        /// The lifecycle methods are not watched: an authorized shutdown goes on without its client.
+        private static func watchClient(
+            of work: RequestWork, connection: DaemonConnection, instance: Instance
+        ) -> Task<Void, Never>? {
+            guard LifecycleMethod(rawValue: work.request.method) == nil else { return nil }
+            return Task.detached(priority: .utility) {
+                while true {
+                    do { try await Task.sleep(for: clientCheckInterval) } catch { return }
+                    if connection.clientIsGone {
+                        await instance.cancelForGoneClient(work)
+                        return
+                    }
+                }
+            }
         }
 
         // MARK: - Lifecycle bypass and response selection
@@ -1292,11 +1327,11 @@ enum DaemonServer {
                 return Reply(bytes: encodeError(requestId: requestId, code: .methodNotFound,
                                                 message: "no handler: \(request.method)"), outcome: .methodNotFound)
             }
-            let context = DaemonRequestContext()
+            let context = DaemonRequestContext(clientIsGone: { work.connection.clientIsGone })
             do {
                 let result = try await DaemonRequestContext.$current.withValue(context) {
                     try await PerformanceTrace.$daemonErrorTimingSink.withValue({ context.recordErrorTiming($0) }) {
-                        try Task.checkCancellation()
+                        try DaemonRequestContext.checkStillWanted()
                         return try await handler(request.params)
                     }
                 }
