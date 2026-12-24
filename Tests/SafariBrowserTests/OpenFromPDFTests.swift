@@ -31,7 +31,8 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         /// the time it began to load.
         var isElsewhere = false, loads = "{ timeOrigin: NAVIGATED }"
         /// When the page got the new address, in milliseconds, and how long Safari takes to answer after that.
-        private var navigated = 0, navigationTakes: TimeInterval = 0
+        private(set) var navigated = 0
+        private var navigationTakes: TimeInterval = 0
         func answersTheNavigation(after seconds: TimeInterval) { navigationTakes = seconds }
         /// The page of another tab loaded a second before the command began, not years before: the limit is close to it.
         private let loadedBefore = "{ timeOrigin: \(Int(Date().timeIntervalSince1970 * 1000) - 1000) }"
@@ -207,8 +208,13 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
     func testThePageOfASlowNavigationIsStillTheNewOne() async throws {
         let tab = Tab("https://conf.example/p.pdf", .after(reads: 1, URL(string: "https://conf.example/news")!))
         tab.answersTheNavigation(after: 0.3)
+        let before = Int(Date().timeIntervalSince1970 * 1000)
         let printed = try await open("https://conf.example/news", tab)
         XCTAssertEqual(printed, "")
+        // A tenth of a second is taken off, and no more: the clock of a page can be a little behind.
+        let number = try XCTUnwrap(tab.sent.last?.range(of: "(?<=timeOrigin >= )[0-9]+", options: .regularExpression)), since = try XCTUnwrap(Int(tab.sent.last![number]))
+        XCTAssertGreaterThanOrEqual(since, before - 100)
+        XCTAssertLessThanOrEqual(since, tab.navigated - 100)
     }
 
     // spectra-scenario: navigation / A tab that shows a PDF keeps its document / the whole command
@@ -240,6 +246,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             let printed = try await open("https://conf.example/news", tab, target: .frontWindow)
             XCTAssertTrue(printed.hasPrefix("Note: whether the new page replaced the PDF in the tab could not be checked: which tab it is could not be read."), printed)
             XCTAssertEqual(tab.reads, 0)
+            XCTAssertEqual(tab.markedProperties.count, 1, "nothing is sent that could take the mark away")
         }
     }
 
