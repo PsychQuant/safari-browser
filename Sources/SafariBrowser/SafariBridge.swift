@@ -1440,7 +1440,7 @@ enum SafariBridge {
     /// Test seam.
     @TaskLocal static var pdfReadBack = PDFReadBack()
 
-    /// JavaScript: whether this document began to load at `since` or later..
+    /// JavaScript: whether this document began to load at `since` or later.
     private static func loadedSince(_ since: Int) -> String {
         "(function(){ try { return typeof performance.timeOrigin === 'number' && performance.timeOrigin >= \(since); } catch (e) { return false; } })()"
     }
@@ -1455,8 +1455,8 @@ enum SafariBridge {
     /// #322: a tab that showed a PDF was seen to get the new address while its document stayed the PDF, so that
     /// everything after `open` ran on the PDF. A document without the mark ends the wait, whatever its address. It is the
     /// new page when it began to load after `since`, the time of the navigation in milliseconds; a page that did not, or
-    /// does not say, can be another tab that came to the place because the tab moved (#464). A document that is still the PDF is only reported, not a failure: a server that takes longer than the wait looks
-    /// the same. The navigation is done, so nothing here fails the command: a cancelled wait just ends.
+    /// does not say, can be another tab that came to the place because the tab moved (#464). A document
+    /// that is still the PDF is only reported, not a failure: a server that takes longer than the wait looks the same. The navigation is done, so nothing here fails the command: a cancelled wait just ends.
     private static func reportPDFThatStayed(
         _ old: String, mark: String, since: Int, docRef: String, warnWriter: ((String) -> Void)?
     ) async {
@@ -1483,7 +1483,7 @@ enum SafariBridge {
                 if answer == locationMark + "new" { return }
                 if answer == locationMark + "other" {
                     return emitDiagnosticLine(uncheckedPDFNote(
-                        "the page at the place of the tab did not load after the navigation, so the tab may have moved"), warnWriter: warnWriter)
+                        "the page at the place of the tab is not known to have loaded after the navigation, so the tab may have moved"), warnWriter: warnWriter)
                 }
                 stayed = answer == locationMark + "old"
                 if answered > deadline { break } // it was under way when the wait ended
