@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **The MCP server tells its client which build it is** (#281): `serverInfo.version` is what `safari-browser --version` prints. It was `1` in every build.
+- **The MCP server tells its client which build it is** (#281): `serverInfo.version` is the version of the build that the server runs, as `safari-browser --version` prints it. It was `1` in every build.
 - **Without a tab in front, the error says what is missing** (#484): a command without a target showed `Can’t get document of window 1. (-1728)`. It now says that Safari has no window, or that the front window has no tab, and what to do. The command still runs in no other window.
 - **`js --profile` stays in the window it was given when Safari gives no id for the windows** (#482): the number of the window was counted within the profile twice. `js --window 1 --tab-in-window 2 --profile P` then ran the code in another window of the profile, and `--large` and `--output` read the address of another window to say whether the page had navigated. `save-pdf` had the first of the two as well.
 - **BREAKING: a captured value in the code of an `exec` step is a string, not code** (#286). It is about `js` steps and the condition of `wait --js`. `exec` used to insert the text of `$name` into the code as it was, so a page title with a quote and some code in it ran as code, also in a tab of another site. Now `$name` in code is a JSON string literal, quotes included: write `'Title: ' + $title`, or `` `Title: ${$title}` ``.

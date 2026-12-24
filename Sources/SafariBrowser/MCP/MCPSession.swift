@@ -10,13 +10,13 @@ actor MCPSession {
     static let capabilitiesKey = "io.modelcontextprotocol/clientCapabilities"
     static let maximumFrameBytes = 8 * 1024 * 1024
     static let pageSize = 50
-    static let serverInfo: JSONValue = .object(["name": .string("safari-browser"), "version": .string(BuildVersion.value)])
     static let instructions = "Tools run the existing CLI with isolated per-call state. Default persistent mode reuses healthy workers; explicit isolated mode starts a worker per call. String values follow CLI syntax; semantic validation remains in the CLI. Cancellation stops owned processes but cannot undo prior effects or explicitly started persistent daemons. Failed or incomplete calls are never retried automatically. Restart this server after updating its executable."
 
     private let catalog: MCPToolCatalog
     private let runner: any MCPCommandRunning
     private let expectedImage: String
     private let output: Output
+    private let serverInfo: JSONValue
     private var legacyVersion: String?
     private var legacyReady = false
     private var stopped = false
@@ -31,8 +31,10 @@ actor MCPSession {
     }
     private var active: Active?
 
-    init(catalog: MCPToolCatalog, runner: any MCPCommandRunning, expectedImage: String, output: @escaping Output) {
+    init(catalog: MCPToolCatalog, runner: any MCPCommandRunning, expectedImage: String, buildVersion: String = BuildVersion.value,
+         output: @escaping Output) {
         self.catalog = catalog; self.runner = runner
+        serverInfo = .object(["name": .string("safari-browser"), "version": .string(buildVersion)])
         self.expectedImage = expectedImage; self.output = output
     }
 
@@ -86,7 +88,7 @@ actor MCPSession {
             }
             let selected = Self.legacyVersions.contains(requested) ? requested : Self.legacyVersions.last!
             legacyVersion = selected
-            try await result(id: id, modern: false, fields: ["protocolVersion": .string(selected), "capabilities": .object(["tools": .object([:])]), "serverInfo": Self.serverInfo, "instructions": .string(Self.instructions)])
+            try await result(id: id, modern: false, fields: ["protocolVersion": .string(selected), "capabilities": .object(["tools": .object([:])]), "serverInfo": serverInfo, "instructions": .string(Self.instructions)])
             return
         }
         let modern: Bool
@@ -193,7 +195,7 @@ actor MCPSession {
         var fields = fields
         if modern {
             fields["resultType"] = .string("complete")
-            fields["_meta"] = .object(["io.modelcontextprotocol/serverInfo": Self.serverInfo])
+            fields["_meta"] = .object(["io.modelcontextprotocol/serverInfo": serverInfo])
         }
         let envelope: JSONValue = .object(["jsonrpc": .string("2.0"), "id": id, "result": .object(fields)])
         let data = try envelope.encoded()
