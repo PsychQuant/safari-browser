@@ -182,7 +182,8 @@ struct UploadCommand: AsyncParsableCommand {
 
     /// Enforce the 10 MB hard cap on the JS DataTransfer path. Called
     /// from validate() for explicit `--js` and from run() when falling
-    /// back to JS without Accessibility permission.
+    /// back to JS without Accessibility permission. The note about a file above 5 MB is not written here but when
+    /// the file was read (#465).
     internal func checkJsSizeCap() throws {
         let expandedPath = resolvedPath
         // Missing file is a separate error thrown in run(); don't double-error.
@@ -190,7 +191,7 @@ struct UploadCommand: AsyncParsableCommand {
         // does: a file's name with a slash after it names nothing.
         var info = stat()
         guard stat(expandedPath, &info) == 0 else { return }
-        if let notice = try jsSizeNotice(size: Int(info.st_size)) { FileHandle.standardError.write(Data(notice.utf8)) }
+        _ = try jsSizeNotice(size: Int(info.st_size))
     }
 
     /// What there is to say about the size of the file on the JS path; fails above the cap.
@@ -520,6 +521,8 @@ struct UploadCommand: AsyncParsableCommand {
         let warnWriter = givenWriter.map { write in { (warning: String) in if said.insert(warning).inserted { write(warning) } } }
         // The file may have grown since its size was checked: never more than one byte past the limit is read.
         let fileData = try UploadFrame.readWhole(path, limit: UploadCommand.jsHardCapBytes)
+        // About the file that was read: a link can have been pointed at another one since it was checked (#465).
+        if let notice = try jsSizeNotice(size: fileData.count) { FileHandle.standardError.write(Data(notice.utf8)) }
         let base64 = fileData.base64EncodedString()
         let fileName = URL(fileURLWithPath: path).lastPathComponent
         let mimeType = guessMimeType(for: fileName)
