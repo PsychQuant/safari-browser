@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """#141: an exit-zero child without a completed suite is not a green run."""
+import contextlib
 import faulthandler
 import importlib.util
 import io
@@ -24,6 +25,10 @@ class UnitRunnerTests(unittest.TestCase):
         # A test that waits for ever would hold `make test`; all tries of the longest one take less than 8 minutes.
         faulthandler.dump_traceback_later(900,exit=True)
         self.addCleanup(faulthandler.cancel_dump_traceback_later)
+        # What a run that is ended keeps goes here, and not into the folder of whoever runs the tests.
+        folder=tempfile.mkdtemp(); self.addCleanup(shutil.rmtree,folder)
+        for patch in (unittest.mock.patch.dict(os.environ,TMPDIR=folder),unittest.mock.patch.object(tempfile,'tempdir',folder)):
+            patch.start(); self.addCleanup(patch.stop)
 
     def run_fake(self, output, code=0, tools=None, environment=None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -219,6 +224,9 @@ class UnitRunnerTests(unittest.TestCase):
             ('◇ Test same() started.\n'*2+'✔ Test same() passed after 0.001 seconds.\n','These tests had started and not ended: same().'),
             ('◇ Test each(_:) started.\n◇ Test case passing 1 argument n → 1 to each(_:) started.\n'
              '✔ Test case passing 1 argument n → 1 to each(_:) passed after 0.001 seconds.\n','These tests had started and not ended: each(_:).'),
+            (swift+'◇ Test "request failed after 30 seconds is retried" started.\n','These tests had started and not ended: "request failed after 30 seconds is retried".'),
+            (swift+'◇ Test "a passed after 3 seconds with 2 b" started.\n✔ Test "a passed after 3 seconds with 2 b" passed after 0.001 seconds with 1 known issue.\n','No test was running.'),
+            (swift+'◇ Test c() started.\n➜ Test c() was cancelled after 0.001 seconds: "why"\n','No test was running.'),
             (done+swift,'No test was running.'),
             (done,'No test was running.'),
             ('','No test was running.'),
@@ -230,17 +238,28 @@ class UnitRunnerTests(unittest.TestCase):
                 self.assertIn(said,result.stderr)
                 self.assert_gone(pid)
                 # What a filter behind `make test` threw away is still there.
-                kept=Path(re.search(r'The whole output is in (\S+)\.\n',result.stderr)[1])
+                kept=self.output_kept(result.stderr)
                 self.assertEqual(kept.read_text(),written)
                 self.assertEqual(kept.stat().st_mode&0o777,0o600)
 
     # spectra-scenario: unit-tests / A test never returns / the output cannot be kept
     def test_an_output_that_cannot_be_kept_is_said(self):
-        runner=self.runner()
-        with unittest.mock.patch.object(runner.tempfile,'mkstemp',side_effect=OSError(28,'No space left on device')):
-            said=runner.keep('x')
-        self.assertIn('could not be kept',said)
-        self.assertIn('No space left on device',said)
+        full=OSError(28,'No space left on device')
+        class Full:
+            def __init__(self,descriptor,mode): self.file=open(descriptor,mode)
+            def __enter__(self): return self
+            def __exit__(self,*_): self.file.close()
+            def write(self,data): self.file.write(data[:2]); raise full
+        def no_file(runner): return unittest.mock.patch.object(runner.tempfile,'mkstemp',side_effect=full)
+        def no_room(runner): return unittest.mock.patch.object(runner,'open',Full,create=True)
+        for spoil in (no_file,no_room):
+            with self.subTest(spoil=spoil.__name__):
+                status,said=self.end(spoil=spoil)
+                self.assertEqual(status,-signal.SIGKILL)
+                self.assertIn('FAIL: no output for 0.1 s',said)
+                self.assertIn('The whole output could not be kept ([Errno 28] No space left on device).',said)
+                self.assertIn('The last lines:\none',said)
+                self.assertEqual(os.listdir(self.kept),[],'a part of the output is not left behind')
 
     # spectra-scenario: unit-tests / A test never returns / each line is written at once
     def test_the_tests_are_told_not_to_hold_their_lines_back(self):
@@ -270,21 +289,23 @@ class UnitRunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode,1)
         self.assertIn('still holds its output',result.stderr)
 
+    def output_kept(self, said): return Path(re.search(r'The whole output is in (\S+)\.\n',said)[1])
+
     def runner(self):
         spec=importlib.util.spec_from_file_location('run_unit_tests',RUNNER)
         runner=importlib.util.module_from_spec(spec); spec.loader.exec_module(runner)
         return runner
 
-    def end(self, tree=None, stderr=None):
+    def end(self, tree=None, stderr=None, spoil=lambda runner: contextlib.nullcontext()):
         """What the runner does with a `swift` that hangs, in this process: (its exit status, what was written)."""
-        runner=self.runner(); written=stderr or io.StringIO()
+        runner=self.runner(); written=stderr or io.StringIO(); self.kept=self.temporary()
         child=subprocess.Popen(['/bin/sleep','300'],stdout=subprocess.PIPE)
         passer=runner.Passer(os.open(os.devnull,os.O_WRONLY)); passer.start()
         try:
             why,rest=runner.follow(child,.1,lambda _:None)
             real=subprocess.run
             with unittest.mock.patch.object(runner.sys,'stderr',written), \
-                 unittest.mock.patch.object(runner.tempfile,'tempdir',self.temporary()), \
+                 unittest.mock.patch.object(runner.tempfile,'tempdir',self.kept), spoil(runner), \
                  unittest.mock.patch.object(runner.subprocess,'run',lambda command,**k: real(tree or command,**k)):
                 self.assertEqual(runner.end_run(child,why,['one\n'],rest,passer),1)
             return child.wait(timeout=60),None if stderr else written.getvalue()
@@ -412,6 +433,7 @@ class UnitRunnerTests(unittest.TestCase):
                         self.assertEqual(runner.end_run(child,why,lines,rest,passer),1)
                     self.assertEqual(os.read(read,100),b'one\n'+written)
                     self.assertIn(last.rstrip(b'\r').decode('utf-8','surrogateescape'),said.getvalue())
+                    self.assertEqual(self.output_kept(said.getvalue()).read_bytes(),b'one\n'+written)
                 finally:
                     child.kill(); child.wait(); os.close(sink)
                     for thread in threading.enumerate():
@@ -471,7 +493,7 @@ class UnitRunnerTests(unittest.TestCase):
     def test_a_run_is_ended_when_its_reader_has_gone(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake,pids=Path(tmp)/'swift',Path(tmp)/'pids'
-            fake.write_text(f'#!/usr/bin/env python3\nimport os,time\nopen({str(pids)!r},"w").write(str(os.getpid()))\nprint("one line",flush=True)\ntime.sleep(180)\n')
+            fake.write_text(f'#!/usr/bin/env python3\nimport os,time\nopen({str(pids)!r},"w").write(str(os.getpid()))\nprint("one line\\nHALF",end="",flush=True)\ntime.sleep(180)\n')
             fake.chmod(0o755)
             child=subprocess.Popen(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             started=time.monotonic(); child.stdout.close(); said=child.stderr.read().decode(); child.stderr.close()
@@ -479,6 +501,7 @@ class UnitRunnerTests(unittest.TestCase):
             self.assertEqual(child.wait(60),1); self.assert_gone(int(pids.read_text()))
         self.assertIn('passed on',said)
         self.assertNotIn('no output for',said)
+        self.assertEqual(self.output_kept(said).read_text(),'one line\nHALF')
 
     # spectra-scenario: unit-tests / What is read / the reader has gone and the run hangs
     def test_a_hung_run_also_says_that_its_output_was_lost(self):

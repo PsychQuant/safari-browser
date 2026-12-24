@@ -163,13 +163,22 @@ def as_text(data):
 
 def follow(child, limit, line, look=lambda: None):
     """Hands each line of the run to `line` until `swift` and its output have ended. Returns None then, or why the run
-    has to be ended, with the start of a line that was not finished. `look` is called again and again meanwhile, and can
-    end this with an exception."""
+    has to be ended, with the start of a line that was not finished. `look` is called again and again meanwhile, and ends
+    this with an `OSError` when what the run writes cannot be passed on."""
     output = Output(child.stdout)
     output.start()
     swift_ended, rest = None, b''
+    lost, left = None, 0
     while True:
-        look()
+        if lost is None:
+            try:
+                look()
+            except OSError as error:
+                lost, left = error, output.pieces.qsize()  # what was read by now belongs to the output that is kept
+        if lost is not None:
+            if left == 0:
+                return f'what the run writes cannot be passed on ({lost}); the run is ended', as_text(rest)
+            left -= 1
         try:
             piece = output.pieces.get(timeout=min(limit / 4, PAUSE))
         except queue.Empty:
@@ -225,8 +234,11 @@ def end_processes(child):
 # #343: `started` can come behind what a test wrote without a line end.
 STARTED_OR_ENDED = re.compile(r"Test Case '(.+?)' (started\.|(?:passed|failed|skipped) \()")
 # Swift Testing, as Swift 6.4.4 writes it: a symbol, `Test`, the function or the name in quotes. The run and the cases of
-# a test with arguments have lines of the same form; a test that is skipped has no `started`.
-OF_SWIFT_TESTING = re.compile(r'[^\x00-\x7f] +Test (?!run |case )(.+?)(?: with \d+ test cases?)? (started\.|(?:passed|failed) after [\d.]+ seconds.*)$')
+# a test with arguments have lines of the same form; a test that is skipped has no `started`. A name can hold any words,
+# so what comes behind it is told by the end of the line.
+OF_SWIFT_TESTING = re.compile(
+    r'[^\x00-\x7f] +Test (?!run |case )(.+?)(?: with \d+ test cases?)? '
+    r'(started\.|(?:passed|failed) after [\d.]+ seconds(?: with \d+ [^"]*)?\.|was cancelled after [\d.]+ seconds(?:\.|: .*)?)$')
 
 
 def not_ended(lines):
@@ -244,12 +256,18 @@ def not_ended(lines):
 
 def keep(output):
     """Writes the whole output to a file, for whoever ran this behind a filter, and says where it is."""
+    path = None
     try:
         descriptor, path = tempfile.mkstemp(prefix='run-unit-tests-', suffix='.log')
         with open(descriptor, 'wb') as file:
             file.write(output.encode('utf-8', 'surrogateescape'))
         return f'The whole output is in {path}.'
     except OSError as error:
+        if path is not None:
+            try:
+                os.unlink(path)  # a part of the output would be taken for all of it
+            except OSError:
+                pass
         return f'The whole output could not be kept ({error}).'
 
 
@@ -325,10 +343,7 @@ def run(child, limit, passer):
                 pass
         passer.lines.put(line)
 
-    try:
-        stopped = follow(child, limit, heard, passer.look)
-    except OSError as error:
-        stopped = f'what the run writes cannot be passed on ({error}); the run is ended', ''
+    stopped = follow(child, limit, heard, passer.look)
     if stopped is not None:
         return end_run(child, stopped[0], lines, stopped[1], passer)
     passer.drain()
