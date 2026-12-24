@@ -187,7 +187,7 @@ final class BoundedDialogProbeTests: XCTestCase {
         var nodes = Self.dialogTree
         nodes[1] = Node(role: "AXWindow", children: [2, 8], windowID: 42)
         nodes[8] = Node(role: "AXOpaqueProviderGroup", children: Array(100..<150))
-        for id in 100..<150 { nodes[id] = Node(role: "AXRadioButton", roleDelay: 0.001) }
+        for id in 100..<150 { nodes[id] = Node(role: "AXRadioButton", roleDelay: 0.01) }
         guard case .present = verdict(nodes: nodes).state else {
             return XCTFail("the modal path precedes a 50-tab strip and must be inspected before it")
         }

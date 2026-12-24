@@ -94,7 +94,7 @@ final class WindowEnumerationTransportTests: XCTestCase {
                 let long = try secondsForATitle(of: unit, doublings: 19)
                 if long < 20 { break }
                 let ratio = long / (try secondsForATitle(of: unit, doublings: 16))
-                if ratio < 24 { break }
+                if ratio < 16 { break }
                 if attempt == 3 { XCTFail("unit \(unit): \(long) s, \(ratio) times the time of an eighth of the length") }
             }
         }

@@ -68,15 +68,16 @@ class MCPTerminationTests(unittest.TestCase):
             library.write_bytes(data)
             subprocess.run(['codesign', '--force', '--sign', '-', str(library)],
                            check=True, capture_output=True, timeout=mcp.WAIT)
-            # The fixture ends by itself after this long, later than a worker that must end with its host is waited for.
-            alone = 2 * mcp.WAIT
+            # The worker and its descendant end by themselves after this long. It is longer than the five waits of a
+            # case together: one that ended by itself in time would look like one that was ended with its host (#478).
+            alone = 6 * mcp.WAIT
             cases = [('persistent', False, False), ('isolated', False, False), ('persistent', True, False),
                      ('isolated', False, True), ('persistent', True, True)]
             for mode, large, prelaunch in cases:
                 with self.subTest(mode=mode, large=large, prelaunch=prelaunch):
                     marker = directory / f'{mode}-{large}-{prelaunch}.events'
                     env = dict(os.environ, DYLD_INSERT_LIBRARIES=str(library),
-                               OWNED_TERM_RECORD=str(marker), OWNED_STOP_AFTER_TERM='1')
+                               OWNED_TERM_RECORD=str(marker), OWNED_STOP_AFTER_TERM='1', OWNED_ALONE_SECONDS=str(alone))
                     if prelaunch:
                         env['OWNED_STOP_BEFORE_SPAWN'] = '1'
                     client = mcp.Client(f'--timeout={10 * mcp.WAIT}', binary=BIN, worker_mode=mode, environment=env)

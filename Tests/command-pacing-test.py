@@ -232,8 +232,9 @@ class CommandPacingTests(unittest.TestCase):
     def test_mcp_timeout_includes_pacing_and_explicit_wait_still_recovers(self):
         with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
             env = environment(directory)
-            env.update(SAFARI_BROWSER_PACING_MIN_MS='32000', SAFARI_BROWSER_PACING_MEDIAN_MS='36000',
-                       SAFARI_BROWSER_PACING_MAX_MS='40000')
+            # Longer than the whole recovery below: a worker that was not ended must still be pacing when it is over.
+            env.update(SAFARI_BROWSER_PACING_MIN_MS=str(3 * mcp.WAIT * 1000), SAFARI_BROWSER_PACING_MEDIAN_MS=str(4 * mcp.WAIT * 1000),
+                       SAFARI_BROWSER_PACING_MAX_MS=str(5 * mcp.WAIT * 1000))
             for mode in ['persistent', 'isolated']:
                 with self.subTest(mode=mode):
                     client = mcp.Client('--timeout=.3', binary=BIN, worker_mode=mode, environment=env)
@@ -245,10 +246,13 @@ class CommandPacingTests(unittest.TestCase):
                         self.assertLess(time.monotonic() - start, 32, 'Pacing must not extend the existing host deadline')
                         # On a busy machine even a wait of 0 can need longer than the 0.3 s, or find the
                         # last call still ending; the server has recovered when one gets through (#478).
+                        # Only these three failures are of that kind; any other ends the test at once.
+                        busy = ('timed out', 'cleanup is pending', 'is running or stopping')
                         deadline = time.monotonic() + mcp.WAIT
                         while True:
                             following = client.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result']
-                            if not following['isError'] or time.monotonic() >= deadline:
+                            failure = (following.get('structuredContent') or {}).get('failure') or ''
+                            if not following['isError'] or time.monotonic() >= deadline or not any(words in failure for words in busy):
                                 break
                             time.sleep(.05)
                         self.assertFalse(following['isError'], following)

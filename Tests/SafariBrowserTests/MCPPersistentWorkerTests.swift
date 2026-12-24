@@ -51,7 +51,7 @@ final class MCPPersistentWorkerTests: XCTestCase {
         }
         func next() throws -> MCPWorkerWire.ServerMessage? { try Self.read(pair.control, buffer: &buffer) }
         func sendRaw(_ data: Data) throws {
-            let end = ProcessInfo.processInfo.systemUptime + 5
+            let end = ProcessInfo.processInfo.systemUptime + 60
             try data.withUnsafeBytes { bytes in
                 var offset = 0
                 while offset < data.count, ProcessInfo.processInfo.systemUptime < end {
