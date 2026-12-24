@@ -59,11 +59,20 @@ enum CommandDispatch {
     /// script return a different shape depending on which path ran it.
     static func invocation(cmd: String, args: [String], sharedTargetArgs: [String]) -> [String] {
         let cmdParts = cmd.split(separator: " ").map(String.init)
-        let stepHasTargetFlag = args.contains { TargetOptions.targetFlagNames.contains($0) }
-        let targetArgs = stepHasTargetFlag ? [] : sharedTargetArgs
+        let targetArgs = namesTarget(cmd: cmd, args: args) ? [] : sharedTargetArgs
         var stepArgs = args
         if cmdParts == ["documents"], !stepArgs.contains("--json") { stepArgs.append("--json") }
-        return cmdParts + stepArgs + targetArgs
+        // After `--` everything is text, so the target goes in front of it (#492).
+        let words = cmdParts + stepArgs, end = words.firstIndex(of: "--") ?? words.endIndex
+        return words[..<end] + targetArgs + words[end...]
+    }
+
+    /// Whether a step has a target flag of its own, written as `--url x` or `--url=x`, in `args` or in `cmd`. After
+    /// `--` everything is text: a text that is spelled like a flag does not take the script's target away (#500).
+    static func namesTarget(cmd: String, args: [String]) -> Bool {
+        (cmd.split(separator: " ").map(String.init) + args).prefix { $0 != "--" }.contains { word in
+            TargetOptions.targetFlagNames.contains(String(word.prefix { $0 != "=" }))
+        }
     }
 
     /// Executes the running `safari-browser` binary with the given
