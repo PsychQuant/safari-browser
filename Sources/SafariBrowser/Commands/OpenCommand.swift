@@ -37,8 +37,8 @@ struct OpenCommand: AsyncParsableCommand {
     @Flag(
         name: .long,
         help: ArgumentHelp(
-            "Opt-out of focus-existing: navigate the current tab of the front window instead of focusing a matching existing tab.",
-            discussion: "Once the focus-existing default lands (Group 8), this flag restores v2.4 behavior where `open` always replaces the front tab's URL via JavaScript, even when a tab with that URL already exists."
+            "Opt-out of focus-existing: navigate the current tab of the front window (of the --profile) instead of focusing a matching existing tab.",
+            discussion: "Once the focus-existing default lands (Group 8), this flag restores v2.4 behavior where `open` always replaces the front tab's URL via JavaScript, even when a tab with that URL already exists. It fails, and replaces nothing, when the window is known to have a dialog open (#360)."
         )
     )
     var replaceTab = false
@@ -129,19 +129,15 @@ struct OpenCommand: AsyncParsableCommand {
             return
         }
 
-        // Default path — focus-existing. If the caller supplied a targeting
-        // flag — or --profile (#51) — defer to explicit-target navigation:
-        // their flag says exactly which tab to change, and focus-existing
-        // across ALL profiles could land in the wrong identity. Otherwise
-        // search for an exact URL match and focus it; when no match exists,
-        // open a new tab.
+        // Default path — focus-existing. A targeting flag says which tab to change, so the page goes there.
+        // --profile alone (#360) says whose windows, not which tab: the search and the new tab stay in that
+        // profile, and the page the profile shows now is left alone. Otherwise search for an exact URL match and
+        // focus it; when no match exists, open a new tab.
         // #352: `TargetOptions.hasExplicitTarget` is the one list of flags that
         // name a tab — this used to be a local copy that left out --window-id
         // and the URL flags other than --url (safari-browser#233), so
         // `open --url-endswith S <url>` opened a new tab instead.
-        let hasExplicitTarget = target.hasExplicitTarget
-            || target.tabInWindow != nil
-            || profile != nil
+        let hasExplicitTarget = target.hasExplicitTarget || target.tabInWindow != nil
 
         if hasExplicitTarget {
             // #354: --window N becomes the id of that window, once; `openURL` then reads the reference,
@@ -151,12 +147,13 @@ struct OpenCommand: AsyncParsableCommand {
             return
         }
 
-        if let match = try await SafariBridge.findExactMatchingTab(url: url) {
+        if let found = try await SafariBridge.findExactMatchingTab(url: url, profile: profile) {
             try await SafariBridge.focusExistingTab(
-                window: match.window,
-                tabInWindow: match.tabInWindow,
-                isCurrent: match.isCurrent,
+                found.match,
+                action: found.action,
                 url: url,
+                profile: profile,
+                newTabWindow: { try await newTabWindow() },
                 warnWriter: { msg in
                     FileHandle.standardError.write(Data(msg.utf8))
                 }
@@ -164,8 +161,8 @@ struct OpenCommand: AsyncParsableCommand {
             return
         }
 
-        // No existing tab matches — open a new tab in the front window.
-        try await SafariBridge.openURLInNewTab(url, window: .front)
+        // No existing tab matches — open a new tab in the front window (of the profile).
+        try await SafariBridge.openURLInNewTab(url, window: newTabWindow())
     }
 
     /// The window `--new-tab` creates the tab in (#351, #352):

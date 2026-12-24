@@ -99,17 +99,17 @@ safari-browser 預設行為應貼近人類用 Safari 的心智模型 — 與 Non
 
 - **Tab bar 是 ground truth** — 所有 target-resolution 走 `tabs of windows` 而非 `documents` collection（documents 每 window 只看得到 front tab，不是人類看到的）
 - **歧義時 fail-closed** — `.urlContains` 多 match 預設丟 `ambiguousWindowMatch`，不 silent first-match；想要舊行為加 `--first-match` opt-in（附 stderr warning）
-- **已開的網址 focus 而非重開** — `open <url>` 預設檢查 exact URL match：有就 focus existing（走 spatial gradient），無就 new-tab；想要 navigate front tab 語義加 `--replace-tab`
+- **已開的網址 focus 而非重開** — `open <url>` 預設檢查 exact URL match：有就 focus existing（走 spatial gradient），無就 new-tab；想要 navigate front tab 語義加 `--replace-tab`。只帶 `--profile` 時同樣如此、範圍限定在該 profile（#360）：它說的是誰的視窗，不是哪一個分頁。`open` 要換掉一個分頁的頁面時，視窗**確認**有對話框就在導頁前失敗（`NavigationUnderDialog`）；探測不出來照舊導頁
 - **空間感分級互動**（Spatial Gradient）— `focusExistingTab` 根據目標 tab 位置採不同動作：
 
   | Layer | 目標位置 | 行為 | Interference |
   |---|---|---|---|
   | 1 | Front tab of front window | noop | Non-interfering |
   | 2 | Background tab of front window | `set current tab` | Passively (no warning) |
-  | 3 | Different window, same Space | `activate window N` + tab-switch | Passively (stderr warning) |
-  | 4 | Different macOS Space | 不跨 Space raise，改開 new tab 在當前 Space | Non-interfering |
+  | 3 | Different window, same Space | tab-switch，之後才把視窗移到最前（抬升會重新編號視窗）| Passively (stderr warning) |
+  | 4 | Different macOS Space | 不跨 Space raise，改開 new tab 在當前 Space；帶 `--profile` 時開在該 profile 最前面的視窗。該視窗本來就有這一頁時只切分頁、不抬升 | Non-interfering；只切分頁時為 Passively (stderr note) |
 
-  Space detection 透過私 SPI `CGSGetActiveSpace` / `CGSGetWindowWorkspace`；權限不足時 fallback 到 Layer 3（保守）。
+  Space detection 透過私 SPI `CGSGetActiveSpace` / `CGSGetWindowWorkspace`；讀不到時（權限不足，或 macOS 27.4 上一律如此，#473）fallback 到 Layer 3（保守）。
 
 完整規範：`openspec/specs/human-emulation/spec.md`（tab-targeting-v2 archive 後生成）
 

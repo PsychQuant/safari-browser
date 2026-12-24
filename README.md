@@ -467,6 +467,18 @@ safari-browser open <url> [--new-tab] [--new-window]
 safari-browser back / forward / reload / close
 ```
 
+`open <url>` focuses the tab that already shows the page, or opens a new tab.
+A page that is open only in another macOS Space is left there, and gets a new tab
+in the front window. When it is that very window which has the page, its tab is
+made the current one there instead, and the window is not raised. Where the
+Space of a window cannot be read, as on macOS 27.4, every window counts as
+being in this Space, so its window is raised (#473).
+With `--profile P` it does the same within P's windows; the page P shows now is
+left alone. `--replace-tab`, or a flag that names a tab or a window, puts the
+page in that tab instead. That fails when the window is known to have a dialog
+open, because another page can take the dialog away: answer it first, or use
+`--new-tab`.
+
 When `open` navigates a tab that shows a PDF, it looks for 5 seconds (the last answer may take one more) whether the tab
 really runs another document, and warns on stderr if it still runs the PDF: Safari can give the tab its new address and keep the old
 document, and then `js` answers for the PDF. Going to another tab or window meanwhile changes nothing: it is the tab that was navigated that is looked at. It is known by its number, though, so when a tab to its left is closed, or it is moved, during those seconds, another tab is looked at and the warning can be missing. The exit status does not change; `open --new-tab` avoids the case.
