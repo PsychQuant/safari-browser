@@ -377,7 +377,7 @@ final class WindowPinRound1Tests: XCTestCase {
         XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isIndexAnchor).count, 1, fake.transcript)
         let after = fake.scripts.dropFirst()
         XCTAssertTrue(after.contains { $0.contains("document.title") }, fake.transcript)
-        XCTAssertTrue(after.allSatisfy { $0.contains("window id 5822") }, fake.transcript)
+        XCTAssertTrue(after.allSatisfy { $0.contains("window id 5822") || $0 == SafariBridge.windowAnchorScript(windowID: 5822) }, fake.transcript)
     }
 
     /// If the handler's attempt cannot read the id either, the run stays on the position for the wrap, the step
@@ -407,7 +407,7 @@ final class WindowPinRound1Tests: XCTestCase {
         XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isEnumeration).count, 0, fake.transcript)
         XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isIndexAnchor).count, 0, fake.transcript)
         XCTAssertTrue(fake.scripts.contains { $0.contains("document.title") }, fake.transcript)
-        XCTAssertTrue(fake.scripts.allSatisfy { $0.contains("window id 5822") }, fake.transcript)
+        XCTAssertTrue(fake.scripts.allSatisfy { $0.contains("window id 5822") || $0 == SafariBridge.windowAnchorScript(windowID: 5822) }, fake.transcript)
     }
 
     // MARK: arguments from another process are not proof of the profile (verify round 2)
@@ -436,7 +436,7 @@ final class WindowPinRound1Tests: XCTestCase {
             XCTAssertTrue(fake.scripts.first.map(PinFakeSafari.isEnumeration) == true, "the check comes first:\n\(fake.transcript)")
             XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isEnumeration).count, 1, "marked \(markTab ?? "off"):\n\(fake.transcript)")
             XCTAssertGreaterThanOrEqual(touches(fake).count, 2, fake.transcript)
-            XCTAssertTrue(touches(fake).allSatisfy { $0.contains("window id 5822") }, fake.transcript)
+            XCTAssertTrue(touches(fake).allSatisfy { $0.contains("window id 5822") || $0 == SafariBridge.windowAnchorScript(windowID: 5822) }, fake.transcript)
         }
     }
 

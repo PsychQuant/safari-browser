@@ -66,10 +66,10 @@ final class ExecMarkTabProfileTests: XCTestCase, @unchecked Sendable {
     func testTheProfileIsForwardedByEveryCallOfTheMarker() async {
         assertStopsAtTheProfile("persist, the marking", await run(.persist, renameAfter: 0))
         assertStopsAtTheProfile("ephemeral, the marking", await run(.ephemeral, renameAfter: 0))
-        // The restore looks the tab up again when nothing is at its place: within the profile there is none.
+        // Nothing is at its place any more, and the addresses of its window cannot be read: it is not looked for elsewhere.
         let lost = await run(.ephemeral, renameAfter: 1, during: { $0.goneFrom2 = true })
         XCTAssertNil(lost.error, "the operation is over and went well")
-        XCTAssertEqual(lost.safari.javaScriptAfterRename, 2, "both tries go to the place that was marked, and to no window of another profile")
+        XCTAssertEqual(lost.safari.javaScriptAfterRename, 1, "the place that was marked, and no window of another profile")
         XCTAssertEqual(lost.safari.ran, 1)
         // The tab that was marked is still there: its window was checked, and the marker is taken off.
         let there = await run(.ephemeral, renameAfter: 1)

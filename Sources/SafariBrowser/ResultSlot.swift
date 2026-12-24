@@ -48,7 +48,9 @@ struct ResultSlot: Equatable, Sendable {
             && rest.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x7A) }
     }
 
-    private var ref: String { "window.\(key)" }
+    /// The slot as JavaScript names it.
+    var reference: String { "window.\(key)" }
+    private var ref: String { reference }
 
     // MARK: - bounded retention (#193)
 

@@ -12,6 +12,14 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
         /// Called with the pages after the Nth script that ran in one or read its source.
         var after: [Int: ([FakePage]) -> Void] = [:]
         private var count = 0
+        /// The tab that window 7 shows.
+        var current = 1
+        /// The code that is sent goes through `osascript`, which takes composed characters apart.
+        var decomposes = false
+        /// The page of this tab does not answer from this script on.
+        var silent: (tab: Int, from: Int)?
+        /// The tabs that were sent the code which puts the title back.
+        private(set) var asked: [Int] = []
         var pages: [FakePage] { lock.withLock { _pages } }
 
         init(_ tabs: [(url: String, title: String)]) {
@@ -27,8 +35,10 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
         func respond(_ script: String) throws -> String {
             let pages = self.pages
             if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: nil, urls: pages.map(\.url))]) }
-            guard let found = script.range(of: "tab [0-9]+ of window id 7", options: .regularExpression),
-                  let tab = script[found].split(separator: " ").dropFirst().first.flatMap({ Int($0) }), tab <= pages.count else {
+            if script == SafariBridge.tabURLsScript(windowID: 7) { return "{" + pages.map { "\"\($0.url)\"" }.joined(separator: ", ") + "}" }
+            if script == SafariBridge.windowAnchorScript(windowID: 7) || script == SafariBridge.windowAnchorScript(index: 1) { return "7\u{1D}\(current)" }
+            let named = script.range(of: "tab [0-9]+ of window id 7", options: .regularExpression).map { script[$0].split(separator: " ")[1] }
+            guard let tab = named.map({ Int($0) ?? 0 }) ?? (script.contains("document of window id 7") || script.contains("document of window 1") ? current : nil), tab <= pages.count else {
                 throw SafariBrowserError.appleScriptFailed("execution error: (-1719)")
             }
             let page = pages[tab - 1]
@@ -36,8 +46,10 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                !page.url.contains(String(script[named].split(separator: "\"")[1])) {
                 throw SafariBrowserError.appleScriptFailed("execution error: SB_TARGET_CHANGED (9001)")
             }
+            if script.contains("'RESTORED'") { lock.withLock { asked.append(tab) } }
+            if let silent, silent.tab == tab, lock.withLock({ count }) >= silent.from { throw SafariBrowserError.processTimedOut(command: "x", seconds: 30) }
             defer { let n = lock.withLock { count += 1; return count }; after[n]?(pages) }
-            return script.contains("do JavaScript") ? try page.respond(script) : "source of \(page.url)"
+            return script.contains("do JavaScript") ? try page.respond(decomposes ? script.decomposedStringWithCanonicalMapping : script) : script.contains("source of") ? "source of \(page.url)" : page.url
         }
         func titles() -> [String?] { pages.map { $0.evaluate("document.title") } }
         func clicked() -> [String?] { pages.map { $0.evaluate("String(clicked)") } }
@@ -102,10 +114,72 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(error); XCTAssertEqual(still.titles(), ["One", "Two"]); XCTAssertEqual(still.clicked(), ["1", "0"]); XCTAssertEqual(said, [])
     }
 
+    /// What was left in the page of the tab that was marked tells which one it is, not its place, address or title.
+    // spectra-scenario: tab-ownership-marker / The tab leaves the pattern while it is marked / it is told by what was left in it
+    func testTheMarkedTabIsToldByWhatWasLeftInIt() async {
+        let mark = "\u{200B}"
+        // The tab before it closes, and another tab that matches comes to its place.
+        let shifted = World([("https://x.example/", "X"), ("https://a.example/1", "One"), ("https://a.example/2", "Two")])
+        shifted.after[2] = { _ in shifted.close(1) }
+        var error = await run(click + ["--mark-tab"], in: shifted)
+        XCTAssertNil(error); XCTAssertEqual(shifted.titles(), ["One", "Two"]); XCTAssertEqual(said, [])
+        // The same, and the page changed its address: the place shows another tab, and it has neither its old address nor one that matches.
+        let lost = World([("https://x.example/", "X"), ("https://a.example/1", "One"), ("https://b.example/2", "Two")])
+        lost.after[2] = { $0[1].url = self.away; lost.close(1) }
+        error = await run(["click", "a", "--url", "a.example", "--mark-tab"], in: lost)
+        XCTAssertNil(error); XCTAssertEqual(lost.titles(), [mark + "One" + mark, "Two"]); XCTAssertEqual(said.count, 1)
+        // It moved and shows another address that the pattern matches; and one that no pattern named moved with its address.
+        for (args, address) in [(["--url", "a.example"], "https://a.example/other"), (["--window-id", "7", "--tab-in-window", "2"], "https://a.example/1")] {
+            let moved = World([("https://x.example/", "X"), ("https://a.example/1", "One"), ("https://b.example/2", "Two")])
+            moved.after[2] = { $0[1].url = address; moved.close(1) }
+            error = await run(["click", "a", "--mark-tab"] + args, in: moved)
+            XCTAssertNil(error); XCTAssertEqual(moved.titles(), ["One", "Two"], address); XCTAssertEqual(said, [])
+        }
+        // Another tab with the same title, which has a marker of its own, and comes to match alone.
+        let twin = World([("https://a.example/1", "Dash"), ("https://a.example/2", mark + "Dash" + mark)])
+        twin.after[2] = { $0[0].url = self.away }
+        error = await run(click + ["--mark-tab"], in: twin)
+        XCTAssertNil(error); XCTAssertEqual(twin.titles(), ["Dash", mark + "Dash" + mark]); XCTAssertEqual(said, [])
+        // It had a marker before: it keeps it, and nothing is said.
+        let kept = World([("https://a.example/1", mark + "One" + mark)])
+        error = await run(["click", "a", "--url", "a.example", "--mark-tab"], in: kept)
+        XCTAssertNil(error); XCTAssertEqual(kept.titles(), [mark + "One" + mark]); XCTAssertEqual(said, [])
+        for world in [shifted, twin, kept] { XCTAssertTrue(world.pages.allSatisfy { $0.keys(withPrefix: "__sbr_").isEmpty }, "nothing stays in a page") }
+    }
+
+    // spectra-scenario: tab-ownership-marker / The tab leaves the pattern while it is marked / a title with accents
+    func testATitleWithAccentsIsPutBackAsItWas() async {
+        for title in ["Caf\u{E9}", "\u{30C7}\u{30FC}\u{30BF}", "\u{D55C}\u{AE00}"] {
+            let world = World([("https://a.example/1", title)]); world.decomposes = true
+            let error = await run(["click", "a", "--url", "a.example", "--mark-tab"], in: world)
+            XCTAssertNil(error); XCTAssertEqual(said, [], title)
+            XCTAssertEqual(world.titles().map { $0.map { Array($0.unicodeScalars) } }, [Array(title.unicodeScalars)], "each character as it was")
+        }
+    }
+
+    // spectra-scenario: tab-ownership-marker / The tab leaves the pattern while it is marked / a tab that is not named by its address
+    func testTheMarkerIsTakenOffWhenAnotherTabBecomesTheCurrentOne() async {
+        for target in [["--window-id", "7"], []] {
+            let world = world(); world.after[2] = { _ in world.current = 2 }   // the click opens the page in another tab
+            let error = await run(["click", "a", "--mark-tab"] + target, in: world)
+            XCTAssertNil(error, "\(target)"); XCTAssertEqual(world.titles(), ["One", "Two"], "\(target)"); XCTAssertEqual(said, [])
+            XCTAssertEqual(world.asked, [1])
+        }
+    }
+
+    // spectra-scenario: tab-ownership-marker / The tab leaves the pattern while it is marked / a page that does not answer
+    func testAPageThatDoesNotAnswerIsAskedOnce() async {
+        let world = world(); world.silent = (1, 2)
+        let error = await run(click + ["--mark-tab"], in: world)
+        XCTAssertNil(error, "the click was done"); XCTAssertEqual(world.asked, [1]); XCTAssertEqual(said.count, 1)
+    }
+
     // spectra-scenario: document-targeting / The tab leaves the pattern before its source is read / the source of the named page
     func testTheSourceIsThatOfAPageThatMatches() async {
         // The address changes between the list of the windows and the read: the read checks it and looks once more.
-        for (second, fails) in [("https://a.example/2", false), ("https://b.example/2", true)] {
+        let expression = try! SafariBridge.UrlMatcher.regex(NSRegularExpression(pattern: "^https://a\\.example/"))
+        for (matcher, second, fails) in [(SafariBridge.UrlMatcher.contains("a.example"), "https://a.example/2", false), (.contains("a.example"), "https://b.example/2", true),
+                                         (expression, "https://a.example/2", false), (expression, "https://b.example/2", true)] {
             let world = World([("https://a.example/1", "One"), (second, "Two")])
             let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
             var read: String?, thrown: Error?
@@ -115,7 +189,7 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                         let answer = try world.respond(script)
                         if script == SafariBridge.listAllWindowsScript { world.pages[0].url = self.away }
                         return answer
-                    }) { try await SafariBridge.getCurrentSource(target: .urlMatch(.contains("a.example")), firstMatch: true) }
+                    }) { try await SafariBridge.getCurrentSource(target: .urlMatch(matcher), firstMatch: true) }
                 }
             } catch { thrown = error }
             XCTAssertEqual(read, fails ? nil : "source of https://a.example/2", "\(second)")
