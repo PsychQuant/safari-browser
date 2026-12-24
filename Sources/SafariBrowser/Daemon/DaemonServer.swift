@@ -913,6 +913,14 @@ enum DaemonServer {
             return work
         }
 
+        /// #242: nobody waits for the reply. The request is cancelled as at a shutdown, without a reply: what runs in
+        /// Safari is not interrupted, and no further step starts.
+        private func cancelForGoneClient(_ work: RequestWork) {
+            guard isCurrent(work) else { return }
+            work.result.cancel()
+            operations[work.id]?.cancel()
+        }
+
         private func finishOperation(_ id: UUID) { operations.removeValue(forKey: id) }
 
         private func finishReply(_ work: RequestWork) {
@@ -1227,6 +1235,8 @@ enum DaemonServer {
                 let parsed = ParsedRequest.decode(line)
                 await instance.connectionObservation.beforeDispatch()
                 guard let work = await instance.beginRequest(parsed, connectionID: connection.id) else { return nil }
+                let watch = Self.watchClient(of: work, connection: connection, instance: instance)
+                defer { watch?.cancel() }
                 // Always consume this single-consumer gate, even if cancellation
                 // arrived while beginRequest returned, to release a winning value.
                 guard let reply = await work.result.wait() else {
@@ -1249,6 +1259,27 @@ enum DaemonServer {
                 if !sent || reply.closesConnection { return nil }
             }
             return nil
+        }
+
+        // MARK: - A client that goes away (#242)
+
+        /// How often a running request looks whether its client is still there. Most requests end before the first look.
+        static let clientCheckInterval: Duration = .milliseconds(200)
+
+        /// The lifecycle methods are not watched: an authorized shutdown goes on without its client.
+        private static func watchClient(
+            of work: RequestWork, connection: DaemonConnection, instance: Instance
+        ) -> Task<Void, Never>? {
+            guard LifecycleMethod(rawValue: work.request.method) == nil else { return nil }
+            return Task.detached(priority: .utility) {
+                while true {
+                    do { try await Task.sleep(for: clientCheckInterval) } catch { return }
+                    if connection.clientIsGone {
+                        await instance.cancelForGoneClient(work)
+                        return
+                    }
+                }
+            }
         }
 
         // MARK: - Lifecycle bypass and response selection

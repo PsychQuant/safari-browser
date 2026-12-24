@@ -150,6 +150,21 @@ final class DaemonConnection: @unchecked Sendable {
 
     var isRevoked: Bool { lock.withLock { fd == nil } }
 
+    /// Whether the client closed its end or its process ended (#242). The socket has no peer then. A client that only
+    /// shut down its writing side can still read the reply and has a peer; an end of input could not tell the two
+    /// apart, and would have to be read past what the client has sent already.
+    var clientIsGone: Bool {
+        lock.withLock {
+            guard let fd else { return false }
+            var address = sockaddr_un()
+            var length = socklen_t(MemoryLayout<sockaddr_un>.size)
+            let answer = withUnsafeMutablePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &length) }
+            }
+            return answer != 0 && (errno == EINVAL || errno == ENOTCONN)
+        }
+    }
+
     /// Each syscall is nonblocking and shares this lock with revocation.
     /// No pending read/write holds a lease on a descriptor after suspension.
     func revoke() {
