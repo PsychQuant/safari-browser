@@ -124,6 +124,16 @@ final class DaemonLifecycleAcrossBuildsTests: XCTestCase {
             XCTAssertEqual(code, "versionMismatch")
             XCTAssertTrue(message.contains("binary c3c3c3c3") && message.contains("binary \(ours)"), message)
         }
+        XCTAssertEqual(daemon.receivedLine(), "")
+        // The stamps tell the two apart: no digits of a binary.
+        let stamped = try OtherBuildDaemon(version: .init(semver: here.semver, commit: here.commit + "-other", dirty: here.dirty, vendor: here.vendor, image: theirs))
+        do {
+            _ = try await stamped.request("js")
+            XCTFail("another binary")
+        } catch DaemonClient.Error.remoteError(_, let message) {
+            XCTAssertFalse(message.contains(" binary "), message)
+        }
+        XCTAssertEqual(stamped.receivedLine(), "")
     }
 
     /// The exemption is a closed list of two; a lifecycle method added to the
@@ -140,7 +150,7 @@ final class DaemonLifecycleAcrossBuildsTests: XCTestCase {
     }
 }
 
-private final class LockedBox<T>: @unchecked Sendable {
+final class LockedBox<T>: @unchecked Sendable {
     private let lock = NSLock()
     private var value: T
     init(_ value: T) { self.value = value }

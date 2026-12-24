@@ -48,8 +48,8 @@ final class DaemonBinaryIdentityTests: XCTestCase {
     func testTheRunningImageIsNamedUnlessTheStampIsOverridden() throws {
         let running = try MCPWorkerContext.currentImageIdentifier()
         XCTAssertEqual(DaemonProtocol.resolveCurrentVersion(env: [:]).image, running)
-        XCTAssertEqual(DaemonProtocol.resolveCurrentVersion(env: ["SAFARI_BROWSER_BUILD_DIRTY": ""]).image, running)
         for key in ["SEMVER", "COMMIT", "DIRTY", "VENDOR"] {
+            XCTAssertEqual(DaemonProtocol.resolveCurrentVersion(env: ["SAFARI_BROWSER_BUILD_\(key)": ""]).image, running, key)
             XCTAssertNil(DaemonProtocol.resolveCurrentVersion(env: ["SAFARI_BROWSER_BUILD_\(key)": "1"]).image, key)
         }
         // `0` clears a dirty stamp; `true` changes nothing, so it does not name an identity either.
@@ -67,7 +67,46 @@ final class DaemonBinaryIdentityTests: XCTestCase {
         let old = try XCTUnwrap(DaemonProtocol.mismatchNote(daemon: build(nil), client: build(one, dirty: true)))
         XCTAssertTrue(old.contains("until it is restarted"), old)
         // The stamps tell the two apart: no digits of the binary.
-        XCTAssertEqual(build(one).description(besides: build(other, commit: "def5678")), build(one).description)
+        for (daemon, client) in [(build(other, commit: "def5678"), build(one)), (build(other, commit: "def5678", dirty: true), build(one, dirty: true))] {
+            let note = try XCTUnwrap(DaemonProtocol.mismatchNote(daemon: daemon, client: client))
+            XCTAssertTrue(note.contains("def5678") && !note.contains(" binary "), note)
+        }
+    }
+
+    /// `self-update` replaces the file while a daemon runs, and the daemon says who it is only when the first client comes.
+    // spectra-scenario: persistent-daemon / The binary decides when both sides name it / a file that was replaced
+    func testADaemonNamesTheBinaryThatRunsNotTheFileInItsPlace() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("x320-" + UUID().uuidString.prefix(8))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let built = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser")
+        let program = folder.appendingPathComponent("program"), next = folder.appendingPathComponent("next")
+        try FileManager.default.copyItem(at: built, to: program)
+        var bytes = try Data(contentsOf: built)
+        let image = try MCPExecutableIdentity.imageIdentifier(header: bytes)
+        let uuid = Data(stride(from: 0, to: 32, by: 2).map { UInt8(image.dropFirst($0).prefix(2), radix: 16)! })
+        bytes.replaceSubrange(try XCTUnwrap(bytes.range(of: uuid)), with: Data(repeating: 0xa1, count: 16))
+        XCTAssertEqual(try MCPExecutableIdentity.imageIdentifier(header: bytes), one)
+        try bytes.write(to: next)
+
+        let process = Process()
+        process.executableURL = program
+        process.arguments = ["daemon", "__serve", "--name", "i", "--socket-dir", folder.path]
+        process.environment = ["SAFARI_BROWSER_DAEMON_IDLE_TIMEOUT": "60"]
+        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { process.terminate() }
+        let deadline = ContinuousClock.now + .seconds(60)
+        while !FileManager.default.fileExists(atPath: DaemonClient.socketPath(dir: folder.path, name: "i")), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(rename(next.path, program.path), 0)
+        let seen = LockedBox<Version?>(nil)
+        while seen.get() == nil, ContinuousClock.now < deadline {
+            _ = try? await DaemonClient.sendRequest(name: "i", method: "daemon.status", params: Data("{}".utf8), requestId: 1,
+                                                    timeout: 10, socketDir: folder.path, handshakeObserver: { seen.set($0) })
+        }
+        XCTAssertEqual(seen.get()?.image, image)
     }
 
     /// A library that the environment has loaded first is the first image of the process, and is not the program.
