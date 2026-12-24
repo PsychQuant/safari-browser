@@ -8,7 +8,7 @@ Defines how the system enumerates Safari's windows and tabs in one AppleScript r
 
 ### Requirement: The window enumeration returns one structured record per window
 
-The window enumeration script SHALL return an AppleScript list with one item per Safari window, in Safari's window order. Each item SHALL be a list of exactly six elements: the window's 1-based index, its window id (an integer; `missing value` only for a window with no tabs whose id cannot be read, or when Safari itself answers `missing value`), its window name (text, or `missing value` on the same terms), the index of its current tab, the list of its tabs' URLs, and the list of its tabs' names. A window with no tabs SHALL be emitted with the same six elements, current-tab index 0 and two empty lists, so the enumeration stays dense. For a window with tabs, an id or a name that cannot be read SHALL fail the enumeration with the AppleScript error, not produce `missing value`. When Safari has no windows the script SHALL return an empty list. Tab titles, window names and URLs SHALL appear only as text values inside these lists; the script SHALL NOT join them into text with separator characters, and SHALL NOT process them character by character or replace any of their characters; comparing two whole URL lists for equality, as below, is not such processing. The script SHALL read each window's tab URLs and names with whole-window reads, re-read the URLs and compare the two reads case-sensitively, fall back to per-tab reads only when no stable whole-window read was obtained, and SHALL NOT send more Apple events than this.
+The window enumeration script SHALL return an AppleScript list with one item per Safari window, in Safari's window order. Each item SHALL be a list of exactly six elements: the window's 1-based index, its window id (an integer; `missing value` only for a window with no tabs whose id cannot be read, or when Safari itself answers `missing value`), its window name (text, or `missing value` on the same terms), the index of its current tab, the list of its tabs' URLs, and the list of its tabs' names. A window with no tabs SHALL be emitted with the same six elements, current-tab index 0 and two empty lists, so the enumeration stays dense. For a window with tabs, an id or a name that cannot be read SHALL fail the enumeration with the AppleScript error, not produce `missing value`. When Safari has no windows the script SHALL return an empty list. Tab titles, window names and URLs SHALL appear only as text values inside these lists; the script SHALL NOT join them into text with separator characters, and SHALL NOT process them character by character or replace any of their characters; comparing two whole URL lists, or two window names, for equality, as below, is not such processing. One reading of a window SHALL be: its name and the number of its current tab; its tab URLs and names with whole-window reads, the URLs once more and compared case-sensitively, tried twice at most, with per-tab reads only when no stable whole-window read was obtained; then its name and the number of its current tab once more. The script SHALL NOT send more Apple events for a reading than this. It makes one reading of a window, and another only as "A title does not decide the profile" says, with one count of the tabs in between.
 
 #### Scenario: a window with three tabs
 
@@ -142,9 +142,9 @@ The rows and window ids the system derives from the enumeration SHALL depend onl
 ---
 ### Requirement: A title does not decide the profile
 
-Safari names a window of a named profile `<profile> — <title of its current tab>`. A window of the default profile has the title alone, or the name of that profile in front as well; which of the two Safari writes was not checked, and both are read right. The system SHALL take the title of the current tab off the end of the window name to find the profile, and SHALL compare Unicode scalars: a name that equals the title gives no profile, and a name that ends with ` — ` and the title gives what is in front of that, or no profile when nothing is. The name and the title are read one after the other. So the name SHALL be read before the number of the current tab and the titles, and again after them, and when it changed, the window SHALL be read again, with its tabs counted again, at most three times in all: the page changed its title, or another tab came to the front. When the window is gone by then, what was read SHALL stay. The name and the title can still fail to fit: the name changed in every reading, or Safari cut one of them. Then a title that holds ` — ` SHALL give no profile, because it could be all of the name, and for any other title, and for a window with no current tab, the profile SHALL be what is in front of the first ` — ` of the name.
+Safari names a window of a named profile `<profile> — <title of its current tab>`. A window of the default profile has the title alone, or the name of that profile in front as well; which of the two Safari writes was not checked, and both are read right. The system SHALL take the title of the current tab off the end of the window name to find the profile, and SHALL compare Unicode scalars: a name that equals the title gives no profile, and a name that ends with ` — ` and the title gives what is in front of that, or no profile when nothing is. The name and the title are read one after the other. So the name and the number of the current tab SHALL be read before the titles, and again after them. When one of them changed (compared case-sensitively), the window SHALL be read again, with its tabs counted again, three times in all at most: the page changed its title, another tab came to the front, or the tabs were moved. Once one reading is complete, it SHALL stay when a later read of the window fails or the window has no tab any more: it may be gone by then. An error in the first reading fails the listing. The name and the title can still fail to fit: the name changed in every reading, or Safari cut one of them. Then a title that holds ` — ` SHALL give no profile, because it could be all of the name, and for any other title, and for a window with no current tab, the profile SHALL be what is in front of the first ` — ` of the name.
 
-What stays open is a name that changes and changes back within one reading, a window whose name changed in all three readings, and a window without a current tab, whose name alone is read. A name of a profile that holds ` — ` itself is read whole, and `--profile` SHALL take it.
+What stays open is a name or a place that changes and changes back within one reading, a window that changed in all three readings, and a window without a current tab, whose name alone is read. A name of a profile that holds ` — ` itself is read whole when the name and the title fit, and is cut at its first ` — ` when they do not; `--profile` SHALL take it.
 
 #### Scenario: A title does not decide the profile
 
@@ -185,6 +185,19 @@ What stays open is a name that changes and changes back within one reading, a wi
 
 - **WHEN** the names after stay as they are
 - **THEN** the window is read a second time and has the profile of the last column
+
+##### Example: the current tab is moved
+
+- **GIVEN** the window `Work — Inbox — Gmail`, whose first tab, titled `Inbox — Gmail`, is the current one
+- **WHEN** it is dragged behind a tab titled `Gmail` after its number was read and before the titles are
+- **THEN** the window is read again, and its profile is `Work`, not `Work — Inbox`
+
+##### Example: the window closes while it is read again
+
+- **GIVEN** a window whose name changed during the first reading
+- **WHEN** it is gone at the second look at the name, at the start of the second reading or at its end, or has no tab any more
+- **THEN** it is listed with the tabs and the profile of the last complete reading
+- **AND** when it is gone before the first reading is complete, the listing fails with Safari's error
 
 ##### Example: a profile with a dash in its name
 
