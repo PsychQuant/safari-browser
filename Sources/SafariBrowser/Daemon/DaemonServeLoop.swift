@@ -314,21 +314,6 @@ enum DaemonServeLoop {
             }
         }
 
-        func statusPayload() async throws -> Data {
-            let uptime = startedAt.map { Date().timeIntervalSince($0) } ?? 0
-            let preCount = await cache.cacheCount
-            let servedCount = await underlying.currentRequestCount
-            let lastActivityEpoch = await underlying.currentLastActivityEpoch
-            let status: [String: Any] = [
-                "pid": Int(getpid()),
-                "uptimeSeconds": uptime,
-                "requestCount": servedCount,
-                "preCompiledCount": preCount,
-                "lastActivityEpoch": lastActivityEpoch,
-            ]
-            return try JSONSerialization.data(withJSONObject: status, options: [])
-        }
-
         private func checkIdleAndStop(runID: UUID) async -> Bool {
             guard let run = current, run.id == runID, run.phase == .running else { return true }
             let idle = await underlying.isIdle(now: run.lifecycle.now())
