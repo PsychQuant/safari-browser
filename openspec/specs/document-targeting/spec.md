@@ -11,8 +11,8 @@ TBD - created by archiving change 'multi-document-targeting'. Update Purpose aft
 The system SHALL provide a set of global CLI flags that select the target Safari document for any subsequent subcommand. The flags fall into three mutually exclusive groups:
 
 1. **URL-matching flags** (all mutually exclusive with each other and with the remaining groups): `--url <substring>`, `--url-exact <url>`, `--url-endswith <suffix>`, `--url-regex <pattern>`.
-2. **Index-based flags** (mutually exclusive with each other and with group 1): `--window <n>`, `--tab <n>`, `--document <n>`.
-3. **Composite same-URL escape hatch**: `--window <n>` combined with `--tab-in-window <m>` targets the `m`-th tab of window `n`. This composite SHALL be rejected if paired with any flag from group 1, or with `--tab` or `--document`.
+2. **Index-based flags** (mutually exclusive with each other and with group 1): `--window <n>`, `--window-id <id>`, `--tab <n>`, `--document <n>`. `--window <n>` counts windows from the front; `--window-id <id>` names a window by its stable id (see "Target a window by its stable id").
+3. **Composite same-URL escape hatch**: `--window <n>` or `--window-id <id>` combined with `--tab-in-window <m>` targets the `m`-th tab of that window. This composite SHALL be rejected if paired with any flag from group 1, or with `--tab` or `--document`.
 
 If no target flag is provided, the system SHALL default to the first document in Safari's document collection (`document 1`). If more than one flag is supplied in a way that violates the exclusivity rules, the system SHALL reject the invocation with a validation error before executing the subcommand.
 
@@ -81,66 +81,6 @@ If no target flag is provided, the system SHALL default to the first document in
 - **WHEN** user runs `safari-browser get url --url plaud --window 2`
 - **THEN** the system SHALL print a usage error identifying the mutually exclusive flags
 - **AND** the system SHALL exit with a non-zero status before invoking any Safari operation
-
-
-<!-- @trace
-source: url-matching-pipeline
-updated: 2026-04-24
-code:
-  - Sources/SafariBrowser/Commands/HoverCommand.swift
-  - Sources/SafariBrowser/Daemon/DaemonDispatch.swift
-  - Sources/SafariBrowser/Commands/CookiesCommand.swift
-  - Tests/SafariBrowserTests/SafariBridgeTargetTests.swift
-  - Sources/SafariBrowser/Commands/MouseCommand.swift
-  - Sources/SafariBrowser/Commands/OpenCommand.swift
-  - Sources/SafariBrowser/Commands/JSCommand.swift
-  - Sources/SafariBrowser/Commands/GetCommand.swift
-  - Sources/SafariBrowser/Commands/PressCommand.swift
-  - Sources/SafariBrowser/Commands/WaitCommand.swift
-  - Sources/SafariBrowser/Commands/TypeCommand.swift
-  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
-  - Sources/SafariBrowser/UrlMatcher.swift
-  - Tests/SafariBrowserTests/WindowIndexResolverTests.swift
-  - Sources/SafariBrowser/Commands/HighlightCommand.swift
-  - Sources/SafariBrowser/Commands/SaveImageCommand.swift
-  - Sources/SafariBrowser/Daemon/DaemonRouter.swift
-  - Tests/SafariBrowserTests/FirstMatchTests.swift
-  - Sources/SafariBrowser/Commands/PdfCommand.swift
-  - Sources/SafariBrowser/Commands/DblclickCommand.swift
-  - Sources/SafariBrowser/Commands/ConsoleCommand.swift
-  - Tests/SafariBrowserTests/ResolverConvergenceTests.swift
-  - Sources/SafariBrowser/Utilities/Errors.swift
-  - Sources/SafariBrowser/Commands/FindCommand.swift
-  - Sources/SafariBrowser/Commands/FocusCommand.swift
-  - Sources/SafariBrowser/Commands/UploadCommand.swift
-  - CHANGELOG.md
-  - Sources/SafariBrowser/Commands/CheckCommand.swift
-  - Sources/SafariBrowser/Commands/ReloadCommand.swift
-  - Sources/SafariBrowser/Commands/ScrollIntoViewCommand.swift
-  - Sources/SafariBrowser/Commands/TargetOptions.swift
-  - Sources/SafariBrowser/Commands/StorageCommand.swift
-  - Tests/SafariBrowserTests/CommandParsingTests.swift
-  - Sources/SafariBrowser/Commands/ScrollCommand.swift
-  - Tests/SafariBrowserTests/ResolveNativeTargetPlumbingTests.swift
-  - Sources/SafariBrowser/Commands/BackCommand.swift
-  - Sources/SafariBrowser/Commands/FillCommand.swift
-  - Sources/SafariBrowser/Commands/ForwardCommand.swift
-  - Sources/SafariBrowser/Commands/IsCommand.swift
-  - Sources/SafariBrowser/Commands/ScreenshotCommand.swift
-  - Sources/SafariBrowser/Commands/SetCommand.swift
-  - Sources/SafariBrowser/Commands/ErrorsCommand.swift
-  - Sources/SafariBrowser/Daemon/DaemonServeLoop.swift
-  - Sources/SafariBrowser/Commands/ClickCommand.swift
-  - Tests/SafariBrowserTests/DaemonAppleScriptHandlerTests.swift
-  - Tests/Fixtures/save-image-test.html
-  - Sources/SafariBrowser/Commands/CloseCommand.swift
-  - Tests/SafariBrowserTests/UrlMatcherTests.swift
-  - Sources/SafariBrowser/SafariBridge.swift
-  - Tests/SafariBrowserTests/Issue28RegressionTests.swift
-  - Tests/SafariBrowserTests/TargetOptionsTests.swift
-  - Sources/SafariBrowser/Commands/SelectCommand.swift
-  - Tests/e2e-test.sh
--->
 
 ---
 ### Requirement: Document reference resolution
@@ -272,7 +212,32 @@ code:
 ---
 ### Requirement: Document not found surfaces discoverable error
 
-When the user supplies a target flag that does not match any document (URL substring not found, window index out of range, document index out of range), the system SHALL throw `SafariBrowserError.documentNotFound(pattern: String, availableDocuments: [String])`. The error description MUST list the tabs the miss is about — every tab for an unscoped miss; for a scoped miss fewer (a miss on one window's tab lists that window's tabs, a window-level miss lists each window's current tab) — each with its URL shown as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, and, whenever it lists any URL, MUST say that `safari-browser documents` prints the URLs in full (an empty listing has no URL to say it about), so the user can correct their target from the listing or, when the difference is in a query, from `safari-browser documents`.
+When the user supplies a target flag that does not match any document (URL substring not found, window index out of range, document index out of range), the system SHALL throw `SafariBrowserError.documentNotFound(pattern: String, availableDocuments: [String])`. The error description MUST list the tabs the miss is about — every tab for an unscoped miss; for a scoped miss fewer (a miss on one window's tab lists that window's tabs, a window-level miss lists each window's current tab) — each with its URL shown as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, and, whenever it lists any URL, MUST say that `safari-browser documents` prints the URLs in full (an empty listing has no URL to say it about), so the user can correct their target from the listing or, when the difference is in a query, from `safari-browser documents`. A missing window named by `--window-id` is the exception: it names one window and SHALL list no tab, except that with `--profile` it SHALL list that profile's windows, a window whose enumeration record has an id by that id and one whose record has none by Safari's number, marked `(no window id)`. A `--window N` that was resolved to its window id at command start (see "Window number resolved to its id at command start") and whose window or tab is gone later in the command is item 8 below, not item 2. When the system enumerates Safari again to list what is open after a miss and that enumeration fails, the listing SHALL be one note saying that the open tabs could not be listed, naming only the kind of failure (an AppleScript error code, a timeout, a malformed list) and never the error's own text; it SHALL NOT say that no document, or no window of a profile, is open, and the hint SHALL NOT say that listed entries carry coordinates (#362).
+
+With `--profile`, `--window N` counts only that profile's windows, while a listing shows Safari's own window numbers, so a number copied from a listing into `--window N` with `--profile` can select another window (#362). When the target carries `--profile` (for item 2, when the target carries it or its caller passes it beside the target), the listings of the following misses SHALL name each listed window's id beside Safari's own window number (`window 3 tab 1 (window id 4711): …`), and an entry from an enumeration record that carries no id SHALL say `(no window id)` instead. Their hint SHALL NOT point at `--window N` with `--profile`, and SHALL say how each kind of entry is targeted: an entry that names an id with `--window-id W`, adding `--tab-in-window M` where the entry names a tab, with or without `--profile` (for item 7, without `--profile` or with the profile its brackets name); an entry marked `(no window id)` with `--window N`, adding `--tab-in-window M` where the entry names a tab, without `--profile`. When every entry names an id the hint gives only the first way, when no entry does only the second, and when the listing has both kinds of entry it gives both, each for its kind:
+
+1. a resolved tab whose window is no longer there when the resolver checks it again: a `.resolvedTab` or `.anchoredCurrentTab` target that re-enters the resolver (`listing(_:within:scope:)`);
+2. a tab that disappeared during a command, as `runTargetedAppleScript` translates the error, when the target carries the profile or its caller passes the profile beside a target that does not. The callers that pass it are these, and only these: `get url`, `get title` and `get source`; the bridge's text read (`getCurrentText`), which passes the profile so that the bridge treats it as it treats the three readers above, although no command passes a profile to it: the `get text` command resolves its target before calling it and passes none, so `get text` itself is unchanged (see the #368 exception); the JavaScript dispatch of `doJavaScript` for a `--window N` or `--window N --tab-in-window M` target that is still a position because its window id could not be read at command start (#354); and `close`. The miss line of this translation repeats the target as it was given to the translation: what was typed, which for `--window N --profile P` is the profile's ordinal while the entries show Safari's numbers, or, for `close`, the Safari number the resolver produced;
+3. a URL target (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) that matches no tab;
+4. `--window N --tab-in-window M` whose tab number is out of range in that window;
+5. `--document N` with `N` below 1, which only a direct caller of the resolver can produce: the command line rejects `--document` below 1 before any target is resolved;
+6. `--document N` beyond the last tab, whose entries name windows, not tabs;
+7. a target other than `--window-id` whose `--profile` matches no open window when the resolver filters the windows by profile (`pickNativeTarget`). Its listing names every open window, each with its id and then its profile in brackets, or `[(no profile)]` for a window that has none (no `--profile` selects such a window) (`window 2 (window id 303) [Work]: …`). The id, or `(no window id)`, comes before the bracketed profile because the profile is read from the window name, which for a window without a profile prefix is the page title and can hold any text: the hint SHALL read which entries carry an id only from the text before the bracket, which the system writes from numbers, so that no profile name (one that spells `] (window id 999): `, or one that holds a line separator) changes which ways to retarget the hint gives (#374). Its hint says that no window of that profile is open; when some listed window has a profile, that the listed windows belong to other profiles and to check the `--profile` name against them, and when none has, that none of them has a profile and no `--profile` selects them; when some listed entry names an id, that `--window-id W` selects that window without `--profile`, or, where its brackets name a profile, with that profile (not with the `--profile` that was given, which matches no window); and that an entry without an id is targeted with `--window N` without `--profile`. When no entry names an id, the hint gives only that last way. The other misses for a profile with no open window (a `--window-id` target, the translation in item 2, a resolved tab that carries the profile, and `tabs` when the profile's last window closes during the command and its record carried an id; when the record had none, `tabs` resolves what was typed again and gets this item's listing) list only the note `(no window of profile "P" is open)`, under the last exception below.
+8. a `--window N` or `--window N --tab-in-window M` target resolved to its window id at command start whose window or tab is gone later in the command (#354). Its pattern names what was typed and the id, `window N (window id W at command start)` or `window N tab M (window id W at command start)`. A tab that is gone from a window that is still open lists that window's tabs, with or without `--profile`. A window that is gone lists, when the caller passes the profile beside the target (the callers of item 2 and every command that passes `--profile` to each call), that profile's tabs, or the note `(no window of profile "P" is open)`; without the profile it lists one note, which says that the command did not move on to the window now in that position and is one of two, a closed list: (i) when a lookup that names only the window did not find it (a read of its position, or an enumeration), the note says the window is no longer open; (ii) when the failed step named the window's current tab and nothing is looked up afterwards (a target without `--tab-in-window`), the note says that the window, or its current tab, could not be found, because a window that has no tab gives that step the same answer. When the listing of a pinned miss holds only notes, its hint is one of three, a closed list, and each points at `safari-browser documents` and says the command did not move on to the window now in that position: (a) the listing says the current tab could not be read (the anchor of `js`, `wait` or `save-pdf` got no answer): the window could not be read just now, and nothing says it closed; (b) the pattern names a tab: the window is no longer open, or no longer has that tab; (c) otherwise: the window is no longer open, or its current tab could not be found (the note above the hint says which of the two is known). A listing whose follow-up enumeration failed gets the hint of the scenario "the enumeration after a miss fails" instead, whatever the pattern.
+
+This list is closed: no other listing is promised to name window ids, by analogy or otherwise. These listings under `--profile` do not, each for its own reason:
+
+- the window-out-of-range misses of `--window N` and `--window N --tab-in-window M` label each window by the profile's own ordinal, adding `(Safari window N)` where the two differ, and `--window N` takes that ordinal correctly under `--profile`; their hint asks for `--window N` alone (see the paragraph on entries that name a window below);
+- a `--window-id` miss under `--profile` (whose listing `tabs` also reports when the window it read closed) and `--window-id W --tab-in-window M` with a tab out of range name each window that has an id by that id alone (`window id 303: …`), with no Safari number beside it. A record without an id is named by Safari's number instead (`window 3 (no window id): …`), and the hint treats these entries as it treats the entries of the list above, with and without an id;
+- the translation for callers that hand it a positional target without the profile, which are not yet scoped; they list every profile's tabs with Safari's numbers. `upload --native` and `upload --allow-hid` (the preflight URL read and the click) and the window check of `screenshot` build that target from the Safari window number the resolver produced, whatever target flag was given; only #353 (native-path commands by window id) removes it. The follow-up reads (length, progress, chunks, cleanup) of a large JavaScript result (`doJavaScriptLarge`, which `snapshot` uses) were such callers until #372; they now receive the target that the call resolved within the profile before it stored the result (the requirement "A large JavaScript result under a profile resolves a positional target once"). Where that resolution is still a position, because the enumeration record carries no window id, a miss that those reads report lists every profile's tabs with Safari's numbers, as before;
+- `ambiguousWindowMatch` is a different error, and it is outside the scope of #362 by the maintainer's decision. Under `--profile` its candidates still show Safari's numbers beside advice about `--window N`, which is tracked in #370;
+- the translation in item 2 for a target that `--profile` resolved to a position because its enumeration record carries no window id, when the target reaches the translation without the profile (as through `get text`): it lists every profile's tabs with Safari's numbers and no ids (#368);
+- the listing that the `--first-match` fallback gives when nothing matches names every window, not only the profile's, and it is reached only after the profile's windows matched more than once, so it is not reached;
+- a listing that is empty or made only of notes, such as `(no window of profile "P" is open)`, names no window and so no id. The hint of such a positional miss cannot name ids either: it says that no tab is listed, to read coordinates from `safari-browser documents` and to use `--window N --tab-in-window M`, or `--window N` alone when the miss names a window and no tab (`window 4`), warning that under `--profile` N counts only that profile's windows.
+
+A positional hint for entries that carry no window id SHALL name `--tab-in-window M` only where an entry names a tab (#371). When every entry names a tab (`window 2 tab 1: …`) it asks for `--window N --tab-in-window M`, as before. When no entry names a tab (a window number out of range, whose entries are `window 1: …` or `window 1 (Safari window 2): …`, and `--document N` beyond the last tab without `--profile`, whose entries are `window 1: … (1 tab(s))`) it SHALL say that each entry names a window, not a tab, and ask for `--window N` alone, the number after `window` in the entry; for a `--document N` miss it also says how `--document N` numbers the tabs. A listing with both kinds of entry, which no producer builds, asks for `--window N`, adding `--tab-in-window M` where the entry names a tab. `tabs` accepts `--window N` and `--window-id W` and rejects `--tab-in-window`; `tabs --window N` for a window that is not open, with or without `--profile`, and `tabs --window N` with no Safari window at all SHALL get a hint that does not name `--tab-in-window`. (A `tabs` miss whose listing holds an entry marked `(no window id)` still gets the hint for such entries, which adds `--tab-in-window M` where the entry names a tab; none of its entries does.)
+
+Under `--profile`, the listings of items 1 to 5 and 8 have no tab to name when the windows they are about have no tabs. Such a listing SHALL NOT be passed empty, because an empty listing renders as `(no Safari documents are currently open)`, a claim nobody checked: Safari has windows open, that profile's among them (#373). (The listing of item 7 is empty only when Safari has no window at all, and stays empty.) It SHALL be one note that says what the enumeration found. A listing of the profile's tabs (items 1, 2, 3 and 5, and the gone window of item 8) SHALL be `(no window of profile "P" has a tab)` when windows of the profile are open and none has a tab; the translation in item 2 SHALL say `(no window of profile "P" is open)` only when the enumeration lists no window of that profile. A listing of one window's tabs (item 4, `--window-id W --tab-in-window M` with a tab out of range, and the open window of item 8) SHALL be `(the window has no tabs)` when that window has none. These notes begin with `(`, so the hint is the one a listing without entries gets. Without `--profile` an empty listing is unchanged: it still renders as `(no Safari documents are currently open)`, also when it is the listing of one window that has no tabs while other windows have some.
 
 #### Scenario: URL substring with no matching document
 
@@ -287,6 +252,80 @@ When the user supplies a target flag that does not match any document (URL subst
 - **AND** user runs `safari-browser get --window 5 url`
 - **THEN** the system SHALL throw `documentNotFound` identifying the requested window index
 - **AND** the error description SHALL list available windows
+
+#### Scenario: a window number out of range asks for a window only
+
+- **WHEN** Safari has three windows
+- **AND** user runs `safari-browser tabs --window 9`
+- **THEN** the listing names each window, as in `window 1: …`
+- **AND** the hint says that each entry names a window, not a tab, and asks for `--window N`
+- **AND** the hint does not name `--tab-in-window`, which `tabs` rejects
+
+#### Scenario: a tab number out of range still asks for a window and a tab
+
+- **WHEN** Safari window 2 has two tabs
+- **AND** user runs `safari-browser get --window 2 --tab-in-window 99 url`
+- **THEN** the listing names the two tabs of window 2, as in `window 2 tab 1: …`
+- **AND** the hint asks for `--window N --tab-in-window M`
+
+#### Scenario: a miss under a profile names window ids
+
+- **WHEN** the windows of the profile `Work` are Safari windows 2 and 3, with ids 303 and 404
+- **AND** user runs `safari-browser get --url xyz --profile Work url` and no tab of `Work` matches
+- **THEN** the listing names `window 2 tab 1 (window id 303): …` and the other tabs of `Work` the same way, and no tab of another profile
+- **AND** the hint points at `--window-id W --tab-in-window M`
+- **AND** `--window-id 303 --tab-in-window 1 --profile Work` selects the tab the first entry names
+
+#### Scenario: a profile whose windows have no tabs
+
+- **WHEN** the windows of the profile `Work` are open and none of them has a tab, and a window of another profile has tabs
+- **AND** user runs `safari-browser get --url xyz --profile Work url`
+- **THEN** the listing is the one note `(no window of profile "Work" has a tab)`
+- **AND** the error does not say that no Safari documents are open, nor that no window of the profile is open
+
+#### Scenario: a tab that disappeared while the profile's windows have no tabs
+
+- **WHEN** a command's target under `--profile Work` is gone when the command reads it, and the enumeration that follows lists a window of `Work` that has no tabs
+- **THEN** the listing is the one note `(no window of profile "Work" has a tab)`, not `(no window of profile "Work" is open)`
+
+#### Scenario: a profile with no open window lists the others with their ids
+
+- **WHEN** the windows of the profile `Work` are Safari windows 2 and 3, with ids 303 and 404, and no window of the profile `Wrok` is open
+- **AND** user runs `safari-browser tabs --profile Wrok`
+- **THEN** the listing names every open window with its id and its profile, as in `window 2 (window id 303) [Work]: …`
+- **AND** the hint says that no window of that profile is open and points at `--window-id W`, not at refining a `--url` substring and not at `--window N`
+- **AND** `--window-id 303`, with or without `--profile Work`, selects Safari window 2
+
+#### Scenario: a profile name that spells an id label does not change the hint
+
+- **WHEN** no window of the profile `Wrok` is open, and the one open window has no window id in its enumeration record and a window name that gives it the profile `x] (window id 999): y`
+- **AND** user runs `safari-browser tabs --profile Wrok`
+- **THEN** the listing is `window 1 (no window id) [x] (window id 999): y]: …`
+- **AND** the hint does not offer `--window-id W`, and says that the listed window is targeted with `--window N` without `--profile`
+
+#### Scenario: a profile name that holds a line separator keeps both ways to retarget
+
+- **WHEN** no window of the profile `Wrok` is open, one open window has a window id and another has none, and both have a profile name that holds U+2028
+- **THEN** the hint gives `--window-id W` for the entry that names an id and `--window N` without `--profile` for the entry marked `(no window id)`
+
+#### Scenario: the enumeration after a miss fails
+
+- **WHEN** a command's target was found, is gone when the command reads it, and the enumeration that would list the open tabs fails with AppleScript error -1712
+- **THEN** the error lists one note saying the open tabs could not be listed, with `AppleScript error -1712`
+- **AND** the error does not say that no document is open, nor that no window of a profile is open, and contains no text of the AppleScript error message
+
+#### Scenario: the enumeration after a miss comes back malformed
+
+- **WHEN** a command's target is not found and the enumeration that would list the open tabs fails with `windowEnumerationCorrupt`
+- **THEN** the error lists one note saying the open tabs could not be listed, naming a malformed list
+- **AND** the note contains no text of the corruption reason
+
+#### Scenario: a pinned window that closes under a profile lists the profile's tabs by id
+
+- **WHEN** the windows of the profile `Work` are Safari windows 2 and 3, with ids 303 and 404, and user runs `safari-browser get url --window 2 --profile Work`
+- **AND** window 404 closes after the command read its id and before it reads the URL
+- **THEN** the pattern is `window 2 (window id 404 at command start)`, the listing is `window 2 tab 1 (window id 303): …` and the other tabs of `Work`, and no tab of another profile
+- **AND** the hint points at `--window-id W`, not at `--window N`
 
 ---
 ### Requirement: Native path URL resolution to window index
@@ -323,7 +362,7 @@ The resolver SHALL execute entirely within a single Swift process invocation (no
 ---
 ### Requirement: Window ambiguity surfaces deterministic error
 
-When a `--url <pattern>` targeting flag matches the URLs of more than one tab (in one window or in several), the system SHALL reject the invocation with `SafariBrowserError.ambiguousWindowMatch(pattern: String, matches: [(windowIndex: Int, tabIndex: Int, url: String)])`. The error description MUST list every matching window index, tab index and URL (shown as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says) and MUST say that `safari-browser documents` prints the URLs in full, so the user can retarget with a more specific substring or with `--window N --tab-in-window M` (the numbers listed are Safari's own window and tab numbers; with `--profile`, the `--window` number counts only that profile's windows, and the message SHALL say so). The system SHALL NOT silently select the first match.
+When a `--url <pattern>` targeting flag matches the URLs of more than one tab (in one window or in several), the system SHALL reject the invocation with `SafariBrowserError.ambiguousWindowMatch(pattern: String, matches: [(windowIndex: Int, tabIndex: Int, url: String)])`. The error description MUST list every matching window index, tab index and URL (shown as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says) and MUST say that `safari-browser documents` prints the URLs in full, so the user can retarget with a more specific substring or with `--window N --tab-in-window M` (the numbers listed are Safari's own window and tab numbers). Under `--profile` (#370), where the `--window` number counts only that profile's windows, the error SHALL also carry `windowIDs: [Int?]`, one element per match in the order of `matches`, and each listed candidate SHALL name its window's id the way the listings of the requirement "Document not found surfaces discoverable error" do, `[window 2 tab 2 (window id 303)]`, or `(no window id)` for an enumeration record without one; the advice SHALL then be `--window-id W --tab-in-window M`, with or without `--profile`, for a candidate that names an id, and `--window N --tab-in-window M` without `--profile` for one marked `(no window id)`, and SHALL NOT tell the user to copy a listed window number into `--window` with `--profile`. Without `--profile`, `windowIDs` is nil and the listing and advice are unchanged. The system SHALL NOT silently select the first match.
 
 #### Scenario: Multiple windows match URL substring
 
@@ -332,6 +371,13 @@ When a `--url <pattern>` targeting flag matches the URLs of more than one tab (i
 - **THEN** the system SHALL throw `ambiguousWindowMatch` with `pattern: "plaud"` and `matches` containing both plaud window indices, tab indices and URLs
 - **AND** the error description SHALL contain both `https://web.plaud.ai/file/a` and `https://web.plaud.ai/file/b`
 - **AND** the system SHALL NOT perform any keystroke or window raise
+
+#### Scenario: Ambiguity under --profile names window ids
+
+- **WHEN** Safari window 1 belongs to profile `Home` and windows 2 and 3 (ids 303 and 404) to profile `Work`, and window 2's tab 2 and window 3's tab 1 show `https://web.plaud.ai/file/a` and `https://web.plaud.ai/file/b`
+- **AND** user runs `safari-browser js --url plaud --profile Work "1"`
+- **THEN** the system SHALL throw `ambiguousWindowMatch` whose description lists `[window 2 tab 2 (window id 303)]` and `[window 3 tab 1 (window id 404)]`
+- **AND** the description SHALL advise `--window-id W --tab-in-window M` and SHALL NOT advise copying a listed window number into `--window N` with `--profile`
 
 #### Scenario: Specific substring resolves ambiguity
 
@@ -415,9 +461,9 @@ code:
 ---
 ### Requirement: Composite targeting flag --tab-in-window
 
-The CLI SHALL accept a new flag `--tab-in-window N` (1-indexed) that selects a specific tab within a Safari window. This flag SHALL be valid only when paired with `--window M`; supplying `--tab-in-window` without `--window` SHALL produce a validation error before any AppleScript executes.
+The CLI SHALL accept a new flag `--tab-in-window N` (1-indexed) that selects a specific tab within a Safari window. This flag SHALL be valid only when paired with `--window M` or `--window-id W`; supplying `--tab-in-window` without either SHALL produce a validation error before any AppleScript executes.
 
-When both `--window M` and `--tab-in-window N` are supplied, the resolver SHALL target the Nth tab of the Mth window as enumerated by `tabs of windows`. This provides a structured addressing mechanism for tabs that share an identical URL and cannot be disambiguated through `--url <substring>`.
+When both `--window M` and `--tab-in-window N` are supplied, the resolver SHALL target the Nth tab of the Mth window as enumerated by `tabs of windows`; with `--window-id W` it SHALL target `tab N of window id W`. This provides a structured addressing mechanism for tabs that share an identical URL and cannot be disambiguated through `--url <substring>`.
 
 `--tab-in-window` SHALL be mutually exclusive with `--url`, `--tab`, and `--document` (the existing exclusivity contract extends to this new flag).
 
@@ -438,13 +484,6 @@ When both `--window M` and `--tab-in-window N` are supplied, the resolver SHALL 
 - **AND** user runs `safari-browser click "button.upload" --window 1 --tab-in-window 2`
 - **THEN** the command SHALL act on the second tab specifically
 - **AND** the first tab SHALL remain unaffected
-
-
-<!-- @trace
-source: tab-targeting-v2
-updated: 2026-04-18
-code:
--->
 
 ---
 ### Requirement: First-match opt-in flag
@@ -603,7 +642,7 @@ All target-resolution paths in safari-browser SHALL apply fail-closed semantics 
 
 The policy SHALL hold regardless of which subcommand (`js`, `open`, `get`, `wait`, `storage`, `snapshot`, `upload`, `close`, etc.) invokes resolution. Exception: when `--first-match` is supplied, the command SHALL select the first match with a stderr warning; the steps of a daemon `exec.runScript` request select it without writing that warning (#220).
 
-The policy applies to every resolution. A step of one daemon `exec.runScript` request that reuses the position resolved earlier in that request, after a check that the position still shows a URL the matcher accepts, makes no resolution and so does not count matches again (Requirement: Shared target resolution in `script-exec`); the first resolution of the run, and every resolution after a failed check, applies the policy in full.
+The policy applies to every resolution. A step of one daemon `exec.runScript` request that reuses the position resolved earlier in that request, after a check that the position still shows the address it showed when it was resolved, makes no resolution and so does not count matches again (Requirement: Shared target resolution in `script-exec`); the first resolution of the run, and every resolution after a failed check, applies the policy in full.
 
 #### Scenario: js command fails closed on multi-match --url
 
@@ -640,6 +679,17 @@ The policy applies to every resolution. A step of one daemon `exec.runScript` re
 - **WHEN** Safari has two tabs matching `--url plaud` and a daemon exec run with `--url plaud` reaches its first step that needs the target
 - **THEN** that resolution SHALL fail with `ambiguousWindowMatch`
 - **AND** no step SHALL dispatch against either tab
+
+#### Scenario: an exec step after the address of the position changed
+
+- **WHEN** the position an exec run resolved shows another address before a later step, and two tabs match the pattern by then
+- **THEN** that step SHALL fail with `ambiguousWindowMatch` and SHALL NOT dispatch against either tab
+
+##### Example: a js step after another tab took the position
+
+- **GIVEN** an exec run that resolved `--url target.example` to tab 2 with `https://target.example/a`
+- **WHEN** tab 1 closes and tab 2 is then a tab with `https://target.example/b`
+- **THEN** the next `js` step fails with `ambiguousWindowMatch`, and no JavaScript runs in either tab
 
 ---
 ### Requirement: UrlMatcher sum-type encapsulates URL matching modes
@@ -958,18 +1008,19 @@ A query string can be a credential: signed links keep their signature there, and
 - the whole content of a `data:` or `javascript:` URL, shown as `data:…` / `javascript:…` (a closed pair; every other scheme is an address and keeps its path);
 - whatever follows the first 200 scalars of scheme, host and path, ending in `…`.
 
-The `?`/`#` cut SHALL NOT depend on the URL having a hierarchical form (`about:blank#x` is cut the same way), and the delimiters SHALL be found among Unicode scalars, so that a combining mark after `?` or `#` cannot hide them. The redaction SHALL be idempotent. The places are a closed list of six, and no other place is covered on the ground that it resembles one:
+The `?`/`#` cut SHALL NOT depend on the URL having a hierarchical form (`about:blank#x` is cut the same way), and the delimiters SHALL be found among Unicode scalars, so that a combining mark after `?` or `#` cannot hide them. The redaction SHALL be idempotent. The places are a closed list of seven, and no other place is covered on the ground that it resembles one:
 
 1. the listing of open tabs in `documentNotFound`;
 2. the candidates of `ambiguousWindowMatch`;
 3. the "Target position now shows" line of `targetTabChanged`;
 4. the stderr warning that `--first-match` writes, and the listing it gives when nothing matches;
 5. the note that `js` writes to stderr when the code navigated the page;
-6. the error `upload` raises when the page navigated away during the upload.
+6. the error `upload` raises when the page navigated away during the upload;
+7. the warning `open` writes when a tab still runs the PDF it was navigated away from (#322).
 
-The redaction SHALL be applied where the error's payload is built, because a daemon's wire error and the `error` field of its log line print the payload rather than the rendered description. `ambiguousWindowMatch` also redacts when it renders, which is harmless because the redaction is a fixed point. `targetTabChanged` carries its URL as a `RedactedURL`, a type that redacts what it is built from and has no string-literal conversion, so its payload cannot hold an unredacted URL; no producer passes a URL to it yet (all three pass none), so that guarantee is for the first one that does. `documentNotFound` has no such type: its strings are redacted where each of its producers builds them. Labels around the URL (such as `window 1 [Work]:`, tab counts, `(unknown)`) SHALL be unchanged, except that the candidates of `ambiguousWindowMatch` gain their tab number, `[window N tab M]`, because with the query removed it is what tells two tabs of one window apart. The messages that list URLs (the listing of `documentNotFound`, the candidates of `ambiguousWindowMatch`, and the `--first-match` warning) SHALL say that they are shown shortened and that `safari-browser documents` prints them in full — these three messages and no others, not by analogy: the `js` note, the `upload` error and the `targetTabChanged` line carry their own wording. A hint that tells the person how to retarget SHALL NOT promise that the number in front of a listed entry is what `--document N` takes: a listing can be scoped to one window or narrowed by `--profile`, and `--document N` numbers the tabs as `safari-browser documents` does. A hint SHALL NOT speak of listed URLs as if there were some when the listing is empty.
+The redaction SHALL be applied where the error's payload is built, because a daemon's wire error and the `error` field of its log line print the payload rather than the rendered description. `ambiguousWindowMatch` also redacts when it renders, which is harmless because the redaction is a fixed point. `targetTabChanged` carries its URL as a `RedactedURL`, a type that redacts what it is built from and has no string-literal conversion, so its payload cannot hold an unredacted URL; no producer passes a URL to it yet (all three pass none), so that guarantee is for the first one that does. `documentNotFound` has no such type: its strings are redacted where each of its producers builds them. Labels around the URL (such as `window 1 (window id 101) [Work]:`, tab counts, `(unknown)`) SHALL be unchanged by the redaction, except that the candidates of `ambiguousWindowMatch` gain their tab number, `[window N tab M]`, because with the query removed it is what tells two tabs of one window apart. (The listings in the closed list of the requirement "Document not found surfaces discoverable error" name each window's id under `--profile`, for a different reason: see that requirement.) The messages that list URLs (the listing of `documentNotFound`, the candidates of `ambiguousWindowMatch`, and the `--first-match` warning) SHALL say that they are shown shortened and that `safari-browser documents` prints them in full — these three messages and no others, not by analogy: the `js` note, the `upload` error, the warning of `open` and the `targetTabChanged` line carry their own wording. A hint that tells the person how to retarget SHALL NOT promise that the number in front of a listed entry is what `--document N` takes: a listing can be scoped to one window or narrowed by `--profile`, and `--document N` numbers the tabs as `safari-browser documents` does. A hint SHALL NOT speak of listed URLs, or of the coordinates of listed entries, as if there were some when the listing is empty or holds only notes (#362).
 
-Not covered, and not by analogy: the person's own input (the `--url` pattern and the description of what was expected); the output of `documents`, `tabs` and `cloud-tabs`, which the person asks for directly; the `result` field of a daemon's log line, which records what a command returned (#230); and the URLs of resources a command fetches or a page loads (`save-image` download errors, for example), which are a different class and are tracked separately (#229). A secret that is part of the path (a reset link `/reset/<token>`, a webhook path) is not recognisable as one and is shown, because the host and path are what identify a tab; only what can be recognised is removed (a query, a fragment, credentials, path parameters, a data payload). A URL parser removes ASCII tab, LF and CR from anywhere, so the redaction removes them first, and what is shown has none. Where a parser and a plain reading of the text still differ, the redaction takes the reading that removes more: a backslash or an extra slash after a scheme begins an authority for credentials. The one exception goes the other way on purpose: the authority whose path parameters are removed starts after exactly two slashes, so in `file:///app;jsessionid=SECRET/x` the first segment is path and its parameter is removed. A URL inside a path that has fewer than two slashes after its scheme (`https:user:pw@host`) is not recognised as having an authority; Safari spells its own tab URLs canonically, and an embedded one is path text.
+Not covered, and not by analogy: the person's own input (the `--url` pattern and the description of what was expected); the output of `documents`, `tabs` and `cloud-tabs`, which the person asks for directly; the `result` field of a daemon's log line, which records what a command returned (#230); and the URLs of resources a command fetches or a page loads (`save-image` download errors, for example), which are a different class: what `save-image` prints of them is in the `save-image` specification (#229). A secret that is part of the path (a reset link `/reset/<token>`, a webhook path) is not recognisable as one and is shown, because the host and path are what identify a tab; only what can be recognised is removed (a query, a fragment, credentials, path parameters, a data payload). A URL parser removes ASCII tab, LF and CR from anywhere, so the redaction removes them first, and what is shown has none. Where a parser and a plain reading of the text still differ, the redaction takes the reading that removes more: a backslash or an extra slash after a scheme begins an authority for credentials. The one exception goes the other way on purpose: the authority whose path parameters are removed starts after exactly two slashes, so in `file:///app;jsessionid=SECRET/x` the first segment is path and its parameter is removed. A URL inside a path that has fewer than two slashes after its scheme (`https:user:pw@host`) is not recognised as having an authority; Safari spells its own tab URLs canonically, and an embedded one is path text.
 
 #### Scenario: a signed URL in the not-found listing
 
@@ -999,6 +1050,17 @@ Not covered, and not by analogy: the person's own input (the `--url` pattern and
 - **WHEN** `upload --js` finds the page at another URL after a chunk, and the two URLs are `https://app.example/a?token=SECRET` and `https://app.example/b?token=SECRET`
 - **THEN** the error names `https://app.example/a?…` and `https://app.example/b?…` and not the token
 - **AND** when the two look the same once redacted (the raw URLs `https://app.example/a?token=A…` and `https://app.example/a?token=B…` both become `https://app.example/a?…`), the error says that they differ in a part that is not shown
+
+#### Scenario: open from a PDF with a signed address
+
+- **WHEN** `open` navigates a tab that shows a PDF, and after 5 s the tab still runs that PDF
+- **THEN** the warning names the address of the PDF without its query and fragment
+
+##### Example: the query of the PDF
+
+- **GIVEN** the tab shows `https://conf.example/p.pdf?X-Signature=SECRET#page=1`
+- **WHEN** `open https://conf.example/news` leaves it there
+- **THEN** the warning names `https://conf.example/p.pdf?…`, and `SECRET` is not in it
 
 #### Scenario: credentials and non-hierarchical URLs
 
@@ -1030,3 +1092,401 @@ Not covered, and not by analogy: the person's own input (the `--url` pattern and
 
 - **WHEN** a tab's URL contains `?` followed by U+0301 and then a query
 - **THEN** the query is still removed
+
+---
+### Requirement: Target a window by its stable id
+
+The system SHALL accept a global `--window-id <id>` flag on every subcommand that composes the shared targeting options. The value SHALL be a positive integer naming a Safari window by its AppleScript `id of window`, which does not change while the window exists. Without `--tab-in-window`, the target SHALL be the current tab of that window: `js`, `wait` and `save-pdf` SHALL read its index once at command start and fail if a different tab becomes current (the same check `--window <n>` has); other commands SHALL address it as `document of window id <id>`, that window's current tab at each Apple event, with or without `--profile`. With `--tab-in-window <m>`, the target SHALL be the `m`-th tab of that window, referenced as `tab m of window id <id>`; `js`, `wait` and `save-pdf` SHALL check that it exists before running anything.
+
+`--window-id` SHALL be mutually exclusive with `--window`, `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--tab` and `--document`; a combination SHALL be rejected with a validation error before Safari is contacted. `--tab-in-window` SHALL be accepted with either `--window` or `--window-id`. When `--profile <name>` is also given, the window SHALL belong to that profile; otherwise the command SHALL fail without acting. When no window has the given id, or the window has no tab `m`, the command SHALL fail with a document-not-found error and SHALL NOT fall back to the front window or to any other window; without `--profile` the error for a missing window SHALL list no window's tabs, the error for a missing tab SHALL list no other window's tabs, and both SHALL point at the window ids rather than at `--window <n>`. When the profile check fails, the error SHALL list only the windows of the requested profile, and when that profile has no window open it SHALL list none. A value below 1 SHALL be rejected with a validation error. `close`, `screenshot`, `pdf`, and `upload` on its native paths (`--native`, `--allow-hid`, or the default when Accessibility is granted) SHALL find the window by its id; acting on it by id end to end is out of scope here (safari-browser#353). This list of commands is closed. `documents` lists every tab and `wait <ms>` / `wait --jitter` read no tab: they accept the flag and do not use it, as they do `--window <n>`.
+
+#### Scenario: Current tab of a window by id
+
+- **WHEN** user runs `safari-browser get url --window-id 4711`
+- **AND** Safari has a window whose id is 4711 and whose current tab shows `https://example.com/a`
+- **THEN** the command prints `https://example.com/a`
+
+#### Scenario: A tab of a window by id
+
+- **WHEN** user runs `safari-browser js --window-id 4711 --tab-in-window 2 "document.title"`
+- **THEN** the script runs in `tab 2 of window id 4711`
+- **AND** a change of window order between resolution and execution does not redirect it
+
+#### Scenario: Window id that does not exist
+
+- **WHEN** user runs `safari-browser get url --window-id 9999`
+- **AND** no Safari window has the id 9999
+- **THEN** the command fails with a document-not-found error
+- **AND** no JavaScript runs in any tab and no tab or window is changed
+
+#### Scenario: Tab that does not exist in a window named by id
+
+- **WHEN** user runs `safari-browser js --window-id 4711 --tab-in-window 9 "1"`
+- **AND** window 4711 has three tabs
+- **THEN** the command fails with a document-not-found error
+- **AND** the script runs in no tab
+
+#### Scenario: Window id outside the requested profile
+
+- **WHEN** user runs `safari-browser get url --window-id 4711 --profile Work`
+- **AND** window 4711 belongs to the profile `Personal`
+- **THEN** the command fails without reading the window
+
+#### Scenario: Window id with a profile that has no window open
+
+- **WHEN** user runs `safari-browser get url --window-id 4711 --profile Work`
+- **AND** no window of the profile `Work` is open
+- **THEN** the command fails with a document-not-found error
+- **AND** the error lists no tab URL of any other profile
+
+#### Scenario: Window id combined with another targeting flag
+
+- **WHEN** user runs `safari-browser get url --window-id 4711 --window 1`
+- **THEN** the system rejects the invocation with a validation error naming both flags
+
+#### Scenario: Window id below one
+
+- **WHEN** user runs `safari-browser get url --window-id 0`
+- **THEN** the system rejects the invocation with a validation error
+
+#### Scenario: Window id in an exec script
+
+- **WHEN** user runs `safari-browser exec --window-id 4711` with a script whose steps read the page
+- **THEN** every step targets the current tab of window 4711 in the in-process path and in the subprocess path alike
+
+---
+### Requirement: Window number resolved to its id at command start
+
+The commands in the closed list below SHALL resolve `--window <n>`, and `--window <n> --tab-in-window <m>`, to the stable id of the window that is the `n`-th window when the command starts, once, after the command's own argument checks and before any other Apple event of the command, and SHALL then address that window as `--window-id <id>` addresses it (see "Target a window by its stable id"): without `--tab-in-window`, the current tab of that window at each Apple event; with `--tab-in-window <m>`, `tab <m> of window id <id>`, where `<m>` stays a position inside that window at each Apple event (#188). No AppleScript sent after the id was read SHALL address the target window by its position; an enumeration that lists every window is not addressing the target. `--window <n>` keeps its meaning: `n` counts windows from the front, and with `--profile <name>` it counts only that profile's windows, at the moment the command starts. Seven argument checks SHALL be made before the pin, and so before Safari is contacted; the list is closed, and only these seven are moved or kept in front of it: (1) a `scroll` direction; (2) a `set media` scheme; (3) a `press` with no key name; (4) a `find` locator; (5) an `exec` script whose `--script` file does not exist, or that does not parse or exceeds `--max-steps`; (6) `upload`'s check that the file exists; (7) `upload`'s 10 MB limit, when it takes its JavaScript path by default (with `--js` that limit is checked at parse time). The daemon's validation of a script-run request (its envelope, its script, and whether a step's command and arguments are ones it runs in-process) also comes before the attempt the daemon makes; it belongs to script-exec and is not part of this list. `find` still makes its action check ("Action must be click or fill") and its text check ("fill action requires text argument") after its lookup has run in Safari, as it did before this requirement, which does not cover them. Checks made by ArgumentParser's `validate()` run at parse time and are not part of this rule.
+
+Without `--profile`, the id SHALL be read with one query that names window `n` (with `--tab-in-window <m>`, the same query SHALL also read the window's tab count, and the id SHALL be used only when `1 <= m <= tab count`); the query SHALL NOT probe for dialogs. With `--profile`, the id SHALL be the one a single profile-scoped enumeration reads for that window (for `--tab-in-window <m>`, the enumeration's tab `m` of that window), without a dialog probe; that enumeration SHALL be the profile check for the whole command, and later Apple events of the command SHALL NOT enumerate again to check the id against the profile (a window's profile does not change while it is open). Only a check made by the process that sends the Apple events SHALL count as that check. The private record of `<n>` that `exec` hands to each step with `--window-id <id>` words a miss; it SHALL NOT be taken as proof that the id belongs to the profile, whether it arrives in a command's arguments or in a request to the daemon. An id that arrives with that record under `--profile` SHALL be checked against the profile by its receiver before anything is read from or written to that window: once, when the command starts, by a command in the closed list below; once per request, by the daemon when it runs a script, and before the tab-ownership marker reads the title when the request carries one; and, by a command outside the list, exactly as a `--window-id <id>` the user typed is checked.
+
+When the id cannot be read — no `n`-th window, a window with no tab, a tab `m` outside the window, an enumeration record without a window id, or, without `--profile`, a query that does not answer — the command SHALL keep the positional target, so that its first step fails, or runs, exactly as it did before this requirement, and SHALL write one note to stderr saying that `--window <n>` is looked up by its position at each step. `exec` is the one exception to the note: when its script is handed to the daemon, `exec` SHALL NOT write the note for its own failed read, because the daemon makes one more attempt (see script-exec, "Shared target resolution"); the note is then written only if that attempt fails too. Under `--profile`, an enumeration that times out or fails SHALL be reported as the command's error, not retried by the first step; for `exec` that command is `exec` itself, so no step runs and no per-step result is printed (see script-exec, "Shared target resolution"). `tab is-marked` and `tab unmark` SHALL report it with the exit status they give any other error, 2, and never with 1, which `tab is-marked` gives for a tab that carries no marker; the same holds for an id of another profile refused at command start. A cancelled command SHALL stop instead.
+
+When the window whose id was read closes before a later step, or the tab `m` of it is gone, that step SHALL fail with a document-not-found error and SHALL NOT act on the window now in position `n`, on the front window, or on any other window. The error's pattern SHALL begin with `window <n> (window id <id> at command start)` (with `--tab-in-window`, `window <n> tab <m> (window id <id> at command start)`); it SHALL end with ` (profile: "<name>")` in two cases only, a closed list: (1) the check against `--profile` of an id at command start fails, because the id is not one of that profile's windows (this is what an `exec` step, or the daemon, reports for an id of another profile), and (2) a `js`, `wait` or `save-pdf` step under `--profile` cannot read the window's current tab. A pinned window that closes after the pin SHALL NOT get the suffix. The error's listing and hint SHALL be those of item 8 of "Document not found surfaces discoverable error". `js`, `wait` and `save-pdf` steps of an `exec` run that receive the resolved id SHALL name `<n>` the same way. Commands that resolve `--profile` once and pass no profile to their later calls (`get text`, `get html`, `save-image`, `upload` on its JavaScript path, `open`) list, for a window that is gone, the note of a window that is gone, not the profile's tabs.
+
+The commands are a closed list: `back`, `check`, `uncheck`, `click`, `console`, `cookies get`, `cookies set`, `cookies clear`, `dblclick`, `drag`, `errors`, `fill`, `find`, `focus`, `forward`, every `get` subcommand, `highlight`, `hover`, every `is` subcommand, every `mouse` subcommand, `open` when it navigates (not `--new-tab` or `--new-window`), `press`, `reload`, `save-image`, `scroll`, `scrollintoview`, `select`, `set media`, `snapshot`, every `storage` subcommand, `tab is-marked`, `tab unmark`, `type`, `upload` on its JavaScript path (`--js`, or the default without Accessibility), and `exec` (only when some step, or the tab-ownership marker, uses the exec-level target). The exceptions are also a closed list, each for its own reason: `js`, `wait` and `save-pdf` already resolve `--window <n>` once at command start and additionally require the current tab not to change; `tabs`, `tab focus`, `tab new` and `open --new-tab` read the window's id themselves before acting, and `exec` runs none of them (nor `tab <n>`, `open` or `close`) as a step, so none of them receives the id `exec` read (script-exec, Phase 1 command coverage; safari-browser#377); `tab <n>` with `--window <n>` and no `--profile` switches the tab in a single Apple event that names the window by its position (with `--profile` it uses the id the profile-scoped enumeration read); `pdf-cache get` reads one tab URL through a seam its tests inject, and nothing after it addresses the window; `close`, `screenshot`, `pdf`, and `upload` on its native paths are out of scope (safari-browser#353); `open --new-window`, `documents` and `wait <ms>` read or act on no existing tab; and a command given no targeting flag keeps the front window, looked up at each Apple event (safari-browser#287), except `open --replace-tab`, which reads the id of the front window once (navigation, "Open URL in current tab"). A command added later that composes the shared targeting options SHALL resolve `--window <n>` this way or be added to this list of exceptions.
+
+`click --mark-tab` (and `--mark-tab-persist`) SHALL resolve the id before it reads and rewrites the title, so the wrap, the click and the unwrap address the same window by id.
+
+`save-image` checks its target once before it reads the element. For `save-image --window <n>` without `--tab-in-window` and without `--profile`, that check SHALL be one query that names the window by the id read at command start and asks for its position, bounded at 2 seconds, and SHALL NOT enumerate the windows. A not-found answer to that query SHALL be the document-not-found error above, with the note of a window that is no longer open. Any other failure of it (a timeout, for instance) SHALL be the command's error, and the element SHALL NOT be read; before this requirement a failed id read at that point was ignored and the command went on.
+
+The id read at command start is not carried to the next command: a second command started with `--window <n>` reads the `n`-th window again.
+
+#### Scenario: A window raised mid-command does not redirect later steps
+
+- **WHEN** user runs `safari-browser click --mark-tab --window 2 "#go"`
+- **AND** window 2 has id 4711 when the command starts
+- **AND** another window is raised to position 2 after the first Apple event
+- **THEN** the title is read and wrapped, the element is clicked, and the title is unwrapped in `window id 4711`
+- **AND** no AppleScript sent after the id was read addresses `window 2`
+
+#### Scenario: A window closed mid-command fails closed
+
+- **WHEN** user runs `safari-browser get text --window 2 "#log"`
+- **AND** window 2 has id 4711 when the command starts and closes before the text is read
+- **THEN** the command fails with a document-not-found error whose pattern is `window 2 (window id 4711 at command start)`
+- **AND** no text is read from the window now in position 2 or from the front window
+
+#### Scenario: A tab of a window number
+
+- **WHEN** user runs `safari-browser get url --window 1 --tab-in-window 3`
+- **AND** window 1 has id 4711 and five tabs when the command starts
+- **THEN** every reference after the id was read is `tab 3 of window id 4711`
+
+#### Scenario: The id cannot be read at command start
+
+- **WHEN** user runs `safari-browser get url --window 5` and Safari has two windows
+- **THEN** the command writes one note that `--window 5` is looked up by its position, keeps it as a position, and fails with the document-not-found error that lists the open windows, as it did before this requirement
+
+#### Scenario: A tab outside the window at command start
+
+- **WHEN** user runs `safari-browser get url --window 1 --tab-in-window 9` and window 1 has three tabs
+- **THEN** the command keeps the positional target and fails with the document-not-found error it reported before this requirement
+
+#### Scenario: Window number within a profile
+
+- **WHEN** user runs `safari-browser click --mark-tab --window 1 --profile Work "#go"`
+- **AND** the first window of the profile `Work` is Safari's window 3, whose id is 4711
+- **THEN** the id 4711 is read from one profile-scoped enumeration at command start
+- **AND** the title reads and writes and the click address `window id 4711` without enumerating the windows again
+
+#### Scenario: A resolved id of another profile is refused by its receiver
+
+- **GIVEN** window id 4711 belongs to profile `Home`
+- **WHEN** the daemon receives a script-run request whose target is `--window-id 4711` with the private record of window number 1 and `--profile Work`
+- **THEN** no step SHALL read from window 4711 and its title SHALL NOT be rewritten
+- **AND** each step that uses the request's target SHALL fail with a document-not-found error whose pattern is `window 1 (window id 4711 at command start) (profile: "Work")`; a request that carries the tab-ownership marker SHALL fail as a whole with that error
+- **AND** the same arguments given to `get url` SHALL fail the same way before any tab is read
+
+#### Scenario: A stuck Safari under a profile
+
+- **WHEN** user runs `safari-browser get url --window 1 --profile Work` and the enumeration at command start times out
+- **THEN** the command fails with that timeout after one enumeration
+
+#### Scenario: The marker probes keep their exit status when the pin fails
+
+- **WHEN** user runs `safari-browser tab is-marked --window 1 --profile Work` or `safari-browser tab unmark --window 1 --profile Work` and the enumeration at command start times out
+- **THEN** the command exits with status 2 and reads no title
+- **AND** `tab is-marked` SHALL NOT exit with status 1, which means the tab carries no marker
+
+#### Scenario: save-image cannot read the position of the pinned window
+
+- **WHEN** user runs `safari-browser save-image out.png --element img --window 2`, window 2 has id 4711 when the command starts, and the query for the position of window id 4711 times out
+- **THEN** the command fails with that timeout and reads no element
+
+#### Scenario: A window-level miss that nothing checked
+
+- **WHEN** user runs `safari-browser get url --window 2`, window 2 has id 4711 when the command starts, and the read of the current tab of window id 4711 answers that the object was not found
+- **THEN** the command fails with a document-not-found error whose pattern is `window 2 (window id 4711 at command start)`
+- **AND** its one note says that the window, or its current tab, could not be found, and does not say that the window is no longer open
+- **AND** no AppleScript is sent after the failed read
+
+#### Scenario: open --replace-tab reads the id of the front window once
+
+- **WHEN** user runs `safari-browser open <url> --replace-tab` with no targeting flag
+- **THEN** the id of the front window is read once, and the page is loaded in the current tab of the window with that id
+
+##### Example: the front window has id 101
+
+- **GIVEN** the front window has id 101
+- **WHEN** user runs `safari-browser open https://n.example/ --replace-tab`
+- **THEN** the id of window 1 is read by one AppleScript, and the script that loads the page addresses `window id 101` and not `window 1`
+
+#### Scenario: Other targeting flags are not resolved
+
+- **WHEN** user runs a listed command with `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--document`, `--tab`, `--window-id`, `--profile` alone, or no targeting flag
+- **THEN** no AppleScript is sent to resolve a window id before the command's own steps
+
+---
+### Requirement: A large JavaScript result under a profile resolves a positional target once
+
+A JavaScript result too large for one answer is stored in the page and read back by one call of the bridge (`doJavaScriptLarge`, which `snapshot` falls back to) over several round trips: the store first, then a read of the length and the reads of the chunks. Depending on the answers and on whose slot it is, the call also reads the progress of the stored code and removes the slot. When the bridge is called with a profile and a target that is still a position (the front window, window N, or tab M of window N), it SHALL resolve the target within the profile once, before the store, and SHALL give every round trip of the call that resolution: the window's id when the enumeration record carries one, and Safari's own window number when it carries none. The resolution has applied the profile, so the store SHALL NOT be given the profile again: given it, a number that is already Safari's own would be counted within the profile a second time. A target that already names a window by its id is not resolved here, and the store is given the profile with it; `--window-id`, a resolved tab, and a `--window N` whose id was read at command start (#354) arrive that way. Without a profile a positional target is passed on as it is, and no enumeration is read to resolve it.
+
+With a window id, every round trip addresses the window the result was stored in, and a miss that a round trip after the resolution reports names `window id W`, not the `--window N` that was typed (a failure to remove the slot is not reported). Without one (the record carried no id) the resolution is a position, not a window: each round trip looks that position up again, so a window raised during the call can move the later round trips to another window, and a miss that a round trip reports names Safari's own window number and lists every profile's tabs (the exception named in the requirement "Document not found surfaces discoverable error").
+
+A window-level target (the front window, or window N) is resolved to a window, not to a tab: each round trip reads the tab that is current in that window at that moment, as it does without a profile.
+
+`snapshot` makes its first read with one call of its own and calls this read, with the same target, only when that answer is empty or is not a JSON object or array. With a profile, when that target is still a position, the two calls resolve it separately, each within the profile: the second can fail in a resolution of its own after the first call succeeded, and that failure is the resolver's `documentNotFound`, not a miss of a read.
+
+#### Scenario: a window number under a profile
+
+- **WHEN** the windows of the profile `Work` are Safari windows 2 and 3, with ids 303 and 404, and Safari's front window belongs to another profile
+- **AND** the bridge's large read is called with window 2 as a position and the profile `Work` (a `--window 2 --profile Work` whose window id could not be read at command start)
+- **THEN** the store, the length read, every chunk read and the cleanup address window id 404
+- **AND** the windows are listed once for the call
+
+#### Scenario: a profile with no other target flag
+
+- **WHEN** the windows of the profile `Work` are Safari windows 2 and 3, with ids 303 and 404, and Safari's front window belongs to another profile
+- **AND** the bridge's large read is called with the front window and the profile `Work` (`--profile Work` and no other target flag)
+- **THEN** every round trip addresses window id 303, and none addresses Safari's front window
+
+#### Scenario: an enumeration record without a window id
+
+- **WHEN** the enumeration carries no window ids and the first window of the profile `Work` is Safari's window 2
+- **AND** the bridge's large read is called with window 1 as a position and the profile `Work`, and no window is raised during the call
+- **THEN** every round trip addresses Safari's window 2
+- **AND** the store does not take that 2 for the second window of `Work`
+
+#### Scenario: without a profile
+
+- **WHEN** the bridge's large read is called with window 2 as a position and no profile, and the read succeeds
+- **THEN** every round trip addresses Safari's window 2, and no enumeration is read
+
+---
+### Requirement: A tab resolved from a URL pattern is checked again when its content is read
+
+When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its page-text read (`get text` without a selector) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab unmark`, for one) is checked and made again in the same way, warnings included. What `tab unmark` writes comes from the title it read, so it SHALL write only in a tab that still has that title, whether its characters are composed or not. There are two exceptions: the page steps of `screenshot` (`--full`, `--element`) check the position of the tab, not its URL, as the screenshot specification says, and the click of `upload --native` goes to the current tab of the window by its number (#353).
+
+When the check fails, or the tab or its window is gone, the pattern SHALL be looked up once more, within the profile the tab was resolved in, and the read SHALL be made again only in a tab of the same window. Otherwise the command SHALL fail and SHALL NOT print the other page's content.
+
+With `--first-match`, a command that hands the flag to those reads SHALL apply it to that second lookup as well: when several tabs match by then, the first of them is taken, and when it is in the same window the read is made there. Once that read was answered and an empty text was not found to be a dialog's doing, a second warning on standard error names the tab; when the second lookup ends on a tab that changed again, the command fails and that warning SHALL NOT be printed. When a single tab matches by then, it is used without a warning. Two commands print no second warning: `save-pdf`, whose output has the address that was read, and `wait --js`. What a `wait` does when its tab leaves the URL is the matter of the `wait` specification, which says that the wait fails; `wait --js` does not do that yet when another tab matches (#475).
+
+When a later read of a long element comes to a tab that has no such element, `get text` and `get html` SHALL fail with the error for an element that was not found. The later reads of one command (a text or HTML too long for one answer, the steps of `find`, the second read of `snapshot`, `js --large`) SHALL go to the tab the read before them was answered by, so that tab is looked up once and named once. What a read in parts stored is in the page of one tab: when that tab changes in the middle, the command fails. The element that `find` found is in the page of one tab as well: when a later step comes to another tab, or the page no longer has the element, the command SHALL fail and SHALL NOT click or fill anything, not an element that an earlier `find` left there either. When `js` sent its code to another tab than the one whose address it had read, that address SHALL NOT be used to tell a navigation. When the code itself took its tab away from the pattern, `js` SHALL report that navigation, whether no other tab, one or several match by then, and SHALL NOT name another tab: nothing ran there. It SHALL report a navigation only for code that is known to run: code that parses here in one of the two forms, or whose reply said that its result is ready to be read, or whose result had a length when it was asked for, which an empty result has too. For other code (it parses in neither form here, or is too long to be checked) the page can have left by itself at any moment, so `js` SHALL fail then, SHALL NOT say that the code navigated the page or ran, and SHALL NOT send it in its second form once it has seen that the page changed. The check and the second form are separate steps: a page that leaves between them is not seen, and the second form then goes to the page that came. `js --large` reads its result in steps, so its tab can also be closed or moved in between. It SHALL compare the addresses of all tabs of the window from before the code was sent with those afterwards, and SHALL report a navigation only when the tab at its place shows another address, the tabs to its left show what they showed, and those to its right are all still there in their order; tabs that were opened meanwhile do not matter. It SHALL NOT report one when the address the tab had is on the right once more than before, because a new tab in front of it pushed it aside, or when its place shows the address the next tab had, because it was closed. A navigation to the address of the next tab, and one whose code opened a second tab at the old address on its right, look the same and are not reported either. Otherwise it SHALL fail, also when the code did navigate its tab and another tab was closed, moved or navigated meanwhile. This holds for every target, with and without a URL flag, but a command whose target is the current tab of a window fails before that when another tab has become the current one, as it does elsewhere. Safari has no id for a tab, so one case looks the same and is taken for a navigation: the tab is closed and a new one is opened in its place, as when the tab was the last one. When a new tab comes in front of a tab that navigates as well, the address that is reported is the one of the new tab. A navigation of that tab that somebody else made meanwhile is taken for one of the code. Without `--large`, and with it when Safari gave no id for the window of the target, only the address at the position of the tab is compared, so a tab that is closed right after the code ran can be taken for one that navigated. A step of `exec` that a daemon runs itself prints none of these warnings, as it does not print the first one; a step that `exec` runs as a command of its own prints what that command prints. `get text`, `get html`, `get value` and the element read of `save-image` hand the flag on. `save-image --with-cookies` SHALL NOT: with several other matches it fails as ambiguous. A single other match in the same window is still used there, and the cookie download then looks its target up for itself, so the two steps are not guaranteed to run in one tab.
+
+#### Scenario: A resolved tab that navigates before get text reads it
+
+- **WHEN** a URL flag matches one tab, and that tab navigates to a URL the pattern does not match after the resolution and before the read
+- **THEN** `get text` fails with the target-changed error
+- **AND** prints no text
+
+##### Example: each URL flag
+
+| Flag | Tab at resolution | Tab at the read | Result |
+| ---- | ----------------- | --------------- | ------ |
+| `--url w1.example/2` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
+| `--url-exact https://w1.example/2` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
+| `--url-endswith w1.example/2` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
+| `--url-regex w1\.example/2$` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
+
+#### Scenario: The first match navigates away before the read
+
+- **WHEN** `--url w1.example --first-match` was resolved to tab 1 of a window whose tabs 1, 2 and 3 match, and tab 1 navigates elsewhere before the read
+- **THEN** the read is made in tab 2 of that window
+- **AND** standard error names tab 2 in a second `--first-match` warning
+
+##### Example: each command
+
+| Command | First read goes to |
+| ------- | ------------------ |
+| `get text` | tab 2 |
+| `get text "#sel"` | tab 2 |
+| `get html "#sel"` | tab 2 |
+| `save-image out --element svg` | tab 2 |
+
+##### Example: get value
+
+- **GIVEN** the same window, and tab 1 navigates elsewhere right after the first lookup
+- **WHEN** `get value "#f" --url w1.example --first-match` runs
+- **THEN** the value is read in tab 2, and standard error names tab 1 and then tab 2
+
+##### Example: a long text
+
+- **GIVEN** the same window, tab 2 holds a text too long for one answer, and tab 1 navigates elsewhere before the first read, or only before the text is read in parts
+- **WHEN** `get text --url w1.example --first-match` runs
+- **THEN** the whole text of tab 2 is printed, the tabs were listed twice, and standard error names tab 1 and then tab 2, each once
+
+##### Example: tab unmark
+
+- **GIVEN** tab 1 has a marked title and tab 2 has the title `second`, marked or not, and tab 1 navigates elsewhere after the first lookup
+- **WHEN** `tab unmark --url w1.example --first-match` runs
+- **THEN** the title of tab 2 is `second` without a marker, and no tab gets a title of another
+
+##### Example: tab unmark, composed characters
+
+- **GIVEN** a marked title with `が` and `é` as single characters, and a script that arrives in Safari with them decomposed
+- **WHEN** `tab unmark` runs
+- **THEN** the marker is gone and the title reads as before
+
+##### Example: js --large, before the code is sent
+
+- **GIVEN** tabs 1 and 2 match, and tab 1 leaves the pattern after `js --large '__reload()'` made the place for its result there
+- **WHEN** the code runs in tab 2 and replaces the page at the same address
+- **THEN** the command fails because the page was replaced, no navigation is reported, and tab 2 is named once
+
+#### Scenario: The cookie download does not follow the first match
+
+- **WHEN** `save-image --with-cookies` was resolved with `--first-match`, the tab navigates elsewhere before the read, and several other tabs match
+- **THEN** the command fails as ambiguous and reads no tab
+
+##### Example: several other matches
+
+- **GIVEN** tabs 1, 2 and 3 of one window match `w1.example`, and tab 1 navigates elsewhere right after the first lookup
+- **WHEN** `save-image out --element img --with-cookies --url w1.example --first-match` runs
+- **THEN** it fails with the ambiguous-match error, and standard error names tab 1 only
+
+#### Scenario: The code of js navigates its own tab
+
+- **WHEN** `js` runs code in the tab `--url` found, and the code takes that tab to an address the pattern does not match
+- **THEN** the command reports the navigation and the new address, and the exit code is 0
+
+##### Example: with and without another match
+
+- **GIVEN** `--url w1.example --first-match` found tab 1, and tab 2 matches as well, or no other tab does
+- **WHEN** the code, with and without `--large`, takes tab 1 to `https://elsewhere.example/home`
+- **THEN** the note names that address, and no warning names tab 2
+
+##### Example: two more tabs that match
+
+- **GIVEN** `js --large --url w1.example` found tab 1, the only one that matched
+- **WHEN** two tabs that match are opened, and the code takes tab 1 to `https://elsewhere.example/home`
+- **THEN** the note names that address, and the exit code is 0
+
+##### Example: two more tabs that match, without --large
+
+- **GIVEN** the same, and code that gives 300,000 characters
+- **WHEN** `js` runs without `--large`, and the tabs change before the result is read back
+- **THEN** the note names that address, and the exit code is 0
+
+##### Example: a window without an id
+
+- **GIVEN** `js --large` whose target is the front window by its position, because its id could not be read
+- **WHEN** the address at that position is another one after the code ran
+- **THEN** that counts as a navigation, as it does without `--large`
+
+#### Scenario: Code that is not known to run
+
+- **WHEN** `js` was given code that parses in neither form here, or that is too long to be checked, and the page goes to another address while the command runs
+- **THEN** the command fails, and does not say that the code navigated the page
+
+##### Example: at any moment, for any target
+
+- **GIVEN** `js 'var ('`, with and without `--large`, and with no target, `--window 1`, `--url w1.example` or `--url w1.example/1`
+- **WHEN** the page goes from `https://w1.example/1` to `https://w1.example/new` by itself after any one of the scripts that the command sends
+- **THEN** the exit code is not 0, and standard error does not say that the code navigated the page
+
+##### Example: after the second form
+
+- **GIVEN** `js '1 +'`, for which neither form gives a reply
+- **WHEN** the tab is found at another address after the second form
+- **THEN** the command fails and says that it is not known whether the code ran, and the code was sent twice, once in each form
+
+##### Example: code that is too long to be checked
+
+| `js` with more than 1,000,000 characters; the result is 300,000 characters, or with `--large` also empty or one newline | The page leaves | Result |
+| --- | --- | --- |
+| `--large` | right after the code was sent, to an address `--url` does not match | fails, no navigation is reported |
+| `--large` | after the length of the result was read, to an address that `--url` matches, or not | the navigation is reported, exit code 0 |
+| without `--large` | after the reply said that the result is ready to be read, to either | the navigation is reported, exit code 0 |
+
+#### Scenario: The tab of js --large goes away while its result is read
+
+- **WHEN** the tab in which `js --large` ran its code is closed or moved before the result was read
+- **THEN** the command does not say that the code navigated the page, and fails unless the tab is found again where it moved to
+
+##### Example: closed and moved
+
+- **GIVEN** `js --large --url w1.example --first-match` stored a result of 300,000 characters in tab 1, and tab 2 matches as well, or not
+- **WHEN** tab 1 is closed, or moved behind the others, before the first part is read
+- **THEN** standard error names no address the code went to, and the exit code is 0 only for the moved tab when no other one matches
+
+##### Example: what the tabs show
+
+- **GIVEN** a window with the tabs 1, 2 and 3, and code that ran in tab 2
+
+| Meanwhile | A navigation is reported |
+| --- | --- |
+| tab 2 went to another address, with or without a new tab next to it or at the end | yes |
+| tab 2 went to another address, and tab 1 or tab 3 did so too, or tab 3 was closed | no |
+| tab 2 was closed, with or without a new tab at the end | no |
+| tab 2 was closed, a new tab came at the end, and the tab now at 2 went to another address | no |
+| tab 2 was moved to the end | no |
+| a new tab came in front of tab 2 | no |
+| tab 2 was closed, and a new tab with the address of tab 3 came at the end | no |
+| tab 2 went to the address of tab 3 | no |
+| (the code ran in tab 3) tab 3 was closed and a new tab came in its place | yes |
+
+#### Scenario: The tab goes away between two steps of find
+
+- **WHEN** `find` with `--first-match` found an element in tab 1, tab 1 leaves the pattern before the click or the fill, and tab 2 matches
+- **THEN** the command fails and nothing is clicked or filled in either tab
+
+##### Example: click and fill
+
+- **GIVEN** an earlier `find` left another element in tab 2
+- **WHEN** `find role x click` or `find role x fill hello` comes to tab 2 for its last step
+- **THEN** that element gets no click and no value, and the exit code is not 0
+
+#### Scenario: The second choice navigates away too
+
+- **WHEN** the tab the second lookup picked navigates elsewhere before it is read
+- **THEN** the command fails with the target-changed error
+- **AND** standard error holds only the first `--first-match` warning
+
+##### Example: get text and get value
+
+- **GIVEN** tabs 1, 2 and 3 of one window match `w1.example`, tab 1 navigates elsewhere after the first lookup and tab 2 after the second
+- **WHEN** `get text --url w1.example --first-match` or `get value "#f" --url w1.example --first-match` runs
+- **THEN** it fails with the target-changed error, two lookups were made, and one warning was printed
+
+#### Scenario: A tab that navigates during upload --js
+
+- **WHEN** the tab of `upload --js --url w1.example/2` navigates to a URL the pattern does not match while the file is being transferred, and no other tab matches
+- **THEN** the command fails and puts nothing into the file input
+
+##### Example: the tab leaves the pattern
+
+- **GIVEN** the tab navigates right after the page side of the transfer was prepared
+- **WHEN** the next step looks the pattern up
+- **THEN** the command fails with the document-not-found error, and no script that sets the input's files is sent

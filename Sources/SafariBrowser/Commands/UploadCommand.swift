@@ -10,7 +10,7 @@ struct UploadCommand: AsyncParsableCommand {
     @Argument(help: "CSS selector of the file input element")
     var selector: String
 
-    @Argument(help: "Path to the file to upload")
+    @Argument(help: "Path to the file to upload. A relative path is resolved against the working directory of the safari-browser process (for `mcp`, the directory the server started in), not against the folder the file dialog shows.")
     var filePath: String
 
     @Flag(name: .long, help: "Use JS DataTransfer injection instead of native file dialog (no Accessibility permission needed, but slow for large files)")
@@ -21,6 +21,12 @@ struct UploadCommand: AsyncParsableCommand {
 
     @Flag(name: .long, help: "Allow keyboard/mouse simulation (kept for backward compatibility)")
     var allowHid = false
+
+    @Option(name: .long, help: """
+        CSS selector of a frame in the page; the file input is then looked up inside that frame. Needs --js. \
+        The frame must be of the page's own origin, and both selectors must match exactly one element.
+        """)
+    var frame: String?
 
     @Option(
         name: .long,
@@ -77,6 +83,67 @@ struct UploadCommand: AsyncParsableCommand {
     }
     private static let jsSoftWarnBytes = 5 * 1_048_576   // 5 MB
 
+    /// The path every step of the command uses: `~` expanded, then made absolute
+    /// against the working directory (#395).
+    ///
+    /// The native path pastes this value into the file dialog's Go to Folder panel,
+    /// which resolves a relative path against the folder the dialog shows, not
+    /// against the working directory the existence check used. Making it absolute
+    /// here keeps the check and the dialog on the same folder.
+    ///
+    /// Only `.` and empty components are dropped. `..` is kept as given, because
+    /// removing it as text would change the meaning of a path that goes through a
+    /// symbolic link; how the Go to Folder panel reads a `..` after a symbolic link
+    /// written in the argument (`link/../b.txt`) has not been measured.
+    ///
+    /// A trailing `/` (or `/.`) is kept, so `notes.txt/` still fails the existence
+    /// check as it did. When the argument is relative and the working directory is
+    /// not an absolute path (empty when it cannot be read), the result is empty, so
+    /// the command fails with "File not found" instead of looking at `/`.
+    /// Components are split on the `/` byte, not on characters, so a combining
+    /// mark after a `/` does not hide it. Only a leading `~` component goes through
+    /// `expandingTildeInPath`, because that call also drops a trailing `/` and
+    /// treats a `/` followed by a combining mark as part of a character.
+    static func resolvedFilePath(_ filePath: String, workingDirectory: String) -> String {
+        // An empty argument stays empty, so the existence check still fails on it
+        // instead of finding the working directory.
+        if filePath.isEmpty { return filePath }
+        let slash = UInt8(ascii: "/")
+        func components(_ s: String) -> [String] {
+            Array(s.utf8).split(separator: slash, omittingEmptySubsequences: false)
+                .map { String(decoding: $0, as: UTF8.self) }
+        }
+        var argument = components(filePath)
+        var base: String? = nil
+        if filePath.utf8.first == slash {
+            base = ""
+        } else if argument[0].hasPrefix("~") {
+            let home = (argument[0] as NSString).expandingTildeInPath
+            if home.utf8.first == slash {
+                base = home
+                argument.removeFirst()
+            }
+        }
+        if base == nil {
+            guard workingDirectory.utf8.first == slash else { return "" }
+            base = workingDirectory
+        }
+        let all = components(base!) + argument
+        let parts = all.filter { !$0.isEmpty && $0 != "." }
+        let trailing = argument.count > 1 && (argument.last == "" || argument.last == ".")
+        let path = "/" + parts.joined(separator: "/")
+        return trailing && path != "/" ? path + "/" : path
+    }
+
+    /// Test seam: the working directory `resolvedPath` resolves against, in place of the process's (#395).
+    @TaskLocal static var workingDirectoryOverride: String?
+
+    private var resolvedPath: String {
+        UploadCommand.resolvedFilePath(
+            filePath,
+            workingDirectory: UploadCommand.workingDirectoryOverride ?? FileManager.default.currentDirectoryPath)
+    }
+
     func validate() throws {
         // Mirror runProcessWithTimeout's bounds so invalid CLI input surfaces
         // with a user-friendly ArgumentParser usage error before reaching the
@@ -102,20 +169,40 @@ struct UploadCommand: AsyncParsableCommand {
         if js {
             try checkJsSizeCap()
         }
+        // #396: the native path clicks a field of the page itself, and a ref names an element of the page itself.
+        if let frame {
+            guard js, !native, !allowHid else { throw ValidationError("--frame works only with --js, and not with --native or --allow-hid") }
+            guard !selector.isRef, !frame.isRef else { throw ValidationError("--frame takes CSS selectors; an @eN ref names an element of the page itself") }
+            let blank = " \t\n\r\u{0C}".unicodeScalars // what CSS skips; any other character can be a name
+            guard ![frame, selector].contains(where: { $0.unicodeScalars.allSatisfy(blank.contains) }) else {
+                throw ValidationError("--frame and the file input need a CSS selector that is not empty")
+            }
+        }
     }
 
     /// Enforce the 10 MB hard cap on the JS DataTransfer path. Called
     /// from validate() for explicit `--js` and from run() when falling
     /// back to JS without Accessibility permission.
     internal func checkJsSizeCap() throws {
-        let expandedPath = (filePath as NSString).expandingTildeInPath
+        let expandedPath = resolvedPath
         // Missing file is a separate error thrown in run(); don't double-error.
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: expandedPath),
-              let size = attrs[.size] as? Int else {
-            return
-        }
+        // The size of the file that is read, not of a symbolic link to it (#396). `stat` takes the path as the read
+        // does: a file's name with a slash after it names nothing.
+        var info = stat()
+        guard stat(expandedPath, &info) == 0 else { return }
+        if let notice = try jsSizeNotice(size: Int(info.st_size)) { FileHandle.standardError.write(Data(notice.utf8)) }
+    }
+
+    /// What there is to say about the size of the file on the JS path; fails above the cap.
+    func jsSizeNotice(size: Int) throws -> String? {
         if size > UploadCommand.jsHardCapBytes {
             let sizeMB = Double(size) / 1_048_576
+            if frame != nil {
+                throw ValidationError("""
+                    --js mode is capped at 10 MB (file is \(String(format: "%.1f", sizeMB)) MB). \
+                    --native cannot reach a field inside a frame, so choose this file by hand in the page.
+                    """)
+            }
             throw ValidationError("""
                 --js mode is capped at 10 MB (file is \(String(format: "%.1f", sizeMB)) MB).
                 Reason: --js uses JavaScript DataTransfer + base64 chunking which is fundamentally \
@@ -130,12 +217,9 @@ struct UploadCommand: AsyncParsableCommand {
                 (mimics human "choose file" dialog exactly). Small files (<10 MB) can still use --js.
                 """)
         }
-        if size > UploadCommand.jsSoftWarnBytes {
-            let sizeMB = Double(size) / 1_048_576
-            FileHandle.standardError.write(Data(
-                "⚠️  File is \(String(format: "%.1f", sizeMB)) MB — --js is slow for files >5 MB. Consider --native.\n".utf8
-            ))
-        }
+        guard size > UploadCommand.jsSoftWarnBytes else { return nil }
+        // `--native` cannot reach a field inside a frame, so it is no advice there (#396).
+        return "⚠️  File is \(String(format: "%.1f", Double(size) / 1_048_576)) MB — --js is slow for files >5 MB.\(frame != nil ? "" : " Consider --native.")\n"
     }
 
     func run() async throws {
@@ -145,7 +229,7 @@ struct UploadCommand: AsyncParsableCommand {
     /// `accessibilityProbe` is a seam: without permission and without `--native` the command
     /// falls back to the JS path, which a test cannot otherwise reach (#231).
     func run(accessibilityProbe: () -> Bool) async throws {
-        let expandedPath = (filePath as NSString).expandingTildeInPath
+        let expandedPath = resolvedPath
         guard FileManager.default.fileExists(atPath: expandedPath) else {
             throw SafariBrowserError.fileNotFound(filePath)
         }
@@ -155,7 +239,8 @@ struct UploadCommand: AsyncParsableCommand {
         if js {
             // #51: scope to --profile via a concrete target (10 MB JS path); #231: and honour
             // --first-match, once, instead of once per chunk.
-            let scoped = try await target.resolveFirstMatchOnce()
+            // #354: the JavaScript path resolves --window N to the window's id once; the native paths are #353.
+            let scoped = try await target.pinWindowAtStart().resolveFirstMatchOnce()
             try await uploadViaJSDataTransfer(selector: selector, path: expandedPath, target: scoped, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
             return
         }
@@ -186,7 +271,8 @@ struct UploadCommand: AsyncParsableCommand {
                 Grant Accessibility permission in System Settings → Privacy & Security → Accessibility
                 to enable fast native file dialog upload.\n
             """.utf8))
-        let scoped = try await target.resolveFirstMatchOnce()
+        // #354: as for --js above.
+        let scoped = try await target.pinWindowAtStart().resolveFirstMatchOnce()
         try await uploadViaJSDataTransfer(selector: selector, path: expandedPath, target: scoped, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
     }
 
@@ -256,7 +342,7 @@ struct UploadCommand: AsyncParsableCommand {
         Recover by either:
           • Dismiss any open file dialog (press Esc), then retry from a clean state.
           • Complete it manually: drag-and-drop the file into the upload area, OR switch to an
-            English input source, press Cmd+Shift+G, and paste the path.
+            English input source, press Cmd+Shift+G, and paste the file's full path (starting with /).
         Note: --js (DataTransfer) is capped at 10 MB (#24), so it is not a fallback for large files.
         """
     }
@@ -427,91 +513,137 @@ struct UploadCommand: AsyncParsableCommand {
         path: String,
         target: SafariBridge.TargetDocument = .frontWindow,
         firstMatch: Bool = false,
-        warnWriter: ((String) -> Void)? = nil
+        warnWriter givenWriter: ((String) -> Void)? = nil
     ) async throws {
-        let fileData = try Data(contentsOf: URL(fileURLWithPath: path))
+        // #233: each step looks a tab that left the pattern up again, and would name the same one each time.
+        var said = Set<String>()
+        let warnWriter = givenWriter.map { write in { (warning: String) in if said.insert(warning).inserted { write(warning) } } }
+        // The file may have grown since its size was checked: never more than one byte past the limit is read.
+        let fileData = try UploadFrame.readWhole(path, limit: UploadCommand.jsHardCapBytes)
         let base64 = fileData.base64EncodedString()
         let fileName = URL(fileURLWithPath: path).lastPathComponent
         let mimeType = guessMimeType(for: fileName)
 
+        // #396: a field inside a frame has a transfer of its own, bound to the document it started in.
+        if let frame {
+            let upload = UploadFrame(selector: selector, frame: frame, fileName: fileName, mimeType: mimeType)
+            try await upload.upload(base64) {
+                try await SafariBridge.doJavaScript($0, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            }
+            (warnWriter ?? TargetOptions.stderrWarnWriter)(
+                UploadFrame.oneLine("Gave \(fileName) (\(fileData.count) bytes) to \(selector) in the frame \(frame). ")
+                    + "Look at the page to see what it did with the file.\n")
+            return
+        }
+
+        let buffer = UploadBuffer()
         // Record initial URL (strip fragment) to detect page navigation during chunking
         let initialURL = try await SafariBridge.doJavaScript(
             "window.location.href.split('#')[0]",
             target: target, firstMatch: firstMatch, warnWriter: warnWriter
         )
 
-        // #24: Transfer base64 in 200KB chunks via Array.push (NOT String +=).
-        // String += triggers V8 O(n²) string concatenation which allocated
-        // ~83 GB of transient garbage strings for a 131 MB file and crashed
-        // Safari even on 128 GB RAM. Array.push is O(1) amortized; final
-        // join is a single contiguous allocation.
-        _ = try await SafariBridge.doJavaScript("window.__sbUploadChunks = []", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-        let chunkSize = 200_000
-        var offset = base64.startIndex
-        var chunkCount = 0
-        let totalChunks = (base64.count + chunkSize - 1) / chunkSize
-        while offset < base64.endIndex {
-            let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
-            let chunk = String(base64[offset..<end])
-            _ = try await SafariBridge.doJavaScript("window.__sbUploadChunks.push('\(chunk.escapedForJS)')", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-            offset = end
-            chunkCount += 1
+        do {
+            // #24: Transfer base64 in 200KB chunks into an array (NOT String +=).
+            // String += triggers V8 O(n²) string concatenation which allocated
+            // ~83 GB of transient garbage strings for a 131 MB file and crashed
+            // Safari even on 128 GB RAM. Adding to an array is O(1) amortized; final
+            // join is a single contiguous allocation.
+            guard try await SafariBridge.doJavaScript(buffer.start, target: target, firstMatch: firstMatch, warnWriter: warnWriter) == "OK" else {
+                throw SafariBrowserError.appleScriptFailed("JS file injection failed: the page did not answer when the upload started")
+            }
+            let chunkSize = 200_000
+            var offset = base64.startIndex
+            var chunkCount = 0
+            let totalChunks = (base64.count + chunkSize - 1) / chunkSize
+            while offset < base64.endIndex {
+                let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
+                let chunk = String(base64[offset..<end])
+                _ = try await SafariBridge.doJavaScript(buffer.put(chunk, at: chunkCount), target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+                offset = end
+                chunkCount += 1
 
-            // Check URL every 10 chunks (strip fragment for comparison)
-            if chunkCount % 10 == 0 {
-                let currentURL = try await SafariBridge.doJavaScript(
-                    "window.location.href.split('#')[0]",
-                    target: target, firstMatch: firstMatch, warnWriter: warnWriter
-                )
-                if currentURL != initialURL {
-                    _ = try? await SafariBridge.doJavaScript("delete window.__sbUploadChunks", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-                    throw SafariBrowserError.appleScriptFailed(
-                        Self.navigatedAwayMessage(initialURL: initialURL, currentURL: currentURL)
+                // Check URL every 10 chunks (strip fragment for comparison)
+                if chunkCount % 10 == 0 {
+                    let currentURL = try await SafariBridge.doJavaScript(
+                        "window.location.href.split('#')[0]",
+                        target: target, firstMatch: firstMatch, warnWriter: warnWriter
                     )
+                    if currentURL != initialURL {
+                        throw SafariBrowserError.appleScriptFailed(
+                            Self.navigatedAwayMessage(initialURL: initialURL, currentURL: currentURL)
+                        )
+                    }
+                }
+
+                // Progress indicator for large files
+                if totalChunks > 10 && chunkCount % 10 == 0 {
+                    FileHandle.standardError.write(Data("  uploading: \(chunkCount)/\(totalChunks) chunks\n".utf8))
                 }
             }
 
-            // Progress indicator for large files
-            if totalChunks > 10 && chunkCount % 10 == 0 {
-                FileHandle.standardError.write(Data("  uploading: \(chunkCount)/\(totalChunks) chunks\n".utf8))
+            // Inject file via DataTransfer — join chunks once, then decode + wrap.
+            let jsResult = try await SafariBridge.doJavaScript("""
+                (function(){
+                    var s = \(buffer.ref);
+                    if (!s) return 'JS_FAILED:the data of this upload is not in the page, so nothing was put in the field; the page may have been reloaded or replaced, or the upload may have stood still for more than ten minutes';
+                    // Each chunk must be the array's own: a page can have put text at an index of every array.
+                    for (var c = 0; c < \(chunkCount); c++) {
+                        if (!Object.prototype.hasOwnProperty.call(s.chunks, c)) return 'JS_FAILED:only part of the file reached the page, nothing was put in the field';
+                    }
+                    var el = \(selector.resolveRefJS);
+                    if (!el) return 'NOT_FOUND';
+                    try {
+                        var full = s.chunks.join('');
+                        s.chunks = [];
+                        \(buffer.delete);
+                        if (full.length !== \(base64.utf8.count)) return 'JS_FAILED:only part of the file reached the page, nothing was put in the field';
+                        var bin = atob(full);
+                        full = null;
+                        var bytes = new Uint8Array(bin.length);
+                        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                        bin = null;
+                        var blob = new Blob([bytes], {type: '\(mimeType)'});
+                        var file = new File([blob], '\(fileName.escapedForJS)', {type: '\(mimeType)'});
+                        var dt = new DataTransfer();
+                        dt.items.add(file);
+                        el.files = dt.files;
+                        el.dispatchEvent(new Event('change', {bubbles: true}));
+                        return 'OK';
+                    } catch(e) {
+                        return 'JS_FAILED:' + e.message;
+                    }
+                })()
+                """, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+
+            if jsResult == "NOT_FOUND" {
+                throw SafariBrowserError.elementNotFound(selector)
             }
-        }
 
-        // Inject file via DataTransfer — join chunks once, then decode + wrap.
-        let jsResult = try await SafariBridge.doJavaScript("""
-            (function(){
-                var el = \(selector.resolveRefJS);
-                if (!el) return 'NOT_FOUND';
-                try {
-                    var full = window.__sbUploadChunks.join('');
-                    delete window.__sbUploadChunks;
-                    var bin = atob(full);
-                    full = null;
-                    var bytes = new Uint8Array(bin.length);
-                    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                    bin = null;
-                    var blob = new Blob([bytes], {type: '\(mimeType)'});
-                    var file = new File([blob], '\(fileName.escapedForJS)', {type: '\(mimeType)'});
-                    var dt = new DataTransfer();
-                    dt.items.add(file);
-                    el.files = dt.files;
-                    el.dispatchEvent(new Event('change', {bubbles: true}));
-                    return 'OK';
-                } catch(e) {
-                    return 'JS_FAILED:' + e.message;
-                }
-            })()
-            """, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-
-        if jsResult == "NOT_FOUND" {
-            _ = try? await SafariBridge.doJavaScript("delete window.__sbUploadChunks", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-            throw SafariBrowserError.elementNotFound(selector)
+            if jsResult != "OK" {
+                throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(jsResult)")
+            }
+        } catch {
+            // #454: a round trip that failed leaves the slot in the page. After a timeout the page is busy, and the
+            // removal would wait for the same time again; a later call reclaims the slot then.
+            guard ResultSlot.removalIsWorthTrying(after: error) else { throw error }
+            _ = try? await SafariBridge.doJavaScript(buffer.delete, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
+            throw error
         }
+    }
 
-        if jsResult != "OK" {
-            _ = try? await SafariBridge.doJavaScript("delete window.__sbUploadChunks", target: target, firstMatch: firstMatch, warnWriter: warnWriter)
-            throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(jsResult)")
+    /// Where one upload collects its chunks in the page (#454): a slot of its own, `window.__sbr_<name>`, so that
+    /// two uploads on one page do not share it. An upload that was killed leaves its slot behind; like every slot it
+    /// is removed by a later call that makes one, once it was not used for ten minutes (`ResultSlot`, #193).
+    struct UploadBuffer {
+        let ref = "window.\(ResultSlot.make().key)"
+        var start: String { "(\(ResultSlot.sweepExpression), \(ref) = { u: \(ResultSlot.stampExpression), chunks: [] }, 'OK')" }
+        /// Each chunk goes to its own index, so one that is sent twice is not in the file twice and cannot stand in
+        /// for one that is missing. Does nothing when the slot is gone; the last step then reports it.
+        func put(_ chunk: String, at index: Int) -> String {
+            "(function(){ var s = \(ref); if (!s) { return; } s.chunks[\(index)] = '\(chunk.escapedForJS)'; \(ResultSlot.touchStatement) })()"
         }
+        var delete: String { "delete \(ref)" }
     }
 
     /// #227: the two URLs are shown without their queries, so a page that only changed its query

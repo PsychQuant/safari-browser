@@ -56,6 +56,9 @@ ENT_KEY="com.apple.security.automation.apple-events"
 FAKE_ID="0123456789ABCDEF0123456789ABCDEF01234567"
 EXPIRED_ID="FEDCBA9876543210FEDCBA9876543210FEDCBA98"
 NOT_IN_KEYCHAIN="0000000000000000000000000000000000000000"
+FAKE_TEAM="ABCDE12345"                      # the team in the fake identity's name, and the pin every run gets
+OTHER_TEAM="ZZZZZ00000"
+FIXTURE_BUNDLE_ID="com.example.safari-browser"   # CFBundleIdentifier of the fixture's Info.plist
 
 PASS=0
 FAIL=0
@@ -137,7 +140,14 @@ case "$sub" in
     done
     [ "$listing" = 1 ] || refuse "tag $*" ;;
   remote)
-    [ "${1:-}" = get-url ] && [ $# -eq 2 ] || refuse "remote $*" ;;
+    [ "$*" = "get-url --push origin" ] || refuse "remote $*" ;;
+  clone)
+    # the copy a release is built in (#309), and only there: it reads this repository
+    for last; do :; done
+    [ "$last" = .build/release-checkout/src ] && [ "$(pwd -P)" = "$(cd "$(dirname "$FAKE_LOG")/repo" && pwd -P)" ] || refuse "clone $*" ;;
+  checkout)
+    # ... and putting that copy, never the live checkout, on the commit
+    case " ${ORIG[*]} " in *" -C .build/release-checkout/src checkout --quiet --detach "*) ;; *) refuse "checkout $*" ;; esac ;;
   *) refuse "${sub:-<none>} $*" ;;
 esac
 exec "$REAL_GIT" "${ORIG[@]}"
@@ -154,6 +164,7 @@ EOF
 #!/bin/bash
 echo "security $*" >> "$FAKE_LOG"
 if [ "$1" = find-identity ]; then
+  [ -n "${FAKE_IDENTITY_HOOK:-}" ] && { LIVE="$(dirname "$FAKE_LOG")/repo" GIT="$REAL_GIT" /bin/bash -c "$FAKE_IDENTITY_HOOK" >&2 || exit 1; }
   valid=0
   for a in "$@"; do [ "$a" = -v ] && valid=1; done
   name="${FAKE_IDENTITY_NAME:-Developer ID Application: Example Person (ABCDE12345)}"
@@ -191,12 +202,26 @@ echo "swift $*" >> "$FAKE_LOG"
 for a in "$@"; do
   [ "$a" = "--show-bin-path" ] && { echo "$FAKE_BIN_PATH"; exit 0; }
 done
+# FAKE_TOOLCHAIN_HOOK runs when the version is asked for, which is first done between the clone and the build.
+if [ "$1" = --version ]; then
+  [ -n "${FAKE_TOOLCHAIN_HOOK:-}" ] && { LIVE="$(dirname "$FAKE_LOG")/repo" /bin/bash -c "$FAKE_TOOLCHAIN_HOOK" || exit 1; }
+  V="${FAKE_SWIFT_VERSION:-9.9}"; [ -n "${FAKE_SWIFT_VERSION_AFTER:-}" ] && [ -d "$FAKE_BIN_PATH" ] && V="$FAKE_SWIFT_VERSION_AFTER"
+  printf 'Apple Swift version %s\nTarget: arm64-apple-macosx\n' "$V"; exit 0
+fi
 [ "$1" = build ] || exit 64
+# where the build ran and what it could see (#309)
+echo "build-dir $(pwd -P)" >> "$FAKE_LOG"
+LIVE="$(dirname "$FAKE_LOG")/repo"
+mkdir -p "$FAKE_BIN_PATH"; ls -A > "$FAKE_BIN_PATH/build-files"
+[ -n "${FAKE_BUILD_HOOK:-}" ] && { LIVE="$LIVE" GIT="$REAL_GIT" /bin/bash -c "$FAKE_BUILD_HOOK" || { echo "hook failed" >> "$FAKE_LOG"; exit 1; }; }
+echo "swift-exec ${SWIFT_EXEC:-none} ${SWIFT_EXEC_MANIFEST:-none} ${SWIFTPM_BUILD_DIR:-none} ${SWIFTPM_MIRROR_CONFIG:-none}" >> "$FAKE_LOG"
+cp other.txt "$FAKE_BIN_PATH/built-other"; cp Package.resolved "$FAKE_BIN_PATH/built-resolved" 2>/dev/null
+prev=""; for a in "$@"; do [ "$prev" = --config-path ] && { ls -A "$a" > "$FAKE_BIN_PATH/config-dir.tmp" && /bin/mv "$FAKE_BIN_PATH/config-dir.tmp" "$FAKE_BIN_PATH/config-dir"; }; prev="$a"; done
 if [ -n "${FAKE_EXPECT_OUT:-}" ]; then
-  if [ -d "$FAKE_EXPECT_OUT" ]; then echo "out-reserved" >> "$FAKE_LOG"; else echo "out-not-reserved" >> "$FAKE_LOG"; fi
+  if [ -d "$LIVE/$FAKE_EXPECT_OUT" ]; then echo "out-reserved" >> "$FAKE_LOG"; else echo "out-not-reserved" >> "$FAKE_LOG"; fi
 fi
 [ -n "${FAKE_BUILD_SLEEP:-}" ] && sleep "$FAKE_BUILD_SLEEP"
-[ -n "${FAKE_LOCK_OUT:-}" ] && chmod 555 "$FAKE_LOCK_OUT"
+[ -n "${FAKE_LOCK_OUT:-}" ] && chmod 555 "$LIVE/$FAKE_LOCK_OUT"
 [ -n "${FAKE_BUILD_FAIL:-}" ] && { echo "fake swift: the build failed" >&2; exit 1; }
 cfg=debug; archs=""; prev=""
 for a in "$@"; do
@@ -222,6 +247,7 @@ EOF
   cat > "$1/codesign" <<'EOF'
 #!/bin/bash
 echo "codesign $*" >> "$FAKE_LOG"
+fake_cdhash() { printf '%s' "${FAKE_CODE:-$1}$2" | /usr/bin/shasum | cut -c1-40; }
 bad() { echo "fake codesign: $*" >&2; exit 1; }
 for last; do :; done
 case "$1" in
@@ -229,6 +255,43 @@ case "$1" in
     case " $* " in *" --strict "*) ;; *) bad "verify without --strict" ;; esac
     grep -q '^# SIGNED$' "$last" 2>/dev/null || bad "verify: $last was never signed"
     [ -n "${FAKE_CODESIGN_VERIFY_FAIL:-}" ] && bad "verification failed"
+    # -R=<requirement>: the "signature" is of FAKE_SIGNED_IDENTIFIER by a Developer ID of
+    # FAKE_SIGNED_TEAM, and only the full pinned requirement over every slice is satisfied.
+    # A requirement that leaves out the identifier, a Developer ID marker or the team is
+    # refused, so a weaker one in release.sh does not pass here.
+    req=""; all=0
+    for a in "$@"; do
+      case "$a" in -R=*) req="${a#-R=}" ;; --all-architectures) all=1 ;; esac
+    done
+    if [ -n "$req" ]; then
+      [ "$all" = 1 ] || bad "a requirement checked on one slice only (no --all-architectures)"
+      have="identifier \"${FAKE_SIGNED_IDENTIFIER:-com.example.safari-browser}\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"${FAKE_SIGNED_TEAM:-ABCDE12345}\""
+      [ "$req" = "$have" ] || bad "$last: code failed to satisfy specified code requirement(s)"
+      echo "requirement-ok" >> "$FAKE_LOG"
+    fi
+    exit 0 ;;
+  -d|--display)
+    # `-d --architecture <a> --entitlements - --xml <file>`: the entitlements the file was
+    # "signed" with, as XML on stdout; Executable= goes to stderr, as with the real tool.
+    # Without --xml the real tool writes a binary blob, which must not pass for a plist.
+    ent=0; xml=0; arch=""; prev=""
+    for a in "$@"; do
+      [ "$prev" = --entitlements ] && [ "$a" = - ] && ent=1
+      [ "$a" = --xml ] && xml=1
+      [ "$prev" = --architecture ] && arch="$a"
+      prev="$a"
+    done
+    grep -q '^# SIGNED$' "$last" 2>/dev/null || bad "$last: code object is not signed at all"
+    echo "Executable=$last" >&2
+    [ "$ent" = 1 ] || { echo "CDHash=${FAKE_CDHASH:-$(fake_cdhash aaaa "$arch")}" >&2; exit "${FAKE_CDHASH_RC:-0}"; }
+    [ -n "$arch" ] || bad "display without --architecture (only the host's slice would be read)"
+    [ -n "${FAKE_NO_ENTITLEMENTS:-}" ] && exit 0
+    [ "$xml" = 1 ] || { printf '\372\336\161\161 not a property list'; exit 0; }
+    src="$(dirname "$FAKE_LOG")/signed-entitlements.plist"
+    [ -n "${FAKE_SIGNED_ENTITLEMENTS:-}" ] && src="$FAKE_SIGNED_ENTITLEMENTS"
+    # FAKE_SLICE_ENTITLEMENTS=<arch>:<file> gives one slice other entitlements
+    case "${FAKE_SLICE_ENTITLEMENTS:-}" in "$arch":*) src="${FAKE_SLICE_ENTITLEMENTS#*:}" ;; esac
+    cat "$src"
     exit 0 ;;
 esac
 force=0; rt=0; ts=0; sign=""; ent=""; prev=""
@@ -248,7 +311,8 @@ done
 [ -n "$sign" ] || bad "missing --sign <identity>"
 grep -q 'com.apple.security.automation.apple-events' "$ent" 2>/dev/null || bad "the entitlements file does not name apple-events"
 [ -f "$last" ] || bad "no such file: $last"
-printf '# SIGNED\n' >> "$last"
+cp "$ent" "$(dirname "$FAKE_LOG")/signed-entitlements.plist" || bad "could not record the entitlements"
+printf '# SIGNED\n# %s\n' "${FAKE_TIMESTAMP:-t}" >> "$last"
 EOF
 
   # notarytool: `submit` insists on --wait, a profile and --output-format json, and on a
@@ -257,6 +321,7 @@ EOF
   cat > "$1/xcrun" <<'EOF'
 #!/bin/bash
 echo "xcrun $*" >> "$FAKE_LOG"
+[ "$*" = "--sdk macosx --show-sdk-version" ] && { [ -d "$FAKE_BIN_PATH" ] && echo "${FAKE_SDK_AFTER:-27.0}" || echo 27.0; exit 0; }
 [ "$1" = notarytool ] || exit 64
 case "$2" in
   history)
@@ -277,6 +342,7 @@ case "$2" in
     echo "zip-ok" >> "$FAKE_LOG"
     { [ "$wait" = 1 ] && [ -n "$profile" ]; } || { echo "Error: --wait and --keychain-profile are required here" >&2; exit 1; }
     [ -n "${FAKE_NOTARY_EMPTY:-}" ] && exit 0
+    [ -n "${FAKE_NOTARY_HOOK:-}" ] && LIVE="$(dirname "$FAKE_LOG")/repo" GIT="$REAL_GIT" /bin/bash -c "$FAKE_NOTARY_HOOK"
     if [ "$json" = 1 ]; then
       printf '{"id":"11111111-2222-3333-4444-555555555555","message":"Processing complete","status":"%s"}\n' "${FAKE_NOTARY_STATUS:-Accepted}"
     else
@@ -312,17 +378,38 @@ EOF
   cat > "$1/shasum" <<'EOF'
 #!/bin/bash
 echo "shasum $*" >> "$FAKE_LOG"
+# The knobs are about the checksum of the signed binary, not about the hash of Package.resolved.
+INPUT="$(mktemp "${TMPDIR:-/tmp}/fake-shasum.XXXXXX")"; trap 'rm -f "$INPUT"' EXIT; cat > "$INPUT"
+if ! grep -q '^# SIGNED$' "$INPUT"; then [ -n "${FAKE_PINS_HASH:-}" ] && { echo "$FAKE_PINS_HASH"; exit 0; }; /usr/bin/shasum "$@" < "$INPUT"; exit; fi
 [ -n "${FAKE_SHASUM_FAIL:-}" ] && { echo "fake shasum: read error" >&2; exit 1; }
 [ -n "${FAKE_SHASUM_GARBAGE:-}" ] && { echo "not-a-hash  -"; exit 0; }
-if [ -n "${FAKE_SHASUM_LATE_FAIL:-}" ]; then /usr/bin/shasum "$@"; exit 1; fi
+if [ -n "${FAKE_SHASUM_LATE_FAIL:-}" ]; then /usr/bin/shasum "$@" < "$INPUT"; exit 1; fi
 # make the staging directory read-only after the hash is computed, so only the write of
 # the .sha256 file fails (release.sh runs from the repo root with DIST_DIR=dist here)
 if [ -n "${FAKE_SHASUM_LOCK_STAGE:-}" ]; then
-  /usr/bin/shasum "$@" || exit 1
+  /usr/bin/shasum "$@" < "$INPUT" || exit 1
   for d in dist/.staging.*; do [ -d "$d" ] && chmod 555 "$d"; done
   exit 0
 fi
-exec /usr/bin/shasum "$@"
+/usr/bin/shasum "$@" < "$INPUT"
+EOF
+
+  # mkdir: FAKE_MKDIR_SIGNAL sends INT to the whole process group, as Ctrl-C does, when the
+  # folder of the isolated checkout has just been made.
+  cat > "$1/mkdir" <<'EOF'
+#!/bin/bash
+/bin/mkdir "$@" || exit
+[ -n "${FAKE_MKDIR_SIGNAL:-}" ] && [ "$*" = .build/release-checkout ] && { kill -INT 0; sleep 0.2; }
+[ -n "${FAKE_MKDIR_HOOK:-}" ] && [ "$*" = .build/release-checkout ] && { LIVE="$(dirname "$FAKE_LOG")/repo" /bin/bash -c "$FAKE_MKDIR_HOOK" || exit 1; }
+exit 0
+EOF
+
+  # rm: FAKE_RM_SIGNAL is a second Ctrl-C while the clone is being deleted. TERM, because a
+  # suite that runs in the background starts with INT ignored; both have the same trap.
+  cat > "$1/rm" <<'EOF'
+#!/bin/bash
+[ -n "${FAKE_RM_SIGNAL:-}" ] && [ "${*: -1}" = .build/release-checkout ] && { echo "rm signalled" >> "$FAKE_LOG"; kill -TERM "$PPID" $$; sleep 0.2; }
+exec /bin/rm "$@"
 EOF
 
   # mv: the final move into the reserved output directory. FAKE_MV_SIGNAL sends TERM to
@@ -338,6 +425,7 @@ EOF
   cat > "$1/ditto" <<'EOF'
 #!/bin/bash
 echo "ditto $*" >> "$FAKE_LOG"
+[ -n "${FAKE_ZIP_HOOK:-}" ] && { LIVE="$(dirname "$FAKE_LOG")/repo" GIT="$REAL_GIT" /bin/bash -c "$FAKE_ZIP_HOOK" || exit 1; }
 [ -n "${FAKE_DITTO_FAIL:-}" ] && { echo "fake ditto: no space left on device" >&2; exit 1; }
 if [ -n "${FAKE_LOCK_STAGE:-}" ]; then
   /usr/bin/ditto "$@" || exit 1
@@ -352,9 +440,14 @@ EOF
   chmod +x "$1"/*
 }
 
+write_plist() { # file dict-body
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>%s</dict>\n</plist>\n' "$2" > "$1"
+}
+
 # A repo whose tracked state is exactly what release.sh may build from: a placeholder
-# BuildVersion.swift, the entitlements, and a .gitignore that hides dist/. HEAD is on
-# the given tag.
+# BuildVersion.swift, the entitlements, an Info.plist with an identifier of its own (so a
+# passing run shows the identifier is read from the file, not written into the script), and
+# a .gitignore that hides dist/ and the top-level .env. HEAD is on the given tag.
 new_repo() { # dir [tag]
   local tag="${2:-v1.2.3}"
   mkdir -p "$1/Sources/SafariBrowser"
@@ -363,7 +456,10 @@ new_repo() { # dir [tag]
     "$REAL_GIT" init -q . && "$REAL_GIT" config user.email t@example.com && "$REAL_GIT" config user.name t
     printf '%s\n' "$PLACEHOLDER" > "$VERSION_FILE"
     cp "$REPO_ROOT/Sources/SafariBrowser/Entitlements.plist" Sources/SafariBrowser/Entitlements.plist
-    printf '.build/\ndist/\n' > .gitignore
+    write_plist Sources/SafariBrowser/Info.plist "<key>CFBundleIdentifier</key><string>$FIXTURE_BUNDLE_ID</string>"
+    printf '.build/\ndist/\n/.env\nPackage.resolved\n' > .gitignore
+    printf '{"pins":["example 1.2.3"]}\n' > Package.resolved
+    mkdir scripts && cp "$REPO_ROOT/scripts/stamp-version.sh" scripts/
     echo a > other.txt
     "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m one && "$REAL_GIT" tag "$tag"
   )
@@ -373,6 +469,9 @@ new_repo() { # dir [tag]
 # output. Prints the directory; the caller reads $CASE/repo, $CASE/calls.log, …
 new_case() { # name [tag]
   local c="$TMPROOT/$1"
+  # A name used twice would add git's messages to the path below, and the commands of the
+  # case would run in the live checkout. This is a subshell: $$ is the whole test.
+  [ ! -e "$c" ] || { echo "release-test: there is a case '$1' already" >&2; kill -TERM $$; exit 1; }
   mkdir -p "$c/tmp"
   make_shims "$c/shims"
   new_repo "$c/repo" "${2:-v1.2.3}"
@@ -389,7 +488,7 @@ post_run_checks() { # case-dir
   if grep -Eq '^(gh |FORBIDDEN)' "$c/calls.log" 2>/dev/null; then
     FORBIDDEN_HITS="$FORBIDDEN_HITS $(basename "$c")"
   fi
-  if [ -n "$(ls -A "$c/tmp" 2>/dev/null)" ]; then
+  if [ -n "$(ls -A "$c/tmp" 2>/dev/null)" ] || { [ -e "$c/repo/.build/release-checkout" ] && [ ! -e "$c/foreign-checkout" ]; }; then
     LEAKED="$LEAKED $(basename "$c")"
   fi
 }
@@ -397,14 +496,16 @@ post_run_checks() { # case-dir
 # Runs release.sh in the case's repo, under /bin/bash like the Makefile does. Extra
 # args are VAR=value pairs for the script. Sets RC; stdout/stderr land in $CASE/stdout
 # and $CASE/stderr. The ambient values of the script's own knobs are removed so a
-# developer's shell cannot change a result. RUN_ASYNC=1 starts it in the background and
+# developer's shell cannot change a result. Every run is pinned to the fake identity's team
+# (EXPECTED_TEAM_ID); a case that tests the pin overrides it, `EXPECTED_TEAM_ID=` for none. RUN_ASYNC=1 starts it in the background and
 # sets ASYNC_PID (for the signal test).
 run_release() { # case-dir [VAR=value ...]
   local c="$1"; shift
   mkdir -p "$c/tmp"
   local cmd=( env -u DEVELOPER_ID -u NOTARIZE -u NOTARY_PROFILE -u RELEASE_TIMESTAMP
-              -u DIST_DIR -u ENTITLEMENTS -u BINARY_NAME
+              -u DIST_DIR -u ENTITLEMENTS -u BINARY_NAME -u EXPECTED_TEAM_ID
               PATH="$c/shims:$PATH" REAL_GIT="$REAL_GIT" TMPDIR="$c/tmp"
+              EXPECTED_TEAM_ID="$FAKE_TEAM"
               FAKE_LOG="$c/calls.log" FAKE_BIN_PATH="$c/products"
               VERIFY_BIN="$c/shims/fake-verify"
               "$@" /bin/bash "$RELEASE" )
@@ -696,6 +797,10 @@ assert_has "8 the shipped binary is the signed one" "# SIGNED" "$D/safari-browse
 assert_has "8 the verifier required the Developer ID shape" "--require-shape Developer ID" "$C/calls.log"
 assert_has "8 the verifier required the apple-events entitlement" "--require-entitlement $ENT_KEY" "$C/calls.log"
 assert_eq "8 the shipped binary reports the tag" "v1.2.3" "$("$D/safari-browser" --version)"
+for ARCH in arm64 x86_64; do
+  assert_has "8 the signed binary's entitlements were read for the $ARCH slice, as XML" "codesign -d --architecture $ARCH --entitlements - --xml" "$C/calls.log"
+done
+assert_has "8 the signature satisfied the pinned identifier-and-team requirement" "requirement-ok" "$C/calls.log"
 # the final message must not claim that nothing reaches Apple: --timestamp contacts its server
 assert_lacks "8 the dry run does not say nothing was sent to Apple" "nothing was sent to Apple" "$C/stdout"
 assert_has "8 the dry run says nothing was submitted for notarization" "submitted for notarization" "$C/stdout"
@@ -795,8 +900,10 @@ assert_ok "11b a dry run with the output expected during the build succeeds" "$R
 assert_has "11b the output directory already existed while the build ran" "out-reserved" "$C/calls.log"
 assert_lacks "11b it was not created only afterwards" "out-not-reserved" "$C/calls.log"
 assert_eq "11b the result is at the top level, nothing nested" "DRYRUN-NOT-NOTARIZED
+PROVENANCE
+Package.resolved
 safari-browser
-safari-browser.sha256" "$(ls -A "$C/repo/dist/v1.2.3-DRYRUN")"
+safari-browser.sha256" "$(LC_ALL=C ls -A "$C/repo/dist/v1.2.3-DRYRUN")"
 
 # 11c. an EMPTY directory that is already there is not ours to reuse or delete
 C="$(new_case occupied)"
@@ -930,8 +1037,8 @@ no_artifacts "$C" && ok "17c no artifacts were left" || fail "17c no artifacts w
 # assertion for that is at the end of this file, over every run.
 C="$NOTARIZED_CASE"
 COMMIT="$("$REAL_GIT" -C "$C/repo" rev-parse 'v1.2.3^{commit}')"
-assert_has "18 it tells the user how to push the tag" "git push origin v1.2.3" "$C/stdout"
-assert_has "18 it tells the user how to see what the remote has" "git ls-remote origin 'refs/tags/v1.2.3' 'refs/tags/v1.2.3^{}'" "$C/stdout"
+assert_has "18 it tells the user how to push the tag" "git push origin refs/tags/v1.2.3" "$C/stdout"
+assert_has "18 it tells the user how to see what the remote has" "git ls-remote https://github.com/example-owner/example-repo.git 'refs/tags/v1.2.3' 'refs/tags/v1.2.3^{}'" "$C/stdout"
 assert_has "18 it prints the commit the tag must show" "$COMMIT" "$C/stdout"
 assert_has "18 it tells the user how to create the release" "gh release create v1.2.3" "$C/stdout"
 grep -E '^  gh release create ' "$C/stdout" | grep -q -- '--verify-tag' \
@@ -963,6 +1070,7 @@ TAG_COMMIT="$("$REAL_GIT" -C "$C/repo" rev-parse 'v3.0.0^{commit}')"
 TAG_OBJECT="$("$REAL_GIT" -C "$C/repo" rev-parse v3.0.0)"
 assert_has "18a the commit it prints is the tagged commit" "$TAG_COMMIT" "$C/stdout"
 assert_lacks "18a it does not print the tag object as the commit" "$TAG_OBJECT" "$C/stdout"
+assert_has "18a another host is asked by the name of the remote" "git ls-remote origin 'refs/tags/v3.0.0'" "$C/stdout"
 LS_LINE="$(grep -E '^  git ls-remote ' "$C/stdout" | head -1 | sed 's/#.*$//')"
 LS_ARGS="$(bash -c 'git() { for a in "$@"; do printf "ARG:%s\n" "$a"; done; }; '"$LS_LINE")"
 case "$LS_ARGS" in
@@ -1017,7 +1125,7 @@ no_artifacts "$C" && ok "20 no artifacts were left" || fail "20 no artifacts wer
 # script exits after its foreground child, with 131, and leaves nothing behind.
 C="$(new_case sigquit)"
 RUN_ASYNC=1 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_SLEEP=2
-for _ in $(seq 1 100); do grep -q '^swift build' "$C/calls.log" 2>/dev/null && break; sleep 0.1; done
+for _ in $(seq 1 600); do grep -q '^swift build' "$C/calls.log" 2>/dev/null && break; sleep 0.1; done
 kill -QUIT "$ASYNC_PID" 2>/dev/null
 wait "$ASYNC_PID"; QRC=$?
 assert_eq "20b the script exits 131 on SIGQUIT" "131" "$QRC"
@@ -1025,10 +1133,181 @@ post_run_checks "$C"
 assert_eq "20b no staging directory was left behind" "" "$(ls -A "$C/repo/dist" 2>/dev/null)"
 placeholder_back "$C" && ok "20b the placeholder is back" || fail "20b the placeholder is back"
 
-# --- every run, not just the one that happens to notarize -------------------------
+# --- what the release is signed with is pinned (#310) -----------------------------
 
-assert_eq "18 across all $CASES_RUN runs: no git write (push, tag creation, ...) and no gh call" "" "$FORBIDDEN_HITS"
-assert_eq "no run left anything in its private TMPDIR (zip directory, backups)" "" "$LEAKED"
+# 26. the private knobs are checked even though `make release-signed` strips them: the
+# script can be run directly, and each one becomes an argument of mkdir, mktemp, cp, mv
+# or codesign without `--`.
+n=0
+for BAD in "../escaped" "a/b" "-rf" "." ".."; do
+  n=$((n + 1))
+  C="$(new_case "bad-binary-name-$n")"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" "BINARY_NAME=$BAD"
+  assert_refused "26 BINARY_NAME='$BAD' is refused" "$RC"
+  assert_has "26 the refusal names BINARY_NAME ('$BAD')" "BINARY_NAME must" "$C/stderr"
+  nothing_built "26 BINARY_NAME='$BAD'" "$C"
+  assert_absent "26 BINARY_NAME='$BAD' created no output directory" "$C/repo/dist"
+done
+
+n=0
+for KNOB in DIST_DIR ENTITLEMENTS VERIFY_BIN NOTARY_PROFILE; do
+  n=$((n + 1))
+  C="$(new_case "dash-knob-$n")"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" "$KNOB=-p"
+  assert_refused "26b $KNOB starting with '-' is refused" "$RC"
+  assert_has "26b the refusal names $KNOB" "$KNOB must not start with" "$C/stderr"
+  nothing_built "26b $KNOB" "$C"
+  assert_eq "26b $KNOB: nothing was created in the repository" "!! Package.resolved" "$(cd "$C/repo" && "$REAL_GIT" status --porcelain --untracked-files=all --ignored)"
+done
+
+# 26c. VERIFY_BIN as a bare name would be looked up in PATH. The shim directory is on
+# PATH and holds `fake-verify`, so without the check this run would find it and pass.
+C="$(new_case bare-verify-bin)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" VERIFY_BIN=fake-verify
+assert_refused "26c a VERIFY_BIN without a '/' is refused" "$RC"
+assert_has "26c the refusal says it must be a path" "VERIFY_BIN must be a path" "$C/stderr"
+nothing_built "26c" "$C"
+
+# 27. entitlements are compared for CONTENT, not for one key. The guard asks only whether
+# apple-events is present, so a file that also turned off library validation passed.
+EXTRA_ENT="<key>$ENT_KEY</key><true/><key>com.apple.security.cs.disable-library-validation</key><true/><key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>"
+C="$(new_case entitlements-extra)"
+write_plist "$C/repo/Sources/SafariBrowser/Entitlements.plist" "$EXTRA_ENT"
+(cd "$C/repo" && "$REAL_GIT" commit -q -am "more entitlements" && "$REAL_GIT" tag -d v1.2.3 >/dev/null && "$REAL_GIT" tag v1.2.3)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "27 a tracked entitlements file with extra entitlements is refused" "$RC"
+assert_has "27 the refusal says the entitlements are not exactly the expected ones" "not exactly" "$C/stderr"
+assert_has "27 the refusal shows the extra entitlement" "disable-library-validation" "$C/stderr"
+nothing_built "27" "$C"
+
+# 27b. the same through ENTITLEMENTS (a value exported for some other project, when the
+# script is run directly): the file names apple-events, and more
+C="$(new_case entitlements-override)"
+write_plist "$C/other-project.plist" "$EXTRA_ENT"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" ENTITLEMENTS="$C/other-project.plist"
+assert_refused "27b an ENTITLEMENTS override with extra entitlements is refused" "$RC"
+assert_has "27b the refusal says the entitlements are not exactly the expected ones" "not exactly" "$C/stderr"
+nothing_built "27b" "$C"
+
+# 27c. the expected key with another value, and a file that is no property list
+C="$(new_case entitlements-false)"
+write_plist "$C/false.plist" "<key>$ENT_KEY</key><false/>"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" ENTITLEMENTS="$C/false.plist"
+assert_refused "27c apple-events set to false is refused" "$RC"
+assert_has "27c the refusal says the entitlements are not exactly the expected ones" "not exactly" "$C/stderr"
+nothing_built "27c false" "$C"
+
+C="$(new_case entitlements-garbage)"
+printf 'com.apple.security.automation.apple-events\n' > "$C/garbage.plist"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" ENTITLEMENTS="$C/garbage.plist"
+assert_refused "27c an entitlements file that is not a property list is refused" "$RC"
+assert_has "27c the refusal says it could not be read" "as a property list" "$C/stderr"
+nothing_built "27c garbage" "$C"
+
+# 27d. what the SIGNED binary carries is compared too, slice by slice: the file can be
+# right and the signature still carry something else
+C="$(new_case signed-extra)"
+write_plist "$C/embedded.plist" "$EXTRA_ENT"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SIGNED_ENTITLEMENTS="$C/embedded.plist"
+assert_refused "27d a signed binary carrying extra entitlements is refused" "$RC"
+assert_has "27d the refusal names the slice" "arm64 slice" "$C/stderr"
+assert_has "27d the refusal shows the extra entitlement" "disable-library-validation" "$C/stderr"
+no_artifacts "$C" && ok "27d no artifacts were left" || fail "27d no artifacts were left" "$(ls -A "$C/repo/dist")"
+
+C="$(new_case signed-extra-one-slice)"
+write_plist "$C/embedded.plist" "$EXTRA_ENT"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SLICE_ENTITLEMENTS="x86_64:$C/embedded.plist"
+assert_refused "27d extra entitlements on the x86_64 slice alone are refused" "$RC"
+assert_has "27d the refusal names that slice" "x86_64 slice" "$C/stderr"
+no_artifacts "$C" && ok "27d (one slice) no artifacts were left" || fail "27d (one slice) no artifacts were left" "$(ls -A "$C/repo/dist")"
+
+C="$(new_case signed-none)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_NO_ENTITLEMENTS=1
+assert_refused "27d a signed binary carrying no entitlements is refused" "$RC"
+assert_has "27d the refusal says it carries none" "carries no entitlements" "$C/stderr"
+no_artifacts "$C" && ok "27d (none) no artifacts were left" || fail "27d (none) no artifacts were left" "$(ls -A "$C/repo/dist")"
+
+# 28. the signing team is pinned. EXPECTED_TEAM_ID comes from the environment or from
+# one line of a git-ignored .env; without it nothing is built.
+C="$(new_case no-pin)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" EXPECTED_TEAM_ID=
+assert_refused "28 no EXPECTED_TEAM_ID anywhere is refused" "$RC"
+assert_has "28 the refusal is the designed message" "EXPECTED_TEAM_ID is not set" "$C/stderr"
+assert_has "28 the refusal says where to put it" ".env" "$C/stderr"
+nothing_built "28" "$C"
+
+# 28b. a second Developer ID identity, of another team: the same shape, another
+# designated requirement
+C="$(new_case other-team)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" "FAKE_IDENTITY_NAME=Developer ID Application: Other Person ($OTHER_TEAM)"
+assert_refused "28b a Developer ID identity of another team is refused" "$RC"
+assert_has "28b the refusal names the identity's team" "$OTHER_TEAM" "$C/stderr"
+assert_has "28b the refusal names the pinned team" "$FAKE_TEAM" "$C/stderr"
+nothing_built "28b" "$C"
+assert_lacks "28b nothing was signed" "codesign --force" "$C/calls.log"
+
+# 28c. the pin read from .env. The file is READ for that one line, never sourced: the
+# other lines must not run, and a quoted value with `export` is accepted.
+C="$(new_case pin-from-env-file)"
+printf 'OTHER_TOOL_TOKEN=$(touch RAN-COMMAND-SUBSTITUTION)\ntouch RAN-A-LINE\nexport EXPECTED_TEAM_ID="%s"\n' "$FAKE_TEAM" > "$C/repo/.env"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" EXPECTED_TEAM_ID=
+assert_ok "28c a dry run pinned through .env succeeds" "$RC"
+assert_exists "28c it produced the dry-run binary" "$C/repo/dist/v1.2.3-DRYRUN/safari-browser"
+assert_absent "28c a command substitution in .env was not run" "$C/repo/RAN-COMMAND-SUBSTITUTION"
+assert_absent "28c a command line in .env was not run" "$C/repo/RAN-A-LINE"
+tree_clean "$C" && ok "28c the ignored .env leaves the tree clean" || fail "28c the ignored .env leaves the tree clean" "$(cd "$C/repo" && "$REAL_GIT" status --porcelain)"
+
+# 28d. .env pins another team than the identity's
+C="$(new_case env-file-other-team)"
+printf 'EXPECTED_TEAM_ID=%s\n' "$OTHER_TEAM" > "$C/repo/.env"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" EXPECTED_TEAM_ID=
+assert_refused "28d an identity that is not of the team .env pins is refused" "$RC"
+assert_has "28d the refusal names the pinned team" "$OTHER_TEAM" "$C/stderr"
+nothing_built "28d" "$C"
+
+# 28e. the environment and .env disagree: neither silently wins
+C="$(new_case pin-conflict)"
+printf 'EXPECTED_TEAM_ID=%s\n' "$OTHER_TEAM" > "$C/repo/.env"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28e EXPECTED_TEAM_ID differing between the environment and .env is refused" "$RC"
+assert_has "28e the refusal names both sources" "in the environment and" "$C/stderr"
+nothing_built "28e" "$C"
+
+# 28f. a pin that is not a team ID
+n=0
+for BAD in abcde12345 ABCDE1234 ABCDE123456 'ABCDE1234"'; do
+  n=$((n + 1))
+  C="$(new_case "bad-pin-$n")"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" "EXPECTED_TEAM_ID=$BAD"
+  assert_refused "28f EXPECTED_TEAM_ID='$BAD' is refused" "$RC"
+  assert_has "28f the refusal asks for a 10-character team ID" "10-character" "$C/stderr"
+  nothing_built "28f '$BAD'" "$C"
+done
+
+# 28g. the certificate's NAME carried the pinned team, the signature does not (the name
+# is text in the keychain listing; subject.OU in the signature is the team)
+C="$(new_case signed-other-team)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SIGNED_TEAM="$OTHER_TEAM"
+assert_refused "28g a signature of another team is refused" "$RC"
+assert_has "28g the refusal names the pinned team" "team $FAKE_TEAM" "$C/stderr"
+no_artifacts "$C" && ok "28g no artifacts were left" || fail "28g no artifacts were left" "$(ls -A "$C/repo/dist")"
+
+# 28h. the signature's identifier is not Info.plist's (a build that lost the embedded
+# Info.plist is signed under the file name, which is another designated requirement)
+C="$(new_case signed-other-identifier)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SIGNED_IDENTIFIER=safari-browser
+assert_refused "28h a signature with another identifier is refused" "$RC"
+assert_has "28h the refusal names the expected identifier" "$FIXTURE_BUNDLE_ID" "$C/stderr"
+no_artifacts "$C" && ok "28h no artifacts were left" || fail "28h no artifacts were left" "$(ls -A "$C/repo/dist")"
+
+# 28i. no identifier to pin to
+C="$(new_case no-bundle-id)"
+write_plist "$C/repo/Sources/SafariBrowser/Info.plist" "<key>CFBundleName</key><string>x</string>"
+(cd "$C/repo" && "$REAL_GIT" commit -q -am "no identifier" && "$REAL_GIT" tag -d v1.2.3 >/dev/null && "$REAL_GIT" tag v1.2.3)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28i an Info.plist without CFBundleIdentifier is refused" "$RC"
+assert_has "28i the refusal names CFBundleIdentifier" "CFBundleIdentifier" "$C/stderr"
+nothing_built "28i" "$C"
 
 # --- wiring in the repository itself ---------------------------------------------
 
@@ -1052,6 +1331,11 @@ case "$MAKE_OUT" in
   *"-u BINARY_NAME"*) ok "21 the recipe strips an ambient BINARY_NAME" ;;
   *) fail "21 the recipe strips an ambient BINARY_NAME" "$(printf '%s' "$MAKE_OUT" | head -c 400)" ;;
 esac
+# ... but not the team pin, which is meant to come from the environment (or .env)
+case "$MAKE_OUT" in
+  *"-u EXPECTED_TEAM_ID"*) fail "21 the recipe leaves EXPECTED_TEAM_ID alone" "$(printf '%s' "$MAKE_OUT" | head -c 400)" ;;
+  *) ok "21 the recipe leaves EXPECTED_TEAM_ID alone" ;;
+esac
 # the documented one-shot form must keep working: make sees NOTARIZE as an environment variable
 MAKE_ONE="$(cd "$REPO_ROOT" && "${MAKE_ENV[@]}" NOTARIZE=1 make -n release-signed DEVELOPER_ID=x 2>&1)"
 case "$MAKE_ONE" in
@@ -1063,6 +1347,443 @@ grep -Eq '^test-all:.*test-release' "$REPO_ROOT/Makefile" \
 grep -Eq '^	/bin/bash scripts/release-test.sh' "$REPO_ROOT/Makefile" \
   && ok "22 make test-release runs the suite under /bin/bash (the bash release.sh runs under)" || fail "22 make test-release runs the suite under /bin/bash"
 
+# --- built from the tag, not from the live checkout (#309) -------------------------
+
+# 29. while the build runs, another session commits, edits, and switches the branch of the
+# live checkout. None of it is in the binary, and the run ends well.
+# spectra-scenario: build-and-install / The live checkout changes while the release is built / a commit during the build
+C="$(new_case isolated)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
+  FAKE_BUILD_HOOK='cd "$LIVE" && echo later > other.txt && "$GIT" commit -qam later && "$GIT" checkout -q -b elsewhere && echo edit >> other.txt'
+assert_ok "29 a commit, a branch switch and an edit during the build do not stop the run" "$RC"
+assert_eq "29 what was compiled is the tag's content" "a" "$(cat "$C/products/built-other" 2>/dev/null)"
+D="$C/repo/dist/v1.2.3-DRYRUN"
+assert_has "29 PROVENANCE names the tag's commit" "commit: $("$REAL_GIT" -C "$C/repo" rev-parse 'v1.2.3^{commit}')" "$D/PROVENANCE"
+assert_has "29 the build ran in the isolated checkout" "/repo/.build/release-checkout/src" "$C/calls.log"
+assert_absent "29 the isolated checkout is gone afterwards" "$C/repo/.build/release-checkout"
+
+# 29a. what the run takes from the checkout itself is taken before the build
+C="$(new_case taken-early)"
+PINS="$(cat "$C/repo/Package.resolved")"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
+  FAKE_BUILD_HOOK='cd "$LIVE" && echo newer > Package.resolved && echo broken > Sources/SafariBrowser/Entitlements.plist && echo "exit 1" > scripts/stamp-version.sh'
+assert_ok "29a other pins, entitlements and scripts in the checkout during the build do not matter" "$RC"
+assert_eq "29a the output holds the pins of the start" "$PINS" "$(cat "$C/repo/dist/v1.2.3-DRYRUN/Package.resolved" 2>/dev/null)"
+
+# ... and neither does the script itself, which bash would otherwise read on from while it runs: the same file is
+# written again in place, once with a line that is no longer than before and once with everything moved
+# spectra-scenario: build-and-install / The live checkout changes while the release is built / the script itself
+RELEASE_KEPT="$RELEASE"
+for EDIT in 's/signing"$/EDITED!"/' '1,/^set -u/d'; do
+  C="$(new_case "script-edited-${#EDIT}")"
+  RELEASE="$C/release.sh"; cp "$RELEASE_KEPT" "$RELEASE"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 SCRIPT_COPY="$RELEASE" SCRIPT_EDIT="$EDIT" \
+    FAKE_BUILD_HOOK='sed "$SCRIPT_EDIT" "$SCRIPT_COPY" > "$SCRIPT_COPY.new" && ! cmp -s "$SCRIPT_COPY.new" "$SCRIPT_COPY" && cat "$SCRIPT_COPY.new" > "$SCRIPT_COPY"'
+  assert_ok "29a the script written again during the build does not matter ($EDIT)" "$RC"
+  assert_has "29a the step of the start ran ($EDIT)" "→ signing" "$C/stdout"
+  assert_lacks "29a and not the new one ($EDIT)" "EDITED!" "$C/stdout"
+done
+RELEASE="$RELEASE_KEPT"
+
+# ... the stamping script is the clone's, also when the checkout's changes before the build begins
+C="$(new_case live-stamp)"
+( cd "$C/repo" && cp "$RELEASE_KEPT" scripts/release.sh && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m script && "$REAL_GIT" tag -f v1.2.3 >/dev/null )
+RELEASE="$C/repo/scripts/release.sh"   # the one of the checkout, as make runs it
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_TOOLCHAIN_HOOK='printf "#!/bin/sh\nexit 1\n" > "$LIVE/scripts/stamp-version.sh"'
+assert_ok "29a the stamping script of the checkout is not the one that runs" "$RC"
+assert_has "29a it was changed" "exit 1" "$C/repo/scripts/stamp-version.sh"
+RELEASE="$RELEASE_KEPT"
+
+# ... and entitlements that change between the check and the copy stop the run
+C="$(new_case entitlements-early)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_MKDIR_HOOK='echo broken > "$LIVE/Sources/SafariBrowser/Entitlements.plist"'
+assert_refused "29a entitlements that change while the run starts are refused" "$RC"
+assert_has "29a the refusal says so" "changed while this run was starting" "$C/stderr"
+nothing_built "29a (entitlements)" "$C"
+
+# ... the commit is the one HEAD named at the start, and the identifier is that commit's
+C="$(new_case head-moves-early)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
+  FAKE_IDENTITY_HOOK='cd "$LIVE" && sed s/com.example.safari-browser/com.example.other/ Sources/SafariBrowser/Info.plist > ../plist && cat ../plist > Sources/SafariBrowser/Info.plist && "$GIT" commit -qam other'
+assert_ok "29a a commit while the identities are listed does not matter" "$RC"
+assert_has "29a the checkout has another identifier by then" "com.example.other" "$C/repo/Sources/SafariBrowser/Info.plist"
+assert_has "29a PROVENANCE names the commit of the start" "commit: $("$REAL_GIT" -C "$C/repo" rev-parse 'v1.2.3^{commit}')" "$C/repo/dist/v1.2.3-DRYRUN/PROVENANCE"
+
+# 29l. another toolchain is chosen while the build runs: which one compiled it is not known
+C="$(new_case toolchain-switched)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SWIFT_VERSION_AFTER=10.0
+assert_refused "29l a toolchain that changed during the build is refused" "$RC"
+assert_has "29l the refusal shows both" "Apple Swift version 9.9" "$C/stderr"
+assert_has "29l the refusal shows both (after)" "Apple Swift version 10.0" "$C/stderr"
+assert_lacks "29l nothing was signed" "codesign --force" "$C/calls.log"
+
+C="$(new_case sdk-switched)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SDK_AFTER=28.0
+assert_refused "29l another SDK after the build is refused" "$RC"
+assert_has "29l the refusal shows it" "28.0" "$C/stderr"
+
+# 29b. the tag is moved during the build: the binary is no longer what the tag names
+# spectra-scenario: build-and-install / The tag moves while the release is built / a moved tag
+C="$(new_case retag)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
+  FAKE_BUILD_HOOK='cd "$LIVE" && echo later > other.txt && "$GIT" commit -qam later && "$GIT" tag -f v1.2.3 >/dev/null'
+assert_refused "29b a tag moved during the build is refused" "$RC"
+assert_has "29b the refusal names the tag and the commit" "v1.2.3 no longer points at $("$REAL_GIT" -C "$C/repo" rev-parse HEAD~1)" "$C/stderr"
+no_artifacts "$C" && ok "29b no artifacts were left" || fail "29b no artifacts were left"
+assert_lacks "29b nothing was signed" "codesign --force" "$C/calls.log"
+
+# ... or replaced by a branch of the same name on the same commit
+C="$(new_case tag-to-branch)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
+  FAKE_BUILD_HOOK='cd "$LIVE" && "$GIT" tag -d v1.2.3 >/dev/null && "$GIT" branch v1.2.3'
+assert_refused "29b a tag replaced by a branch is refused" "$RC"
+assert_has "29b the refusal names the tag (branch)" "v1.2.3 no longer points at" "$C/stderr"
+
+# ... while a branch of that name on ANOTHER commit does not stop a release of the tag
+# spectra-scenario: build-and-install / A branch carries the name of the tag / a branch elsewhere
+C="$(new_case branch-of-the-name)"
+( cd "$C/repo" && "$REAL_GIT" checkout -q --detach && echo b > other.txt && "$REAL_GIT" commit -qam other && "$REAL_GIT" branch v1.2.3 \
+  && "$REAL_GIT" checkout -q --detach refs/tags/v1.2.3 ) 2>/dev/null
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='[ "$(cat other.txt)" = a ]'
+assert_ok "29b a branch of the tag's name on another commit does not matter" "$RC"
+
+# ... and the output names cannot collide, nor lie in the folder that is deleted
+for NAME in PROVENANCE package.resolved; do
+  C="$(new_case "name-$NAME")"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" BINARY_NAME="$NAME"
+  assert_refused "29b BINARY_NAME=$NAME is refused" "$RC"
+  assert_has "29b the refusal of $NAME says why" "another file of the output" "$C/stderr"
+done
+C="$(new_case dist-in-checkout)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.build/release-checkout/dist
+assert_refused "29b a DIST_DIR inside the release checkout is refused" "$RC"
+assert_has "29b the refusal names DIST_DIR" "DIST_DIR is inside" "$C/stderr"
+
+# ... also under another spelling, on a file system that takes both for the same
+C="$(new_case dist-in-checkout-case)"
+if [ -e "$C/SHIMS" ]; then
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.build/Release-Checkout/dist
+  assert_refused "29b a DIST_DIR inside the release checkout is refused in other letters" "$RC"
+  assert_has "29b the refusal names DIST_DIR (letters)" "DIST_DIR is inside" "$C/stderr"
+else
+  skip "29b DIST_DIR in other letters (the file system tells them apart)"
+fi
+
+C="$(new_case dist-through-checkout)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.build/release-checkout/../out
+assert_refused "29b a DIST_DIR that leads through the release checkout is refused" "$RC"
+assert_has "29b the refusal names DIST_DIR (..)" "DIST_DIR" "$C/stderr"
+nothing_built "29b (..)" "$C"
+
+# 29c. something writes into the isolated checkout itself
+C="$(new_case touched-copy)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='echo changed > other.txt'
+assert_refused "29c a changed isolated checkout is refused" "$RC"
+assert_has "29c the refusal says so" "changed during the build" "$C/stderr"
+assert_lacks "29c nothing was signed" "codesign --force" "$C/calls.log"
+
+# ... also with a commit, after which git status has nothing to say
+C="$(new_case committed-copy)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
+  FAKE_BUILD_HOOK='echo changed > other.txt && "$GIT" add other.txt && "$GIT" -c user.name=x -c user.email=x@example.com commit -q -m x'
+assert_refused "29c a commit in the isolated checkout is refused" "$RC"
+assert_has "29c the refusal names the commit it should be at" "during the build, not at $("$REAL_GIT" -C "$C/repo" rev-parse HEAD)" "$C/stderr"
+
+# 29d. inputs the live checkout has and the tag does not are not there to be compiled
+C="$(new_case local-inputs)"
+printf 'Package@swift-*.swift\n.swiftpm/\n' >> "$C/repo/.git/info/exclude"
+echo x > "$C/repo/Package@swift-6.4.swift"
+mkdir -p "$C/repo/.swiftpm/configuration" "$C/repo/.build/checkouts" && echo '{}' > "$C/repo/.swiftpm/configuration/mirrors.json"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='[ ! -e .build/checkouts ]'
+assert_ok "29d ignored local inputs do not stop the run, and the build has no checkouts of an earlier one" "$RC"
+assert_exists "29d the build's files were recorded" "$C/products/build-files"
+for F in 'Package@swift-6.4.swift' .swiftpm; do
+  assert_lacks "29d the build does not see the local $F" "$F" "$C/products/build-files"
+done
+assert_eq "29d SwiftPM's shared configuration is an empty folder" "0" "$(wc -c < "$C/products/config-dir" 2>/dev/null | tr -d ' ')"
+
+# ... and a configuration folder that the tag itself tracks would redirect dependencies unseen
+C="$(new_case tracked-mirrors)"
+mkdir -p "$C/repo/.swiftpm/configuration" && echo '{}' > "$C/repo/.swiftpm/configuration/mirrors.json"
+(cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m mirrors && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "29d a tag that tracks SwiftPM configuration is refused" "$RC"
+assert_has "29d the refusal names it" ".swiftpm/configuration" "$C/stderr"
+nothing_built "29d" "$C"
+
+# ... also when it is a link that leads nowhere yet
+C="$(new_case tracked-dangling-mirrors)"
+mkdir -p "$C/repo/.swiftpm" && ln -s /nowhere/configuration "$C/repo/.swiftpm/configuration"
+(cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m mirrors && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "29d a tracked link to SwiftPM configuration is refused" "$RC"
+nothing_built "29d (link)" "$C"
+
+# ... and a source file that is a link would be compiled from wherever it points
+C="$(new_case tracked-link)"
+ln -s "$C/outside.swift" "$C/repo/Sources/SafariBrowser/Linked.swift"
+(cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m link && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "29d a symbolic link under Sources/ is refused" "$RC"
+assert_has "29d the refusal names the link" "Sources/SafariBrowser/Linked.swift" "$C/stderr"
+nothing_built "29d (source link)" "$C"
+for LINKED in Package@swift-6.0.swift scripts/stamp-version.sh Tests/tool.swift; do
+  C="$(new_case "tracked-link-${LINKED##*/}")"
+  mkdir -p "$C/repo/$(dirname "$LINKED")"
+  (cd "$C/repo" && cp -L "$LINKED" "$C/target" 2>/dev/null || cp Package.swift "$C/target"
+   cd "$C/repo" && rm -f "$LINKED" && ln -s "$C/target" "$LINKED" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m link && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+  assert_refused "29d $LINKED as a symbolic link is refused" "$RC"
+  assert_has "29d the refusal names it ($LINKED)" "$LINKED" "$C/stderr"
+  nothing_built "29d ($LINKED)" "$C"
+done
+# the plugin folder is no part of the build, and one of its files is a link
+C="$(new_case tracked-link-elsewhere)"
+mkdir -p "$C/repo/channel" && ln -s ../Package.swift "$C/repo/channel/note"
+(cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m link && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_ok "29d a symbolic link under channel/ does not matter" "$RC"
+
+# 29j. a folder of the same name on the caller's CDPATH is not where the build runs
+C="$(new_case cdpath)"
+mkdir -p "$C/other-place/.build/release-checkout/src"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" CDPATH="$C/other-place"
+assert_ok "29j a run with CDPATH set succeeds" "$RC"
+assert_lacks "29j nothing ran in the other folder" "build-dir $C/other-place" "$C/calls.log"
+
+# 29k. Ctrl-C reaches mkdir as well: the folder it has made is still removed
+C="$(new_case interrupted-mkdir)"
+RUN_ASYNC=1 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_MKDIR_SIGNAL=1
+wait "$ASYNC_PID"; RC=$?
+post_run_checks "$C"
+assert_eq "29k the run ends with 130" 130 "$RC"
+assert_absent "29k the folder is gone" "$C/repo/.build/release-checkout"
+
+# ... and a second signal while it is being deleted does not keep it
+C="$(new_case interrupted-cleanup)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='false' FAKE_RM_SIGNAL=1
+assert_refused "29k a failed build ends the run" "$RC"
+assert_has "29k the signal came during the cleanup" "rm signalled" "$C/calls.log"
+assert_absent "29k the folder is gone all the same" "$C/repo/.build/release-checkout"
+
+# 29f. the user's git configuration cannot change what is checked out: a clean/smudge pair
+# rewrites the files and git status still reports nothing
+C="$(new_case smudge)"
+echo 'other.txt filter=flip' > "$C/attributes"
+"$REAL_GIT" config -f "$C/gitconfig" core.attributesFile "$C/attributes"
+"$REAL_GIT" config -f "$C/gitconfig" filter.flip.smudge "sed s/a/z/"
+"$REAL_GIT" config -f "$C/gitconfig" filter.flip.clean "sed s/z/a/"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" GIT_CONFIG_GLOBAL="$C/gitconfig"
+assert_ok "29f a run under such a configuration succeeds" "$RC"
+assert_eq "29f the build saw the file of the tag" "a" "$(cat "$C/products/built-other" 2>/dev/null)"
+
+# ... nor can one that needs no attributes
+C="$(new_case autocrlf)"
+"$REAL_GIT" config -f "$C/gitconfig" core.autocrlf true
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" GIT_CONFIG_GLOBAL="$C/gitconfig"
+assert_ok "29f a run with core.autocrlf succeeds" "$RC"
+assert_eq "29f the build saw the line endings of the tag" "a" "$(cat "$C/products/built-other" 2>/dev/null)"
+
+# ... nor can the attributes file git reads without any configuration, also when the copy is looked at again
+C="$(new_case default-attributes)"
+mkdir -p "$C/xdg/git" && echo 'other.txt ident' > "$C/xdg/git/attributes"   # git would take "$Id: x$" for a change
+( cd "$C/repo" && echo '$Id: x$' > other.txt && "$REAL_GIT" commit -qam ident && "$REAL_GIT" tag -f v1.2.3 >/dev/null \
+  && touch -t 200001010000 other.txt && "$REAL_GIT" update-index -q --refresh )
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" XDG_CONFIG_HOME="$C/xdg" FAKE_BUILD_HOOK='touch other.txt'
+assert_ok "29f the default attributes file of the user does not matter" "$RC"
+
+# 29g. the signature guard that runs is the one that was checked, and no other compiler is used
+C="$(new_case guard-replaced)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" SWIFT_EXEC=/elsewhere/swiftc \
+  SWIFT_EXEC_MANIFEST=/elsewhere/swiftc SWIFTPM_BUILD_DIR=/elsewhere/build SWIFTPM_MIRROR_CONFIG=/elsewhere/mirrors.json \
+  FAKE_BUILD_HOOK='printf "#!/bin/sh\necho replaced-guard >> \"\$FAKE_LOG\"\n" > "$LIVE/../shims/fake-verify"'
+assert_ok "29g a guard rebuilt during the build does not matter" "$RC"
+assert_lacks "29g the replacement did not run" "replaced-guard" "$C/calls.log"
+assert_has "29g the checked one did" "verify --require-shape" "$C/calls.log"
+assert_has "29g none of the four variables reaches the build" "swift-exec none none none none" "$C/calls.log"
+
+# 29h. the tag is moved while Apple looks at the binary: no push commands for another commit
+C="$(new_case retag-late)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 \
+  FAKE_NOTARY_HOOK='cd "$LIVE" && "$GIT" commit -q --allow-empty -m later && "$GIT" tag -f v1.2.3 >/dev/null'
+assert_refused "29h a tag moved during notarization is refused" "$RC"
+assert_has "29h the refusal names the tag" "v1.2.3 no longer points at" "$C/stderr"
+assert_lacks "29h no push command is printed" "git push" "$C/stdout"
+
+# ... while cleaning .build meanwhile (make clean, swift package clean) costs nothing: the clone is not needed any more
+# spectra-scenario: build-and-install / The build folder is cleaned while Apple looks at the release / make clean
+C="$(new_case cleaned-late)"
+PINS="$(cat "$C/repo/Package.resolved")"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 FAKE_NOTARY_HOOK='/bin/rm -rf "$LIVE/.build"'
+assert_ok "29h .build deleted during notarization does not matter" "$RC"
+assert_eq "29h the output holds the pins" "$PINS" "$(cat "$C/repo/dist/v1.2.3/Package.resolved" 2>/dev/null)"
+
+# ... and another release that is built there by then keeps its folder
+# spectra-scenario: build-and-install / The build folder is cleaned while Apple looks at the release / another release meanwhile
+C="$(new_case second-release)"; : > "$C/foreign-checkout"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 \
+  FAKE_NOTARY_HOOK='/bin/rm -rf "$LIVE/.build" && /bin/mkdir -p "$LIVE/.build/release-checkout/src" && echo other > "$LIVE/.build/release-checkout/src/x"'
+assert_ok "29h a second release during notarization does not matter" "$RC"
+assert_exists "29h and its folder is not deleted" "$C/repo/.build/release-checkout/src/x"
+C="$(new_case clone-gone-early)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 \
+  FAKE_NOTARY_HOOK='[ ! -e "$LIVE/.build/release-checkout" ] || echo clone-still-there >> "$FAKE_LOG"'
+assert_ok "29h a run that looks for the clone during notarization succeeds" "$RC"
+assert_lacks "29h the clone is gone before anything is sent" "clone-still-there" "$C/calls.log"
+
+# ... and one that is moved just before is not sent to Apple at all
+C="$(new_case retag-before-submit)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 \
+  FAKE_ZIP_HOOK='cd "$LIVE" && "$GIT" commit -q --allow-empty -m later && "$GIT" tag -f v1.2.3 >/dev/null'
+assert_refused "29h a tag moved before the submission is refused" "$RC"
+assert_lacks "29h nothing is sent" "notarytool submit" "$C/calls.log"
+
+# 29i. a cdhash that codesign did not really give is not recorded
+C="$(new_case cdhash-fails)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_CDHASH_RC=1
+assert_refused "29i a codesign that fails after printing a cdhash is refused" "$RC"
+C="$(new_case cdhash-shape)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_CDHASH=nothex
+assert_refused "29i a cdhash that is not one is refused" "$RC"
+assert_has "29i the refusal says which" "cdhash of the arm64 slice" "$C/stderr"
+
+# 29e. the isolated checkout is a fixed place, so two runs cannot share it and an old one is not reused
+C="$(new_case occupied-checkout)"
+mkdir -p "$C/repo/.build/release-checkout/src"; echo stale > "$C/repo/.build/release-checkout/src/x"; : > "$C/foreign-checkout"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "29e an isolated checkout that is already there is refused" "$RC"
+assert_has "29e the refusal says what to do" "release-checkout" "$C/stderr"
+assert_exists "29e it is not deleted" "$C/repo/.build/release-checkout/src/x"
+nothing_built "29e" "$C"
+no_artifacts "$C" && ok "29e no artifacts were left" || fail "29e no artifacts were left"
+
+# 30. dependency versions: the checkout's Package.resolved, and nothing newer
+C="$(new_case pins)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_ok "30 a run with pins succeeds" "$RC"
+grep '^swift build' "$C/calls.log" | grep -v -- --show-bin-path | grep -q -- --force-resolved-versions \
+  && ok "30 the build may not resolve anything new" || fail "30 the build may not resolve anything new" "$(grep '^swift build' "$C/calls.log")"
+assert_eq "30 it was built with the checkout's pins" "$(cat "$C/repo/Package.resolved")" "$(cat "$C/products/built-resolved" 2>/dev/null)"
+D="$C/repo/dist/v1.2.3-DRYRUN"
+assert_eq "30 the pins are in the output" "$(cat "$C/repo/Package.resolved")" "$(cat "$D/Package.resolved" 2>/dev/null)"
+cdhash_of() { printf '%s' "$1$2" | /usr/bin/shasum | cut -c1-40; }
+assert_eq "30 PROVENANCE" "tag: v1.2.3
+commit: $("$REAL_GIT" -C "$C/repo" rev-parse HEAD)
+swift: Apple Swift version 9.9 Target: arm64-apple-macosx
+macos-sdk: 27.0
+package-resolved-sha256: $(/usr/bin/shasum -a 256 < "$C/repo/Package.resolved" | awk '{print $1}')
+cdhash-arm64: $(cdhash_of aaaa arm64)
+cdhash-x86_64: $(cdhash_of aaaa x86_64)
+sha256: $(cat "$D/safari-browser.sha256" 2>/dev/null)" "$(cat "$D/PROVENANCE" 2>/dev/null)"
+
+# ... the hash is a hash, of the file that is delivered
+C="$(new_case pins-hash)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_PINS_HASH=nothex
+assert_refused "30 a hash of the pins that is none is refused" "$RC"
+nothing_built "30 (hash)" "$C"
+C="$(new_case pins-replaced)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_BUILD_HOOK='echo other > ../Package.resolved && cp ../Package.resolved Package.resolved'
+assert_refused "30 pins that were replaced in both copies are refused" "$RC"
+assert_lacks "30 before anything is signed" "codesign --force" "$C/calls.log"
+no_artifacts "$C" && ok "30 no artifacts were left" || fail "30 no artifacts were left"
+
+# 30b. no pins: the build would take whatever is newest today
+# spectra-scenario: build-and-install / No dependency versions to build with / a missing file
+C="$(new_case no-pins)"
+rm "$C/repo/Package.resolved"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "30b a checkout without Package.resolved is refused" "$RC"
+assert_has "30b the refusal says how to make it" "swift package resolve" "$C/stderr"
+nothing_built "30b" "$C"
+
+# 31. git variables inherited from a hook or another tool would point every check elsewhere
+C="$(new_case git-env)"
+new_repo "$C/other" v9.9.9
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
+  GIT_DIR="$C/other/.git" GIT_WORK_TREE="$C/other" GIT_INDEX_FILE="$C/other/.git/index"
+assert_ok "31 inherited git variables are dropped" "$RC"
+assert_exists "31 the release is this repository's" "$C/repo/dist/v1.2.3-DRYRUN/safari-browser"
+
+# 32. the real run is compared with the rehearsal of the same tag, before Apple gets it
+C="$(new_case rehearsed)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 FAKE_TIMESTAMP=later
+assert_ok "32 the same build after its rehearsal succeeds" "$RC"
+assert_has "32 the match is said" "same as the rehearsal" "$C/stdout"
+assert_lacks "32 no difference is reported" "differs from the rehearsal" "$C/stderr"
+# spectra-scenario: build-and-install / The release differs from its rehearsal / another Swift version
+C="$(new_case rehearsed-differently)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 FAKE_SWIFT_VERSION=10.0
+assert_ok "32b a different build is a warning, not a refusal" "$RC"
+assert_has "32b the difference is reported" "differs from the rehearsal" "$C/stderr"
+assert_has "32b with what changed" "Apple Swift version 10.0" "$C/stderr"
+C="$(new_case rehearsed-other-code)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 FAKE_CODE=bbbb
+assert_ok "32b other code from the same inputs is a warning too" "$RC"
+assert_has "32b and shows the cdhash" "cdhash-arm64: $(cdhash_of bbbb arm64)" "$C/stderr"
+C="$(new_case unrehearsed)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+assert_ok "32c no rehearsal is not an error" "$RC"
+assert_has "32c and is said" "no record of a rehearsal of v1.2.3" "$C/stdout"
+
+C="$(new_case rehearsal-elsewhere)"
+mkdir -p "$C/repo/dist" "$C/private" && echo "SECRET" > "$C/private/PROVENANCE" && ln -s "$C/private" "$C/repo/dist/v1.2.3-DRYRUN"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+assert_ok "32c a rehearsal folder that is a link is no error" "$RC"
+assert_has "32c and is not taken for a rehearsal" "no record of a rehearsal of v1.2.3" "$C/stdout"
+assert_lacks "32c what it leads to is not shown" "SECRET" "$C/stderr"
+C="$(new_case rehearsal-file-elsewhere)"
+mkdir -p "$C/repo/dist/v1.2.3-DRYRUN" && echo "SECRET" > "$C/private" && ln -s "$C/private" "$C/repo/dist/v1.2.3-DRYRUN/PROVENANCE"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+assert_ok "32c a record that is a link is no error" "$RC"
+assert_has "32c and is not taken for a record" "no record of a rehearsal of v1.2.3" "$C/stdout"
+assert_lacks "32c what the link leads to is not shown" "SECRET" "$C/stderr"
+C="$(new_case rehearsal-unreadable)"
+mkdir -p "$C/repo/dist/v1.2.3-DRYRUN" && echo x > "$C/repo/dist/v1.2.3-DRYRUN/PROVENANCE" && (umask 777; cp /dev/null "$C/unreadable") && mv -f "$C/unreadable" "$C/repo/dist/v1.2.3-DRYRUN/PROVENANCE"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+assert_ok "32c a record that cannot be read is no error" "$RC"
+assert_has "32c it says that there is nothing to compare with" "no record of a rehearsal of v1.2.3" "$C/stdout"
+assert_lacks "32c and claims no difference" "differs from the rehearsal" "$C/stderr"
+
+# 32d. the repository is named as git push resolves it, with the user's own configuration
+C="$(new_case instead-of)"
+"$REAL_GIT" -C "$C/repo" remote add origin gh:example-owner/example-repo
+"$REAL_GIT" config -f "$C/gitconfig" url.https://github.com/.insteadOf gh:
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1 GIT_CONFIG_GLOBAL="$C/gitconfig"
+assert_ok "32d a run with a rewritten origin succeeds" "$RC"
+assert_has "32d the gh line names the repository git pushes to" "--repo example-owner/example-repo" "$C/stdout"
+
+# ... and a path that only holds the words github.com/o/r is not that repository
+for ORIGIN in /x/ghq/github.com/o/r https://example.com/github.com/o/r github.com/o/r; do
+  C="$(new_case "origin-${#ORIGIN}")"
+  "$REAL_GIT" -C "$C/repo" remote add origin "$ORIGIN"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+  assert_ok "32d a run with origin $ORIGIN succeeds" "$RC"
+  assert_has "32d it asks origin for the tag ($ORIGIN)" "git ls-remote origin 'refs/tags/v1.2.3'" "$C/stdout"
+  assert_lacks "32d and names no repository ($ORIGIN)" "--repo o/r" "$C/stdout"
+done
+N=0
+for ORIGIN in https://github.com/o/r ssh://git@github.com/o/r.git github.com:o/r https://user@github.com/o/r/; do
+  N=$((N + 1)); C="$(new_case "origin-github-$N")"
+  "$REAL_GIT" -C "$C/repo" remote add origin "$ORIGIN"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+  assert_has "32d $ORIGIN is the repository o/r" "--repo o/r" "$C/stdout"
+done
+assert_has "32d the look at the keychain profile, which asks Apple, is said" "keychain profile" "$C/stdout"
+
+# 33. a guard binary older than the policy it is built from (the script run without make)
+C="$(new_case stale-guard)"
+mkdir -p "$C/repo/Sources/SafariBrowser/Utilities"
+echo 'let p = 1' > "$C/repo/Sources/SafariBrowser/Utilities/SignatureAssessment.swift"
+(cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m policy && "$REAL_GIT" tag -d v1.2.3 >/dev/null && "$REAL_GIT" tag v1.2.3)
+touch -t 200001010000 "$C/shims/fake-verify"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "33 an out-of-date signature guard is refused" "$RC"
+assert_has "33 the refusal says so" "older than" "$C/stderr"
+nothing_built "33" "$C"
+
 # 23 needs this tree to be a git checkout; a source archive has no .git (the same case
 # Tests/repository-tracking-test.py skips on purpose)
 if [ "$("$REAL_GIT" -C "$REPO_ROOT" rev-parse --show-toplevel 2>/dev/null)" = "$REPO_ROOT" ]; then
@@ -1070,9 +1791,19 @@ if [ "$("$REAL_GIT" -C "$REPO_ROOT" rev-parse --show-toplevel 2>/dev/null)" = "$
     && ok "23 dist/ is gitignored" || fail "23 dist/ is gitignored"
   "$REAL_GIT" -C "$REPO_ROOT" check-ignore -q Sources/SafariBrowser/dist/x \
     && fail "23 only the top-level dist/ is ignored (a nested dist/ must stay visible)" || ok "23 only the top-level dist/ is ignored"
+  # the team pin lives in .env (#310); untracked and not ignored, it would fail the clean-tree check
+  "$REAL_GIT" -C "$REPO_ROOT" check-ignore -q .env \
+    && ok "23 the top-level .env is gitignored" || fail "23 the top-level .env is gitignored"
+  "$REAL_GIT" -C "$REPO_ROOT" check-ignore -q Sources/SafariBrowser/.env \
+    && fail "23 only the top-level .env is ignored (one under Sources/ must stay visible)" || ok "23 only the top-level .env is ignored"
 else
   skip "23 dist/ is gitignored (not a git checkout)"
+  skip "23 .env is gitignored (not a git checkout)"
 fi
+# the real entitlements file is exactly what release.sh expects: the two are changed together
+EXPECTED_JSON="$(sed -n "s/^EXPECTED_ENTITLEMENTS_JSON='\(.*\)'\$/\1/p" "$RELEASE")"
+assert_eq "23b the tracked Entitlements.plist is exactly release.sh's expected dictionary" "$EXPECTED_JSON" "$(plutil -convert json -o - "$REPO_ROOT/Sources/SafariBrowser/Entitlements.plist" 2>/dev/null)"
+[ -n "$EXPECTED_JSON" ] && ok "23b release.sh states the expected entitlements" || fail "23b release.sh states the expected entitlements"
 
 # 24. wording that was wrong and must not come back: the default dry run DOES contact
 # Apple's timestamp server (codesign --timestamp), so it must not be said to send nothing
@@ -1090,6 +1821,11 @@ assert_eq "24 no document overclaims what an offline rehearsal or the download c
 # (measured on v2.7.0, 2026-10-28)
 HITS="$(cd "$REPO_ROOT" && grep -nE '&& spctl' README.md docs/release.md 2>/dev/null | head -3)"
 assert_eq "24 the documented download check does not rely on spctl" "" "$HITS"
+
+# --- every run, not just the one that happens to notarize -------------------------
+
+assert_eq "18 across all $CASES_RUN runs: no git write (push, tag creation, ...) and no gh call" "" "$FORBIDDEN_HITS"
+assert_eq "no run left anything in its private TMPDIR (zip directory, backups)" "" "$LEAKED"
 
 # 25. the git shim itself: an allowlist, so a writing subcommand cannot hide behind an
 # option it does not know (round-2 review: `--config-env k=V push` used to get through)
@@ -1111,6 +1847,9 @@ shim_refuses "clean" clean -fdx
 shim_refuses "tag creation" tag v9.9.9
 shim_refuses "tag deletion" tag -d v9.9.9
 shim_refuses "remote add" remote add x y
+shim_refuses "a clone out of the release checkout" clone . .build/release-checkout/../../elsewhere
+shim_refuses "a checkout in the live repository" checkout --quiet --detach HEAD
+shim_refuses "a clone anywhere but the release checkout" clone . elsewhere
 (cd "$SHIMREPO" && FAKE_LOG=/dev/null REAL_GIT="$REAL_GIT" "$SHIMDIR/git" tag --points-at HEAD --list 'v[0-9]*' >/dev/null 2>&1) \
   && ok "25 the git shim lets the script's own tag listing through" || fail "25 the git shim lets the script's own tag listing through"
 assert_eq "25 no tag was created in the throwaway repository" "v1.2.3" "$("$REAL_GIT" -C "$SHIMREPO" tag --list)"

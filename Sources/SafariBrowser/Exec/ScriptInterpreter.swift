@@ -38,9 +38,9 @@ struct ScriptInterpreter {
 
         for (index, step) in steps.enumerated() {
             // A cancelled run starts no further step: a step with side effects must not run for a
-            // caller that has gone. The daemon cancels in-flight requests when it shuts down or its
-            // listener fails; it does not yet notice a client that disconnects mid-request (#242).
-            try Task.checkCancellation()
+            // caller that has gone. The daemon cancels an in-flight request when it shuts down, when its
+            // listener fails, and when the client of that request is gone (#242).
+            try DaemonRequestContext.checkStillWanted()
             // Evaluate `if:` first — skipped steps never substitute or run.
             if let condition = step.ifExpression {
                 do {
@@ -61,8 +61,13 @@ struct ScriptInterpreter {
             do {
                 var collected: [String] = []
                 collected.reserveCapacity(step.args.count)
-                for arg in step.args {
-                    collected.append(try await store.substitute(arg))
+                let code = ScriptCode.positions(cmd: step.cmd, args: step.args)
+                for (position, arg) in step.args.enumerated() {
+                    if let front = code[position] {
+                        collected.append(String(arg.prefix(front)) + (try await store.substitute(inCode: String(arg.dropFirst(front)))))
+                    } else {
+                        collected.append(try await store.substitute(arg))
+                    }
                 }
                 substitutedArgs = collected
             } catch let err as ScriptDispatchError {
@@ -188,6 +193,10 @@ struct ScriptInterpreter {
         // sub-commands (e.g. get url) in both the subprocess and daemon paths.
         if let profile = options.profile { out.append(contentsOf: ["--profile", profile]) }
         if let window = options.window { out.append(contentsOf: ["--window", String(window)]) }
+        // #352: without it every subprocess step would fall back to the front window.
+        if let windowID = options.windowID { out.append(contentsOf: ["--window-id", String(windowID)]) }
+        // #354: the `--window N` an exec-level id was pinned from, so a step's miss names it.
+        if let n = options.pinnedFromWindow { out.append(contentsOf: ["--pinned-from-window", String(n)]) }
         if let tab = options.tab { out.append(contentsOf: ["--tab", String(tab)]) }
         if let document = options.document { out.append(contentsOf: ["--document", String(document)]) }
         if let tabInWindow = options.tabInWindow {

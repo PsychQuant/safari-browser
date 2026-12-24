@@ -27,6 +27,9 @@ struct SaveImageCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Fetch via Safari's own fetch() to inherit cookies/session (10 MB hard cap)")
     var withCookies = false
 
+    @Flag(name: .customLong("show-url"), help: "When the download fails, also print the resource's whole address on stderr (errors shorten it: a query can be a credential)")
+    var showURL = false
+
     @OptionGroup var target: TargetOptions
 
     func validate() throws {
@@ -39,6 +42,8 @@ struct SaveImageCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
+        // #354: --window N becomes the id of that window, once, before anything reaches Safari.
+        let target = try await self.target.pinWindowAtStart()
         let trackEnum = SafariBridge.ResourceTrack(rawValue: track) ?? .currentSrc
         // #51: scope to --profile up front so the concrete target carries the
         // profile resolution into resolveElementResource / fetchResourceWithCookies
@@ -58,7 +63,11 @@ struct SaveImageCommand: AsyncParsableCommand {
             selector: element,
             target: docTarget,
             track: trackEnum,
-            elementIndex: elementIndex
+            elementIndex: elementIndex,
+            // #233: a tab that navigated away is looked up again with the flag. Not when the download
+            // runs in the page too: both must happen in one tab.
+            firstMatch: target.firstMatch && !withCookies,
+            warnWriter: TargetOptions.stderrWarnWriter
         )
 
         // Dispatch based on resource kind
@@ -66,9 +75,32 @@ struct SaveImageCommand: AsyncParsableCommand {
         case .inlineSVG(let outerHTML):
             try writeSVG(outerHTML, to: path)
 
-        case .url(let urlString):
-            try await downloadURL(urlString, docTarget: docTarget)
+        case .url(let urlString, let page):
+            // Only the download is inside: a file that cannot be written is no failure of the address.
+            let bytes = try await Self.sayingTheAddress(urlString, onFailure: showURL) {
+                try await resourceBytes(urlString, docTarget: docTarget, page: page)
+            }
+            try writeBytes(bytes, to: path)
         }
+    }
+
+    /// Runs a download; when it fails and the person asked for it, the whole address goes to `note` (#229).
+    static func sayingTheAddress<T>(
+        _ urlString: String, onFailure asked: Bool, note: (String) -> Void = LocalDataOutput.writeStderr,
+        _ download: () async throws -> T
+    ) async throws -> T {
+        do {
+            return try await download()
+        } catch {
+            if asked, let line = wholeAddressLine(urlString) { note(line) }
+            throw error
+        }
+    }
+
+    /// The address `--show-url` prints. A `data:` address is the resource itself, so it is not printed.
+    static func wholeAddressLine(_ urlString: String) -> String? {
+        guard extractSchemeFrom(urlString) != "data" else { return nil }
+        return "save-image: the address that failed: \(TerminalText.escaped(urlString))\n"
     }
 
     /// Inline SVG: serialize outerHTML to UTF-8 at user's path.
@@ -76,7 +108,7 @@ struct SaveImageCommand: AsyncParsableCommand {
     private func writeSVG(_ outerHTML: String, to path: String) throws {
         guard let data = outerHTML.data(using: .utf8) else {
             throw SafariBrowserError.downloadFailed(
-                url: "(inline SVG)",
+                url: RedactedURL("(inline SVG)"),
                 statusCode: nil,
                 reason: "could not encode SVG outerHTML as UTF-8"
             )
@@ -91,19 +123,17 @@ struct SaveImageCommand: AsyncParsableCommand {
     ///   - https:  → URLSession
     ///   - --with-cookies → JS fetch bridge (overrides scheme choice for http/https)
     ///   - other   → unsupportedURLScheme fail-closed
-    private func downloadURL(_ urlString: String, docTarget: SafariBridge.TargetDocument) async throws {
+    private func resourceBytes(_ urlString: String, docTarget: SafariBridge.TargetDocument, page: SafariBridge.SourcePage) async throws -> Data {
         let scheme = extractScheme(urlString)
 
         // data: URLs bypass URLSession regardless of --with-cookies
         if scheme == "data" {
-            let bytes = try decodeDataURL(urlString)
-            try writeBytes(bytes, to: path)
-            return
+            return try decodeDataURL(urlString)
         }
 
         // Supported network schemes: http, https
         guard scheme == "http" || scheme == "https" else {
-            throw SafariBrowserError.unsupportedURLScheme(url: urlString, scheme: scheme)
+            throw SafariBrowserError.unsupportedURLScheme(url: RedactedURL(urlString), scheme: scheme)
         }
 
         // HTTP stderr warn (non-blocking)
@@ -113,61 +143,70 @@ struct SaveImageCommand: AsyncParsableCommand {
             ))
         }
 
-        let bytes: Data
         if withCookies {
-            bytes = try await SafariBridge.fetchResourceWithCookies(
-                url: urlString, target: docTarget
-            )
-        } else {
-            bytes = try await fetchViaURLSession(urlString, docTarget: docTarget)
+            return try await SafariBridge.fetchResourceWithCookies(url: urlString, target: docTarget)
         }
-        try writeBytes(bytes, to: path)
+        return try await Self.fetchViaURLSession(urlString, page: page)
     }
 
     /// URLSession fetch with Safari-equivalent Referer + User-Agent.
-    /// Drops Referer on cross-origin redirect (strict-origin policy).
-    private func fetchViaURLSession(
+    /// The first request's Referer follows `strict-origin-when-cross-origin`
+    /// (`refererHeader`, #336); a cross-origin redirect drops it.
+    static func fetchViaURLSession(
         _ urlString: String,
-        docTarget: SafariBridge.TargetDocument
+        page: SafariBridge.SourcePage,
+        configuration: URLSessionConfiguration = .ephemeral
     ) async throws -> Data {
         guard let url = URL(string: urlString) else {
             throw SafariBrowserError.downloadFailed(
-                url: urlString, statusCode: nil, reason: "malformed URL"
+                url: RedactedURL(urlString), statusCode: nil, reason: "malformed URL"
             )
         }
 
-        // Fetch Referer (document URL) and User-Agent from Safari JS side.
-        let referer = (try? await SafariBridge.doJavaScript("document.URL", target: docTarget))
-            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-        let userAgent = (try? await SafariBridge.doJavaScript("navigator.userAgent", target: docTarget))
-            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-
-        var request = URLRequest(url: url)
-        if !referer.isEmpty {
-            request.setValue(referer, forHTTPHeaderField: "Referer")
-        }
-        if !userAgent.isEmpty {
-            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        }
-
-        let delegate = CrossOriginRefererDropDelegate(originalReferer: referer)
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        let request = Self.downloadRequest(for: url, page: page)
+        let delegate = CrossOriginRefererDropDelegate(originalReferer: page.url)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
-        let (data, response) = try await session.data(for: request)
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            // An error of the network layer can keep the whole address in its details, and prints it (#229). Most are a
+            // `URLError`, but not all.
+            let name = (error as? URLError).map { "URLError \($0.code.rawValue)" } ?? "\((error as NSError).domain) \((error as NSError).code)"
+            throw SafariBrowserError.downloadFailed(
+                url: RedactedURL(urlString), statusCode: nil,
+                reason: "\(error.localizedDescription.replacingOccurrences(of: urlString, with: RedactedURL(urlString).text)) (\(name))"
+            )
+        }
         guard let httpResponse = response as? HTTPURLResponse else {
             throw SafariBrowserError.downloadFailed(
-                url: urlString, statusCode: nil, reason: "non-HTTP response"
+                url: RedactedURL(urlString), statusCode: nil, reason: "non-HTTP response"
             )
         }
         guard (200..<300).contains(httpResponse.statusCode) else {
             throw SafariBrowserError.downloadFailed(
-                url: urlString,
+                url: RedactedURL(urlString),
                 statusCode: httpResponse.statusCode,
                 reason: HTTPURLResponse.localizedString(forStatusCode: httpResponse.statusCode)
             )
         }
         return data
+    }
+
+    static func downloadRequest(for url: URL, page: SafariBridge.SourcePage) -> URLRequest {
+        var request = URLRequest(url: url)
+        // #336: not the document URL as is: its fragment never, its path and query
+        // only to the same origin, nothing on an https -> http downgrade.
+        if let referer = refererHeader(documentURL: page.url, requestURL: url) {
+            request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        if !page.userAgent.isEmpty {
+            request.setValue(page.userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        return request
     }
 
     /// Write bytes to user path verbatim. Overwrites silently.
@@ -197,7 +236,7 @@ struct SaveImageCommand: AsyncParsableCommand {
         // Strip `data:` prefix
         guard urlString.hasPrefix("data:") else {
             throw SafariBrowserError.downloadFailed(
-                url: urlString, statusCode: nil, reason: "not a data URL"
+                url: RedactedURL(urlString), statusCode: nil, reason: "not a data URL"
             )
         }
         let afterPrefix = String(urlString.dropFirst(5))
@@ -205,7 +244,7 @@ struct SaveImageCommand: AsyncParsableCommand {
         // Split on first comma: `<mime>[;base64],<payload>`
         guard let commaIdx = afterPrefix.firstIndex(of: ",") else {
             throw SafariBrowserError.downloadFailed(
-                url: urlString, statusCode: nil, reason: "malformed data URL (no comma)"
+                url: RedactedURL(urlString), statusCode: nil, reason: "malformed data URL (no comma)"
             )
         }
         let metadata = afterPrefix[..<commaIdx]
@@ -214,7 +253,7 @@ struct SaveImageCommand: AsyncParsableCommand {
         if metadata.contains(";base64") {
             guard let decoded = Data(base64Encoded: payload) else {
                 throw SafariBrowserError.downloadFailed(
-                    url: urlString, statusCode: nil, reason: "invalid base64 payload in data URL"
+                    url: RedactedURL(urlString), statusCode: nil, reason: "invalid base64 payload in data URL"
                 )
             }
             return decoded
@@ -222,7 +261,7 @@ struct SaveImageCommand: AsyncParsableCommand {
             // Percent-decoded text data URL
             guard let decoded = payload.removingPercentEncoding?.data(using: .utf8) else {
                 throw SafariBrowserError.downloadFailed(
-                    url: urlString, statusCode: nil, reason: "invalid percent-encoded payload in data URL"
+                    url: RedactedURL(urlString), statusCode: nil, reason: "invalid percent-encoded payload in data URL"
                 )
             }
             return decoded
@@ -235,8 +274,9 @@ struct SaveImageCommand: AsyncParsableCommand {
 }
 
 /// #31: URLSession delegate that drops the `Referer` header on
-/// cross-origin redirects. Matches browser `strict-origin-when-cross-origin`
-/// semantics — avoids leaking document URL to third-party hosts.
+/// cross-origin redirects, which is stricter than Safari (it would send the
+/// origin). A same-origin redirect gets the same value the first request
+/// would (`refererHeader`, #336). `originalReferer` is the document URL.
 private final class CrossOriginRefererDropDelegate: NSObject, URLSessionTaskDelegate {
     let originalReferer: String
 
@@ -255,8 +295,11 @@ private final class CrossOriginRefererDropDelegate: NSObject, URLSessionTaskDele
         var redirected = request
         if SaveImageCommand.isCrossOrigin(from: originalReferer, to: request.url) {
             redirected.setValue(nil, forHTTPHeaderField: "Referer")
-        } else if !originalReferer.isEmpty {
-            redirected.setValue(originalReferer, forHTTPHeaderField: "Referer")
+        } else if let url = request.url,
+                  let referer = SaveImageCommand.refererHeader(documentURL: originalReferer, requestURL: url) {
+            redirected.setValue(referer, forHTTPHeaderField: "Referer")
+        } else {
+            redirected.setValue(nil, forHTTPHeaderField: "Referer")
         }
         completionHandler(redirected)
     }
@@ -276,5 +319,34 @@ extension SaveImageCommand {
         // only when both are missing (same host implies same default).
         if from.port != to.port { return true }
         return false
+    }
+
+    /// #336: the `Referer` a request for `requestURL` gets from a page at
+    /// `documentURL`, under `strict-origin-when-cross-origin` (Safari's default
+    /// policy), or nil for none:
+    ///   - same origin: the document URL without its fragment;
+    ///   - an https page asking for a non-https resource: none;
+    ///   - any other cross-origin request: the origin only (`https://host[:port]/`).
+    /// User name and password are never sent. A document URL that is not
+    /// http(s) (`about:blank`, `file:`) or does not parse gives none.
+    /// Stricter than the standard in one case: an https page asking for
+    /// `http://localhost` gets none, not the origin.
+    static func refererHeader(documentURL: String, requestURL: URL) -> String? {
+        guard var components = URLComponents(string: documentURL),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else { return nil }
+        components.user = nil
+        components.password = nil
+        components.fragment = nil
+        if !isCrossOrigin(from: documentURL, to: requestURL) {
+            return components.string
+        }
+        if scheme == "https" && (requestURL.scheme ?? "").lowercased() != "https" {
+            return nil
+        }
+        components.path = "/"
+        components.query = nil
+        return components.string
     }
 }

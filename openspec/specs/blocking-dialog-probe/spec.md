@@ -39,7 +39,7 @@ The entry probe SHALL bound each caller wait below 100 ms and SHALL share a tota
 
 ---
 ### Requirement: Window chrome exclusion
-This requirement covers the entry probe only. The global scanner (`dialog list`, `dialog dismiss`, `is dialog`, and the dialog state in `documents`, `tabs` and exec `documents` steps) is unchanged: it keeps its own copy of the same dialog test, walks the whole window including the toolbar, tab bar and tabs, and recognises a dialog subrole on a window root (`global-dialog-inspection`). Changing that is left to #326 (maintainer's scope decision on #328, 2026-11-01). The scanner therefore still sees everything the entry probe leaves out.
+This requirement covers the entry probe only. The global scanner (`dialog list`, `dialog dismiss`, `is dialog`, and the dialog state in `documents`, `tabs` and exec `documents` steps) keeps its own copy of the same dialog test and walks the whole window including the toolbar, tab bar and tabs. It recognises a dialog subrole on a window root only when the window is not a browser window, which it tells by a toolbar or a tab bar directly under the window (`global-dialog-inspection`, #333). The scanner therefore still sees everything the entry probe leaves out, except that neither takes a browser window itself, or the toolbar directly under a listed window, for a dialog. When it could not tell in time whether a window root with a dialog subrole is a browser window, that root stays a candidate, a toolbar or tab bar directly under it is not walked, and the answer is incomplete.
 
 The entry probe SHALL NOT enter window chrome, neither while looking for a dialog nor while reading a found dialog's text and buttons. Window chrome is a closed list of three, matched exactly: role `AXToolbar`, whatever its subrole; role `AXOpaqueProviderGroup` with subrole `AXOpaqueProviderList` (the tab bar); role `AXRadioButton` with subrole `AXTabButton` (a tab). The chrome test SHALL come before the dialog test, so a toolbar is never the matched dialog whatever subrole it reports; a tab bar or tab that reported a dialog subrole instead of its own would not match the list and would be tested as a dialog. The toolbar is decided on its role alone, so a subrole read that fails on it does not make the walk incomplete. While reading a found dialog's text and buttons, a tab bar or tab whose subrole cannot be read is left out. A skipped chrome subtree is an exclusion, not truncation: it SHALL NOT make a walk incomplete, and it MUST NOT turn an otherwise incomplete walk into clear. Dialogs in the tab content and sheets that are children of the window SHALL still be found.
 
@@ -77,11 +77,40 @@ A present verdict from the entry probe SHALL carry the path to the matched node:
 
 ---
 ### Requirement: Native command warnings
-Targeted native operations SHALL invoke the gate after target resolution and before acting. This includes close, pdf, tab focus, upload, save-image, ordinary screenshot, and tabs with an explicit window. Warnings SHALL remain on stderr and MUST NOT by themselves fail a read-only operation.
+Targeted native operations SHALL invoke the gate after target resolution and before acting. This includes close, pdf, tab focus, upload, save-image, ordinary screenshot, and tabs with an explicit window. Warnings SHALL remain on stderr and MUST NOT by themselves fail a read-only operation. `open` SHALL NOT replace the page of a tab while the gate has evidence of a dialog on its window (#360): it SHALL fail before it navigates, name the dialog, and name `--new-tab`. A state that is unknown (not probed, or Accessibility not granted) SHALL NOT stop it.
 
 #### Scenario: Window tab listing
 - **WHEN** tabs --window resolves a window that has a blocking dialog
 - **THEN** it emits the warning on stderr and retains its existing stdout format.
+
+#### Scenario: open does not navigate a page under a dialog
+
+- **WHEN** `open` would navigate a tab (`--replace-tab`, or a flag that names a tab or a window) and the window of that tab is known to have a dialog
+- **THEN** it exits with a non-zero status and the page is not navigated
+
+##### Example: a save panel
+
+- **GIVEN** window 202 shows a dialog with the text `Save as` and `report.pdf`
+- **WHEN** user runs `safari-browser open https://n.example/ --window-id 202`
+- **THEN** nothing is navigated, and the error has the dialog's text and `--new-tab`
+
+##### Example: nothing known, or a new tab
+
+- **GIVEN** a window whose state could not be probed, and one that has a dialog
+- **WHEN** user runs `open` with `--window-id` for the first, and with `--new-tab --window-id` for the second
+- **THEN** the first is navigated, and the second gets a new tab
+
+---
+### Requirement: Possible dialog after a timeout without Accessibility
+When a call into a targeted tab times out, the check made after the timeout finds no dialog it can name, and the probe could not inspect the window because Accessibility is not granted (that check answered `accessibilityDenied`, or answered unprobed after an earlier check in the same command or request answered `accessibilityDenied`), the command SHALL print one line on stderr, before any background-tab hint, saying that the target did not answer, that a page dialog may be blocking the tab, that this cannot be confirmed without Accessibility, and what to do (look at the Safari window, or grant Accessibility / run `safari-browser setup`). The timeout error itself SHALL be unchanged. The line SHALL NOT be printed when the probe is switched off (`SAFARI_BROWSER_NO_DIALOG_PROBE=1`), when a working probe answered clear, or for a failure that is not a timeout.
+
+#### Scenario: Alert after a form submit, no Accessibility
+- **WHEN** Accessibility is not granted, a page `alert` holds the tab, and `js` against it times out
+- **THEN** stderr carries the line that a page dialog may be blocking the tab, and the command still fails with the timeout error.
+
+#### Scenario: Probe works and sees nothing
+- **WHEN** the probe answers clear and a JavaScript call times out
+- **THEN** no possible-dialog line is printed.
 
 ---
 ### Requirement: Honest probe tests
@@ -90,3 +119,36 @@ The test harness SHALL reject unavailable timing dependencies and malformed timi
 #### Scenario: Invalid timing command
 - **WHEN** timing fails or returns a non-integer
 - **THEN** the harness fails rather than reporting a zero-millisecond pass.
+
+---
+### Requirement: setup --check says which process it checked
+
+macOS answers a permission check for the process it holds responsible, usually the app a run was started from. Two runs of one binary can therefore get two answers, and a single answer says little without the process it was given to (#402). `safari-browser setup --check` SHALL print, besides the path of the binary and the state of each permission:
+
+- the signature of the running code: its team and identifier, or that it is ad hoc, and its code hash;
+- the processes that started it, nearest first, each with its name and process id, as far as macOS tells. When the list ends before process 1, the output SHALL say so. When process 1 itself is what started it, the output SHALL say that a starter which has ended may be missing.
+
+It SHALL NOT print the arguments of any process. A name SHALL be printed with its control characters escaped. No private interface of macOS SHALL be used: which of the listed processes macOS holds responsible is not claimed. The exit status SHALL NOT depend on this output.
+
+#### Scenario: setup --check says which process it checked
+
+- **WHEN** `safari-browser setup --check` runs
+- **THEN** the output has the signature and the list of processes, and raises no dialog
+
+##### Example: a run from a terminal
+
+- **GIVEN** process 40 `safari-browser`, started by 30 `zsh`, started by 20 `Terminal`, started by 1 `launchd`
+- **WHEN** the report is made for a signed and for an ad hoc build
+- **THEN** it lists the four in that order with their ids, and has the team and identifier of the first build and the code hash of both
+
+##### Example: a process that cannot be read
+
+- **GIVEN** a process whose parent cannot be read
+- **WHEN** the report is made
+- **THEN** it lists what could be read and says that macOS does not tell the rest
+
+##### Example: a starter that has ended
+
+- **GIVEN** a process whose parent is process 1
+- **WHEN** the report is made
+- **THEN** it says that launchd takes over a process whose starter has ended; for a process that another one started it does not say so

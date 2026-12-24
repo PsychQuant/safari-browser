@@ -83,7 +83,7 @@ code:
 ---
 ### Requirement: Focus-existing for known URLs
 
-When a command's purpose is to make a URL visible to the user (e.g., `open <url>`), and Safari already has a tab whose URL exactly matches the requested URL, the default behavior SHALL be to focus that existing tab rather than navigate the front tab or create a duplicate tab.
+When a command's purpose is to make a URL visible to the user (e.g., `open <url>`), and Safari already has a tab whose URL exactly matches the requested URL, the default behavior SHALL be to focus that existing tab rather than navigate the front tab or create a duplicate tab. With `--profile` and no targeting flag, only the tabs of that profile count (#360).
 
 "Focus the existing tab" resolves to a specific action determined by the spatial interaction gradient defined below. The original "navigate front tab" behavior MAY be preserved through an explicit `--replace-tab` opt-in.
 
@@ -92,20 +92,13 @@ When a command's purpose is to make a URL visible to the user (e.g., `open <url>
 - **WHEN** Safari has a tab at `https://web.plaud.ai/` (not currently focused)
 - **AND** user runs `safari-browser open https://web.plaud.ai/`
 - **THEN** the system SHALL focus the existing tab rather than navigate the current tab or open a new duplicate tab
-- **AND** focus resolution SHALL follow the spatial gradient (switch tab within window, or raise window in current Space, or open new tab in current Space if cross-Space)
+- **AND** focus resolution SHALL follow the spatial gradient (switch tab within window, or raise window in current Space, or, for a tab in another Space, what its layer 4 and the two exceptions to it say)
 
 #### Scenario: --replace-tab preserves legacy behavior
 
 - **WHEN** user runs `safari-browser open --replace-tab https://web.plaud.ai/` with the same state as above
 - **THEN** the system SHALL navigate the current tab of the front window to `https://web.plaud.ai/` regardless of whether an existing tab matches
 - **AND** SHALL NOT raise or focus any other tab
-
-
-<!-- @trace
-source: tab-targeting-v2
-updated: 2026-04-18
-code:
--->
 
 ---
 ### Requirement: Spatial interaction gradient
@@ -117,11 +110,13 @@ When a command must reveal a target tab that is not currently focused, it SHALL 
 3. **Target is in a different window within the same macOS Space** — activate that window (raise to front) and, if necessary, switch its current tab. This action is classified as passively interfering; an `stderr` warning SHALL be emitted.
 4. **Target is in a window on a different macOS Space** — do NOT perform cross-Space raise. Instead, fall back to opening a new tab in the current Space's front window (or the inferred user-active window).
 
+Layer 4 has two exceptions. A match in the window in which the new tab would be made (the front window; with `--profile`, the front window of that profile) is not left alone: when it is in another Space, its tab SHALL be made the current one there, because a new tab would only be a second one next to it, the window and Safari SHALL NOT be raised, and stderr SHALL say so. This comes before layers 1 and 2: they are for a front window that is not known to be in another Space. A tab that is the current one there already needs no script, and stderr says the same. With `--profile` the new tab of layer 4 is made in the front window of that profile, wherever it is (#360).
+
 Space membership SHALL be detected via CGWindow API (`kCGWindowWorkspace` or equivalent). If the required permissions are not granted, the system SHALL fallback to the same-Space behavior (layer 3) rather than introduce unauthorized interference, and SHALL emit a stderr note indicating Space detection was unavailable.
 
 #### Scenario: Same-window background tab switches without warning
 
-- **WHEN** Safari's front window has two tabs and the target is the background tab
+- **WHEN** Safari's front window, which is not in another Space, has two tabs and the target is the background tab
 - **AND** the command's semantics permit tab switching (e.g., `open --focus-existing`)
 - **THEN** the system SHALL switch the current tab of that window to the target tab
 - **AND** SHALL NOT emit any stderr interference warning
@@ -148,18 +143,12 @@ Space membership SHALL be detected via CGWindow API (`kCGWindowWorkspace` or equ
 - **THEN** the system SHALL treat the target as same-Space (performing layer 3 raise) rather than guess
 - **AND** SHALL emit a stderr note indicating Space detection was unavailable
 
-<!-- @trace
-source: tab-targeting-v2
-updated: 2026-04-18
-code:
--->
-
 ---
 ### Requirement: Daemon mode behavioural parity with stateless mode
 
 All target-resolution behaviour defined in this capability — including spatial gradient layer selection, fail-closed handling of `ambiguousWindowMatch`, cross-Space detection, and tab-bar ground truth — SHALL produce identical outcomes in daemon mode and stateless mode given identical Safari state at request time. Daemon mode MUST NOT use cached window lists, tab lists, or URL mappings to shortcut the layer decision.
 
-One case is not covered by that sentence. Within a single `exec.runScript` request, after the exec-level URL target has been resolved, a later step reuses the resolved window-and-tab position after a check, made immediately before that step, that the position still shows a URL the matcher accepts (Requirement: Shared target resolution in `script-exec`). That reuse is held by the request's own dispatcher and ends with the request: it is not a cache that outlives a request, and every resolution (the first of the run, and every one after a failed check) applies the rules above in full, including `ambiguousWindowMatch`. Because the check looks at the position and not at the tab, a second tab that starts to match during the run does not raise `ambiguousWindowMatch` for a step that reuses the position; the stateless path, which resolves in every step, reports it.
+One case is not covered by that sentence. Within a single `exec.runScript` request, after the exec-level URL target has been resolved, a later step reuses the resolved window-and-tab position after a check, made immediately before that step, that the position still shows the address it showed when it was resolved (Requirement: Shared target resolution in `script-exec`). That reuse is held by the request's own dispatcher and ends with the request: it is not a cache that outlives a request, and every resolution (the first of the run, and every one after a failed check) applies the rules above in full, including `ambiguousWindowMatch`. Because the check looks at the position and not at the tab, a second tab that starts to match during the run does not raise `ambiguousWindowMatch` for a step that reuses the position; the stateless path, which resolves in every step, reports it.
 
 #### Scenario: Ambiguous --url fails closed in both modes
 
@@ -184,3 +173,14 @@ One case is not covered by that sentence. Within a single `exec.runScript` reque
 - **GIVEN** a daemon `exec.runScript` request that resolved `--url plaud` at its first step and reused the position for its second
 - **WHEN** a second request with the same script starts
 - **THEN** the second request resolves `--url plaud` afresh at its first step and applies `ambiguousWindowMatch` to that resolution
+
+#### Scenario: Daemon exec re-checks a reused position
+
+- **WHEN** the position that an `exec.runScript` request resolved shows another address before a later step, also one the matcher accepts
+- **THEN** that step SHALL resolve the target again by the rules above
+
+##### Example: the position shows another matching address
+
+- **GIVEN** a request that resolved `--url target.example` to a tab that shows `https://target.example/a`
+- **WHEN** another tab, with `https://target.example/b`, is in that position before the second step
+- **THEN** the second step fails with `ambiguousWindowMatch`, because both tabs match

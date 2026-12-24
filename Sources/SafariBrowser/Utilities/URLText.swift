@@ -52,22 +52,24 @@ enum URLText {
     /// slashes), each rule below takes the reading that removes more, with one exception that goes
     /// the other way on purpose: the authority whose path parameters are removed starts after
     /// exactly two slashes, so that in `file:///app;jsessionid=…` the first segment is path.
-    static func redactURL(_ url: String) -> String {
+    ///
+    /// `limit` is for output in which the end of the address matters (`pdf-cache`, where it is the file name).
+    static func redactURL(_ url: String, limit: Int = maxLength) -> String {
         // The cap can cut inside a `;…` marker or drop the `://` a step relied on, and one more pass
         // would then change the text again, so the pass is repeated until the text stops changing.
         // At most five applications are made; in the inputs tried the second is the last that
         // changes anything, but that is not proved, and `testRedactionIsIdempotent` and the sweep
         // check the result rather than this bound.
-        var current = redactOnce(url)
+        var current = redactOnce(url, limit: limit)
         for _ in 0..<4 {
-            let next = redactOnce(current)
+            let next = redactOnce(current, limit: limit)
             if next == current { break }
             current = next
         }
         return current
     }
 
-    private static func redactOnce(_ url: String) -> String {
+    private static func redactOnce(_ url: String, limit: Int) -> String {
         var scalars = Array(url.unicodeScalars.filter { $0 != "\t" && $0 != "\n" && $0 != "\r" })
         if let scheme = scheme(of: scalars), payloadSchemes.contains(scheme.lowercased()) {
             return scheme + ":…"
@@ -78,8 +80,8 @@ enum URLText {
             scalars.removeSubrange(cut...)
         }
         scalars = removingPathParameters(removingUserinfo(scalars))
-        if scalars.count > maxLength {
-            scalars = Array(scalars[..<(maxLength - 1)]) + ["…"]
+        if scalars.count > limit {
+            scalars = Array(scalars[..<(limit - 1)]) + ["…"]
         }
         return String(String.UnicodeScalarView(scalars)) + marker
     }
@@ -176,7 +178,7 @@ enum URLText {
     }
 }
 
-/// A tab URL that cannot be carried unredacted: the only way to make one is from a raw URL, which
+/// The address of a tab or of a resource that cannot be carried unredacted: the only way to make one is from a raw URL, which
 /// is redacted on the way in (#227). An error payload that holds one — `targetTabChanged` does —
 /// therefore prints only what may be shown, in `"\(error)"` (which a daemon's wire error and log
 /// line use) as well as in `errorDescription`, and a producer cannot pass a raw string by mistake:
@@ -185,4 +187,11 @@ struct RedactedURL: Equatable, Sendable, CustomStringConvertible {
     let text: String
     init(_ raw: String) { text = URLText.redactURL(raw) }
     var description: String { text }
+
+    /// #229: a line for the errors of `save-image` when something was left out of a resource's address. The query of
+    /// a signed address is a credential, and the usual failure of one, a 403 after it expired, would print it.
+    var shownInFullBy: String {
+        guard text.contains("…"), !text.hasPrefix("data:") else { return "" }
+        return "\nThe address is shown shortened. `save-image --show-url` also prints it whole, on stderr."
+    }
 }

@@ -10,8 +10,9 @@ enum PDFCacheSource: String, ExpressibleByArgument, CaseIterable {
 }
 
 /// Query strings on signed URLs can be credentials, so every URL that is
-/// shown is reduced to scheme, host and path. Matching still uses the full
-/// string; only display is reduced.
+/// shown is reduced to scheme, host and path, without the credentials and path
+/// parameters `URLText` removes (#342). Matching still uses the full string;
+/// only display is reduced.
 enum PDFCacheURL {
     struct Redacted: Equatable {
         let display: String
@@ -27,13 +28,17 @@ enum PDFCacheURL {
         return String(scalars[..<hash])
     }
 
+    /// Not cut: the end of an address is the file name, and two PDFs would look the same without it.
+    private static func shown(_ url: String) -> String { URLText.redactURL(url, limit: .max) }
+
     static func redact(_ url: String) -> Redacted {
         let withoutFragment = removingFragment(url)
         let scalars = withoutFragment.unicodeScalars
+        // The query goes first: `URLText` would leave a marker, and here it is a field of its own.
         guard let query = scalars.firstIndex(of: "?") else {
-            return Redacted(display: withoutFragment, hadQuery: false)
+            return Redacted(display: shown(withoutFragment), hadQuery: false)
         }
-        return Redacted(display: String(scalars[..<query]), hadQuery: true)
+        return Redacted(display: shown(String(scalars[..<query])), hadQuery: true)
     }
 
     /// Swift's `==` on strings treats canonically equivalent text as equal; a
@@ -85,7 +90,7 @@ enum PDFCacheSelection {
         if let key {
             let isHex = key.unicodeScalars.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) || ("A"..."F").contains($0) }
             guard key.count >= minimumKeyPrefix, isHex else {
-                throw UsageError(message: "--key needs at least \(minimumKeyPrefix) hexadecimal characters of the key shown by `pdf-cache list`.")
+                throw UsageError(message: "--key needs at least \(minimumKeyPrefix) hexadecimal characters of a key, for a PDF a person has identified in `pdf-cache list` (a row is not tied to any tab).")
             }
             return .key(key)
         }
@@ -105,7 +110,7 @@ enum PDFCacheSelection {
     static func select(tabURL: String, from pdfs: [WebKitCachedPDF], unreadNote: String? = nil) throws -> WebKitCachedPDF {
         let wanted = PDFCacheURL.removingFragment(tabURL)
         let subject = "the tab's URL \(PDFCacheURL.redact(tabURL).display)"
-        return try single(pdfs.filter { PDFCacheURL.isSame($0.requestURL, wanted) }, subject: subject, unreadNote: unreadNote)
+        return try single(pdfs.filter { PDFCacheURL.isSame($0.requestURL, wanted) }, subject: subject, unreadNote: unreadNote, fromTab: true)
     }
 
     /// The tab form over a whole scan: a miss says so when part of the cache could not be read.
@@ -120,7 +125,7 @@ enum PDFCacheSelection {
         if !scan.partialKeys.isEmpty { parts.append("\(scan.partialKeys.count) that hold only a byte range") }
         if !scan.outOfSyncKeys.isEmpty { parts.append("\(scan.outOfSyncKeys.count) whose record does not describe its body") }
         guard !parts.isEmpty else { return nil }
-        return "The cache also holds PDF bodies that were not considered: \(parts.joined(separator: ", ")). The one you mean may be among them; see `pdf-cache list`."
+        return "The cache also holds PDF bodies that were not considered: \(parts.joined(separator: ", ")). The one you mean may be among them; `pdf-cache list` does not show them."
     }
 
     /// Case-insensitive prefix of the record key. A body whose record cannot be
@@ -148,25 +153,36 @@ enum PDFCacheSelection {
         return try single(matches, subject: subject)
     }
 
+    /// A name with a slash names its folder too: there is no other way to tell duplicates apart (#337). The
+    /// name part matches as a bare name does, because what a candidate prints is escaped and is not what to type.
+    /// Only what the scan listed can match, so `..` reaches nothing.
     static func select(fileName: String, from pdfs: [TemporaryPDF]) throws -> TemporaryPDF {
-        let matches = pdfs.filter { $0.name == fileName }
+        let scalars = fileName.unicodeScalars
+        let matches: [TemporaryPDF]
+        if let slash = scalars.firstIndex(of: "/") {
+            let folder = String(scalars[..<slash])
+            let name = String(scalars[scalars.index(after: slash)...])
+            matches = pdfs.filter { PDFCacheURL.isSame($0.folder, folder) && $0.name == name }
+        } else {
+            matches = pdfs.filter { $0.name == fileName }
+        }
         let subject = "file name \(fileName)"
         switch matches.count {
         case 1: return matches[0]
-        case 0: throw SafariBrowserError.pdfCache(.noMatch(subject: subject))
+        case 0: throw SafariBrowserError.pdfCache(.noMatch(subject: subject, fromFile: true))
         default:
             throw SafariBrowserError.pdfCache(.ambiguous(
-                subject: subject, candidates: matches.map { PDFCacheFormat.candidateLine($0) }))
+                subject: subject, candidates: matches.map { PDFCacheFormat.candidateLine($0) }, next: .folderAndName))
         }
     }
 
-    private static func single(_ matches: [WebKitCachedPDF], subject: String, unreadNote: String? = nil) throws -> WebKitCachedPDF {
+    private static func single(_ matches: [WebKitCachedPDF], subject: String, unreadNote: String? = nil, fromTab: Bool = false) throws -> WebKitCachedPDF {
         switch matches.count {
         case 1: return matches[0]
-        case 0: throw SafariBrowserError.pdfCache(.noMatch(subject: subject, unreadNote: unreadNote))
+        case 0: throw SafariBrowserError.pdfCache(.noMatch(subject: subject, unreadNote: unreadNote, fromTab: fromTab))
         default:
             throw SafariBrowserError.pdfCache(.ambiguous(
-                subject: subject, candidates: matches.map { PDFCacheFormat.candidateLine($0) }))
+                subject: subject, candidates: matches.map { PDFCacheFormat.candidateLine($0) }, next: fromTab ? .tabHolds : .longerKey))
         }
     }
 }

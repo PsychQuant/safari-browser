@@ -16,22 +16,30 @@ final class GUISessionTests: XCTestCase {
         XCTAssertEqual(GUISession(readDictionary: { [kCGSessionLoginDoneKey as String: false] }).state, .unavailable)
     }
 
+    /// Counts the times a scan began.
+    private final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func add() { lock.withLock { count += 1 } }
+        var times: Int { lock.withLock { count } }
+    }
+
     func testDialogScanDoesNotInspectUnavailableSessions() {
-        for (session, expected) in [(locked, SafariBridge.DialogScan.sessionLocked),
-                                    (unavailable, .sessionUnavailable)] {
-            var calls = 0
-            XCTAssertEqual(SafariBridge.scanBlockingDialogs(session: session, inspect: {
-                calls += 1
-                return .none
-            }), expected)
-            XCTAssertEqual(calls, 0)
+        for (session, expected, asks) in [(locked, SafariBridge.DialogScan.sessionLocked, 0),
+                                          (unavailable, .sessionUnavailable, 0),
+                                          (available, .one(.init(message: "Source Body", buttons: ["Cancel", "Continue"])), 1)] {
+            let asked = Asked()
+            let probe = GlobalDialogProbe { () -> DialogTreeScannerTests.Provider in
+                asked.add()
+                return DialogTreeScannerTests.dialog
+            }
+            GlobalDialogProbe.$shared.withValue(probe) {
+                for windowID in [nil, 42] as [Int?] {
+                    XCTAssertEqual(SafariBridge.observeBlockingDialogs(windowID: windowID, session: session).scanResult, expected)
+                }
+            }
+            XCTAssertEqual(asked.times, asks * 2)
         }
-        var calls = 0
-        XCTAssertEqual(SafariBridge.scanBlockingDialogs(session: available, inspect: {
-            calls += 1
-            return .none
-        }), .none)
-        XCTAssertEqual(calls, 1)
     }
 
     func testDialogPressDoesNotInspectDecideOrActWhenSessionUnavailable() {

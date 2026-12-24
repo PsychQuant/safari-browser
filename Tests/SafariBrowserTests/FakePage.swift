@@ -116,7 +116,7 @@ final class FakePage: @unchecked Sendable {
         var answer = forced?(js) ?? lock.withLock { run(js) }
         if let limit = maxAnswerUnits, answer.utf16.count > limit { answer = "" }
         let reply: String
-        if appleScript.contains("return _u & (character id 29) & _r") {
+        if appleScript.contains("_u & (character id 29) & _r") {
             reply = url + "\u{1D}" + answer
         } else {
             reply = answer
@@ -157,26 +157,28 @@ final class FakePage: @unchecked Sendable {
 
     /// The JavaScript of the statement `do JavaScript "<escaped>" in <ref>`.
     static func javaScript(in appleScript: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: #"do JavaScript "((?:[^"\\]|\\.)*)" in "#),
-              let match = regex.firstMatch(in: appleScript, range: NSRange(appleScript.startIndex..., in: appleScript)),
-              let range = Range(match.range(at: 1), in: appleScript) else { return nil }
-        var out = ""
-        var escaped = false
-        for ch in appleScript[range] {
-            if escaped {
-                switch ch {
-                case "n": out.append("\n")
-                case "r": out.append("\r")
-                case "t": out.append("\t")
-                default: out.append(ch)
-                }
-                escaped = false
-            } else if ch == "\\" {
-                escaped = true
-            } else {
-                out.append(ch)
+        // Read by hand: a matcher gives up on a literal of a million characters.
+        let units = Array(appleScript.utf8), quote = UInt8(ascii: "\""), backslash = UInt8(ascii: "\\")
+        let opening = Array("do JavaScript \"".utf8), visibility = Array("document.visibilityState\"".utf8)
+        var at = 0
+        while let start = units[at...].firstRange(of: opening)?.upperBound {
+            at = start
+            if units[start...].starts(with: visibility) { continue }
+            var out: [UInt8] = [], next = start
+            while next < units.count, units[next] != quote {
+                if units[next] == backslash, next + 1 < units.count {
+                    next += 1
+                    switch units[next] {
+                    case UInt8(ascii: "n"): out.append(10)
+                    case UInt8(ascii: "r"): out.append(13)
+                    case UInt8(ascii: "t"): out.append(9)
+                    default: out.append(units[next])
+                    }
+                } else { out.append(units[next]) }
+                next += 1
             }
+            if units[next...].starts(with: Array("\" in ".utf8)) { return String(decoding: out, as: UTF8.self) }
         }
-        return out
+        return nil
     }
 }

@@ -1,188 +1,363 @@
 #!/usr/bin/env python3
 """Run XCTest with evidence of suite completion, not only process exit (#141).
 
-A run that goes silent is stopped, and says which test was running (#343): an async test that waits
-on something that never finishes keeps XCTest at 0% CPU for as long as anyone lets it.
-
-Three things that only a real `swift test` shows, each measured:
-- On a pipe its output is block-buffered, so the last line read is an old test. It gets a pty, which
-  makes it line-buffered.
-- `xctest` runs in a process group of its own, so a signal to swift-test's group misses it. SIGINT to
-  swift-test is passed on and SIGTERM is not; whatever is left of the process tree is then killed.
-- Swift Testing prints `Test name() started.`, not `Test Case 'name' started.`.
+Also records the machine's state for a slow run (#274); that part is evidence only.
 """
+import math
 import os
-import pty
 import queue
 import re
+import select
 import signal
 import subprocess
 import sys
 import threading
 import time
 
-# Long enough for a quiet link step after a clean build; the whole suite takes about 100 s.
-DEFAULT_STALL_SECONDS = 600.0
-MAX_STALL_SECONDS = 86400.0
-# After the process has exited, how long to wait for output that was still on its way.
-DRAIN_SECONDS = 2.0
-STOP_PATIENCE_SECONDS = 5.0
-POLL_SECONDS = 0.5
-# Not anchored: a test's own output can sit in front on the same line.
-STARTED = re.compile(r"Test(?: Case)? '?(.+?)'? started\.")
-FINISHED = re.compile(r"Test(?: Case)? '?(.+?)'? (?:passed|failed|skipped|recorded an issue)")
+# #274: in one full run every spawn with an argument list of about 1 MiB took
+# about 1.2 s instead of about 3 ms, and nothing afterwards reproduced it. The
+# functions below record the machine's state before the run and again at the
+# first "Command timed out", and list the slowest tests, so the next slow run
+# leaves something to compare. They write to stderr, catch their own errors,
+# and take no part in the verdict.
+STATE_COMMANDS = (['memory_pressure'], ['vm_stat'], ['sysctl', 'vm.swapusage'])
+REFERENCE_ARGUMENT = 'x' * 60_000
+REFERENCE_ARGUMENT_COUNT = 15
+TEST_CASE = re.compile(r"^Test Case '(.+)' (passed|failed) \((\d+\.\d+) seconds\)")
 
 
-def stall_limit():
-    raw = os.environ.get('UNIT_TEST_STALL_SECONDS', '')
-    if not raw:
-        return DEFAULT_STALL_SECONDS
+def spawn_seconds(arguments):
+    started = time.monotonic()
+    subprocess.run(['/usr/bin/true', *arguments], env={}, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=True)
+    return time.monotonic() - started
+
+
+def capture_machine_state(label):
     try:
-        value = float(raw)
+        report = [f'[run-unit-tests] machine state ({label}):']
+        try:
+            report.append('  load average: %.2f %.2f %.2f' % os.getloadavg())
+        except Exception as error:
+            report.append(f'  load average: unavailable ({error})')
+        for command in STATE_COMMANDS:
+            report.append('  $ ' + ' '.join(command))
+            try:
+                done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                      text=True, errors='replace', timeout=10)
+                body = done.stdout.rstrip() or f'(no output, exit status {done.returncode})'
+            except Exception as error:
+                body = f'unavailable ({type(error).__name__}: {error})'
+            report.extend('    ' + line for line in body.splitlines())
+        try:
+            size = len(REFERENCE_ARGUMENT) * REFERENCE_ARGUMENT_COUNT
+            large = spawn_seconds([REFERENCE_ARGUMENT] * REFERENCE_ARGUMENT_COUNT)
+            report.append(f'  reference spawn: {large:.4f} s with a {size}-byte argument list, '
+                          f'{spawn_seconds([]):.4f} s with none')
+        except Exception as error:
+            report.append(f'  reference spawn: unavailable ({type(error).__name__}: {error})')
+        sys.stderr.write('\n'.join(report) + '\n')
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def report_slowest(lines, count=10):
+    try:
+        timed = []
+        for line in lines:
+            match = TEST_CASE.match(line)
+            if match:
+                timed.append((float(match.group(3)), match.group(1), match.group(2)))
+        if not timed:
+            return
+        timed.sort(key=lambda entry: -entry[0])
+        report = [f'[run-unit-tests] slowest tests ({min(count, len(timed))} of {len(timed)}):']
+        report.extend(f'  {seconds:9.3f} s  {name} ({outcome})' for seconds, name, outcome in timed[:count])
+        sys.stderr.write('\n'.join(report) + '\n')
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+# #453: a test that never returns must not hold the run for ever; it cannot end itself. The limit is on silence, not
+# on the whole run, and wide: a slow build, or output that XCTest holds back, is silent for minutes.
+SILENCE_LIMIT = 1800
+LONGEST_LIMIT = 86400  # a wait far above this overflows, and the run would have no limit at all
+
+
+def silence_limit():
+    text = os.environ.get('UNIT_TEST_SILENCE_LIMIT', str(SILENCE_LIMIT))
+    try:
+        seconds = float(text)
     except ValueError:
-        value = 0
-    if not 0 < value <= MAX_STALL_SECONDS:
-        print(f'UNIT_TEST_STALL_SECONDS must be a number of seconds above 0 and up to {MAX_STALL_SECONDS:g}, not {raw!r}.',
-              file=sys.stderr)
-        return None
-    return value
+        seconds = math.nan
+    if not 0 < seconds <= LONGEST_LIMIT:  # false for nan as well
+        sys.exit(refuse(f'UNIT_TEST_SILENCE_LIMIT must be a number of seconds above 0 and at most {LONGEST_LIMIT}, not {text!r}.'))
+    return seconds
 
 
-def descendants(root):
-    listing = subprocess.run(['ps', '-A', '-o', 'pid=,ppid='], capture_output=True, text=True).stdout
-    children = {}
-    for row in listing.splitlines():
-        parts = row.split()
-        if len(parts) == 2:
-            children.setdefault(int(parts[1]), []).append(int(parts[0]))
-    found, waiting = [], [root]
-    while waiting:
-        for pid in children.get(waiting.pop(), []):
-            found.append(pid)
-            waiting.append(pid)
-    return found
-
-
-def stop(child):
-    """SIGINT first, because swift-test passes that on to the test process; then nothing is left alive."""
-    family = descendants(child.pid)
+def say(message):
+    """To stderr, which can be gone as well: that decides nothing."""
     try:
-        os.killpg(child.pid, signal.SIGINT)
-    except (ProcessLookupError, PermissionError):
+        sys.stderr.write(message + '\n')
+        sys.stderr.flush()
+    except (OSError, ValueError):
         pass
+
+
+def refuse(message):
+    say(f'run-unit-tests: {message}')
+    return 2
+
+
+def process_tree(root):
+    """The process and everything started below it: SwiftPM may run the tests in a process group of their own."""
+    output = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=30,
+                            check=True).stdout
+    children, seen = {}, set()
+    for line in output.splitlines():
+        pid, parent = map(int, line.split())
+        children.setdefault(parent, []).append(pid)
+        seen.add(pid)
+    if root not in seen:
+        raise ValueError('the list of processes is not complete')
+    tree = [root]
+    for pid in tree:
+        tree.extend(children.get(pid, []))
+    return tree
+
+
+class Output(threading.Thread):
+    """Reads what the run writes, as fast as it comes. How fast the lines are passed on, or whether anybody reads them,
+    says nothing about the run, so it is only here that output is timed."""
+
+    def __init__(self, stream):
+        super().__init__(daemon=True)
+        self.stream = stream
+        self.pieces = queue.SimpleQueue()  # None is the end
+        self.last_heard = time.monotonic()
+        self.ended = False
+
+    def run(self):
+        try:
+            while chunk := os.read(self.stream.fileno(), 65536):
+                self.last_heard = time.monotonic()
+                self.pieces.put(chunk)
+        finally:
+            self.last_heard = time.monotonic()
+            self.ended = True
+            self.pieces.put(None)
+
+
+GRACE = 15  # seconds that the output has to end in once `swift` has ended
+PAUSE = 1   # between two looks at a silent run
+
+
+def as_text(data):
+    """Line ends are read as a text file's are. What a test prints must not decide the run: a byte that is no UTF-8 is
+    kept, and `Passer` writes it on as it came."""
+    return data.replace(b'\r\n', b'\n').replace(b'\r', b'\n').decode('utf-8', 'surrogateescape')
+
+
+def follow(child, limit, line, look=lambda: None):
+    """Hands each line of the run to `line` until `swift` and its output have ended. Returns None then, or why the run
+    has to be ended, with the start of a line that was not finished. `look` is called again and again meanwhile, and can
+    end this with an exception."""
+    output = Output(child.stdout)
+    output.start()
+    swift_ended, rest = None, b''
+    while True:
+        look()
+        try:
+            piece = output.pieces.get(timeout=min(limit / 4, PAUSE))
+        except queue.Empty:
+            piece = b''
+            now = time.monotonic()
+            if child.returncode is None and now - output.last_heard >= limit:
+                return (f'no output for {limit:g} s; the run is ended. XCTest may hold lines back, so the test '
+                        'that hangs can be a later one than the last lines name'), as_text(rest)
+        if piece is None:
+            break
+        # No byte of a character of UTF-8 looks like a line end, so the bytes can be cut. A CR at the end may be half of
+        # a CR LF.
+        cut = (rest + piece).rfind(b'\n') + 1
+        whole, rest = (rest + piece)[:cut], (rest + piece)[cut:]
+        if b'\r' in rest[:-1]:
+            cut = rest[:-1].rfind(b'\r') + 1
+            whole, rest = whole + rest[:cut], rest[cut:]
+        for text in as_text(whole).split('\n')[:-1]:  # `splitlines` would cut at other characters as well
+            line(text + '\n')
+        if swift_ended is None and child.poll() is not None:
+            swift_ended = time.monotonic()
+        # What still writes once `swift` has ended is not the run any more.
+        grace = min(GRACE, limit)
+        if swift_ended is not None and not output.ended and time.monotonic() - swift_ended >= grace:
+            return f'swift has ended, but a process it left behind still holds its output after {grace:g} s', as_text(rest)
+    if rest:
+        line(as_text(rest))
     try:
-        child.wait(timeout=STOP_PATIENCE_SECONDS)
+        child.wait(timeout=max(0, output.last_heard + limit - time.monotonic()))
     except subprocess.TimeoutExpired:
-        pass
-    for pid in [child.pid, *family]:
+        return f'swift closed its output and did not end for {limit:g} s; the run is ended', ''
+    return None
+
+
+def end_processes(child):
+    """False when only `swift` itself could be named."""
+    if child.poll() is not None:
+        return True  # its number may be another process's by now, and nothing is below it any more
+    tree, listed = [child.pid], False
+    for _ in range(3):
+        try:
+            tree, listed = process_tree(child.pid), True
+            break
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    for pid in tree:
         try:
             os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
+        except OSError:
             pass
+    return listed
+
+
+def end_run(child, why, lines, rest, passer):
+    # First the processes, then the words: writing can fail or block.
+    left = '' if end_processes(child) else ' The processes could not be listed, so some of them may still run.'
+    last = ''.join(lines[-5:]) + rest or '(nothing at all)'
+    passer.lines.put(rest)
+    passer.lines.put(None)
+    passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
+    say(f'FAIL: {why}.{left} The last lines:\n{last.rstrip()}')
+    passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
+    if passer.failure is not None:
+        say(NOT_PASSED_ON.format(passer.failure))
+    return 1
+
+
+NOT_PASSED_ON = 'FAIL: what the run wrote could not be passed on ({}).'
+
+
+class Passer(threading.Thread):
+    """Writes the lines of the run on. Nobody may be reading them, so nothing else waits for this until the run has
+    ended. It writes to the descriptor itself: a lock of `sys.stdout` that is held at the exit would crash it."""
+
+    def __init__(self, descriptor):
+        super().__init__(daemon=True)
+        self.descriptor = descriptor
+        self.lines = queue.SimpleQueue()  # None is the end; an event is set when what came before it is written
+        self.failure = None
+
+    def run(self):
+        while (line := self.lines.get()) is not None:
+            if isinstance(line, threading.Event):
+                line.set()
+                continue
+            data = line.encode('utf-8', 'surrogateescape')
+            try:
+                while data:
+                    try:
+                        data = data[os.write(self.descriptor, data):]
+                    except BlockingIOError:  # a pipe that was set not to block, and is full
+                        select.select([], [self.descriptor], [])
+            except OSError as error:
+                self.failure = error
+                return
+
+    def drain(self):
+        """Waits until everything is written, or cannot be."""
+        written = threading.Event()
+        self.lines.put(written)
+        while not written.wait(.1) and self.is_alive():
+            pass
+
+    def look(self):
+        if self.failure is not None:
+            raise self.failure
+
+
+def run(child, limit, passer):
+    lines = []
+    capture = None
+
+    def heard(line):
+        nonlocal capture
+        lines.append(line)
+        if capture is None and 'Command timed out' in line:
+            # On its own thread: the lines after this one must not wait for the capture.
+            capture = threading.Thread(
+                target=capture_machine_state, args=('after the first "Command timed out"',), daemon=True)
+            try:
+                capture.start()
+            except Exception:
+                pass
+        passer.lines.put(line)
+
     try:
-        child.wait(timeout=STOP_PATIENCE_SECONDS)
-    except subprocess.TimeoutExpired:
-        pass
+        stopped = follow(child, limit, heard, passer.look)
+    except OSError as error:
+        stopped = f'what the run writes cannot be passed on ({error}); the run is ended', ''
+    if stopped is not None:
+        return end_run(child, stopped[0], lines, stopped[1], passer)
+    passer.drain()
+    if capture is not None and capture.ident is not None:
+        capture.join(timeout=120)
+    report_slowest(lines)
+    status, words = verdict(child.returncode, ''.join(lines))
+    # The verdict comes last, and goes the way of all output: it is not lost, and does not fail, for another reason.
+    if status == 0:
+        passer.lines.put(words + '\n')
+    passer.lines.put(None)
+    passer.join()
+    if passer.failure is not None:
+        say(NOT_PASSED_ON.format(passer.failure))
+        return 1
+    if status != 0 and words:
+        say(words)
+    return status
 
 
-def read_lines(descriptor, lines):
-    # Undecodable bytes must not end the reader: a dead reader looks like silence.
-    with open(descriptor, encoding='utf-8', errors='replace') as stream:
-        try:
-            for line in stream:
-                lines.put(line)
-        except OSError:  # a pty's other end closing can read as EIO
-            pass
-    lines.put(None)
-
-
-def describe(running, finished):
-    if running:
-        return 'still running: ' + ', '.join(running)
-    if finished:
-        return f'nothing was running; the last test to finish was {finished}'
-    return 'no test had started (a long build or a wait for SwiftPM\'s lock also looks like this)'
-
-
-def raise_interrupt(*_):
-    raise KeyboardInterrupt
+def verdict(code, output):
+    """The exit status for a run that has ended, and what to say about it."""
+    if code != 0:
+        return (code if code > 0 else 1), ''
+    # #357: XCTest writes skips between `with` and the failure count
+    # ("with 13 tests skipped and 0 failures"). A skip is not a failure, so the
+    # clause is optional, and only there; the failure count must still be 0.
+    summary = re.search(
+        r"^Test Suite '(?:All tests|Selected tests)' passed at [^\n]+\n"
+        r"\s*Executed ([1-9][0-9]*) tests?, with (?:([1-9][0-9]*) tests? skipped and )?0 failures \(0 unexpected\)",
+        output, re.MULTILINE,
+    )
+    if summary is None:
+        return 1, 'FAIL: XCTest completion summary missing or invalid; exit 0 alone is insufficient.'
+    executed, skipped = summary.group(1), summary.group(2)
+    return 0, f'Verified XCTest completion: {executed} tests' + (f' ({skipped} skipped).' if skipped else '.')
 
 
 def main():
-    limit = stall_limit()
-    if limit is None:
-        return 2
-    signal.signal(signal.SIGTERM, raise_interrupt)
-    signal.signal(signal.SIGHUP, raise_interrupt)
+    limit = silence_limit()
+    capture_machine_state('before the run')
     # SwiftPM can propagate an XCTest child's early _exit(0) as success.
     # Require the outer suite summary; a completed individual class is not
     # proof that the remainder of the suite ran. Swift Testing's separate
     # zero-test footer must not mask the XCTest summary.
-    reader, writer = pty.openpty()
     child = subprocess.Popen(
         ['swift', 'test', *sys.argv[1:]],
         env=dict(os.environ, SKIP_E2E='1'),
-        stdin=subprocess.DEVNULL, stdout=writer, stderr=writer,
-        start_new_session=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
-    os.close(writer)
-    incoming = queue.Queue()
-    threading.Thread(target=read_lines, args=(reader, incoming), daemon=True).start()
-    lines = []
-    running = []
-    finished = None
-    closed = False
-    heard = time.monotonic()
+    passer = Passer(sys.stdout.fileno())
+    passer.start()
     try:
-        while True:
-            try:
-                line = incoming.get(timeout=POLL_SECONDS)
-            except queue.Empty:
-                now = time.monotonic()
-                # Something the process left behind can hold the pty open after it has exited.
-                if child.poll() is not None and (closed or now - heard >= DRAIN_SECONDS):
-                    break
-                if now - heard >= limit:
-                    stop(child)
-                    print(f'FAIL: no output for {limit:g} s: {describe(running, finished)}.', file=sys.stderr)
-                    return 1
-                continue
-            if line is None:
-                closed = True
-                if child.poll() is not None:
-                    break
-                continue
-            heard = time.monotonic()
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            lines.append(line)
-            started = STARTED.search(line)
-            done = FINISHED.search(line)
-            if started:
-                # Swift Testing also announces the whole run this way.
-                if started.group(1) != 'run':
-                    running.append(started.group(1))
-            elif done:
-                if done.group(1) in running:
-                    running.remove(done.group(1))
-                finished = done.group(1)
-        code = child.wait()
+        return run(child, limit, passer)
     except KeyboardInterrupt:
-        stop(child)
+        child.terminate()
+        child.wait()
         return 130
-    if code != 0:
-        return code if code > 0 else 1
-    summary = re.search(
-        r"^Test Suite '(?:All tests|Selected tests)' passed at [^\n]+\n"
-        r"\s*Executed ([1-9][0-9]*) tests?, with 0 failures \(0 unexpected\)",
-        ''.join(lines), re.MULTILINE,
-    )
-    if summary is None:
-        print('FAIL: XCTest completion summary missing or invalid; exit 0 alone is insufficient.', file=sys.stderr)
-        return 1
-    print(f'Verified XCTest completion: {summary.group(1)} tests.')
-    return 0
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    # Everything is written by now. Python would try once more to write what a gone reader left behind, and end with 120.
+    os._exit(main())

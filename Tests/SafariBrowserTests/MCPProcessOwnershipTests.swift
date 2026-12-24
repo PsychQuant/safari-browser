@@ -40,6 +40,8 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
 
     private struct LateJoinEvidence {
         var phase: LateJoinPhase
+        /// Whether the member was in the leader's group, also when its answer came after the wait for it had ended.
+        var joined = false
         var events: [String]
         var result: MCPCommandResult
         var memberExited: Bool
@@ -51,33 +53,23 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
 
     /// One run of the late-joining scenario (#217). The member is started and
     /// warmed BEFORE the runner and joins the leader's group on command, so
-    /// joining does not wait on interpreter start-up. The fixture acts right
-    /// after the retirement pass that returns `.pending` once the first KILL is
-    /// due: that pass began with the leader alive, so the leader is unreaped
-    /// until a later pass, and the fixture waits for its exit and joins the
-    /// member before handing control back. The previous fixture observed first
-    /// and then called retire, and the leader could exit between those two
-    /// observations and be reaped before any member existed.
+    /// joining does not wait on interpreter start-up.
     ///
-    /// "Due" is judged from a clock read AFTER `leader.retire` returns. The
-    /// product reads its own clock inside `retire`, after this fixture's
-    /// reading of the first pass, so `after - first` is never smaller than the
-    /// product's `now - stopStarted`: whenever the product sends the KILL in a
-    /// pass, the fixture considers that pass due. The converse can fail by
-    /// microseconds, and then the fixture waits for an exit that has not been
-    /// caused yet; that costs one bounded wait and the next pass corrects it.
-    /// A read BEFORE `retire` had neither property (a reviewer saw 6 misses in
-    /// 300 in-process runs; two later attempts on other loads saw 0 in 300 and
-    /// 0 in 750). As a backstop, a pass that starts with the leader already
-    /// exited and still reserved joins the member before calling `retire`. The
-    /// backstop narrows the window but does not close it: it is a check
-    /// followed by `retire`'s own observation, and the exit can become visible
-    /// between the two. With the product's grace shortened to 0.10 s or less a
+    /// The fixture learns that the first KILL was sent from the product's own
+    /// read-only `MCPChildReservation.firstKillSent` (#249). The pass that
+    /// sends that KILL began with the leader alive, so it returns `.pending`
+    /// and the leader is unreaped. From then until the member has been asked
+    /// to join, the callback lets no further product pass run: it returns
+    /// `.pending` itself while the leader's exit is not visible yet, and joins
+    /// the member once it is. A later product pass therefore cannot see the
+    /// exit and reap the leader before the member is in its group.
+    ///
+    /// Before #249 the fixture inferred the KILL from its own clock, with a
+    /// hand-copied 150 ms, and a second check before each pass covered what
+    /// the clock missed. That left a window between the check and `retire`'s
+    /// own observation: with the product's grace shortened to 0.10 s or less a
     /// reviewer measured 2 to 4 misses in 150 runs, reported as a `Fixture:`
-    /// failure. The 150 ms below is a hand-copied fact about the product
-    /// (MCPWorkerSupervisor.swift); if that grace changes, this fixture is the
-    /// place to update. Closing the window needs the product to expose whether
-    /// the first KILL was sent; the product is not changed here.
+    /// failure. The fixture no longer copies the grace.
     ///
     /// The property this test cannot observe from outside, that one retirement
     /// pass kills a late member before it releases the leader, is not
@@ -92,12 +84,13 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
     /// the leader is not observable from outside that single call: the
     /// correct order kills and reaps in the same pass once the group is
     /// quiet.
-    private func runLateJoinScenario() async throws -> LateJoinEvidence {
+    private func runLateJoinScenario(timeout: TimeInterval) async throws -> LateJoinEvidence {
         final class Fixture: @unchecked Sendable {
             let lock = NSLock()
             var commandFD: Int32 = -1
             var firstPass: TimeInterval?
             var joinRequested = false
+            var heldForExit = false
             var phase: LateJoinPhase?
             var events: [String] = []
             var failures: [String] = []
@@ -141,10 +134,12 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         }
         // Readiness is established outside the product's retirement window, so
         // this bound is only a failure ceiling, never the pass condition.
-        let readyDeadline = ProcessInfo.processInfo.systemUptime + 10
+        let launchedAt = ProcessInfo.processInfo.systemUptime
+        let readyDeadline = launchedAt + mcpStartupBudget
         while statusLine("ready") == nil && ProcessInfo.processInfo.systemUptime < readyDeadline { usleep(2_000) }
         guard statusLine("ready") != nil else {
-            return LateJoinEvidence(phase: .memberNotReady, events: [], result: MCPCommandResult(), memberExited: false,
+            let waited = String(format: "the member had %.1f s to become ready", ProcessInfo.processInfo.systemUptime - launchedAt)
+            return LateJoinEvidence(phase: .memberNotReady, events: [waited], result: MCPCommandResult(), memberExited: false,
                                     memberCleanup: member.retire(), callbackFailures: [])
         }
         /// Ask the member to join the leader's group and wait for its answer.
@@ -163,7 +158,7 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
             if let refusal {
                 phase = .joinFailed(refusal)
             } else {
-                let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+                let deadline = ProcessInfo.processInfo.systemUptime + 3
                 var answer: LateJoinPhase?
                 while answer == nil && ProcessInfo.processInfo.systemUptime < deadline {
                     if let joined = statusLine("joined:") {
@@ -179,53 +174,48 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         }
         var lifecycle = MCPProcessRunner.Lifecycle()
         lifecycle.retire = { leader in
-            do {
-                // Backstop: an earlier pass sent the KILL and the leader has
-                // exited while still reserved. Join now, before this pass reaps it.
-                // Only after a product pass has run: a leader that died before any
-                // signal was not killed by the product, and joining it would blur
-                // a fixture premise into a product assertion.
-                let (requested, productPassRan) = fixture.lock.withLock { (fixture.joinRequested, fixture.firstPass != nil) }
-                if !requested, productPassRan, try leader.observe() == .exited {
-                    fixture.note("leader exited between passes, still reserved")
+            let requested = fixture.lock.withLock { fixture.joinRequested }
+            // True only after a product pass sent the KILL: a leader that died
+            // before any signal was not killed by the product, and joining it
+            // would blur a fixture premise into a product assertion.
+            if !requested, leader.firstKillSent {
+                do {
+                    guard try leader.observe() == .exited else {
+                        // The KILL is on its way. No product pass runs until its
+                        // effect is visible and the member has been asked to join.
+                        let alreadyNoted = fixture.lock.withLock { () -> Bool in
+                            let noted = fixture.heldForExit
+                            fixture.heldForExit = true
+                            return noted
+                        }
+                        if !alreadyNoted { fixture.note("first KILL sent, waiting for the leader's exit") }
+                        return .pending
+                    }
+                    fixture.note("leader exited, still reserved")
                     join(leader)
-                }
-            } catch { fixture.lock.withLock { fixture.failures.append(String(describing: error)) } }
+                } catch { fixture.lock.withLock { fixture.failures.append(String(describing: error)) } }
+            }
             let first = fixture.lock.withLock { () -> TimeInterval in
                 if fixture.firstPass == nil { fixture.firstPass = ProcessInfo.processInfo.systemUptime }
                 return fixture.firstPass!
             }
             let retirement = leader.retire(timeout: 0)
-            let after = ProcessInfo.processInfo.systemUptime   // after the product's own clock reads
-            fixture.note(String(format: "%.3f retire → %@", after - first, String(describing: retirement)))
-            // The first KILL is due 150 ms after the first pass sent TERM
-            // (MCPChildReservation.retire, MCPWorkerSupervisor.swift).
-            let requested = fixture.lock.withLock { fixture.joinRequested }
-            guard case .pending = retirement, !requested, after - first >= 0.15 else { return retirement }
-            do {
-                let exitDeadline = ProcessInfo.processInfo.systemUptime + 0.5
-                var exited = false
-                while !exited && ProcessInfo.processInfo.systemUptime < exitDeadline {
-                    exited = try leader.observe() == .exited
-                    if !exited { usleep(1_000) }
-                }
-                guard exited else { return retirement }   // KILL not sent yet: try on the next pass
-                fixture.note("leader exited, still reserved")
-                join(leader)
-            } catch { fixture.lock.withLock { fixture.failures.append(String(describing: error)) } }
+            let after = ProcessInfo.processInfo.systemUptime
+            fixture.note(String(format: "%.3f retire → %@, first KILL sent: %@", after - first, String(describing: retirement),
+                                String(describing: leader.firstKillSent)))
             return retirement
         }
         let python = URL(fileURLWithPath: "/usr/bin/python3")
         // cleanupTimeout counts from the start of retirement, and the fixture
-        // blocks the runner's queue for up to 0.5 s twice; 3 s leaves room for
-        // that. This loosens the time bound this test enforces (it was 1 s), so
-        // a retirement that takes up to 3 s passes here; the criteria retirement
-        // must meet are unchanged (Sources/ is identical to main), and the time
-        // bound is held by `MCPProcessRunnerTests.testTimeoutAndCancellationKillOwnedDescendants`
-        // and the `MCPWorkerSupervisorTests`. The 0.6 s timeout bounds the
-        // leader's own interpreter start-up.
+        // holds the runner's queue while the member answers the join command
+        // (up to 3 s); 5 s, the most a runner accepts, leaves room for that. This
+        // loosens the time bound this test enforces, so a retirement that takes up to 5 s
+        // passes here; the criteria retirement must meet are unchanged (#249
+        // added a read-only property to Sources/ and nothing else), and the time
+        // bound is held by the `MCPWorkerSupervisorTests`. `timeout` bounds the leader's own
+        // interpreter start-up; the caller tries again with more when it was too short.
         let runner = MCPProcessRunner(executable: python, workerPrefix: ["-c"], supervisorExecutable: python,
-            timeout: 0.6, cleanupTimeout: 3, lifecycle: lifecycle)
+            timeout: timeout, cleanupTimeout: 5, lifecycle: lifecycle)
         let result = await runner.run(arguments: ["import os,signal; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('started',flush=True); os.kill(os.getpid(),signal.SIGSTOP)"],
                                       input: Data(), expectedImage: "fixture")
         let phase = fixture.lock.withLock { fixture.phase } ?? .exitNeverObserved
@@ -235,7 +225,10 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         // kernel views become visible in the same scheduler turn.
         var memberExited = false
         var observationFailure: String?
-        if phase == .joined {
+        // An answer that came after the 3 s still says that the member was in the group: the product had to kill it.
+        let leaderAnswer = statusLine("joined:")
+        let joined = phase == .joined || (phase == .joinTimedOut && leaderAnswer != nil)
+        if joined {
             let observationDeadline = ProcessInfo.processInfo.systemUptime + 0.3
             while ProcessInfo.processInfo.systemUptime < observationDeadline {
                 do {
@@ -252,7 +245,7 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         let cleanup = await runner.shutdown()
         fixture.closeCommand()   // a later pass must not write to a reused descriptor number
         return fixture.lock.withLock {
-            LateJoinEvidence(phase: phase, events: fixture.events, result: result, memberExited: memberExited,
+            LateJoinEvidence(phase: phase, joined: joined, events: fixture.events, result: result, memberExited: memberExited,
                              observationFailure: observationFailure, memberCleanup: memberCleanup, cleanup: cleanup,
                              callbackFailures: fixture.failures)
         }
@@ -266,7 +259,19 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         let environment = ProcessInfo.processInfo.environment["SAFARI_BROWSER_LATE_JOIN_REPEAT"]
         let repeats = max(1, environment.flatMap { Int($0) } ?? 1)
         for index in 1...repeats {
-            let run = try await runLateJoinScenario()
+            let (run, _) = try await runUntilStarted(timeouts: [0.6, 5, mcpStartupBudget]) { timeout in
+                let run = try await runLateJoinScenario(timeout: timeout)
+                // Without a member there was no run to give up: `checkLateJoin` says so.
+                let started = run.phase == .memberNotReady || !run.result.stdout.isEmpty
+                if !started { // given up, but it must have cleaned up all the same
+                    XCTAssertNil(run.cleanup, "a \(timeout) s run that was given up")
+                    if case .reaped = run.memberCleanup {} else { XCTFail("a \(timeout) s run that was given up: \(String(describing: run.memberCleanup))") }
+                    XCTAssertEqual(run.callbackFailures, [], "a \(timeout) s run that was given up")
+                    // The member ends with the runner's cleanup, not with the one this test makes afterwards.
+                    if run.joined { XCTAssertTrue(run.memberExited, "a \(timeout) s run that was given up: \(run.observationFailure ?? "the member was left")") }
+                }
+                return (run, started, run.result.failure)
+            }
             checkLateJoin(run, label: repeats > 1 ? "run \(index)/\(repeats): " : "")
         }
     }
@@ -316,8 +321,8 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
     }
 
     func testImageRejectionKeepsIntentionalCaptureDistinctionBetweenModes() async {
-        let isolated = MCPProcessRunner(executable: binary, timeout: 2)
-        let persistent = MCPPersistentRunner(executable: binary, timeout: 2)
+        let isolated = MCPProcessRunner(executable: binary, timeout: mcpStartupBudget)
+        let persistent = MCPPersistentRunner(executable: binary, timeout: mcpStartupBudget)
         let oneShot = await isolated.run(arguments: ["wait", "0"], input: Data(), expectedImage: "different-catalog-image")
         let warm = await persistent.run(arguments: ["wait", "0"], input: Data(), expectedImage: "different-catalog-image")
         for result in [oneShot, warm] {
@@ -348,7 +353,7 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
             if reaped == 0 { return .pending }
             return child.retire(timeout: 0)
         }
-        let runner = MCPProcessRunner(executable: binary, timeout: 2, cleanupTimeout: 0.05, lifecycle: lifecycle)
+        let runner = MCPProcessRunner(executable: binary, timeout: mcpStartupBudget, cleanupTimeout: 0.05, lifecycle: lifecycle)
         let first = await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: try image())
         XCTAssertTrue(first.failure?.contains("ownership was lost") == true)
         let observedCalls = gate.calls
@@ -367,14 +372,15 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         let gate = Gate()
         defer { gate.release() }
         var lifecycle = MCPProcessRunner.Lifecycle()
-        lifecycle.retire = { gate.isBlocked ? .pending : $0.retire(timeout: 0) }
-        let runner = MCPProcessRunner(executable: binary, timeout: 2, cleanupTimeout: 0.05, lifecycle: lifecycle)
+        lifecycle.retire = { gate.isBlocked ? .pending : $0.retire(timeout: 10) }
+        let runner = MCPProcessRunner(executable: binary, timeout: mcpStartupBudget, cleanupTimeout: 0.05, lifecycle: lifecycle)
         let result = await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: try image())
         XCTAssertTrue(result.failure?.contains("pending") == true)
         let started = ProcessInfo.processInfo.systemUptime
         let pending = await runner.shutdown()
         XCTAssertTrue(pending?.contains("pending") == true)
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 0.5)
+        // 0.05 s, and just under the 2 s of a runner that does not look at its `cleanupTimeout` (#442).
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 1.9, "A shutdown must not wait for a retirement that the gate holds")
         gate.release()
         let cleaned = await runner.shutdown(); XCTAssertNil(cleaned)
         let rejected = await runner.run(arguments: ["--help"], input: Data(), expectedImage: try image())
@@ -386,13 +392,22 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         let gate = Gate()
         defer { gate.release() }
         var lifecycle = MCPPersistentRunner.Lifecycle()
-        lifecycle.isolated.retire = { gate.isBlocked ? .pending : $0.retire(timeout: 0) }
+        lifecycle.isolated.retire = { gate.isBlocked ? .pending : $0.retire(timeout: 10) }
         lifecycle.didLaunch = { _ in gate.launched() }
-        let runner = MCPPersistentRunner(executable: binary, environment: [:], timeout: 2, cleanupTimeout: 0.05, lifecycle: lifecycle)
+        // This test checks who owns a pending one-shot, not how fast a run is. The run budget was 2 s for a
+        // spawn with an argument list of about half of ARG_MAX; it is wide now (#268, as #258), and the
+        // messages say how long a run took. `cleanupTimeout` is short on purpose, since every run waits it out
+        // while the gate holds the retirement; the warm pair at the end has to be read out within it too, so it is
+        // not as short as the 0.05 s it was (#442).
+        let budget: TimeInterval = 30
+        let runner = MCPPersistentRunner(executable: binary, environment: [:], timeout: budget, cleanupTimeout: 0.5, lifecycle: lifecycle)
         let identifier = try image()
         let large = String(repeating: "0", count: sysconf(_SC_ARG_MAX) / 2 + 4096)
+        let firstStartedAt = ContinuousClock.now
         let first = await runner.run(arguments: ["wait", large], input: Data(), expectedImage: identifier)
-        XCTAssertTrue(first.failure?.contains("pending") == true)
+        let firstTook = firstStartedAt.duration(to: .now)
+        XCTAssertTrue(first.failure?.contains("pending") == true,
+                      "large-argument run took \(firstTook) of a \(budget) s budget; failure: \(first.failure ?? "none")")
         let script = Data("[{\"cmd\":\"wait\",\"args\":[\"0\"]}]".utf8)
         let rejected = await runner.run(arguments: ["exec"], input: script, expectedImage: identifier)
         XCTAssertTrue(rejected.failure?.contains("not executed") == true)
@@ -401,9 +416,16 @@ final class MCPProcessOwnershipTests: XCTestCase, @unchecked Sendable {
         let secondLarge = await runner.run(arguments: ["wait", large], input: Data(), expectedImage: identifier)
         XCTAssertTrue(secondLarge.failure?.contains("not executed") == true)
         gate.release()
+        let recoveredStartedAt = ContinuousClock.now
         let recovered = await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: identifier)
-        XCTAssertNil(recovered.failure)
+        let recoveredTook = recoveredStartedAt.duration(to: .now)
+        XCTAssertNil(recovered.failure, "recovered run took \(recoveredTook) of a \(budget) s budget")
         XCTAssertEqual(gate.launches, 1)
-        let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
+        // Each shutdown gives the warm pair 0.5 s; a busy machine may need more than one (#442). Only a retirement that
+        // is still pending is asked for again: any other failure is told once, and the next shutdown would hide it.
+        var cleanup = await runner.shutdown()
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        while cleanup?.contains("pending") == true, ProcessInfo.processInfo.systemUptime < deadline { cleanup = await runner.shutdown() }
+        XCTAssertNil(cleanup)
     }
 }

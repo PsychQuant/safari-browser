@@ -75,6 +75,8 @@ struct PDFCacheList: ParsableCommand {
             jsonData = { try PDFCacheFormat.temporaryListingJSON(listed, limit: limit) }
             if listed.isEmpty { LocalDataOutput.writeStderr("pdf-cache: no PDF found in the WebKitPDFs folders.\n") }
         }
+        // JSON prints no legend, and an agent reading rows is who the caution is for.
+        if json { LocalDataOutput.writeStderr(PDFCacheFormat.listingCaution(source) + "\n") }
         try LocalDataOutput.emit(json: json, jsonData: jsonData, textRows: rendered.rows, legend: rendered.legend)
     }
 }
@@ -85,21 +87,21 @@ struct PDFCacheGet: AsyncParsableCommand {
         abstract: "Copy one cached PDF to a file; needs an explicit selection and never picks for you",
         discussion: """
             Select exactly one of: a tab flag (--url, --url-exact, --url-endswith, --url-regex, \
-            --window [--tab-in-window], --document, --tab), --key <prefix>, or --source webkit-pdfs --file <name>. \
-            A tab is matched by its exact URL (fragment removed); several matches stop and list the candidates, no match stops and says so. Only the default profile's cache is read, so --profile is refused.
+            --window [--tab-in-window], --window-id [--tab-in-window], --document, --tab), --key <prefix>, or --source webkit-pdfs --file <name> (or <folder>/<name>). \
+            A tab is matched by its exact URL (fragment removed); several matches stop and list the candidates, no match stops and says so. A row of `pdf-cache list` is not tied to any tab: --key and --file are for a PDF a person has identified. Only the default profile's cache is read, so --profile is refused.
             """
     )
 
     @Argument(help: "Where to write the PDF (the folder must exist)")
     var path: String
 
-    @Option(name: .long, help: "Select by the start (8+ hex characters) of a key shown by `pdf-cache list`")
+    @Option(name: .long, help: "Select by the start (8+ hex characters) of a key, for a PDF a person has identified in `pdf-cache list`")
     var key: String?
 
     @Option(name: .long, help: "Where to read: cache (default) or webkit-pdfs")
     var source: PDFCacheSource = .cache
 
-    @Option(name: .long, help: "With --source webkit-pdfs: the file name to copy")
+    @Option(name: .long, help: "With --source webkit-pdfs: the file name to copy, or <folder>/<name> when several folders hold that name")
     var file: String?
 
     @Flag(name: .long, help: "Replace the destination if it exists")
@@ -113,9 +115,9 @@ struct PDFCacheGet: AsyncParsableCommand {
     func validate() throws {
         guard !path.isEmpty else { throw ValidationError("The destination path must not be empty.") }
         // The network cache this command reads is the default profile's. A named profile keeps its
-        // own store, which is not read, so the flag is refused, not ignored. It does not close the
-        // case of a tab of a named profile chosen by --url or --window: the profile of the resolved
-        // tab is not identified, and its URL is looked up in the default store (#243).
+        // own store, which is not read, so the flag is refused, not ignored. A tab of a named profile
+        // chosen by --url or --window is looked up in the default store as well; `run` warns when the
+        // name of its window begins with a profile (#243).
         if let profile = target.profile, !profile.isEmpty {
             throw ValidationError(
                 "pdf-cache reads the default profile's network cache only; --profile is not supported.")
@@ -139,20 +141,35 @@ struct PDFCacheGet: AsyncParsableCommand {
 
     /// Reads the URL of the target tab. Injectable so a test sees what the command asks Safari for
     /// (which target, whether `--first-match` was given) without a Safari.
-    typealias TabURLReader = @Sendable (_ target: SafariBridge.TargetDocument, _ firstMatch: Bool) async throws -> String
+    typealias TabURLReader = @Sendable (_ target: SafariBridge.TargetDocument, _ firstMatch: Bool) async throws -> (url: String, profilePrefix: Bool)
 
     /// `--profile` is refused at parse time, so the read is never scoped to one.
     static let liveTabURL: TabURLReader = { target, firstMatch in
-        try await SafariBridge.getCurrentURL(
-            target: target, firstMatch: firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: nil)
+        try await SafariBridge.getCurrentURLAndProfilePrefix(
+            target: target, firstMatch: firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
     }
 
+    /// #243: only the default profile's cache is read, and a tab of a named profile has another one. The window's name
+    /// is the only sign of a profile, and it is no proof, so this warns and refuses nothing. The name is not printed:
+    /// a page can choose it.
+    static let profileWarning = """
+        pdf-cache: the name of this tab's window begins as a named profile's does. Only the default profile's cache is read: \
+        a PDF found there can be another sign-in's copy of the same address, and finding none says nothing about this tab. \
+        `save-pdf` saves what the tab shows. (A page title can look the same; the warning is then not about this tab.)
+
+        """
+
     /// `paths` and `tabURL` are injectable so a test reads a synthetic cache and no Safari.
-    func run(paths: PDFCachePaths, tabURL readTabURL: TabURLReader = PDFCacheGet.liveTabURL) async throws {
+    func run(paths: PDFCachePaths, tabURL readTabURL: TabURLReader = PDFCacheGet.liveTabURL,
+             note: (String) -> Void = LocalDataOutput.writeStderr) async throws {
         let form = try selectionForm()
         var tabURL: String?
         if case .tab = form {
-            tabURL = try await readTabURL(target.resolve(), target.firstMatch)
+            // #354: not pinned. The command reads one URL through the injected `readTabURL` seam and nothing
+            // after it addresses the window; a pin outside the seam would reach Safari from a test (verify F22).
+            let tab = try await readTabURL(target.resolve(), target.firstMatch)
+            if tab.profilePrefix { note(Self.profileWarning) }
+            tabURL = tab.url
         }
         let retrieved = try PDFCacheService.retrieve(
             form: form, tabURL: tabURL, paths: paths, destination: path, force: force)

@@ -31,7 +31,9 @@ struct DocumentsCommand: AsyncParsableCommand {
         // them. The note goes to stderr because stdout is a parseable tab list
         // (#46, #53) and a synthetic row would corrupt it for every existing
         // consumer.
-        let windows = try await SafariBridge.listAllWindows()
+        // #389: a tab that closes while the list is read (a download link's short-lived tab) used to fail the
+        // whole command with -1719; the list is read again instead.
+        let windows = try await SafariBridge.listAllWindowsRereadingOnChange()
         let allDocuments = SafariBridge.flattenWindowsToDocuments(windows)
         // Apply --profile filter (Issue #47) at the listing layer so
         // `documents --profile X` enumerates only the requested
@@ -53,11 +55,14 @@ struct DocumentsCommand: AsyncParsableCommand {
         // One bounded observation serves the entire filtered listing. Match
         // stable IDs retained during enumeration, never current window order.
         let observation = WindowDialogObservation.capture()
+        // #321: asked only with --json or a targeting flag, so that a plain listing runs no JavaScript.
+        let visibility = json || target.hasExplicitTarget || target.tabInWindow != nil || target.profile != nil
+            ? await PageVisibility.states(of: documents, observation: observation) : nil
         if json {
             Self.emitDialogWarning(Self.dialogWarnings(commandName: "documents",
                 statuses: documents.map { observation.status(for: $0.windowID) }, includeLegend: false))
             let data = try JSONSerialization.data(
-                withJSONObject: Self.jsonRows(documents, observation: observation),
+                withJSONObject: Self.jsonRows(documents, observation: observation, visibility: visibility),
                 options: [.prettyPrinted, .sortedKeys]
             )
             print(String(data: data, encoding: .utf8) ?? "[]")
@@ -75,7 +80,7 @@ struct DocumentsCommand: AsyncParsableCommand {
             for: windows, profileFilter: profileFilter) {
             TargetOptions.stderrWarnWriter(note)
         }
-        for line in Self.formatText(documents, observation: observation) {
+        for line in Self.formatText(documents, observation: observation, visibility: visibility) {
             print(line)
         }
     }
@@ -112,7 +117,8 @@ struct DocumentsCommand: AsyncParsableCommand {
     /// bit-stable for scripts. Pure helper for unit testing. #46.
     static func legendLine() -> String {
         "documents: '*' marks the active tab of each window (live snapshot; "
-            + "each window has one, so multiple '*' across windows is normal — "
+            + "a window usually has one, so multiple '*' across windows is normal, "
+            + "and a window read while a tab was opening has none — "
             + "for scripting use the is_current field from --json).\n"
     }
 
@@ -144,14 +150,18 @@ struct DocumentsCommand: AsyncParsableCommand {
     }
 
     static func jsonRows(
-        _ documents: [SafariBridge.DocumentInfo], observation: WindowDialogObservation
+        _ documents: [SafariBridge.DocumentInfo], observation: WindowDialogObservation, visibility: [PageVisibility]? = nil
     ) -> [[String: Any]] {
-        documents.map { doc in
+        documents.enumerated().map { index, doc in
             [
                 "index": doc.index,
                 "window": doc.window,
+                // #352: the stable id `--window-id` takes (same value as
+                // `blocking_dialog.window_id`); null when it could not be read.
+                "window_id": doc.windowID as Any? ?? NSNull(),
                 "tab_in_window": doc.tabInWindow,
                 "is_current": doc.isCurrent,
+                "visibility": (visibility?[index] ?? .unknown).rawValue,
                 "url": doc.url,
                 "title": doc.title,
                 "profile": doc.profile as Any? ?? NSNull(),
@@ -170,7 +180,7 @@ struct DocumentsCommand: AsyncParsableCommand {
     /// column is omitted — preserving bit-exact output for users who
     /// don't have multi-profile enabled (zero break for legacy parsers).
     static func formatText(
-        _ documents: [SafariBridge.DocumentInfo], observation: WindowDialogObservation? = nil
+        _ documents: [SafariBridge.DocumentInfo], observation: WindowDialogObservation? = nil, visibility: [PageVisibility]? = nil
     ) -> [String] {
         let hasAnyProfile = documents.contains { $0.profile != nil }
         // #56: pad the [profile] column to the widest bracketed value so the
@@ -178,13 +188,19 @@ struct DocumentsCommand: AsyncParsableCommand {
         // Width is by Character count; CJK names occupy fewer display columns
         // than their count, so alignment is exact only for same-script names
         // (true display-width alignment is out of scope — see #56).
-        let profileCols = documents.map { "[\($0.profile ?? "-")]" }
+        // #369: titles and profiles are page text (a default-profile window's
+        // name is its page title), escaped like the local-data rows, which
+        // share this row's two-space columns and ` — ` separator, so a page
+        // cannot print a line or a column that reads as a real row. `--json`
+        // keeps them as Safari returned them.
+        let profileCols = documents.map { "[\($0.profile.map(LocalDataOutput.sanitizeTextField) ?? "-")]" }
         let profileColWidth = profileCols.map(\.count).max() ?? 0
         return documents.enumerated().map { index, doc in
             let marker = doc.isCurrent ? "*" : " "
             let coords = "w\(doc.window).t\(doc.tabInWindow)"
-            let body = "\(doc.url) — \(doc.title)"
-            let suffix = observation?.status(for: doc.windowID).textSuffix.map { " " + $0 } ?? ""
+            let body = "\(doc.url) — \(LocalDataOutput.sanitizeTextField(doc.title))"
+            let suffix = (observation?.status(for: doc.windowID).textSuffix.map { " " + $0 } ?? "")
+                + (visibility?[index] == .hidden ? " [hidden]" : visibility?[index] == .unknown ? " [visibility unknown]" : "")
             if hasAnyProfile {
                 let raw = profileCols[index]
                 let profileCol = raw + String(repeating: " ", count: max(0, profileColWidth - raw.count))

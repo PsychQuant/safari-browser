@@ -35,12 +35,25 @@ code:
 ---
 ### Requirement: Daemon uses pre-compiled NSAppleScript handles, not process warmth, for latency reduction
 
-The daemon SHALL compile AppleScript source blocks into `NSAppleScript` objects held in memory and route all Safari interactions through these cached handles rather than spawning `osascript` subprocesses per request. The cache SHALL hold at most 256 distinct sources, distinct by the UTF-8 bytes of the source (two sources that differ only in Unicode normalisation are two entries); when a new source would exceed that bound, the least recently used handle SHALL be evicted.
+The daemon SHALL compile the AppleScript sources it receives into `NSAppleScript` objects held in memory, and SHALL run them through these cached handles rather than spawning an `osascript` subprocess per request. This holds for what goes through the daemon; a command that does not use it is not affected. That includes the sources the daemon makes itself while it runs an `exec` script, with one exception: the observation of a tab in the background (see background-tab-diagnostics) runs in an `osascript` process of its own with a time limit, and is not cached. The daemon SHALL hold no scripts of its own beforehand: a source is compiled when it first arrives. The cache SHALL hold at most 256 distinct sources, distinct by the UTF-8 bytes of the source (two sources that differ only in Unicode normalisation are two entries); when a new source would exceed that bound, the least recently used handle SHALL be evicted.
 
 #### Scenario: Repeated commands do not re-compile AppleScript
 
-- **WHEN** the daemon serves two consecutive `snapshot` requests
-- **THEN** the AppleScript source is compiled at most once — the second request reuses the cached `NSAppleScript` handle
+- **WHEN** the daemon gets the same source in two requests, as two consecutive `documents` commands send it
+- **THEN** the source is compiled at most once — the second request reuses the cached `NSAppleScript` handle
+- **AND** a script that names a result slot has a new name in every call, so it is compiled every time
+
+##### Example: the same source again
+
+- **GIVEN** a daemon that has served no request
+- **WHEN** it runs the source `return 6 * 7` twice
+- **THEN** its cache holds nothing before the first run and one handle after both, the first run compiles and the second does not, and each run answers 42
+
+##### Example: a daemon that has just started
+
+- **GIVEN** a daemon that has just started and has run no script
+- **WHEN** `daemon.status` is asked, then `return 1` runs twice and `return 2` once
+- **THEN** it counts no compiled script before, one after `return 1` ran once and twice, and two at the end
 
 #### Scenario: Per-command latency stays below 100 ms median
 
@@ -188,7 +201,7 @@ Upon each new client connection, the daemon SHALL send a handshake message conta
 
 The build identifier SHALL come from the build version stamped into the binary (`git describe --tags --match 'v[0-9]*' --always --dirty`, see `cli-version`), read from the right: a trailing `-dirty` SHALL set the dirty flag; then `<tag>-N-g<hash>` (hash of 4 to 64 lowercase hex digits) SHALL map to semver `<tag>` without its leading `v` and commit `<hash>`; a bare hash SHALL map to semver `0.0.0` and that hash; any other stamp is the tag itself and SHALL map to semver `<tag>` without its leading `v` and commit `<tag>` (so `v2.7.0` → `2.7.0`, `v2.7.0`; `v2.8.0-rc1` → `2.8.0-rc1`, `v2.8.0-rc1`). All of these SHALL carry vendor `git`. Only an unstamped build (`unknown`) SHALL keep the identifier `1.0.0`, `unknown`, not dirty, vendor `source`; no other stamp SHALL fall back to it. Each of `SAFARI_BROWSER_BUILD_SEMVER`, `SAFARI_BROWSER_BUILD_COMMIT`, `SAFARI_BROWSER_BUILD_DIRTY` (`1` sets the flag, `0` clears it, any other value leaves it as the stamp says) and `SAFARI_BROWSER_BUILD_VENDOR` (an unknown value means `source`) that is set to a non-empty value SHALL override its own field only. (#304: before this, nothing set the variables, every build identified as `1.0.0+unknown(source)`, and an old daemon silently served a new CLI.)
 
-Limits: all unstamped builds (a plain `swift build` such as `make build-debug`, a source tree without `.git`) share one identifier, and are not dirty unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or a stamp left behind (see below) is dirty, so the scenarios below do not detect a change between two of them. Every build from before #304, stamped or not, announces that same unstamped identifier, so it matches an unstamped build from after #304 in both directions (an old stamped daemon can serve a new `swift build` CLI with old code). Builds with the same stamp also share one identifier when they differ in what the stamp does not record: a stamp left in `BuildVersion.swift` by an interrupted build (#281) is carried by later unstamped builds, and dependency versions (`Package.resolved` is not tracked) and the toolchain are not part of it. For stamped builds, the dirty flag is that of `git describe --dirty`: it is set by any change to a tracked file anywhere in the working tree, including files that are not compiled, and it is not set by untracked source files. Identifying the running binary instead is tracked in #320.
+Limits: all unstamped builds (a plain `swift build` such as `make build-debug`, a source tree without `.git`) share one identifier, and are not dirty unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or a stamp left behind (see below) is dirty, so the scenarios below do not detect a change between two of them. Every build from before #304, stamped or not, announces that same unstamped identifier, so it matches an unstamped build from after #304 in both directions (an old stamped daemon can serve a new `swift build` CLI with old code). Builds with the same stamp also share one identifier when they differ in what the stamp does not record: a stamp left in `BuildVersion.swift` by a stamping run killed with SIGKILL is carried by later unstamped builds until the next stamping run (`make build` and the targets built on it, `make release-signed`) puts the placeholder back first (#281), and dependency versions (`Package.resolved` is not tracked) and the toolchain are not part of it. For stamped builds, the dirty flag is that of `git describe --dirty`: it is set by any change to a tracked file anywhere in the working tree, including files that are not compiled, and it is not set by untracked source files. Identifying the running binary instead is tracked in #320.
 
 #### Scenario: Two different builds mismatch
 
@@ -241,13 +254,13 @@ The CLI SHALL expose a `daemon` subcommand group with exactly four operations: `
 
 - **WHEN** the user runs `safari-browser daemon status` against a running daemon
 - **THEN** the output includes, at minimum: pid, uptime, served request count, pre-compiled script count, and last request timestamp
+- **AND** the count is the number of handles in the cache; reading it does not wait for a script that is running
 
+##### Example: the number of compiled scripts
 
-<!-- @trace
-source: persistent-daemon
-updated: 2026-04-25
-code:
--->
+- **GIVEN** a daemon that has just started
+- **WHEN** it has run `return 1`
+- **THEN** its status says 1 pre-compiled script, and 2 after `return 2`
 
 ---
 ### Requirement: Phase 1 command coverage
@@ -313,7 +326,7 @@ code:
 
 The daemon SHALL rely on filesystem permissions as its sole authentication mechanism for incoming requests. Specifically:
 
-1. The daemon SHALL NOT perform any caller-identity check, capability handshake, or secret exchange beyond the OS-enforced filesystem permissions on the socket file defined by the Socket and pid file permissions requirement.
+1. The daemon SHALL NOT perform any caller-identity check, capability handshake, or secret exchange beyond the OS-enforced filesystem permissions on the socket file defined by the Socket and pid file permissions requirement. The `capabilities` list of the requirement "Daemon announces its capabilities in the handshake" is not such a handshake: it lists daemon features, is not caller authentication and authorizes nothing (safari-browser#379).
 2. The daemon MUST NOT expose its IPC interface over TCP, UDP, WebSocket, HTTP, Unix abstract-namespace sockets, or any transport other than the filesystem-backed Unix domain socket.
 3. Any future proposal to add network-accessible transports (SSH forwarding, TLS tunnel, etc.) SHALL first require a separate authentication design approved via `/spectra-propose`; the current spec SHALL treat network exposure as out-of-scope and blocking at the implementation level.
 
@@ -838,3 +851,142 @@ Creation, compilation, and execution of cached NSAppleScript instances SHALL occ
 #### Scenario: Repeated delay after arithmetic
 - **WHEN** the daemon executes return 42 and then a 0.3 second delay repeatedly
 - **THEN** each completes normally, and repeated identical sources do not increase the cache count.
+
+---
+### Requirement: Daemon announces its capabilities in the handshake
+
+The daemon SHALL list the features a client can depend on in an optional `capabilities` array of strings inside the `protocol` object of its existing v2 handshake. A daemon of this change SHALL list `"sourceForm"`: its `applescript.execute` accepts `resultForm: "sourceForm"`, and its `exec.runScript` enumerates windows as a structured list. It SHALL list `"valuesInCode"` as well: its `exec.runScript` puts a captured value into the code of a `js` step as a string literal (#286). A handshake without the field SHALL mean that the daemon announces nothing. A present field that is not an array of strings SHALL invalidate the handshake. Unknown entries SHALL be ignored. The field SHALL NOT add a handshake round trip, and the version-only legacy decoder SHALL still decode a handshake that carries it. The list announces daemon features; it is not caller authentication, it authorizes nothing, and it is not the caller-identity "capability handshake" that the requirement "IPC trust model — filesystem permissions only" rules out.
+
+#### Scenario: A current daemon announces source form
+
+- **WHEN** a daemon of this change accepts a connection
+- **THEN** its handshake's `protocol.capabilities` contains `"sourceForm"`
+- **AND** the version-only legacy decoder decodes the same version
+
+#### Scenario: An invalid capabilities field
+
+- **WHEN** the handshake carries `capabilities` as a string, a boolean, null or an array holding a number
+- **THEN** the client sends no request bytes on that connection and reports the invalid-handshake protocol error
+
+#### Scenario: A current daemon announces values in code
+
+- **WHEN** a daemon of this change accepts a connection
+- **THEN** its `protocol.capabilities` contains `"valuesInCode"` and `"sourceForm"`
+
+##### Example: the list of this build
+
+- **GIVEN** the list this build's daemon announces
+- **WHEN** a client reads it
+- **THEN** it holds `"sourceForm"` and `"valuesInCode"`
+
+---
+### Requirement: Client requires a capability before sending a request that needs it
+
+The client SHALL check, after the version check and before writing any request byte, that the daemon announced every capability the request needs: `"sourceForm"` for an `applescript.execute` request that carries `resultForm: "sourceForm"`, and for every `exec.runScript` request; `"valuesInCode"` for an `exec.runScript` request with a `$name` or `${raw:name}` in the code of a step. The check SHALL come before the request-size check of "Client rejects known oversize requests before transmission": against a daemon without the capability, an oversize `exec` script runs step by step instead of failing with `requestTooLarge`. Without the capability the client SHALL raise a pre-send error whose fallback line says that the running daemon predates the feature and to run `safari-browser daemon stop` and then `safari-browser daemon start` (nothing starts a daemon on its own); the router SHALL print that line and run the request on the stateless path, and `exec` SHALL run the script step by step. Each step then runs as its own command, which checks the capability again for its own requests, so an `exec` script prints one line for the withheld `exec.runScript` and, when it is `"sourceForm"` that is missing, one more for each step that enumerates windows, plus one when `exec --window N --profile P` resolves the window in the parent before routing (`pinWindowAtStart`). This covers every daemon from before this change that passes the version check: unstamped builds (#320), and installed releases from before #304, which announce the same unstamped identity. The client SHALL NOT rerun a request after it was sent: an empty answer from a daemon that announced the capability SHALL be returned as it is.
+
+#### Scenario: A daemon from before this change is not asked
+
+- **WHEN** daemon mode is on and the daemon's handshake has no `capabilities` field
+- **THEN** a source form request sends zero request bytes to it, and so does the `exec.runScript` request of an `exec` script
+- **AND** each withheld request prints one `[daemon fallback: …]` line naming `safari-browser daemon stop` and `safari-browser daemon start`
+- **AND** the source form request runs with `osascript -s s`, and the `exec` script runs step by step; each step is its own command, which sends its own requests and prints its own line when it enumerates windows
+
+#### Scenario: an oversize exec script and a daemon without the capability
+
+- **WHEN** the daemon announces a request-line limit smaller than an `exec` script's request but does not announce `"sourceForm"`
+- **THEN** the client raises the missing-capability error first, prints its fallback line, and runs the script step by step, instead of failing with `requestTooLarge`
+
+#### Scenario: A daemon that announced the capability answers with nothing
+
+- **WHEN** a daemon whose handshake lists `"sourceForm"` answers the enumeration with an empty output
+- **THEN** no fallback line is printed and the enumeration fails with `windowEnumerationCorrupt`
+
+#### Scenario: A script that puts a value into code
+
+- **WHEN** the daemon announces `"sourceForm"` but not `"valuesInCode"`, and a script has a `$name` in the code of a `js` step
+- **THEN** the client sends no `exec.runScript` request and prints the fallback line
+
+##### Example: a daemon from before values in code
+
+- **GIVEN** a daemon that announces only `"sourceForm"`
+- **WHEN** the client has a script with the code `return 'a' + $t`
+- **THEN** no request is sent, one line names `safari-browser daemon stop` and `safari-browser daemon start`, and the script goes to the step-by-step path
+
+---
+### Requirement: A request whose client is gone is cancelled
+
+While a request runs, the daemon SHALL look at intervals of 200 milliseconds whether its client is still there. A client is gone when it closed the connection or its process ended. A client that only shut down its writing side is still there: it can read the reply. What the client sent after the request SHALL NOT be read for this and SHALL NOT change the answer.
+
+When the client is gone, the daemon SHALL cancel the request, give up its connection and write no reply. A cancelled request starts nothing more: a script starts no further step, and a request that has not reached Safari yet does not reach it. Requests take turns at Safari, and a client can leave while its request waits, so the daemon SHALL ask at the last moment, before each step of a script and before each AppleScript it runs, whether the request was cancelled and whether its client is still there; it SHALL NOT wait for the next look for that. One thing is owed to the page and not to the client, and SHALL run all the same: putting back what the request changed for itself, a closed list of three, the title that an ephemeral tab marker replaced, the page slot that held a result, and the scroll position that `screenshot` changed. A command that sends its scripts to the daemon one by one SHALL say so in the request that puts something back (`cleanup: true` in the parameters of `applescript.execute`), and the daemon SHALL run that script also when its client is gone; a daemon from before this ignores the parameter. What already runs in Safari SHALL NOT be interrupted, so its effect can still happen. The daemon SHALL go on serving other clients.
+
+`daemon.status` and `daemon.shutdown` SHALL NOT be cancelled in this way: a shutdown that was asked for goes on without its client.
+
+#### Scenario: The client of a running request is gone
+
+- **WHEN** a client closes its connection, or its process ends, while its request runs
+- **THEN** the daemon cancels that request and starts nothing more for it
+- **AND** another client gets its answers as before
+
+##### Example: a script of three steps
+
+- **GIVEN** a script of three steps, the first with `onError: continue`, whose first step is still running
+- **WHEN** the client closes its connection, and the first step fails later
+- **THEN** the second and third step do not start, and the run ends as cancelled
+- **AND** a new client gets the answer to `daemon.status`
+
+##### Example: a client that only stops writing
+
+- **GIVEN** the same script and a client that shuts down its writing side while the first step runs
+- **WHEN** the first step ends after more than four intervals
+- **THEN** all three steps run, and the client reads the reply
+
+##### Example: a step that ends at once
+
+- **GIVEN** the same script
+- **WHEN** the client closes its connection and the first step ends in the same moment, before the next look
+- **THEN** the second and third step do not start
+
+#### Scenario: The client of a request that waits its turn is gone
+
+- **WHEN** a request waits behind the script of another request and its client closes the connection
+- **THEN** its script does not run when the turn comes, and the requests behind it are answered
+
+##### Example: a script behind another
+
+- **GIVEN** a first request whose script takes 1.5 seconds, a second whose script creates a file, and a third
+- **WHEN** the client of the second closes its connection while the first script runs
+- **THEN** the first and third get their replies, and the file was not created
+
+#### Scenario: What is owed to the page still runs
+
+- **WHEN** the client leaves while a script runs under a tab marker
+- **THEN** an ephemeral marker is taken off the title, and a persistent one is not put on for a client that left before
+
+##### Example: a marked title
+
+- **GIVEN** a page titled `Title`
+- **WHEN** the client leaves during a run with the ephemeral marker, and leaves before a run with the persistent one
+- **THEN** the title is `Title` after both, and it was marked during the first
+
+##### Example: a slot with a result
+
+- **GIVEN** a script whose result is kept in a slot of the page
+- **WHEN** the client leaves as soon as the slot is there
+- **THEN** the result is not read, and the slot is gone from the page
+
+##### Example: a clean-up that a command sent by itself
+
+- **GIVEN** a request with `cleanup: true` that waits behind a script of 1.5 seconds
+- **WHEN** its client closes the connection while it waits
+- **THEN** its script runs when its turn comes
+
+#### Scenario: The lifecycle methods go on without their client
+
+- **WHEN** the client of `daemon.shutdown` closes its connection before the daemon has begun with it
+- **THEN** the daemon shuts down
+
+##### Example: a shutdown
+
+- **GIVEN** a `daemon.shutdown` request that is held up for longer than four looks
+- **WHEN** its client has closed the connection
+- **THEN** the socket is gone after the request goes on

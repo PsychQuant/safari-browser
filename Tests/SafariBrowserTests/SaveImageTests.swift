@@ -19,6 +19,27 @@ final class SaveImageTests: XCTestCase {
         XCTAssertEqual(result, .url("https://cdn.example.com/hero.jpg"))
     }
 
+    func testTheRequestCarriesThePageAndTheAgentThatCameWithTheElement() throws {
+        let json = #"{"kind":"url","src":"https://shop.example/a.png","page":"https://shop.example/p?q=1#x","agent":"UA/1"}"#
+        guard case .url(let src, let page) = try SafariBridge.parseElementResourceResponse(json, selector: "img") else { return XCTFail("url") }
+        let request = SaveImageCommand.downloadRequest(for: try XCTUnwrap(URL(string: src)), page: page)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Referer"), "https://shop.example/p?q=1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "UA/1")
+        XCTAssertNil(SaveImageCommand.downloadRequest(for: try XCTUnwrap(URL(string: src)), page: .init()).value(forHTTPHeaderField: "Referer"))
+    }
+
+    /// The page's own URL holds a token and a fragment: the first never leaves its origin, the second never leaves at all.
+    // spectra-scenario: save-image / Cross-origin URL download sends only the document's origin as Referer
+    // spectra-scenario: save-image / Same-origin URL download sends the document URL without its fragment
+    func testTheRequestSendsWhatTheOriginOfTheImageAllows() throws {
+        let page = SafariBridge.SourcePage(url: "https://shop.example.com/product/42?token=abc#reviews", userAgent: "Safari UA")
+        let cdn = SaveImageCommand.downloadRequest(for: try XCTUnwrap(URL(string: "https://cdn.shop.example.com/assets/hero.jpg")), page: page)
+        XCTAssertEqual(cdn.value(forHTTPHeaderField: "Referer"), "https://shop.example.com/")
+        XCTAssertEqual(cdn.value(forHTTPHeaderField: "User-Agent"), "Safari UA")
+        let own = SaveImageCommand.downloadRequest(for: try XCTUnwrap(URL(string: "https://shop.example.com/assets/hero.jpg")), page: page)
+        XCTAssertEqual(own.value(forHTTPHeaderField: "Referer"), "https://shop.example.com/product/42?token=abc")
+    }
+
     func testParseSuccessInlineSVG() throws {
         let json = """
         {"kind":"inline_svg","data":"<svg viewBox=\\"0 0 10 10\\"><circle r=\\"5\\"/></svg>"}
@@ -311,6 +332,62 @@ final class SaveImageTests: XCTestCase {
             from: "https://example.com/",
             to: nil
         ))
+    }
+
+    // MARK: - refererHeader (#336)
+
+    private func referer(_ page: String, _ resource: String) -> String? {
+        SaveImageCommand.refererHeader(documentURL: page, requestURL: URL(string: resource)!)
+    }
+
+    func testRefererCrossOriginIsTheOriginOnly() {
+        // The leak in #336: a token in the page URL reached the CDN host.
+        XCTAssertEqual(
+            referer("https://site.example/conf/talk?token=SECRET#slide-3", "https://cdn.example.net/img/a.jpg"),
+            "https://site.example/")
+    }
+
+    func testRefererCrossOriginKeepsANonDefaultPort() {
+        XCTAssertEqual(
+            referer("https://site.example:8443/p?token=SECRET", "https://cdn.example.net/a.jpg"),
+            "https://site.example:8443/")
+    }
+
+    func testRefererSubdomainIsCrossOrigin() {
+        XCTAssertEqual(
+            referer("https://shop.example.com/product/42", "https://cdn.shop.example.com/assets/hero.jpg"),
+            "https://shop.example.com/")
+    }
+
+    func testRefererSameOriginIsTheFullURLWithoutTheFragment() {
+        XCTAssertEqual(
+            referer("https://site.example/conf/talk?token=SECRET#slide-3", "https://site.example/img/a.jpg"),
+            "https://site.example/conf/talk?token=SECRET")
+    }
+
+    func testRefererNeverCarriesCredentials() {
+        XCTAssertEqual(
+            referer("https://user:pw@site.example/p?q=1#f", "https://site.example/a.jpg"),
+            "https://site.example/p?q=1")
+        XCTAssertEqual(
+            referer("https://user:pw@site.example/p?q=1#f", "https://cdn.example.net/a.jpg"),
+            "https://site.example/")
+    }
+
+    func testRefererIsNotSentOnAnHTTPSToHTTPDowngrade() {
+        XCTAssertNil(referer("https://site.example/p?token=SECRET", "http://cdn.example.net/a.jpg"))
+        XCTAssertNil(referer("https://site.example/p?token=SECRET", "http://site.example/a.jpg"))
+    }
+
+    func testRefererFromAnHTTPPageToAnotherOriginIsTheOrigin() {
+        XCTAssertEqual(referer("http://site.example/p?x=1", "https://cdn.example.net/a.jpg"), "http://site.example/")
+        XCTAssertEqual(referer("http://site.example/p?x=1", "http://cdn.example.net/a.jpg"), "http://site.example/")
+    }
+
+    func testRefererFromANonHTTPDocumentIsNotSent() {
+        XCTAssertNil(referer("about:blank", "https://cdn.example.net/a.jpg"))
+        XCTAssertNil(referer("file:///Users/me/page.html", "https://cdn.example.net/a.jpg"))
+        XCTAssertNil(referer("", "https://cdn.example.net/a.jpg"))
     }
 
     // MARK: - ResourceTrack validation

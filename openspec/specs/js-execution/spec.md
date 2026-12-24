@@ -83,7 +83,7 @@ code:
 
 A result that is not returned inline, whether from `js --large`, `js --output`, a `js` result over the inline limit, `get text`, `get html`, `snapshot`, or an `exec` step, SHALL be parked in the page in a slot named for that call alone and read back from it. Two calls on one page SHALL NOT read each other's result. When the call ends, whether it succeeded, found nothing, or failed, it SHALL try to remove the slot it made. The removal is best effort: a failed removal SHALL NOT change what the call reports, and none is tried after a timeout. The call SHALL remove nothing it did not make, except an abandoned slot as described below.
 
-A slot SHALL carry the time of its last use as a number of milliseconds in a property `u`, written when the slot is made and rewritten by every read of it (its length, its recorded error, its progress, each chunk). A call that makes a slot SHALL, in the same script and without an extra round trip, remove every property of `window` whose name starts with `__sbr_`, whose value is an object, and whose `u` is a finite number older than 600000 milliseconds before the time the page's `Date.now` reports. A page whose `Date.now` throws or answers anything but a finite number SHALL make the call remove nothing and stamp nothing. Nothing else SHALL be removed: a slot without `u`, a `u` that is not a number, and a property whose name does not start with `__sbr_` SHALL be left alone. The reclaiming is bounded, not guaranteed: it happens when a later call makes a slot, not on a timer, so abandoned slots stay until then or until the page is left. It also depends on the page's clock: a slot SHALL be treated as unused when the page's clock says so, so a clock moved forward by more than 600000 milliseconds, or a call that stalls that long between two of its round trips, lets another call remove a slot that is still in use.
+A slot SHALL carry the time of its last use as a number of milliseconds in a property `u`, written when the slot is made and rewritten by every read of it (its length, its recorded error, its progress, each chunk). A call that makes a slot SHALL, in the same script and without an extra round trip, remove every property of `window` whose name starts with `__sbr_`, whose value is an object, and whose `u` is a number older than 600000 milliseconds before the time the page's `Date.now` reports. A page whose `Date.now` throws or answers anything but a finite number SHALL make the call remove nothing and stamp nothing. Nothing else SHALL be removed: a slot without `u`, a `u` that is not a number, and a property whose name does not start with `__sbr_` SHALL be left alone, as long as the page has not replaced `Object.keys` or `String.prototype.indexOf`: a page that did can make the call remove another property of that page, which the page could remove itself. The reclaiming is bounded, not guaranteed: it happens when a later call makes a slot, not on a timer, so abandoned slots stay until then or until the page is left. It also depends on the page's clock: a slot SHALL be treated as unused when the page's clock says so, so a clock moved forward by more than 600000 milliseconds, or a call that stalls that long between two of its round trips, lets another call remove a slot that is still in use.
 
 #### Scenario: Another call stores in the middle of a read
 - **GIVEN** call A has stored its result and is reading it back in chunks
@@ -108,7 +108,7 @@ A slot SHALL carry the time of its last use as a number of milliseconds in a pro
 #### Scenario: A call that is killed
 - **WHEN** the process is killed, or a call is cancelled, before it removes its slot
 - **THEN** the slot SHALL stay in the page
-- **AND** the next call that makes a slot, once the abandoned slot has not been used for more than 600000 milliseconds, SHALL remove it
+- **AND** when the slot has a stamp, the next call that makes a slot, once the abandoned slot has not been used for more than 600000 milliseconds, SHALL remove it
 
 #### Scenario: An abandoned slot that is still young
 - **GIVEN** a slot whose last use was less than 600000 milliseconds ago
@@ -129,11 +129,24 @@ A slot SHALL carry the time of its last use as a number of milliseconds in a pro
 - **WHEN** a call reclaims abandoned slots in a page that has a slot without `u`, a slot whose `u` is not a number, and a property `other_x` with an old numeric `u`
 - **THEN** none of the three SHALL be removed
 
+##### Example: an infinite stamp
+
+- **GIVEN** three slots whose `u` is `-Infinity`, `Infinity` and `NaN`
+- **WHEN** another call makes a slot
+- **THEN** the first is removed, since it is a number that is old, and the other two remain
+
 #### Scenario: A page whose clock cannot be read
 - **WHEN** the page's `Date.now` throws, or returns something that is not a finite number (a string, `NaN`, `Infinity`, `null`)
 - **THEN** the call SHALL complete as usual
 - **AND** no slot SHALL be removed because of it
-- **AND** a slot made under that clock SHALL carry no stamp, so it is never reclaimed
+- **AND** a slot made under that clock SHALL carry no stamp, so it is not reclaimed as long as it has none
+- **AND** the first read of it after the clock can be read again SHALL stamp it, and from then on it is as any other slot
+
+##### Example: the clock comes back
+
+- **GIVEN** two slots that were made while `Date.now` answered `Infinity`, and a clock that works again
+- **WHEN** one of them is read, more than 600000 milliseconds pass, and another call makes a slot
+- **THEN** the slot that was read is removed, and the other one remains
 
 #### Scenario: A clock that stands still or runs behind
 - **WHEN** the page's `Date.now` is replaced by a constant that is not later than the stamps of the slots in the page
@@ -150,7 +163,14 @@ A slot SHALL carry the time of its last use as a number of milliseconds in a pro
 - **WHEN** another call makes a slot in that time
 - **THEN** the slot SHALL be removed
 - **AND** `js` in any of its paths, and a chunk read of any call, SHALL report an incomplete transfer or that the page was replaced
-- **AND** `get text`, `get html`, `snapshot` and `exec`, whose own slot is gone between the store and the length read, SHALL behave as when the page was replaced at that moment: an empty result and exit status 0
+- **AND** `get text`, `get html`, `snapshot` and `exec`, whose own slot is gone between the store and the length read, SHALL report an incomplete transfer, as when the page was replaced at that moment, and SHALL NOT print an empty result or exit with status 0 (#272)
+
+#### Scenario: A slot of the call's own that is gone before its length is read
+- **GIVEN** `get text`, `get html`, `snapshot` or an `exec` step that parks its result in a slot it made
+- **WHEN** the length read answers that no length is set, and a read of the slot's progress then answers that the slot is gone (the page was replaced between the store and the length read, or the slot was reclaimed)
+- **THEN** the command SHALL fail with an incomplete-transfer error and SHALL NOT run the expression again (#272)
+- **AND** when the slot is there but holds no result (the expression threw), the command SHALL print an empty result and exit with status 0, as before
+- **AND** an expression whose result is the empty string (length 0) SHALL print nothing and exit with status 0, with no read of the progress
 
 #### Scenario: The wrappers do not hide page globals
 - **GIVEN** a page with globals named `s`, `r`, `m` and `k`
@@ -186,8 +206,14 @@ Each chunk of a result read from a slot SHALL carry the position at which it end
 
 #### Scenario: The page was left
 - **WHEN** the slot is gone because the code navigated the page, so the tab's URL is not the one it had before
-- **THEN** the command SHALL report the navigation on stderr and succeed without a value, as it does for every other navigation (#82)
-- **AND** a target chosen with `--url` whose pattern the new page no longer matches is reported by the identity guard (#79) as before this change
+- **THEN** the command SHALL report the navigation on stderr and succeed without a value, as it does for every other navigation (#82), also when the new page no longer matches the `--url` pattern the target was chosen with
+- **AND** when another tab of the window was closed, moved or navigated meanwhile, it cannot be told that this tab navigated, and the command SHALL fail (the document-targeting specification has the rule)
+
+##### Example: other tabs, between the length and the first part
+
+- **GIVEN** `js --large --window 1 --tab-in-window 1` whose code gives 300,000 characters in tab 1 of three
+- **WHEN** after the length of the result was read, and before its first part, tab 1 goes to `https://elsewhere.example/home`, and either a new tab was opened or tab 3 went to another address
+- **THEN** the navigation is reported and the exit code is 0 with the new tab, and the command fails when tab 3 changed
 
 #### Scenario: A chunk boundary falls between the halves of a surrogate pair
 - **WHEN** a chunk would end between a high and a low surrogate
@@ -249,6 +275,14 @@ For `js --large` and `js --output`, the slot SHALL also say whether the user's c
 #### Scenario: The page is replaced by a navigation
 - **WHEN** the slot is gone and the tab's address is not the one it had before
 - **THEN** the command SHALL report the navigation and succeed without a value (#82)
+- **AND** when another tab of the window was closed, moved or navigated meanwhile, it SHALL fail as for a reload, because it cannot be told that this tab navigated (the document-targeting specification has the rule)
+- **AND** when the code is not known to run, because it parses in neither form here or is too long to be checked, it SHALL fail as well, unless the length of its result had been read (the document-targeting specification has the examples)
+
+##### Example: other tabs, before the code has answered
+
+- **GIVEN** `js --large --window 1 --tab-in-window 1` whose code gives 300,000 characters in tab 1 of three
+- **WHEN** before the code has answered, tab 1 goes to `https://elsewhere.example/home`, and either a new tab was opened or tab 3 went to another address
+- **THEN** the navigation is reported and the exit code is 0 with the new tab, and the command fails when tab 3 changed
 
 #### Scenario: What was thrown, whatever it is
 - **WHEN** the code throws a string, `null`, `undefined`, a number, a symbol, an object without `message`, an object without a prototype, or an `Error`

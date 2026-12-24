@@ -27,9 +27,13 @@ struct SnapshotCommand: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
-    func run() async throws {
+    func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
+
+    private func read() async throws {
+        // #354: --window N becomes the id of that window, once, before anything reaches Safari.
+        let target = try await self.target.pinWindowAtStart()
         if page {
-            try await runPageScan()
+            try await runPageScan(target: target)
             return
         }
         let scopeJS = if let selector {
@@ -107,13 +111,13 @@ struct SnapshotCommand: AsyncParsableCommand {
             })()
             """
 
-        let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
+        var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         let profile = target.resolveProfile()
-        var result = try await SafariBridge.doJavaScript(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+        var result = try await SafariBridge.doJavaScript(js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
 
         // If result is empty or not valid JSON, it may be truncated — retry with chunked read
         if result.isEmpty || result.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) == nil {
-            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, profile: profile)
+            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
         }
 
         guard let data = result.data(using: .utf8),
@@ -142,7 +146,7 @@ struct SnapshotCommand: AsyncParsableCommand {
 
     // MARK: - --page: Full page state scan (#13)
 
-    private func runPageScan() async throws {
+    private func runPageScan(target: TargetOptions) async throws {
         let scopeJS = if let selector {
             "document.querySelector('\(selector.escapedForJS)')"
         } else {
@@ -351,12 +355,12 @@ struct SnapshotCommand: AsyncParsableCommand {
             })()
             """
 
-        let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
+        var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         let profile = target.resolveProfile()
-        var result = try await SafariBridge.doJavaScript(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+        var result = try await SafariBridge.doJavaScript(js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
 
         if result.isEmpty || result.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) == nil {
-            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, profile: profile)
+            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
         }
 
         guard let data = result.data(using: .utf8),

@@ -18,7 +18,7 @@ enum MCPStdioError: Error, LocalizedError, Equatable, Sendable {
         case .systemCall(let operation, let code):
             var message = [CChar](repeating: 0, count: 256)
             let result = strerror_r(code, &message, message.count)
-            let detail = result == 0 ? String(cString: message) : "unknown operating-system error"
+            let detail = result == 0 ? String(nulTerminated: message) : "unknown operating-system error"
             return "MCP \(operation) failed (errno \(code)): \(detail)."
         case .frameTooLarge:
             return "MCP frame exceeds the configured byte limit."
@@ -83,6 +83,12 @@ final class MCPStdioWriter: @unchecked Sendable {
         admission = StdioAdmission(maximumCount: 64, maximumBytes: 2 * (maximumFrameBytes + 1))
     }
 
+    /// The bytes of the writes that were admitted and have not ended, for the tests: a write that is admitted and
+    /// one that has not started yet cannot be told apart from outside.
+    var reservedBytes: Int { admission.reservedBytes }
+    /// The bytes in the queue itself, for the tests: a write that was admitted can still be refused there.
+    var queuedBytes: Int { state.queue.sync { state.queuedBytes } }
+
     /// Adds LF and returns only after all bytes have entered the output stream.
     /// Cancellation closes the writer: an interrupted partial frame cannot be retried
     /// or followed by another message without corrupting the protocol stream.
@@ -140,6 +146,8 @@ private final class StdioAdmission: @unchecked Sendable {
             bytes -= amount
         }
     }
+
+    var reservedBytes: Int { lock.withLock { bytes } }
 }
 
 private func duplicateNonblocking(_ original: Int32, forWriting: Bool, limit: Int) throws -> Int32 {
@@ -287,7 +295,7 @@ private final class WriteState: @unchecked Sendable {
     private var suspended = true
     private var terminalError: Error?
     private var pending: [Pending] = []
-    private var queuedBytes = 0
+    private(set) var queuedBytes = 0
 
     init(fileDescriptor: Int32, limit: Int) throws {
         self.limit = limit

@@ -23,6 +23,17 @@ final class ErrorsTests: XCTestCase {
         XCTAssertEqual(error.errorDescription, "Timeout after 30 seconds")
     }
 
+    /// #232: `wait --timeout` is in milliseconds, and the error cut it down to whole seconds
+    /// (`--timeout 200` read "0 seconds", `--timeout 1999` "1 seconds"). A timeout that is not a
+    /// whole number of seconds is shown in milliseconds; a whole one reads as before.
+    func testTimeoutThatIsNotAWholeNumberOfSecondsIsShownInMilliseconds() {
+        XCTAssertEqual(SafariBrowserError.timeout(seconds: 0.2).errorDescription, "Timeout after 200 ms")
+        XCTAssertEqual(SafariBrowserError.timeout(seconds: Double(1999) / 1000.0).errorDescription, "Timeout after 1999 ms")
+        XCTAssertEqual(SafariBrowserError.timeout(seconds: 0.001).errorDescription, "Timeout after 1 ms")
+        XCTAssertEqual(SafariBrowserError.timeout(seconds: 2).errorDescription, "Timeout after 2 seconds")
+        XCTAssertEqual(SafariBrowserError.timeout(seconds: 0).errorDescription, "Timeout after 0 seconds")
+    }
+
     func testNoSafariWindow() {
         let error = SafariBrowserError.noSafariWindow
         XCTAssertEqual(error.errorDescription, "No Safari window found")
@@ -316,8 +327,7 @@ final class ErrorsTests: XCTestCase {
         XCTAssertTrue(description.contains("System Settings") && description.contains("Accessibility"),
                       "Expected System Settings path, got: \(description)")
         // --element's alternative is external crop, not drop-the-flag.
-        XCTAssertTrue(description.contains("--window") || description.contains("--url"),
-                      "Expected --window/--url capture hint, got: \(description)")
+        XCTAssertTrue(description.contains("without `--element`"), "Expected the whole window as the way out, got: \(description)")
         XCTAssertTrue(description.contains("ImageMagick") || description.contains("sips"),
                       "Expected external crop tool mention, got: \(description)")
     }
@@ -335,7 +345,14 @@ final class ErrorsTests: XCTestCase {
                        "ImageMagick hint leaked into --content-only path: \(description)")
     }
 
-    func testAccessibilityRequiredForUnknownFlagFallsBackToGeneric() {
+    // spectra-scenario: screenshot / accessibilityRequired for --content-only suggests dropping the flag / no alternative names a target
+    func testAccessibilityRequiredForUnknownFlagFallsBackToGeneric() throws {
+        // Each alternative captures a window without the permission, so it may not name one (#233).
+        for flag in ["--element", "--content-only", "--hypothetical-future-flag"] {
+            let text = try XCTUnwrap(SafariBrowserError.accessibilityRequired(flag: flag).errorDescription)
+            XCTAssertTrue(text.contains("Without a flag that names a window or a tab"), flag)
+            for target in ["--window", "--url"] { XCTAssertFalse(text.contains(target), "\(flag): \(target)") }
+        }
         let error = SafariBrowserError.accessibilityRequired(flag: "--hypothetical-future-flag")
         let description = error.errorDescription ?? ""
         XCTAssertTrue(description.contains("--hypothetical-future-flag"),
@@ -413,7 +430,7 @@ final class ErrorsTests: XCTestCase {
 
     func testDownloadFailedWithStatusCode() {
         let error = SafariBrowserError.downloadFailed(
-            url: "https://cdn.example.com/img.jpg",
+            url: RedactedURL("https://cdn.example.com/img.jpg"),
             statusCode: 404,
             reason: "Not Found"
         )
@@ -430,7 +447,7 @@ final class ErrorsTests: XCTestCase {
 
     func testDownloadFailedNetworkError() {
         let error = SafariBrowserError.downloadFailed(
-            url: "https://unreachable.example",
+            url: RedactedURL("https://unreachable.example"),
             statusCode: nil,
             reason: "DNS resolution failed"
         )
@@ -443,7 +460,7 @@ final class ErrorsTests: XCTestCase {
 
     func testDownloadSizeCapExceeded() {
         let error = SafariBrowserError.downloadSizeCapExceeded(
-            url: "https://big.example.com/video.mp4",
+            url: RedactedURL("https://big.example.com/video.mp4"),
             capBytes: 10_485_760,  // 10 MB
             actualBytes: 15_728_640  // 15 MB
         )
@@ -461,7 +478,7 @@ final class ErrorsTests: XCTestCase {
 
     func testUnsupportedURLScheme() {
         let error = SafariBrowserError.unsupportedURLScheme(
-            url: "blob:https://example.com/abc-123",
+            url: RedactedURL("blob:https://example.com/abc-123"),
             scheme: "blob"
         )
         let description = error.errorDescription ?? ""
