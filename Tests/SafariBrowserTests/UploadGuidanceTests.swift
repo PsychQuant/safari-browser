@@ -25,6 +25,26 @@ final class UploadGuidanceTests: XCTestCase {
             forErrorText: "File dialog did not appear within 10 seconds"))
     }
 
+    // spectra-scenario: file-upload / The time runs out in the file dialog / what is said then
+    /// A timeout says nothing of what the dialog did: it stays a timeout, and the advice comes on stderr.
+    func testATimeoutInTheDialogSaysThatItMayStillBeOpen() async {
+        for (error, advice, text) in [
+            (SafariBrowserError.processTimedOut(command: "/usr/bin/osascript", seconds: 60), true, "Process timed out after 60 seconds: /usr/bin/osascript"),
+            (.appleScriptFailed("File dialog did not appear within 10 seconds"), false, "Recover by either"),
+            (.appleScriptFailed("Safari lost focus after activate"), false, "Safari lost focus after activate"),
+        ] {
+            var said = ""
+            do {
+                try await UploadCommand.withDialogGuidance(warn: { said += $0 }) { throw error }
+                XCTFail("the error is passed on")
+            } catch let thrown {
+                XCTAssertTrue(thrown.localizedDescription.contains(text), "\(thrown)")
+                if advice, case SafariBrowserError.processTimedOut = thrown {} else if advice { XCTFail("not the timeout any more: \(thrown)") }
+            }
+            XCTAssertEqual(said.contains("may still be open") && said.contains("press Esc"), advice, said)
+        }
+    }
+
     func testNoGuidanceForUnrelatedError() {
         XCTAssertNil(UploadCommand.staleDialogGuidance(
             forErrorText: "Element not found: input[type=file]"))

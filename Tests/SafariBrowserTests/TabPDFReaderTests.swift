@@ -260,7 +260,7 @@ final class TabPDFReaderScriptTests: XCTestCase {
         XCTAssertEqual(try run(page), "fail:not-held:TypeError")
     }
 
-    /// The signed query never crosses into a script (an `osascript` argument, part of a timeout message) and
+    /// The signed query never crosses into a script (an `osascript` argument, which the list of processes shows) and
     /// only the protocol, host and path come back.
     func testTheAddressStaysInThePage() throws {
         let slot = ResultSlot.make()
