@@ -60,6 +60,15 @@ final class ExecValuesInCodeTests: XCTestCase {
         }
     }
 
+    func testTheMessageNamesTheReferenceAtFault() async throws {
+        for code in ["return $a + 'x' $c", "return 'x' $c + $a"] {
+            do {
+                _ = try await store(["a": "1", "c": "2"]).substitute(inCode: code)
+                XCTFail(code)
+            } catch let error as ScriptDispatchError { XCTAssertEqual(error, .referenceIsNotAValue("c"), code) }
+        }
+    }
+
     // spectra-scenario: script-exec / text inserted into the code as it is / a script that builds an expression
     func testTheRawFormInsertsTheTextAsItIs() async throws {
         let store = await store(["op": "+", "n": "2", "名字": "3"])

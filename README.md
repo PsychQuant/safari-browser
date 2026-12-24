@@ -1628,7 +1628,7 @@ In the code of a `js` step and in the condition of `wait --js`, `$name` is a str
 ]
 ```
 
-`'Title: $title'`, with the reference inside a string, is an error that says how to write it. A captured number is a string too: `Number($n) + 1`; so is a captured `false`, which counts as true: compare it, `$ok === 'true'`. As the key of an object write `{[$k]: 1}`. `${raw:name}` inserts the text as it is, for a script that builds code on purpose; do not use it for text that comes from a page. Every other argument gets the text itself.
+`'Title: $title'`, with the reference inside a string, is an error that says how to write it. A captured number is a string too: `Number($n) + 1`; so is a captured `false`, which counts as true: compare it, `$ok === 'true'`. As the key of an object write `{[$k]: 1}`. Code that is only `$name` is that text and does not run it. `${raw:name}` inserts the text as it is, for a script that builds code on purpose; do not use it for text that comes from a page. Every other argument gets the text itself.
 
 Both exec paths preserve diagnostics on stderr while stdout remains a single JSON
 array. Daemon exec uses a request-local dialog gate and the internal compiled script

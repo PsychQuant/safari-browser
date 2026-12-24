@@ -677,16 +677,48 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
     }
 
     // spectra-scenario: script-exec / the resolved tab shows another address / --first-match takes another tab
-    func testATabThatFirstMatchTakesInsteadIsSaid() async throws {
-        let target = { (window: Int, tab: Int) in SafariBridge.TargetDocument.resolvedTab(windowID: window, tabInWindow: tab, rematch: .contains("e.org"), profile: nil) }
-        for (next, said) in [(target(7, 1), true), (target(5, 3), true), (target(5, 2), false)] {
-            let shared = InProcessStepDispatcher.SharedTargetResolution()
-            var notes: [String] = []
-            _ = try await shared.resolve(args: ["--url", "e.org"], verify: { _ in true }, moved: { notes.append($0) }) { (target(5, 2), "https://e.org/SECRET") }
-            _ = try await shared.resolve(args: ["--url", "e.org"], verify: { _ in false }, moved: { notes.append($0) }) { (next, "https://e.org/OTHER") }
-            XCTAssertEqual(notes.count, said ? 1 : 0, "\(notes)")
-            if said { XCTAssertTrue(notes.joined().contains("before it was tab 2 of window id 5") && !notes.joined().contains("e.org"), "\(notes)") }
+    // spectra-scenario: script-exec / the resolved tab shows another address / a tab that only moved
+    func testAnotherAddressUnderFirstMatchIsSaid() async throws {
+        let a = "https://target.example/a", b = "https://target.example/b", c = "https://target.example/c"
+        // (what happens before the second step, where the target was and is, whether --first-match, and the note)
+        let cases: [(String, (Fake) -> Void, [String], Bool, String?)] = [
+            ("another tab comes to the position", { $0.close(window: 1, tab: 2); $0.navigate(window: 1, tab: 2, to: b) }, [a, b], true, "tab 2 of window id 101; before it was tab 2 of window id 101"),
+            ("another tab, elsewhere", { $0.navigate(window: 1, tab: 2, to: "https://gone.example/"); $0.navigate(window: 2, tab: 3, to: c) }, [a, c], true, "tab 3 of window id 102; before it was tab 2 of window id 101"),
+            ("the tab moved", { $0.close(window: 1, tab: 1) }, [a, a], true, nil),
+            ("the tab moved, without the flag", { $0.close(window: 1, tab: 1) }, [a, a], false, nil),
+            ("another page, without the flag", { $0.navigate(window: 1, tab: 2, to: b) }, [a, b], false, nil),
+        ]
+        for (name, change, urls, firstMatch, said) in cases {
+            let fake = Fake(), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:]), dispatcher = InProcessStepDispatcher()
+            fake.navigate(window: 1, tab: 2, to: a)
+            let shared = ["--url", "target.example"] + (firstMatch ? ["--first-match"] : [])
+            var seen: [String] = []
+            try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) {
+                    seen.append(try await dispatcher.dispatch(cmd: "get url", args: [], sharedTargetArgs: shared))
+                    change(fake)
+                    for _ in 1...2 { seen.append(try await dispatcher.dispatch(cmd: "get url", args: [], sharedTargetArgs: shared)) }
+                }
+            }
+            XCTAssertEqual(seen, urls + [urls[1]], name)
+            let notes = context.diagnostics.filter { $0.contains("--first-match: ") }
+            XCTAssertEqual(notes.count, said == nil ? 0 : 1, "\(name): \(notes)")
+            if let said { XCTAssertTrue(notes.joined().contains(said) && !notes.joined().contains("target.example"), "\(name): \(notes)") }
         }
+    }
+
+    /// A look that finds nothing between two steps does not hide that the next tab is another one.
+    func testALookThatFailedDoesNotHideAnotherTab() async throws {
+        let shared = InProcessStepDispatcher.SharedTargetResolution()
+        let target = { (tab: Int) in SafariBridge.TargetDocument.resolvedTab(windowID: 5, tabInWindow: tab, rematch: .contains("e.org"), profile: nil) }
+        var notes: [String] = []
+        _ = try await shared.resolve(args: ["x"], verify: { _ in true }, firstMatchNote: { notes.append($0) }) { (target(2), "https://e.org/1") }
+        do {
+            _ = try await shared.resolve(args: ["x"], verify: { _ in false }, firstMatchNote: { notes.append($0) }) { throw SafariBrowserError.noSafariWindow }
+            XCTFail("the look failed")
+        } catch SafariBrowserError.noSafariWindow {}
+        _ = try await shared.resolve(args: ["x"], verify: { _ in false }, firstMatchNote: { notes.append($0) }) { (target(3), "https://e.org/2") }
+        XCTAssertEqual(notes.count, 1, "\(notes)")
     }
 
     // spectra-scenario: script-exec / the resolved tab shows another address / a click opened another page of the site

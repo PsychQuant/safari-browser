@@ -81,7 +81,12 @@ struct ScriptCode {
         }
         let literals = try text { _, value in String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
         guard forms.contains(where: { Self.parses($0.0 + literals + $0.1, in: context) }) else {
-            throw ScriptDispatchError.referenceIsNotAValue(first.name)
+            // The message names the reference that is at fault: the first whose value alone does not parse.
+            let fault = names.first { reference in
+                let one = text { at, _ in at == reference.index ? "\"\"" : Self.ordinaryValue }
+                return !forms.contains { Self.parses($0.0 + one + $0.1, in: context) }
+            }
+            throw ScriptDispatchError.referenceIsNotAValue((fault ?? first).name)
         }
         return literals
     }

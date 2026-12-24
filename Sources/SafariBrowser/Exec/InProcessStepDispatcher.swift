@@ -86,11 +86,13 @@ struct InProcessStepDispatcher: StepDispatcher {
         /// `shown` is the target with the address its tab showed then, whole, in the place of the pattern (#241):
         /// another tab that the pattern accepts too does not pass for the resolved one.
         private var cached: (args: [[UInt8]], target: SafariBridge.TargetDocument, shown: SafariBridge.TargetDocument)?
+        /// The tab found last. It is not used again; it stays when a look finds nothing, so that the next tab can be compared with it.
+        private var last: (args: [[UInt8]], window: Int, tab: Int, address: String)?
 
         func resolve(
             args: [String],
             verify: (SafariBridge.TargetDocument) async throws -> Bool = SafariBridge.verifyResolvedTab,
-            moved: (String) -> Void = { _ in },
+            firstMatchNote: ((String) -> Void)? = nil,
             _ resolver: () async throws -> (target: SafariBridge.TargetDocument, address: String?)
         ) async throws -> SafariBridge.TargetDocument {
             // A cancelled request starts no resolution and dispatches no step
@@ -98,7 +100,6 @@ struct InProcessStepDispatcher: StepDispatcher {
             // entry, whatever the check raised, and after the check returns.
             try Task.checkCancellation()
             let key = args.map { Array($0.utf8) }
-            var before: (window: Int, tab: Int)?
             if let hit = lock.withLock({ cached }), hit.args == key {
                 // Any failure of the check counts as "not verified": the
                 // daemon's NSAppleScript errors carry no -1719 / -1728 and are
@@ -114,16 +115,20 @@ struct InProcessStepDispatcher: StepDispatcher {
                 }
                 try Task.checkCancellation()
                 if verified { return hit.target }
-                if case .resolvedTab(let window, let tab, _, _) = hit.target { before = (window, tab) }
                 lock.withLock { cached = nil }
             }
             let (target, address) = try await resolver()
             // A request cancelled while it resolved caches and dispatches nothing
             // (verify R7, Codex).
             try Task.checkCancellation()
-            // With --first-match the new look can take another tab without an error, so it is said. Without the address: a page chooses it.
-            if let before, case .resolvedTab(let window, let tab, _, _) = target, before != (window, tab) {
-                moved("note: the tab that the script's target named no longer shows the address it had; the next steps use tab \(tab) of window id \(window), before it was tab \(before.tab) of window id \(before.window).\n")
+            if case .resolvedTab(let window, let tab, _, _) = target, let address {
+                // --first-match takes one of several tabs without an error. Another address is the only sign that it is
+                // another tab: a tab that opened a page shows one too, and a tab that only moved does not. The note names
+                // no address, because a page chooses it.
+                if let last = lock.withLock({ last }), last.args == key, last.address != address {
+                    firstMatchNote?("note: --first-match: the first match now shows another address than before, so it can be another tab. The next steps use tab \(tab) of window id \(window); before it was tab \(last.tab) of window id \(last.window).\n")
+                }
+                lock.withLock { last = (key, window, tab, address) }
             }
             if case .resolvedTab(let window, let tab, .some, let profile) = target, let address {
                 let shown = SafariBridge.TargetDocument.resolvedTab(
@@ -273,7 +278,7 @@ struct InProcessStepDispatcher: StepDispatcher {
         }
         let resolved = cmd == "documents" ? target.resolve()
             : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart()).target
-            : try await sharedResolution.resolve(args: effectiveTargetArgs, moved: { DaemonRequestContext.current?.emit($0) }, {
+            : try await sharedResolution.resolve(args: effectiveTargetArgs, firstMatchNote: target.firstMatch ? { DaemonRequestContext.current?.emit($0) } : nil, {
                 try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target))
             })
         // A step with its own target flags resolves outside the shared object, and a resolver that
