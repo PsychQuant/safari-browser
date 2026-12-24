@@ -352,6 +352,10 @@ struct UploadCommand: AsyncParsableCommand {
 
     // MARK: - Native file dialog
 
+    /// The page of `window`. Window 1 of a command without a target is the front one: its error lists no other window's
+    /// tabs (#515). `.forWindow` enforces `--window N` → `.windowIndex(N)`, never `.documentIndex(N)` (#23 verify R1→R2).
+    static func page(window: Int?, named: Bool) -> SafariBridge.TargetDocument { named ? .forWindow(window) : .frontWindow }
+
     /// Click file input to open dialog, then navigate via a single combined osascript.
     /// Merges activate + wait + keystroke navigation into one osascript invocation
     /// to prevent focus-stealing race conditions between separate calls (fixes #15).
@@ -365,10 +369,7 @@ struct UploadCommand: AsyncParsableCommand {
         // before we touch System Events. The subsequent doJavaScript call
         // on `.windowIndex(window)` would already error, but we want the
         // error BEFORE we warn the user about keyboard takeover below.
-        if let window {
-            // Window 1 of a command without a target is the front one: its error lists no other window's tabs (#515).
-            _ = try await SafariBridge.getCurrentURL(target: named ? .windowIndex(window) : .frontWindow)
-        }
+        if window != nil { _ = try await SafariBridge.getCurrentURL(target: Self.page(window: window, named: named)) }
 
         // #20: probe System Events before sending any keystrokes. A silent hang
         // inside the combined osascript is the single worst failure mode of this
@@ -379,9 +380,7 @@ struct UploadCommand: AsyncParsableCommand {
         // implementations. The wiring is the only part a test cannot reach.
         try await UploadCommand.runNativeUploadEffects(
             UploadCommand.nativeUploadEffects(selector: selector, path: path, window: window),
-            // `.forWindow` enforces `--window N` → `.windowIndex(N)`, never
-            // `.documentIndex(N)` (#23 verify R1→R2).
-            jsTarget: SafariBridge.TargetDocument.forWindow(window),
+            jsTarget: Self.page(window: window, named: named),
             warn: { FileHandle.standardError.write(Data($0.utf8)) },
             runJS: { js, target in try await SafariBridge.doJavaScript(js, target: target) },
             // Subprocess-level timeout (#19) bounds the whole invocation in case

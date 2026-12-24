@@ -3186,7 +3186,7 @@ enum SafariBridge {
                 }
                 return result
             } catch SafariBrowserError.noTabInFront(let windowIsOpen) {
-                // The tab is gone, and its title with it: Safari is not asked again (#515).
+                // Nothing is in front whose title could be put back: Safari is not asked again (#515).
                 throw SafariBrowserError.noTabInFront(windowIsOpen: windowIsOpen)
             } catch {
                 // Cleanup runs even when the operation throws — preserve
@@ -5658,13 +5658,19 @@ enum SafariBridge {
 
     // MARK: - AppleScript Runner
 
+    /// The limit that the caller of `runAppleScript` set, for a runner that is asked in place of `osascript`. The one of
+    /// the daemon's `exec` applies none.
+    @TaskLocal static var scriptTimeLimit: TimeInterval?
+
     @discardableResult
     static func runAppleScript(
         _ script: String,
         timeout: TimeInterval = SafariBridge.defaultProcessTimeout
     ) async throws -> String {
         if let runner = DaemonRequestContext.appleScriptRunner {
-            return try await PerformanceTrace.spanAsync(.appleScriptInProcess) { try await runner(script) }
+            return try await PerformanceTrace.spanAsync(.appleScriptInProcess) {
+                try await $scriptTimeLimit.withValue(timeout) { try await runner(script) }
+            }
         }
         // Task 7.1 routing: if daemon mode is opted in AND the daemon is
         // reachable, send the AppleScript source through the
