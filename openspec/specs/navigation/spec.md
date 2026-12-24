@@ -330,6 +330,13 @@ A document without the mark that began to load after the navigation (`performanc
 - **WHEN** it is navigated
 - **THEN** nothing is read back
 
+##### Example: the time that counts
+
+- **GIVEN** a tab that shows a PDF, and Safari, which needs 0.4 s to list its tabs before the navigation and answers 0.3 s after the page got the new address
+- **WHEN** the new page replaces the PDF, and it began to load when the page got the address
+- **THEN** it is the new page, and nothing is written
+- **AND** the time that a page is compared with is that of just before the navigation less 100 ms
+
 #### Scenario: A tab that shows a PDF cannot be asked
 
 - **WHEN** no read is answered before the wait ends, the PDF's document does not keep the mark, the number of the tab or the id of its window cannot be read, or the page at the place of the tab is not known to be the new one
@@ -346,13 +353,6 @@ A document without the mark that began to load after the navigation (`performanc
 - **GIVEN** tab 2 of window id 7, which shows a PDF, and tab 3, whose page was loaded one second before the command began
 - **WHEN** tab 2 is navigated and tab 1 is closed during the wait, so that the page of tab 3 is at place 2
 - **THEN** the note says that the page at the place of the tab is not known to have loaded after the navigation, and nothing more is read
-
-##### Example: the time that counts
-
-- **GIVEN** a tab that shows a PDF, and Safari, which answers 0.3 s after the page got the new address
-- **WHEN** the new page replaces the PDF, and it began to load when the page got the address
-- **THEN** it is the new page, and nothing is written
-- **AND** the time that a page is compared with is that of just before the navigation less 100 ms
 
 ##### Example: its number cannot be read
 
