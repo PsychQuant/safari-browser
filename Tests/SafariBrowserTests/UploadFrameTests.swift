@@ -280,20 +280,32 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         try Data(count: 5).write(to: small); try Data(count: 6 * 1_048_576).write(to: large)
         for (first, second, notes) in [(small, large, 1), (large, large, 1), (large, small, 0), (small, small, 0)] {
             // The last one has no --js: without permission for the dialog the command takes the same way by itself.
-            for options in [["--js", "--frame", "#gone"], ["--js"], []] {
+            // It checks the size when it starts, so the link is changed after that, when Safari is asked for the window.
+            for options in [["--js", "--frame", "#gone"], ["--js"], ["--window", "1"]] {
                 try? FileManager.default.removeItem(at: link)
                 try FileManager.default.createSymbolicLink(at: link, withDestinationURL: first)
                 let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
                 let page = page()
                 page.forced = { _ in FileHandle.standardError.write(Data("<script>".utf8)); return "" }   // nothing the command can go on with
-                do {
-                    let command = try UploadCommand.parse(["#top", link.path] + options)
+                var asked = 0
+                func change() throws {
                     try FileManager.default.removeItem(at: link)
                     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: second)
+                }
+                page.beforeRun = { script in
+                    asked += 1
+                    guard asked == 1, !options.contains("--js") else { return }
+                    XCTAssertFalse(script.contains("do JavaScript"), script)
+                    do { try change() } catch { XCTFail("\(error)") }
+                }
+                do {
+                    let command = try UploadCommand.parse(["#top", link.path] + options)
+                    if options.contains("--js") { try change() }
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) { try await command.run(accessibilityProbe: { false }) }
                     XCTFail("nothing answered")
                 } catch {}
                 let said = err.stop()
+                XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), second.path, "the link was changed: \(options)")
                 XCTAssertEqual(said.components(separatedBy: "File is 6.0 MB").count - 1, notes, "\(first.lastPathComponent), then \(second.lastPathComponent), \(options): \(said)")
                 XCTAssertTrue(said.contains("<script>"), said)
                 XCTAssertFalse(said.drop { $0 != "<" }.contains("File is"), "the note comes before anything is sent: \(said)")
