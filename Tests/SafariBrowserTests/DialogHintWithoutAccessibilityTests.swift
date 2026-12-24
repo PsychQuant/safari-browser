@@ -23,6 +23,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         environment: [String: String] = [:],
         singleProbe: Bool = false,
         timeout: Bool = true,
+        daemon: Bool = false,
         calls: Int = 1,
         windows: WindowDialogObservation? = nil,
         looks: Counter = Counter(),
@@ -31,6 +32,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         let context = DaemonRequestContext(probe: probe, environment: environment)
         let target = self.target
         let runner: DaemonRequestContext.AppleScriptRunner = { _ in
+            if daemon { throw DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.timedOut) }
             if timeout { throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30) }
             throw SafariBrowserError.appleScriptFailed("execution error: fixture (-2700)")
         }
@@ -55,6 +57,8 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             XCTAssertTrue(timeout, "a timeout from a call that did not time out", file: file, line: line)
             XCTAssertEqual(command, "fixture", file: file, line: line)
             XCTAssertEqual(seconds, 30, file: file, line: line)
+        } catch let error as DaemonClient.Error {
+            XCTAssertTrue(daemon && error.isTimeout, "\(error)", file: file, line: line)
         } catch SafariBrowserError.appleScriptFailed(let message) {
             XCTAssertFalse(timeout, "the timeout was replaced: \(message)", file: file, line: line)
         } catch {
@@ -129,10 +133,12 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
     /// and nothing of the dialog, which can be in a window of another profile. `js` has used its one probe by then.
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / what the line says
     func testATimeoutNamesTheWindowThatHasADialog() async {
-        let line = "a dialog in one Safari window can keep the pages of all the others from answering"
+        let line = "a dialog keeps the page of its own window from answering, and can keep the pages of all other Safari windows from it too"
         let cases: [(windows: WindowDialogObservation, says: [String])] = [
-            (windows(withDialog: [202]), ["window id 71 did not answer", "open in window id 202", line, "dialog list --window-id 202"]),
-            (windows(withDialog: [303, 202, 202], complete: false), ["open in window id 202 and window id 303", line, "dialog list --window-id 202"]),
+            (windows(withDialog: [202]), ["window id 71 did not answer", "a dialog is open in window id 202", line, "dialog list --window-id 202"]),
+            (windows(withDialog: [303, 202, 202], complete: false), ["a dialog may be open in window id 202 and window id 303", line, "dialog list --window-id 202"]),
+            // `js "confirm(…)"` opens one in its own window, and the one probe of `js` is used up by then.
+            (windows(withDialog: [50, 71]), ["a dialog is open in window id 50 and window id 71", line, "dialog list --window-id 71"]),
             (windows(withDialog: [], complete: false), ["not every Safari window could be read", line, "safari-browser dialog list"]),
             (windows(withDialog: []), []), (.unavailable(reason: "locked"), []),
         ]
@@ -146,6 +152,56 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
                 XCTAssertEqual(looks.count, 1, "one look for the whole command")
             }
         }
+    }
+
+    /// The daemon keeps the time of its own, and its error says that the script may have run: it stays, with the line.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / a timeout of the daemon
+    func testATimeoutOfTheDaemonNamesTheWindowAsWell() async {
+        var printed = await failedCall(probe: { _ in .clear }, daemon: true, windows: windows(withDialog: [202]))
+        XCTAssertTrue(printed.contains("a dialog is open in window id 202"), printed)
+        let checks = Counter() // the dialog opens after the check at the start
+        printed = await failedCall(probe: { _ in checks.next(); return checks.count == 1 ? .clear : .present(.init(message: "Sure?", buttons: ["OK"])) }, daemon: true, windows: windows(withDialog: [202]))
+        XCTAssertFalse(printed.contains("window id 202"), "the one in its own window explains it: \(printed)")
+    }
+
+    /// Windows of a dialog each, and one whose reads use all the time they are given.
+    private struct Desktop: DialogProbeProvider {
+        var windows: [Int], withDialog: Set<Int>, stuck: Int?
+        // A node is a window, or its sheet: the negative number.
+        func windows(timeout: Float) throws -> [Int] { windows }
+        func windowID(_ node: Int, timeout: Float) throws -> Int { node }
+        func role(_ node: Int, timeout: Float) throws -> String {
+            if node == stuck { Thread.sleep(forTimeInterval: Double(timeout)); throw DialogProbeReadError.unavailable }
+            return node < 0 ? "AXSheet" : "AXWindow"
+        }
+        func subrole(_ node: Int, timeout: Float) throws -> String? { nil }
+        func children(_ node: Int, timeout: Float) throws -> [Int] { withDialog.contains(node) ? [-node] : [] }
+        func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { false }
+        func text(_ node: Int, timeout: Float) throws -> String? { nil }
+        func buttonTitle(_ node: Int, timeout: Float) throws -> String? { nil }
+    }
+
+    /// The gate as the program makes it, with only the windows and the session of a test. A window that does not answer
+    /// hides no dialog, before or behind it, and a check that still holds the worker is waited for.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / a window that does not answer
+    func testTheLookItselfFindsTheDialogBesideAWindowThatDoesNotAnswer() {
+        func line(_ windows: [Int], stuck: Int?, busyFor: TimeInterval = 0) -> String? {
+            let worker = BoundedAXWorker()
+            if busyFor > 0 { _ = worker.run(budget: 0.01, fallback: 0) { _ in Thread.sleep(forTimeInterval: busyFor); return 0 } }
+            let desktop = Desktop(windows: windows, withDialog: [202], stuck: stuck)
+            return GUISession.$live.withValue(GUISession { ["CGSSessionScreenIsLocked": false] }) {
+                GlobalDialogProbe.$shared.withValue(GlobalDialogProbe(worker: worker) { desktop }) {
+                    BlockingDialogGate(environment: [:]).otherWindowLine(than: .id(71), after: .clear)
+                }
+            }
+        }
+        XCTAssertTrue(line([71, 202], stuck: nil)?.contains("a dialog is open in window id 202") == true)
+        for order in [[71, 202, 303], [303, 71, 202]] {
+            let said = line(order, stuck: 303)
+            XCTAssertTrue(said?.contains("a dialog may be open in window id 202") == true, "\(order): \(said ?? "nothing")")
+        }
+        XCTAssertTrue(line([71, 202], stuck: nil, busyFor: 0.1)?.contains("a dialog is open in window id 202") == true)
+        XCTAssertNil(line([71], stuck: nil))
     }
 
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / when nothing is looked at

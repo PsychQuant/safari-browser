@@ -81,7 +81,10 @@ struct WindowDialogObservation: Sendable {
         return .init(reason: reason, scanResult: scan)
     }
 
-    static func capture(session: GUISession = .live, environment: [String: String] = ProcessInfo.processInfo.environment) -> Self {
+    static func capture(
+        session: GUISession = .live, environment: [String: String] = ProcessInfo.processInfo.environment,
+        look: (GlobalDialogProbe) -> Self = { $0.observe() }
+    ) -> Self {
         let disabled = DaemonRequestContext.current?.dialogProbeDisabled
             ?? (environment[BlockingDialogGate.optOutVariable] == "1")
         if disabled {
@@ -91,7 +94,7 @@ struct WindowDialogObservation: Sendable {
         switch session.state {
         case .locked: return .unavailable(reason: "locked")
         case .unavailable: return .unavailable(reason: "unavailable")
-        case .available: return GlobalDialogProbe.shared.observe()
+        case .available: return look(GlobalDialogProbe.shared)
         }
     }
 

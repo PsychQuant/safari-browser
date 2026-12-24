@@ -49,6 +49,8 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     var maxDepth = 8
     var maxDetailNodes = 256
     var maxDetailDepth = 6
+    /// Whether a window that does not answer leaves time for the ones behind it. Then no read can use all that is left.
+    var sharesTimeBetweenWindows = false
     func scan(provider: P, deadline: DispatchTime, roots: [P.Node]? = nil, targetWindowID: Int? = nil) -> DialogTreeSnapshot<P.Node> {
         var snapshot = DialogTreeSnapshot<P.Node>()
         do {
@@ -92,8 +94,10 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             var identifiers = Set<Int>()
             var visited = Set<P.Node>()
             let reads = ReadOnce(provider)
-            for window in windows.prefix(limit) {
+            for (index, window) in windows.prefix(limit).enumerated() {
                 do {
+                    let windowsLeft = min(windows.count, limit) - index
+                    let deadline = sharesTimeBetweenWindows ? DispatchTime.now() + Double(try remaining(deadline)) / Double(windowsLeft) : deadline
                     let id = try provider.windowID(window, timeout: remaining(deadline))
                     guard id > 0, identifiers.insert(id).inserted else {
                         snapshot.isComplete = false

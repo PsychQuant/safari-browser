@@ -67,10 +67,14 @@ enum BlockingDialogWarning {
     static func otherWindowLine(windowKey: BlockingDialogGate.WindowKey, observation: WindowDialogObservation) -> String? {
         let ids = observation.windowIDsWithDialog
         guard !ids.isEmpty || observation.isIncomplete else { return nil }
+        // What an incomplete look saw can turn out to be a page window whose own nodes could not be read.
         let seen = ids.isEmpty ? "not every Safari window could be read"
-            : "a dialog is open in " + ids.map { "window id \($0)" }.joined(separator: " and ")
-        return "⚠ \(windowKey.humanDescription) did not answer, and \(seen): a dialog in one Safari window can keep the pages of"
-            + " all the others from answering. Nothing was pressed. Read it with: \(ids.first.map { listCommand(.id($0)) } ?? listCommand(.front))"
+            : "a dialog \(observation.isIncomplete ? "may be" : "is") open in " + ids.map { "window id \($0)" }.joined(separator: " and ")
+        var first = ids.first
+        if case .id(let own) = windowKey, ids.contains(own) { first = own } // the likeliest cause
+        return "⚠ \(windowKey.humanDescription) did not answer, and \(seen): a dialog keeps the page of its own window from answering,"
+            + " and can keep the pages of all other Safari windows from it too. Nothing was pressed. Read it with:"
+            + " \(first.map { listCommand(.id($0)) } ?? listCommand(.front))"
     }
 
     /// Quoted dialog text, or an explicit stand-in. Saying nothing about an
@@ -333,7 +337,7 @@ final class BlockingDialogGate: @unchecked Sendable {
         guard after == .clear || after == .unprobed, environment[Self.optOutVariable] != "1",
               !hasOwnProbe || WindowDialogObservation.provider != nil,
               lock.withLock({ defer { lookedAtOtherWindows = true }; return !lookedAtOtherWindows }) else { return nil }
-        return BlockingDialogWarning.otherWindowLine(windowKey: key, observation: .capture())
+        return BlockingDialogWarning.otherWindowLine(windowKey: key, observation: .capture { $0.lookForDialogs() })
     }
 
     /// Refuse JavaScript only on current evidence for this exact target.

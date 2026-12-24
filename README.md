@@ -691,8 +691,8 @@ suspended the tab, and what to try before following the error's Console.app hint
 their original error. Unknown/stale observations produce no background claim.
 
 A dialog in one Safari window can also keep the pages of all the others from
-answering. After a timeout, stderr names a window that has a dialog, by its id
-only: `safari-browser dialog list --window-id <id>` shows what it says (#489).
+answering. After a timeout, and when Accessibility is granted and the probe is
+not switched off, stderr names each window that has a dialog, by its id only: `safari-browser dialog list --window-id <id>` shows what it says (#489).
 
 Recheck the target, run `safari-browser tab focus` with the same target flags
 and inspect `safari-browser dialog list`. These steps are not performed
@@ -814,7 +814,8 @@ TTL; another window's dialog is never used to classify the target's failure. A
 resolution and all protocol steps, including timeout diagnostics. Cache expiry,
 a changed window or forced refresh after that allowance is spent returns
 `unprobed`; it never extends an old clear/blocked verdict. A timeout retains its
-original error when no fresh evidence remains. Other commands retain their
+original error when no fresh evidence remains. One look at all windows after a
+timeout (#489), of at most 800 ms, is outside this allowance and the 200 ms. Other commands retain their
 existing refresh behavior. A `js` step that the daemon runs in-process for `exec`
 has the same allowance, one per step: each step is a logical command with its
 own allowance, so one step's probe does not use up the next step's. The other
