@@ -103,53 +103,41 @@ final class ZeroTabWindowGuardTests: XCTestCase {
             "existence must use the throwing `id of window N` probe, not a fail-open bare `exists` (#86)")
     }
 
-    // MARK: - #87 daemon runJSInCurrentTab
+    // MARK: - #87 js without a tab in front
 
-    func testRunJSInCurrentTabTemplate_zeroTabGuardErrorsBeforeDoJavaScript() {
-        // #88 re-verify (finding 2): the 0-tab front-window guard must error with
-        // an explicit message AND precede the do-JavaScript line.
-        guard let tmpl = PreCompiledScripts.known["runJSInCurrentTab"] else {
-            return XCTFail("runJSInCurrentTab template missing")
+    /// The page of another window is never used instead: `js` without a target names window 1 in every script,
+    /// and fails when that window has no tab, or when there is no window.
+    func testJSWithoutATabInFrontFailsAndRunsNowhereElse() async throws {
+        let empty = FakeEnumeration.Window.titledTabs(id: 101, profile: nil, urls: [])
+        let other = FakeEnumeration.Window.titledTabs(id: 102, profile: nil, urls: ["https://other.example/"])
+        for windows in [[empty, other], []] {
+            let sent = Sent()
+            do {
+                try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        sent.add(script)
+                        if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm(windows) }
+                        throw SafariBrowserError.appleScriptFailed("execution error: Can\u{2019}t get document of window 1. (-1728)")
+                    }) {
+                        try await JSCommand.parse(["document.title"]).run()
+                    }
+                }
+                XCTFail("js succeeded with \(windows.count) window(s)")
+            } catch is SafariBrowserError {}
+            let code = sent.all.filter { $0.contains("do JavaScript") }
+            XCTAssertFalse(code.isEmpty)
+            for script in code {
+                XCTAssertTrue(script.contains("in document of window 1"), script)
+                XCTAssertFalse(script.contains("document 1") || script.contains("window 2") || script.contains("102"), script)
+            }
         }
-        let s = tmpl.source
-        // Pin the full `= 0` condition, not just the property read: keying on
-        // "count of tabs of front window" alone let an inverted `> 0` guard
-        // keep passing (#88 re-verify finding 5, also flagged by Codex).
-        guard let body = guardBody(s, after: "if (count of tabs of front window) = 0 then") else {
-            return XCTFail("front-window tab guard missing, unclosed, or no longer `= 0`")
-        }
-        XCTAssertTrue(
-            body.contains("error") && body.contains("front window has no tabs"),
-            "0-tab front-window guard must error with an explicit message (#87)")
-        guard let tabGuard = s.range(of: "count of tabs of front window"),
-              let doJS = s.range(of: "do JavaScript") else {
-            return XCTFail("template missing tab guard / do JavaScript")
-        }
-        XCTAssertLessThan(
-            tabGuard.lowerBound, doJS.lowerBound,
-            "tab guard must precede `do JavaScript` (#87)")
     }
 
-    func testRunJSInCurrentTabTemplate_zeroWindowsGuardErrorsAndOrdersFirst() {
-        // #88 re-verify M1 / finding 6: pin the `= 0` condition + error body, not
-        // just ordering. Inverting `= 0`→`> 0` or emptying the guard must fail here.
-        guard let tmpl = PreCompiledScripts.known["runJSInCurrentTab"] else {
-            return XCTFail("runJSInCurrentTab template missing")
-        }
-        let s = tmpl.source
-        guard let body = guardBody(s, after: "if (count of windows) = 0 then") else {
-            return XCTFail("zero-windows `= 0` guard missing or unclosed (#87 M1)")
-        }
-        XCTAssertTrue(
-            body.contains("error") && body.contains("Safari has no windows"),
-            "zero-windows guard must error with an explicit message — an empty guard reopens -1728 (#87 M1)")
-        guard let winGuard = s.range(of: "if (count of windows) = 0 then"),
-              let tabGuard = s.range(of: "count of tabs of front window") else {
-            return XCTFail("template missing windows / tab guards")
-        }
-        XCTAssertLessThan(
-            winGuard.lowerBound, tabGuard.lowerBound,
-            "zero-windows guard must precede the front-window tab-count guard (#87 M1)")
+    private final class Sent: @unchecked Sendable {
+        private let lock = NSLock()
+        private var scripts: [String] = []
+        func add(_ script: String) { lock.withLock { scripts.append(script) } }
+        var all: [String] { lock.withLock { scripts } }
     }
 
     // MARK: - Parser behavior

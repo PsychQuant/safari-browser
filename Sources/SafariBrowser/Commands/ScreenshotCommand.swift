@@ -419,6 +419,9 @@ struct ScreenshotCommand: AsyncParsableCommand {
         if let cropError { throw cropError }
     }
 
+    /// The window by its number (`-l`) and without a sound (`-x`). A rectangle (`-R`) would show what lies over it.
+    static func captureArguments(windowID: String, path: String) -> [String] { ["-x", "-l", windowID, path] }
+
     /// #70: shared capture wrapper for both the plain and `--full` paths.
     /// Rewraps a screencapture denial-signature failure (detected via
     /// `isScreenRecordingDenial`) as `screenRecordingRequired(
@@ -432,7 +435,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
     /// disambiguate. Unrelated failures propagate unchanged.
     static func runCapture(windowID: String, path: String) async throws {
         do {
-            try await SafariBridge.runShell("/usr/sbin/screencapture", ["-x", "-l", windowID, path])
+            try await SafariBridge.runShell("/usr/sbin/screencapture", captureArguments(windowID: windowID, path: path))
         } catch {
             if isScreenRecordingDenial(errorText: "\(error)") {
                 throw SafariBrowserError.screenRecordingRequired(

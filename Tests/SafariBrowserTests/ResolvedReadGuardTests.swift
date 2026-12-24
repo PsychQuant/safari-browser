@@ -741,7 +741,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             for target in [SafariBridge.TargetDocument.anchoredCurrentTab(windowID: 101, tabInWindow: c.tab, profile: nil),
                            .resolvedTab(windowID: 101, tabInWindow: c.tab, rematch: nil, profile: nil)] {
                 let fake = FakeSafari()
-                let to = try await drive(fake) {
+                let to = await drive(fake) {
                     let before = await JSCommand.TabBefore.read(target, firstMatch: false, profile: nil)
                     c.change(fake)
                     return await XCTUnwrapAsync(before)?.navigatedTo()

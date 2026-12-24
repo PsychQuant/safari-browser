@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Three specifications say what the program does** (#266, #284, #382): the behaviour of the commands does not change. The daemon held a catalog of named AppleScript templates that no command used; it is removed, and the specification says that the daemon compiles the sources it receives. The slot of a large result that is made while the page's clock cannot be read gets its time stamp from the first read after the clock is back, and the limits of the clean-up are written down. `screenshot` captures a window by its number, not by a rectangle. That it also captures a minimized window, or one on another Space, was never tried and is no longer promised.
 - **`pdf-cache` no longer sends a caller to pick from its listing** (#340): a row is not tied to any tab and shows no query, so a row with the same URL can be a different PDF, and copying it reports success. The messages and legends now say a row is for a person to identify a PDF, a tab selection names `save-pdf`, and a key prefix matching several asks for a longer one.
 - **`pdf-cache get --source webkit-pdfs --file <folder>/<name>` selects one of several files with the same name** (#337): the refusal used to name `--key`, which that form rejects, so a duplicated name could not be selected at all.
 - **`pdf-cache` output no longer shows path parameters or credentials** (#342), the same secrets error messages have left out since #227. Matching still uses the whole URL.
