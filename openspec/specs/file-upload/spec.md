@@ -49,7 +49,7 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 
 - **GIVEN** a small file, and Accessibility granted or not
 - **WHEN** `upload` runs without `--js`, `--native` and `--allow-hid`
-- **THEN** no script opens a file dialog, activates Safari or raises a window, and nothing asks whether Accessibility is granted
+- **THEN** no script opens a file dialog, activates Safari or raises a window, and the way the file goes in does not depend on what is granted
 
 #### Scenario: Clipboard preserved during upload
 

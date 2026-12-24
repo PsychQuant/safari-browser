@@ -96,9 +96,15 @@ The system SHALL decode the enumeration text into windows and tabs only when eve
 
 - **WHEN** a window's record has two tabs and current-tab index 3
 - **THEN** the window is listed with both tabs, neither marked current
-- **AND** a native-path command that switches tabs (`pdf`, `upload --native`, `close`) and names tab 1 with `--window-id` and `--tab-in-window 1` switches to tab 1 instead of assuming it is current
+- **AND** a native-path command that switches tabs (`pdf`, `upload --native`) and names tab 1 with `--window-id` and `--tab-in-window 1` switches to tab 1 instead of assuming it is current
 - **AND** `screenshot` naming that tab refuses with `backgroundTabNotCapturable` (v2.9.0 captured the window, which showed the newly opened tab)
 - **AND** document-scoped JavaScript commands, which do not read the window's current-tab index, behave as before
+
+##### Example: close
+
+- **GIVEN** window 101 with two tabs and current-tab index 3
+- **WHEN** `close --window-id 101 --tab-in-window 1` runs
+- **THEN** tab 1 is closed where it is, and no script changes the current tab
 
 #### Scenario: a current-tab index below 1 on a window with tabs
 
