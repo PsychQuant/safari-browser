@@ -40,7 +40,7 @@ enum BlockingDialogWarning {
     }
 
     /// Only the window that is meant, when its id is known: a scan of all windows can fail because of another one (#326).
-    private static func listCommand(_ key: BlockingDialogGate.WindowKey) -> String {
+    static func listCommand(_ key: BlockingDialogGate.WindowKey) -> String {
         guard case .id(let id) = key, id > 0 else { return "safari-browser dialog list" }
         return "safari-browser dialog list --window-id \(id)"
     }

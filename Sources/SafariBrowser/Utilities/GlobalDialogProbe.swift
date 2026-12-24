@@ -14,27 +14,27 @@ final class GlobalDialogProbe: @unchecked Sendable {
     /// Bound only by tests.
     @TaskLocal static var shared = GlobalDialogProbe(worker: .shared) { AXDialogProbeProvider() }
     private let worker: BoundedAXWorker
-    private let inspect: @Sendable (DispatchTime, Int?) -> WindowDialogObservation
+    private let inspect: @Sendable (DispatchTime, Set<Int>?) -> WindowDialogObservation
 
     init<P: DialogProbeProvider>(
         worker: BoundedAXWorker = BoundedAXWorker(),
         provider: @escaping @Sendable () -> P
     ) {
         self.worker = worker
-        inspect = { deadline, windowID in
+        inspect = { deadline, windowIDs in
             WindowDialogObservation(snapshot: DialogTreeScanner<P>().scan(
-                provider: provider(), deadline: deadline, targetWindowID: windowID))
+                provider: provider(), deadline: deadline, targetWindowIDs: windowIDs))
         }
     }
 
-    func observe(budget: TimeInterval = 0.8, windowID: Int? = nil) -> WindowDialogObservation {
+    func observe(budget: TimeInterval = 0.8, windowIDs: Set<Int>? = nil) -> WindowDialogObservation {
         worker.run(budget: budget, fallback: .unavailable(reason: "incomplete")) { [inspect] deadline in
-            inspect(deadline, windowID)
+            inspect(deadline, windowIDs)
         }
     }
 
-    func scan(budget: TimeInterval = 0.8, windowID: Int? = nil) -> SafariBridge.DialogScan {
-        observe(budget: budget, windowID: windowID).scanResult
+    func scan(budget: TimeInterval = 0.8, windowIDs: Set<Int>? = nil) -> SafariBridge.DialogScan {
+        observe(budget: budget, windowIDs: windowIDs).scanResult
     }
 }
 
@@ -42,17 +42,17 @@ final class GlobalDialogProbe: @unchecked Sendable {
 /// pressed. Only what reads a window and what presses a button can be replaced by a test.
 struct DialogPressBoundary: Sendable {
     typealias Outcome = SafariBridge.DialogPressOutcome
-    /// The window the dialog has to be in, the window the read is confined to, the session, and which button.
-    let perform: @Sendable (Int?, Int?, GUISession, (SafariBridge.BlockingDialog) -> Int?) -> Outcome
+    /// The window the dialog has to be in, the windows the read is confined to, the session, and which button.
+    let perform: @Sendable (Int?, Set<Int>?, GUISession, (SafariBridge.BlockingDialog) -> Int?) -> Outcome
 
     init<P: DialogProbeProvider>(
         provider: @escaping @Sendable (GUISession) -> P,
         press: @escaping @Sendable (P.Node, Float, DispatchTime) -> Outcome
     ) {
-        perform = { expectedWindowID, windowID, session, decide in
+        perform = { expectedWindowID, windowIDs, session, decide in
             let deadline = DispatchTime.now() + 0.8
             let snapshot = DialogTreeScanner<P>().scan(
-                provider: provider(session), deadline: deadline, targetWindowID: windowID)
+                provider: provider(session), deadline: deadline, targetWindowIDs: windowIDs)
             return DialogPressExecutor.perform(
                 snapshot: snapshot, deadline: deadline, session: session, expectedWindowID: expectedWindowID,
                 decide: decide, press: { press($0, $1, deadline) })

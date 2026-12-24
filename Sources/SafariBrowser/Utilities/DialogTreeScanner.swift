@@ -49,39 +49,41 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     var maxDepth = 8
     var maxDetailNodes = 256
     var maxDetailDepth = 6
-    func scan(provider: P, deadline: DispatchTime, roots: [P.Node]? = nil, targetWindowID: Int? = nil) -> DialogTreeSnapshot<P.Node> {
+    func scan(provider: P, deadline: DispatchTime, roots: [P.Node]? = nil, targetWindowIDs: Set<Int>? = nil) -> DialogTreeSnapshot<P.Node> {
         var snapshot = DialogTreeSnapshot<P.Node>()
         do {
             let windows = try roots ?? provider.windows(timeout: remaining(deadline))
             let limit = max(0, maxWindows)
             // A scope narrows tree traversal, never identity validation. Do not
             // silently select the first matching ID from a truncated inventory.
-            if let targetWindowID {
-                guard targetWindowID > 0, windows.count <= limit else {
+            if let targetWindowIDs {
+                guard !targetWindowIDs.isEmpty, targetWindowIDs.allSatisfy({ $0 > 0 }), windows.count <= limit else {
                     snapshot.isComplete = false
                     return snapshot
                 }
                 var identifiers = Set<Int>()
-                var target: P.Node?
+                var targets: [(window: P.Node, id: Int)] = []
                 for window in windows {
                     let id = try provider.windowID(window, timeout: remaining(deadline))
                     guard id > 0, identifiers.insert(id).inserted else {
                         snapshot.isComplete = false
                         return snapshot
                     }
-                    if id == targetWindowID { target = window }
+                    if targetWindowIDs.contains(id) { targets.append((window, id)) }
                 }
-                guard let target else {
+                guard targets.count == targetWindowIDs.count else {
                     snapshot.isComplete = false
                     return snapshot
                 }
-                snapshot.observedWindowIDs.insert(targetWindowID)
                 var visited = Set<P.Node>()
-                inspectWindow(target, id: targetWindowID, reads: ReadOnce(provider),
-                              deadline: deadline, snapshot: &snapshot, visited: &visited)
-                guard try provider.windowID(target, timeout: remaining(deadline)) == targetWindowID else {
-                    snapshot.isComplete = false
-                    return snapshot
+                let reads = ReadOnce(provider)
+                for (window, id) in targets {
+                    snapshot.observedWindowIDs.insert(id)
+                    inspectWindow(window, id: id, reads: reads, deadline: deadline, snapshot: &snapshot, visited: &visited)
+                    guard try provider.windowID(window, timeout: remaining(deadline)) == id else {
+                        snapshot.isComplete = false
+                        return snapshot
+                    }
                 }
                 if DispatchTime.now().uptimeNanoseconds >= deadline.uptimeNanoseconds {
                     snapshot.isComplete = false

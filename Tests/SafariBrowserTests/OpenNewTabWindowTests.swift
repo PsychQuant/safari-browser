@@ -410,6 +410,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
                 try await openUnderDialog(["https://n.example/"] + args, state: dialog, window: .id(args == ["--replace-tab"] ? 101 : 202), on: fake)
                 XCTFail("\(args): the dialog would be gone")
             } catch let error as NavigationUnderDialog {
+                XCTAssertTrue(error.localizedDescription.contains("`safari-browser dialog list --window-id "), error.localizedDescription)
                 let text = error.localizedDescription
                 XCTAssertTrue(text.contains("Nothing was navigated") && text.contains("--new-tab") && text.contains("Save as") && text.contains("report.pdf"), text)
             }

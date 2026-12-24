@@ -706,6 +706,7 @@ safari-browser dialog list                     # show the dialog's text and butt
 safari-browser dialog dismiss --button "取消"   # press the button you named
 safari-browser dialog list --window-id 2838    # look at one window only
 safari-browser dialog dismiss --window-id 2838 --button "取消"
+safari-browser dialog list --profile Work      # look at the windows of one profile only
 ```
 
 `--window-id` takes Safari's stable window ID, which the warning below and
@@ -713,6 +714,17 @@ safari-browser dialog dismiss --window-id 2838 --button "取消"
 `--window`. Only that window is inspected, so another window that does not
 answer, or that has a dialog of its own, no longer stops the command. The IDs
 of all windows are still read.
+
+`--profile P` looks at the windows of that profile only, and `--window N` at the
+N-th window from the front, with `--profile` of that profile. Both are turned
+into window IDs once, when the command starts. A profile without a window, or a
+window that is not there, is an error and not "no dialog". When one of the
+windows cannot be looked at whole, the inspection is incomplete. There is no
+`--url`: Safari exposes the dialog of the tab that a window shows, so `--url`
+could name one tab and find the dialog of another.
+
+When several dialogs are found, their text is shown only if you said where to
+look: without one of these options they can belong to windows of any profile.
 
 For an automated handoff, supply `--expect-window-id` and `--expect-message`
 together when dismissing. The ID is Safari’s stable window ID, not the index

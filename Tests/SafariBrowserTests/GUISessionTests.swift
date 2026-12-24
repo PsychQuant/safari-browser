@@ -34,8 +34,8 @@ final class GUISessionTests: XCTestCase {
                 return DialogTreeScannerTests.dialog
             }
             GlobalDialogProbe.$shared.withValue(probe) {
-                for windowID in [nil, 42] as [Int?] {
-                    XCTAssertEqual(SafariBridge.observeBlockingDialogs(windowID: windowID, session: session).scanResult, expected)
+                for windowIDs in [nil, [42]] as [Set<Int>?] {
+                    XCTAssertEqual(SafariBridge.observeBlockingDialogs(windowIDs: windowIDs, session: session).scanResult, expected)
                 }
             }
             XCTAssertEqual(asked.times, asks * 2)
