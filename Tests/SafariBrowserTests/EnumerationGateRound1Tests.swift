@@ -49,7 +49,7 @@ final class EnumerationGateRound1Tests: XCTestCase {
             note: { notes.append($0) }, environment: ["SAFARI_BROWSER_MARK_TAB": "1"], stepDispatcher: recorder)
         XCTAssertEqual(recorder.commands, ["get url"])
         let marker = try XCTUnwrap(notes.first { $0.contains("tab-ownership marker") }, "\(notes)")
-        XCTAssertTrue(marker.contains("the daemon does not announce the source form"), marker)
+        XCTAssertTrue(marker.contains("the daemon does not announce a capability this script needs"), marker)
         XCTAssertTrue(marker.contains("safari-browser daemon stop"), marker)
     }
 }

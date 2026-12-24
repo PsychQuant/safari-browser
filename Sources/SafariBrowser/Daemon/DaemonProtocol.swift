@@ -188,10 +188,13 @@ enum DaemonProtocol {
         /// `applescript.execute` accepts `resultForm: "sourceForm"`, and `exec.runScript` enumerates
         /// windows as a structured list (#355).
         case sourceForm
+        /// `exec.runScript` puts a captured value into the code of a `js` step as a string (#286). A daemon that has
+        /// it has `sourceForm` as well.
+        case valuesInCode
     }
 
     /// What this build's daemon serves.
-    static let serverCapabilities: [String] = [Capability.sourceForm.rawValue]
+    static let serverCapabilities: [String] = [Capability.sourceForm.rawValue, Capability.valuesInCode.rawValue]
 
     /// Transport metadata from a single interpretation of the v2 handshake.
     /// An absent limit denotes a legacy peer, not a guessed default.
