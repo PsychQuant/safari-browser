@@ -8,7 +8,7 @@ TBD - created by archiving change 'phase2-advanced-features'. Update Purpose aft
 
 ### Requirement: Upload file via file dialog
 
-The system SHALL put the file into the page through JavaScript (DataTransfer) by default, whatever permissions it has. It SHALL use the native macOS file dialog only with `--native` or `--allow-hid`, because the dialog brings Safari to the front and takes the keyboard (#494).
+The system SHALL put the file into the page through JavaScript (DataTransfer) by default, whatever permissions it has. It SHALL use the native macOS file dialog only with `--native` or `--allow-hid`, because the dialog brings Safari to the front and takes the keyboard (#494). `--js` together with one of these two SHALL be a usage error, because they name different ways.
 
 The native file dialog path SHALL:
 1. Use clipboard paste (`Cmd+V`) instead of `keystroke` for path input

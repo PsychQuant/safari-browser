@@ -198,8 +198,8 @@ When a command that was given `--foreground` (such as `open <url> --foreground`)
 
 | Spatial layer | Condition | Behavior | Interference classification |
 |---------------|-----------|----------|----------------------------|
-| 1. Already focused | Target is the current tab of the front window | No AppleScript action | Non-interfering |
-| 2. Same window | Target is a background tab within the front window | `set current tab of window N to tab T` | Passively interfering, transitively authorized by the invoking command's semantics (no new opt-in flag required) |
+| 1. Already focused | Target is the current tab of the front window | Bring Safari to the front; another app can cover it | Asked for by `--foreground` |
+| 2. Same window | Target is a background tab within the front window | `set current tab of window N to tab T`, then bring Safari to the front | Asked for by `--foreground` |
 | 3. Same Space | Target is in a different window sharing the caller's current macOS Space | Activate that window and, if needed, switch its current tab | Passively interfering; stderr warning SHALL be emitted |
 | 4. Cross-Space | Target is in a window on a different macOS Space | Do NOT raise across Space; fall back to opening a new tab in the current Space | Non-interfering (the cross-Space target is left undisturbed) |
 
@@ -209,18 +209,17 @@ Layer 4 has two exceptions. A match in the window in which the new tab would be 
 
 This gradient SHALL apply uniformly to every command that performs focus-existing, not only `open`.
 
-#### Scenario: Layer 1 — target already focused is a no-op
+#### Scenario: Layer 1 — target already focused brings Safari forward
 
 - **WHEN** user runs `safari-browser open https://example.com/ --foreground` and the front window, which is not in another Space, has its current tab at `https://example.com/`
-- **THEN** the system SHALL NOT issue any AppleScript navigation or window-activation command
-- **AND** stdout/stderr SHALL contain no interference warnings
+- **THEN** the system SHALL NOT navigate or make a tab, and SHALL bring Safari to the front
+- **AND** stderr SHALL contain no interference warning
 
-#### Scenario: Layer 2 — same-window tab switch is passive and silent
+#### Scenario: Layer 2 — same-window tab switch is silent
 
 - **WHEN** user runs `safari-browser open https://b.example/ --foreground` and the front window, which is not in another Space, has two tabs (`a.example` current, `b.example` background)
-- **THEN** the system SHALL switch the front window's current tab to the `b.example` tab
+- **THEN** the system SHALL switch the front window's current tab to the `b.example` tab and bring Safari to the front
 - **AND** SHALL NOT emit a stderr interference warning
-- **AND** the user's typing in other applications SHALL NOT be disrupted
 
 #### Scenario: Layer 3 — cross-window raise emits stderr warning
 
@@ -285,14 +284,10 @@ Enabling daemon mode MUST NOT cause any individual command to perform a more int
 
 #### Scenario: Daemon respects Layer 1 noop
 
-- **WHEN** daemon mode is enabled and a command targets the tab that is already the front tab of the front window
+- **WHEN** daemon mode is enabled and a command without `--foreground` targets the tab that is already the front tab of the front window
 - **THEN** the daemon performs the same noop as the stateless path — no `activate window` AppleScript is issued
 
-<!-- @trace
-source: persistent-daemon
-updated: 2026-04-25
-code:
--->
+No executable check: the words `without --foreground` were added here; the daemon runs the same script text that the tests of "What the person is looking at stays" read.
 
 ---
 ### Requirement: Cached-PDF commands are non-interfering and send no request
@@ -457,16 +452,16 @@ Three commands change what the front window shows because that is all they are f
 
 A new tab SHALL be made behind the current one. `open` SHALL find a tab that shows the page already: in a window that is not the front one it SHALL be made the current tab there, and the window SHALL stay where it is; in the front window nothing SHALL be switched. For a new window Safari gives no way to make it behind the others; the window that was in front SHALL be put back in front after it. Which window a person sees besides the front one, on another display for example, is not known, and does not count.
 
-`open` and `tab new` SHALL print the flags that name the tab, `--window-id <id> --tab-in-window <n>`, as the one line of stdout, and nothing else there; what happened is said on stderr. `open` prints nothing on stdout when a flag named the tab that it navigated.
+`open` and `tab new` SHALL print the flags that name the tab, `--window-id <id> --tab-in-window <n>`, as the one line of stdout, and nothing else there, also with `--foreground` and for a window opened through Safari's menu; what happened is said on stderr. `open` prints nothing on stdout when a flag named the tab that it navigated.
 
-A command that names no tab acts on the current tab of the front window, or of the first window of the profile when only `--profile` is given. After `open` or `tab new` put a page behind it, that is the page of the person. So those two commands SHALL leave a note of the tab in a file of the user, with the window id, the position and the time, and nothing about the page. While such a note is less than 30 minutes old and its tab is there:
+A command that names no tab acts on the current tab of the front window, or of the first window of the profile when only `--profile` is given. After `open` or `tab new` put a page behind it, that is the page of the person. So those two commands SHALL leave a note of the tab in a file of the user, with the window id, the position and the time, and nothing about the page; a later one in the same window replaces it. While such a note is less than 30 minutes old:
 
-- a command that changes a page SHALL fail before it sends anything to the page, when it names no tab and the current tab it would act on is none of the noted ones. The error SHALL name the flags of the last noted tab and say that `--window 1` means the tab in front;
+- a command that changes a page SHALL fail before it sends anything to the page, when it names no tab, unless Safari says that the current tab it would act on is the one that was opened last. No answer from Safari is not such a statement. The error SHALL name the flags of that tab, or say that it was closed, and say that `--window 1` means the tab in front;
 - a command that only reads SHALL go on, and say on stderr which tab it reads and the flags of the noted one.
 
-`--profile` alone names no tab. A noted tab in a window of another profile SHALL NOT stop a command with `--profile`. `--foreground`, and `tab <N>` without a target, SHALL drop the notes: they chose what the front window shows. Without a note Safari SHALL NOT be asked anything. The 30 minutes are a choice: a run that opens a page and goes on with it is over by then, or names its tab. A person who moves tabs in between can make a note point at another tab; then a command is stopped once too often, or goes on as it did before this requirement.
+`--profile` alone names no tab. With it, only a tab that was opened in a window of that profile counts. `--foreground`, and `tab <N>` without a target and without `--profile`, SHALL drop the notes: they chose what the front window shows. A page that `--foreground` found in the front window of another Space is not in front, and is noted. After `close`, the note of that window SHALL name the place that its tab has now, or say that the tab was closed. Whether the noted tab is still there is not asked: a person who closed it has the tab in front to themselves all the same. Without a note Safari SHALL NOT be asked anything. The 30 minutes are a choice: a run that opens a page and goes on with it is over by then, or names its tab. A person who moves tabs in between can make a note point at another tab; then a command is stopped once too often, or goes on when the tab that the person moved to that place is shown.
 
-The commands that change a page are a closed list: `back`, `forward`, `reload`, `close`, `click`, `dblclick`, `check`, `uncheck`, `drag`, `hover`, `focus`, `mouse`, `press`, `fill`, `type`, `select`, `find`, `scroll`, `scrollintoview`, `highlight`, `set`, `js`, `upload`, `cookies set`, `cookies clear`, `storage` with `set`, `remove` or `clear`, `console` and `errors` with `--start` or `--clear`, and `tab unmark`. The others that take a target only read. `js` is in the list because its code may do anything. For `exec` the rule holds for each step.
+The commands that change a page are a closed list: `back`, `forward`, `reload`, `close`, `click`, `dblclick`, `check`, `uncheck`, `drag`, `hover`, `focus`, `mouse`, `press`, `fill`, `type`, `select`, `find`, `scroll`, `scrollintoview`, `highlight`, `set`, `js`, `wait --js`, `open --replace-tab`, `upload`, `cookies set`, `cookies clear`, `storage` with `set`, `remove` or `clear`, `console` and `errors` with `--start` or `--clear`, and `tab unmark`. The others that take a target only read. `js` and `wait --js` are in the list because their code may do anything. For `exec` the rule holds for each step, and with `--mark-tab` for the whole run before the marker is written, because the marker changes the title.
 
 #### Scenario: A page is opened behind what the person is looking at
 
@@ -517,7 +512,7 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 ##### Example: one that changes the page
 
 - **GIVEN** `open <url>` made tab 3 of window 101, whose first tab is shown
-- **WHEN** `click`, `fill`, `js`, `reload`, `close` or `upload` runs without a target, or with `--profile` alone
+- **WHEN** a command of the closed list runs without a target, or with `--profile` alone, `open <other> --replace-tab` and `wait --js` included
 - **THEN** it fails with `--window-id 101 --tab-in-window 3` and `--window 1` in its error, and no JavaScript is run
 
 ##### Example: one that names it
@@ -534,12 +529,25 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 
 ##### Example: when it does not count
 
-- **GIVEN** no note, a note of half an hour ago, a noted tab that is the current one, one that is closed, one of another profile than `--profile`, or a later `--foreground` or `tab 2`
+- **GIVEN** no note, a note of half an hour ago, a noted tab that is the current one, one of another profile than `--profile`, or a later `--foreground` or `tab 2`
 - **WHEN** `reload` runs without another target
 - **THEN** it runs
 
+##### Example: what does not let it go on
+
+- **GIVEN** `open <url>` made or found tab 3 of window 101, whose first tab is shown
+
+| Before `reload` without a target | It fails and names |
+| -------------------------------- | ------------------ |
+| Safari does not say which tab is in front | tab 3 |
+| the page in front was itself used by an earlier `open` | tab 3 |
+| `tab 1 --profile Work`, for another window | tab 3 |
+| `close` of tab 2, whichever tab is shown after it | tab 2, its place now |
+| `close` of tab 3, whichever tab is shown after it | no tab: it was closed |
+
 ##### Example: the steps of exec
 
-- **GIVEN** the steps `click`, `js`, `press`, `storage local set`, `storage local get`, `get url`, `get text` and `documents`
-- **WHEN** they run in the daemon
-- **THEN** the first four count as changes, and the others as reads
+- **GIVEN** the steps `click`, `js`, `press`, `storage local set get b`, `storage local remove get`, `storage local get set`, `get url`, `get text` and `documents`, without a target
+- **WHEN** they run in the daemon after that `open`
+- **THEN** the first five fail and no JavaScript is run, the next three run and say which tab they read, and `documents` runs
+- **AND** with `--mark-tab-persist` the run fails before a title is changed

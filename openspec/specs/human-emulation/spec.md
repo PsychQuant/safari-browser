@@ -98,8 +98,8 @@ Without `--foreground`, "use" means what the requirement "What the person is loo
 
 When a command that was given `--foreground` must reveal a target tab that is not currently focused, it SHALL choose the action based on the spatial relationship between the invocation context and the target tab. The gradient has four layers, applied in order. This gradient is for a command that was given `--foreground`. Without the flag the requirement "What the person is looking at stays" of `non-interference` applies instead (#494).
 
-1. **Target is front tab of front window** — no action; the tab is already visible.
-2. **Target is a background tab within the same window** — issue AppleScript `set current tab of window N to tab T` to switch tab within the window. This action is classified as passively interfering and transitively authorized under the command's existing semantics (no new opt-in flag required).
+1. **Target is front tab of front window** — bring Safari to the front; another app can cover it.
+2. **Target is a background tab within the same window** — issue AppleScript `set current tab of window N to tab T` to switch tab within the window, and bring Safari to the front. `--foreground` asks for this.
 3. **Target is in a different window within the same macOS Space** — activate that window (raise to front) and, if necessary, switch its current tab. This action is classified as passively interfering; an `stderr` warning SHALL be emitted.
 4. **Target is in a window on a different macOS Space** — do NOT perform cross-Space raise. Instead, fall back to opening a new tab in the current Space's front window (or the inferred user-active window).
 
@@ -111,7 +111,7 @@ Space membership SHALL be detected via CGWindow API (`kCGWindowWorkspace` or equ
 
 - **WHEN** Safari's front window, which is not in another Space, has two tabs and the target is the background tab
 - **AND** the command's semantics permit tab switching (e.g., `open --foreground`)
-- **THEN** the system SHALL switch the current tab of that window to the target tab
+- **THEN** the system SHALL switch the current tab of that window to the target tab and bring Safari to the front
 - **AND** SHALL NOT emit any stderr interference warning
 
 #### Scenario: Cross-window same-Space raise emits warning
