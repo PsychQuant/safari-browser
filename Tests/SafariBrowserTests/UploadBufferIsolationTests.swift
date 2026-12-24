@@ -160,28 +160,37 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         final class Marks: @unchecked Sendable { private let lock = NSLock(); private var all: [(String, Bool)] = []
             var value: [(String, Bool)] { lock.withLock { all } }
             func add(_ script: String) { lock.withLock { all.append((script, DaemonRequestContext.isCleaningUp)) } } }
-        let page = makePage(), file = try file("one.txt", "A", 300_000), marks = Marks()
-        let command = try UploadCommand.parse(["--js", "#a", file.path])
-        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
-        do {
-            try await DaemonRequestContext.$current.withValue(context) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                    marks.add(script)
-                    let answer = try page.respond(script)
-                    if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
-                    return answer
-                }) { try await command.run() }
-            }
-            XCTFail("reported success")
-        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
-        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
-        let failed = try XCTUnwrap(marks.value.lastIndex { Self.isChunk($0.0) })
-        XCTAssertEqual(marks.value[...failed].filter { $0.1 }.map(\.0), [], "the upload itself is not owed to the page")
-        // Without a target the front window is asked for once, which belongs to the removal.
-        let after = marks.value[(failed + 1)...]
-        XCTAssertEqual(after.map(\.1), [true, true], "\(after)")
-        XCTAssertEqual(after.first?.0, "tell application \"Safari\" to get id of window 1")
-        XCTAssertTrue(after.last?.0.contains("delete window.__sbr_") == true, "\(after)")
+        // Then once more, with the last window closed by the time of the removal.
+        for closed in [false, true] {
+            let page = makePage(), file = try file("one.txt", "A", 300_000), marks = Marks()
+            let command = try UploadCommand.parse(["--js", "#a", file.path])
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            do {
+                try await DaemonRequestContext.$current.withValue(context) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        let failed = marks.value.contains { Self.isChunk($0.0) }
+                        marks.add(script)
+                        if closed, failed {
+                            if script == SafariBridge.frontTabCountScript { return "0" }
+                            throw SafariBrowserError.appleScriptFailed("Can’t get window 1. (-1719)")
+                        }
+                        let answer = try page.respond(script)
+                        if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
+                        return answer
+                    }) { try await command.run() }
+                }
+                XCTFail("reported success")
+            } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+            XCTAssertEqual(page.keys(withPrefix: "__sb").isEmpty, !closed)
+            let failed = try XCTUnwrap(marks.value.lastIndex { Self.isChunk($0.0) })
+            XCTAssertEqual(marks.value[...failed].filter { $0.1 }.map(\.0), [], "the upload itself is not owed to the page")
+            // Without a target the front window is asked for once, which belongs to the removal.
+            let after = marks.value[(failed + 1)...]
+            XCTAssertEqual(after.map(\.1), closed ? [true, true, false] : [true, true], "\(after)")
+            XCTAssertEqual(after.first?.0, "tell application \"Safari\" to get id of window 1")
+            XCTAssertTrue(after.dropFirst().first?.0.contains("delete window.__sbr_") == true, "\(after)")
+            if closed { XCTAssertEqual(after.last?.0, SafariBridge.frontTabCountScript, "asked for the message") }
+        }
     }
 
     /// A lookup before the removal can wait in the daemon for longer than this command does; the removal would then never

@@ -1086,9 +1086,10 @@ enum SafariBridge {
         end tell
         """
 
-    /// The error that says what is missing in front; nil when a tab is there or Safari does not say (#484).
+    /// The error that says what is missing in front; nil when a tab is there or Safari does not say (#484). Asked for a
+    /// message, so it is not owed to the page, also when a clean-up fails.
     private static func noTabInFront() async throws -> SafariBrowserError? {
-        let answer = try? await runAppleScript(frontTabCountScript, timeout: 2)
+        let answer = try? await DaemonRequestContext.$isCleaningUp.withValue(false) { try await runAppleScript(frontTabCountScript, timeout: 2) }
         try Task.checkCancellation()
         switch answer?.trimmingCharacters(in: .whitespacesAndNewlines) {
         case "0": return .noTabInFront(windowIsOpen: false)
