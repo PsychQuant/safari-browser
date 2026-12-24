@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The warning that a page is hidden is about the page that was read, and costs no result** (#467). The page was asked after the read, by its place: a tab that came to that place answered for it. The state counts now only when the address there is still the one from before the read; `get count` and a `get value` that is no text leave a mark in the page and ask only where it is. `documents --json` gives `unknown` for a tab whose address is not the listed one any more. So `js` code that changes the address gets no warning. And a page is not asked after a read that took more than 8 seconds: the question could make the command time out and lose what was read.
 - **BREAKING: a captured value in the code of an `exec` step is a string, not code** (#286). It is about `js` steps and the condition of `wait --js`. `exec` used to insert the text of `$name` into the code as it was, so a page title with a quote and some code in it ran as code, also in a tab of another site. Now `$name` in code is a JSON string literal, quotes included: write `'Title: ' + $title`, or `` `Title: ${$title}` ``.
   - A `$name` inside a string, a template, a regular expression or a comment is an error (`referenceIsNotAValue`), and that step is not sent. Scripts of the old form (`'Title: $title'`) stop there instead of giving another result.
   - A captured number is a string as well. `$n * 2` still works, `$n + 1` joins two texts: write `Number($n) + 1`. A captured `false` is a string and counts as true: write `$ok === 'true'`.

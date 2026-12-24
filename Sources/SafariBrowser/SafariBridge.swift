@@ -2589,12 +2589,15 @@ enum SafariBridge {
         _ code: String, docRef: String, target: TargetDocument, captureURL: Bool, visibility: Bool = false
     ) -> String {
         func run(_ ref: String) -> String { doJavaScriptStatement(code, in: ref, captureURL: captureURL, visibility: visibility) }
+        // Before the guard, like the capture: the guard and the read stay adjacent.
+        func begin(_ ref: String) -> String { visibility ? PageVisibilityWatch.beginStatement(in: ref, captured: captureURL) : "" }
         let body: [String]
         if case .anchoredCurrentTab(let windowID, let tab, _) = target {
             let ref = "tab \(tab) of _w"
             body = [
                 "set _w to window id \(windowID)",
                 urlCaptureStatement(in: ref, captureURL: captureURL),
+                begin(ref),
                 "if (index of current tab of _w) is not \(tab) then error \"SB_TARGET_CHANGED: tab \(tab) is no longer the current tab of window id \(windowID)\" number 9001",
                 run(ref),
             ]
@@ -2603,12 +2606,14 @@ enum SafariBridge {
             body = [
                 "set _t to \(docRef)",
                 urlCaptureStatement(in: "_t", captureURL: captureURL),
+                begin("_t"),
                 guardClause,
                 run("_t"),
             ]
         } else {
             body = [
                 urlCaptureStatement(in: docRef, captureURL: captureURL),
+                begin(docRef),
                 run(docRef),
             ]
         }
@@ -3247,22 +3252,31 @@ enum SafariBridge {
                 set _r to \(name) of \(check.isEmpty ? docRef : "_t")
                 \(PageVisibilityWatch.returnStatement(in: docRef))
             """ : "    get \(name) of \(check.isEmpty ? docRef : "_t")"
+        let begin = visibility ? "\n    " + PageVisibilityWatch.beginStatement(in: docRef, captured: false) : ""
         return """
-        tell application "Safari"\(check)
+        tell application "Safari"\(begin)\(check)
         \(read)
         end tell
         """
     }
 
-    /// The state alone, for a command whose answer cannot carry it (#321): at most 2 seconds in all.
-    static func readVisibility(in ref: String) async -> PageVisibility {
-        guard let state = try? await runAppleScript("""
+    /// The state alone, for a command whose answer cannot carry it (#321), and the address of the page that gave it:
+    /// at most 2 seconds in all, both empty when they could not be read. The caller knows what the page has to be.
+    static func readVisibility(in ref: String, asking question: String = "document.visibilityState") async -> (state: String, url: String) {
+        guard let reply = try? await runAppleScript("""
                   tell application "Safari"
-                      \(PageVisibilityWatch.readStatement(in: ref))
+                      with timeout of 2 seconds
+                          set _v to do JavaScript "\(question.escapedForAppleScript)" in \(ref)
+                          if _v is not "visible" and _v is not "hidden" then return ""
+                          set _u to URL of \(ref)
+                      end timeout
                   end tell
+                  if _u is missing value then set _u to ""
+                  set _v to _v & (character id 29) & _u
                   return _v
-                  """, timeout: 2) else { return .unknown }
-        return PageVisibility(state: state)
+                  """, timeout: 2) else { return ("", "") }
+        let parts = reply.split(separator: "\u{1D}", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 2 ? (parts[0], parts[1]) : ("", "")
     }
 
     // MARK: - Document / Tab Management
