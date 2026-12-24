@@ -62,11 +62,11 @@ actor VariableStore {
     }
 
     /// The code of a step, with every captured value as a string of JavaScript (`ScriptCode`, #286).
-    func substitute(inCode code: String) throws -> String {
+    func substitute(inCode code: String, expressionOnly: Bool = false) throws -> String {
         try ScriptCode(code) { name in
             guard let value = values[name] else { throw ScriptDispatchError.undefinedVariable(name) }
             return value
-        }.rendered()
+        }.rendered(expressionOnly: expressionOnly)
     }
 
     /// The `$name` reference that starts at `index`, if there is one: its name and the index
@@ -123,6 +123,8 @@ enum ScriptDispatchError: Error, Equatable {
     case unsupportedArguments(String)
     /// #286: a `$name` in the code of a `js` step that stands where no value can stand.
     case referenceIsNotAValue(String)
+    /// #492: a captured value that begins with `-`, where the step's command would read it as an option.
+    case valueReadAsOption(String)
 
     var code: String {
         switch self {
@@ -131,6 +133,7 @@ enum ScriptDispatchError: Error, Equatable {
         case .unsupportedInExec: return "unsupportedInExec"
         case .unsupportedArguments: return "unsupportedArguments"
         case .referenceIsNotAValue: return "referenceIsNotAValue"
+        case .valueReadAsOption: return "valueReadAsOption"
         }
     }
 
@@ -146,7 +149,11 @@ enum ScriptDispatchError: Error, Equatable {
         case .referenceIsNotAValue(let name):
             return "$\(name) is a string in code (a `js` step, `wait --js`), quotes included, and here it is inside a string, a template, a regular expression or a comment, "
                 + "or the code does not parse. Write 'Title: ' + $\(name) instead of 'Title: $\(name)'. ${raw:\(name)} inserts the text as it is; "
-                + "text that comes from a page then runs as code"
+                + "text that comes from a page then runs as code. The condition of `wait` has to be an expression, not a statement such as `return …` or `…;`"
+        case .valueReadAsOption(let argument):
+            return "the argument \(argument) begins with `-` once its value is in it, so the command would read it as an option; the step was not run. "
+                + "If it may begin with `-`, put \"--\" in front of the arguments that are no options, and options in front of that: "
+                + "{\"cmd\":\"fill\",\"args\":[\"--\",\"#field\",\"$v\"]}"
         }
     }
 }
