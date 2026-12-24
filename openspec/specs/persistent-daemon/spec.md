@@ -354,6 +354,7 @@ The daemon SHALL redact or truncate sensitive payloads in its log file at `${TMP
 
 1. For `applescript.execute` / `Safari.js` / any method whose params include arbitrary user-provided code or text, the `params.code` / `params.source` field SHALL be replaced with the literal string `<redacted N bytes>` in the log (where N is the original byte length). The raw code SHALL NEVER be written to the log. For `exec.runScript`, the request is logged whether or not the handler accepts it, so the replacement SHALL apply to every value of a step under a key other than `cmd`, `var` and `onError`, whatever its type (a string by its byte count, a number, a boolean or null by the bare marker, an array or object element by element), and to a `steps` value, or a step, that is not the expected shape, whole: a step carries what a person typed (`fill`, `type`, `storage ... set`), a stored value, the code of a `js` step, or the literals of an `if` expression, and a typo'd key or an `args` that is not an array must not turn a password into a logged value. The step's command name, its `var` name and its `onError` value, and the envelope's `targetArgs`, SHALL be kept, since they show which step failed (a `--url` inside a step's own `args` is redacted with the rest).
 2. For methods whose `result` returns DOM content, cookies, storage values, page source, or text extraction, the result SHALL be truncated to at most 256 bytes in the log with a trailing `…(truncated)` marker. Metadata about the result (byte count, content type) MAY be logged in full. For `exec.runScript`, whose result carries what each step returned and error messages that can quote a selector or typed text, each step's `value` and `error.message` SHALL be replaced by their size (`<redacted N bytes>`) instead; the step number, status, variable name, skip reason and error code SHALL be kept, and a result that is not that shape SHALL be replaced whole.
+   An address in a result, and in what is left of the params (the target of `exec.runScript`, for example), SHALL lose its query, fragment, credentials and path parameters, each replaced by `…` (#230), and for a result that SHALL happen before it is cut, because credentials that are cut in two are not known for what they are. An address is a scheme followed by `://`, or `data:` or `javascript:` with something behind it, up to the next white space, control character, quote or angle bracket. An address without a scheme (`/p?token=…`), and a secret that is part of a path, are not told from other text and stay. Error messages are not touched. What the caller receives SHALL NOT change.
 3. Metadata about every request SHALL be preserved in the log: method name, `requestId`, client-visible error codes, wall-clock timestamps, and duration. This metadata SHALL NOT be redacted because it is the primary debugging surface.
 4. An operator-controlled environment variable `SAFARI_BROWSER_DAEMON_LOG_FULL=1` MAY disable redaction for local-debugging sessions. When disabled, the daemon SHALL emit a single startup warning line to stderr stating that sensitive content is being logged verbatim.
 
@@ -361,6 +362,40 @@ The daemon SHALL redact or truncate sensitive payloads in its log file at `${TMP
 
 - **WHEN** the daemon serves `safari-browser js "document.cookie" --daemon` and the result is a 512-byte cookie string
 - **THEN** the log contains the method, requestId, duration, result-byte-count, and the first 256 bytes of the result with `…(truncated)` appended; it SHALL NOT contain the full 512-byte cookie
+
+#### Scenario: An address in the log has no query
+
+- **WHEN** a request whose result or target holds an address is logged without `SAFARI_BROWSER_DAEMON_LOG_FULL=1`
+- **THEN** the log has the scheme, the host and the path of the address, and nothing of its query, fragment or credentials
+
+##### Example: what the result of a request keeps
+
+| Result | In the log |
+| ------ | ---------- |
+| `https://h.example/p?sig=SECRET` | `https://h.example/p?…` |
+| `https://h.example/p#token=SECRET` | `https://h.example/p#…` |
+| `https://me:SECRET@h.example/p` | `https://…@h.example/p` |
+| `data:text/html,SECRET` | `data:…` |
+| a list of windows with `"https://a.example/x?k=SECRET"` in it | the same list with `"https://a.example/x?…"` |
+| `plain text, 3:4, data: none` | the same |
+
+##### Example: an address at the limit
+
+- **GIVEN** a result with an address whose credentials lie across its 256th byte
+- **WHEN** it is logged
+- **THEN** no part of the credentials is in the log
+
+##### Example: the target of a request
+
+- **GIVEN** an `exec.runScript` request with `--url-exact https://h.example/p?sig=SECRET`
+- **WHEN** it is logged
+- **THEN** the log names `--url-exact` and the host, and not `SECRET`
+
+##### Example: a request through the socket
+
+- **GIVEN** a daemon whose `applescript.execute` answers `https://h.example/p?sig=SECRET`
+- **WHEN** a client asks it
+- **THEN** the client gets the whole address, and the line in the log does not have `SECRET`
 
 #### Scenario: AppleScript compile errors stay visible
 
