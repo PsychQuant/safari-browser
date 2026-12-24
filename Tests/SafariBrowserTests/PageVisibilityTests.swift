@@ -595,16 +595,59 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// Being cancelled is no failure of the listing.
-    func testACancelledListingStaysCancelled() async throws {
+    /// Being cancelled is no failure of the menu, of the listing or of the page.
+    func testACancelledStepStaysCancelled() async throws {
+        for step in ["System Events", "set windowCount to count of windows", "https://b.example/"] {
+            clock.now = 0
+            do {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ [clock] script in
+                    if script.contains(step), clock.now > 0 || step == "System Events" { throw CancellationError() }
+                    if script.contains("System Events") { return "PRESSED" }
+                    return FakeEnumeration.sourceForm(clock.now == 0 ? [] : [.titledTabs(id: 300, profile: "Work", urls: ["https://a.example/"])])
+                }) { try await open() }
+                XCTFail(step)
+            } catch { XCTAssertTrue(error is CancellationError, "\(step): \(error)") }
+        }
+    }
+
+    /// The menu can have been pressed although no answer came back, whatever kept the answer away.
+    // spectra-scenario: page-visibility / The new window cannot be told / no answer from the menu
+    func testNoAnswerFromTheMenuIsNotCalledSlow() async throws {
+        for (failure, reason) in [(SafariBrowserError.processTimedOut(command: "osascript", seconds: 15) as Error, "timed out after 15 seconds"),
+                                  (DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.timedOut), "timeout"),
+                                  (DaemonClient.Error.requestOutcomeUnknown("the connection closed"), "the connection closed"),
+                                  (DaemonClient.Error.remoteError(code: "cancelled", message: "cancelled by daemon shutdown"), "cancelled by daemon shutdown")] {
+            do {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    if script.contains("System Events") { throw failure }
+                    return FakeEnumeration.sourceForm([.titledTabs(id: 101, profile: "Work", urls: ["https://a.example/"])])
+                }) { try await open() }
+                XCTFail(reason)
+            } catch {
+                let text = error.localizedDescription
+                for words in ["No answer from Safari's menu arrived, so it is not known whether the item was pressed.", reason, "before the press: 101."] {
+                    XCTAssertTrue(text.contains(words), text)
+                }
+                XCTAssertFalse(text.contains("in time"), text)
+            }
+        }
+    }
+
+    /// The window without an id can be the new one as well as the one that has an id.
+    // spectra-scenario: page-visibility / The new window cannot be told / one with an id and one without
+    func testBesideAWindowWithoutAnIdNoOtherIsNamed() async throws {
         do {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ [clock] script in
                 if script.contains("System Events") { return "PRESSED" }
-                if clock.now > 0 { throw CancellationError() }
-                return FakeEnumeration.sourceForm([FakeEnumeration.Window]())
+                XCTAssertFalse(script.contains("https://b.example/"))
+                return FakeEnumeration.sourceForm(clock.now == 0 ? [] : [300, nil].map { .titledTabs(id: $0, profile: "Work", urls: ["https://a.example/"]) })
             }) { try await open() }
-            XCTFail("cancelled")
-        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+            XCTFail("one has no id")
+        } catch {
+            let text = error.localizedDescription
+            XCTAssertFalse(text.contains("300"), text)
+            XCTAssertTrue(text.contains("documents --profile 'Work' --json"), text)
+        }
     }
 
     /// The two menus above the item have their labels too, and nothing is pressed until each of the three is found
@@ -751,6 +794,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertTrue(ProfileWindow.Search(profile: "Work", before: []).advice.contains("None was open before the press"))
         XCTAssertTrue(ProfileWindow.Search(profile: "Che's \"2\"", before: []).advice.contains(#"--profile 'Che'\''s "2"' --json"#))
+        XCTAssertTrue(ProfileWindow.Search(profile: "'\u{301}x", before: []).advice.contains("--profile ''\\''\u{301}x' --json"), "a mark that joins the quote does not hide it")
     }
 
     /// Seen once, and after that the windows cannot be listed until the wait ends.
@@ -834,7 +878,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
                 try await open()
             }
             XCTFail("two windows")
-        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .unreadNew(.init(profile: "Work", before: [], seen: [300]))) }
+        } catch { XCTAssertEqual(error as? ProfileWindow.Failure, .unreadNew(.init(profile: "Work", before: [], seen: []))) }
     }
 
     func testAnOpenWindowWithoutAnIdStopsBeforeThePress() async throws {

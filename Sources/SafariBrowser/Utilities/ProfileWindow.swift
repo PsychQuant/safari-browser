@@ -24,9 +24,9 @@ enum ProfileWindow {
             case .unreadNew(let search):
                 return "The menu item was pressed, but then the id of a window of the profile \"\(search.profile)\" could not be read, so the new window could not be told. The page was not opened. \(search.advice)"
             case .notAnswered(let search, let reason):
-                return "Safari's menu did not answer in time, so it is not known whether the item was pressed. The page was not opened. \(reason) \(search.advice)"
+                return "No answer from Safari's menu arrived, so it is not known whether the item was pressed. The page was not opened. \(reason) \(search.advice)"
             case .notOpened(let search, let reason):
-                return "The new window of the profile \"\(search.profile)\" is there, but it is not known whether the page was opened in it. \(reason) \(search.advice)"
+                return "The new window of the profile \"\(search.profile)\" was seen, but it is not known whether the page was opened in it. \(reason) \(search.advice)"
             case .notListed(let search, let reason):
                 return "The menu item was pressed, but Safari's windows could not be listed after that, so the page was not opened. \(reason) \(search.advice)"
             }
@@ -47,7 +47,7 @@ enum ProfileWindow {
                 return "Window \(id) was seen and may be the one: `safari-browser open <url> --window-id \(id)` opens the page in it. \(whole)"
             }
             let old = before.isEmpty ? "None was open before the press." : "The new one is not among those that were open before the press: \(before.map(String.init).joined(separator: ", "))."
-            return "A window may have opened, or still open. `safari-browser documents --profile '\(profile.replacingOccurrences(of: "'", with: "'\\''"))' --json` lists the window_id of each window of the profile. \(old) `safari-browser open <url> --window-id <id>` opens the page in it. \(whole)"
+            return "A window may have opened, or still open. `safari-browser documents --profile '\(profile.replacingOccurrences(of: "'", with: "'\\''", options: .literal))' --json` lists the window_id of each window of the profile. \(old) `safari-browser open <url> --window-id <id>` opens the page in it. \(whole)"
         }
     }
 
@@ -114,7 +114,10 @@ enum ProfileWindow {
             search.seen.formUnion(new) // two that were there one after the other are two as well
             // A listing that took until after the end names the window in the error, and no page is opened in it.
             guard now() < deadline else { throw Failure.notSeen(search) }
-            guard !ids.contains(nil) else { throw Failure.unreadNew(search) }
+            guard !ids.contains(nil) else {
+                search.seen = [] // the one without an id can be the new one as well: no other is named
+                throw Failure.unreadNew(search)
+            }
             guard search.seen.count <= 1 else { throw Failure.several(search) }
             // Seen twice: the user may open a window of the same profile at the same moment.
             defer { candidate = new.first }
