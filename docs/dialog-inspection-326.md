@@ -11,15 +11,15 @@ avoids it without weakening completeness inside the selected window.
 Issue #326 also reports a visible Safari 27.2 card with no corresponding System
 Events sheet or named button. That observation does **not** establish where the
 native AXUIElement tree exposes the card, or whether it exposes it at all. This
-change does not claim to fix that second failure. It must remain a draft until
-native acceptance is completed; do not close #326 yet.
+change does not claim to fix a card that is not exposed at all. None was met in the
+native acceptance of 2026-12-24 (below).
 
 A later note on the issue (2026-12-20, macOS 27.4) answers part of this: a direct
 AXUIElement walk found the card's button under
 `AXWindow/AXSplitGroup/AXTabGroup/AXGroup`, and pressing it worked. The entry probe
 of `js` had found the same dialog, while `dialog list` refused because other windows
 were not read within the budget. That refusal is what the scope here avoids. The
-commands of this change have not been run on such a card yet.
+commands were run on such cards on 2026-12-24 (below).
 
 PR #200 remains open and changes the entry probe's viewport classification and
 attribute reads. It is not incorporated here. The current global scanner still
@@ -77,7 +77,7 @@ coordinates. No fallback action was added.
 The branch was merged with `main` on 2026-12-23, with #333 (a window with a toolbar or
 a tab bar is not a dialog itself, which holds for the selected window too). The full
 unit suite passes on macOS 27; its tests run both commands with `--window-id` against
-simulated windows. No scoped command was run on a real Safari.
+simulated windows.
 
 ## Verification performed in Linux
 
@@ -105,26 +105,26 @@ Other attempted checks, not passes:
   `test_group_preflight_accepts_inheritance_and_refuses_escape_or_no_child`
   could not observe a directly nested wait process in this environment.
 
-## Native acceptance still required
+## Native acceptance, 2026-12-24
 
-1. Use a build of the project's normal signed workflow. Run `Tests/e2e-current-dialog.py` with an unlocked session and the
-   new binary; exit 77 is a skip, not acceptance.
-2. Use only owned fixture windows. Record exact Safari/macOS/build versions and
-   window IDs. With several windows, verify a foreground and an inactive-window
-   `window.confirm`, listing the exact localized labels before selecting either
-   named button. Verify the handler count is one and its answer matches that
-   selected button. The existing current-dialog harness exercises cancellation;
-   acceptance (`好`) needs its own owned-fixture check.
-3. Repeat scoped inspection with an unrelated AXDialog root in another window
-   if that session reproduces the shape in #326. Verify unscoped ambiguity still
-   refuses, and no unrelated window receives AXPress. Simulated tests cover this
-   case, but they do not establish Safari's real root classification.
-4. While the owned visible card remains open, inspect the native Accessibility
-   hierarchy (not only System Events): role, subrole, AXModal where exposed,
-   parent/child path relative to AXWindow / AXWebArea, message text attributes,
-   button titles and supported actions. Record read errors and where traversal
-   stops. Do not expand detection into web content without an evidenced way to
-   distinguish native modal UI from page ARIA content.
-5. If the card is still unexposed, stop automatic actions and hand it to the
-   human. Attach the bounded owned-fixture observation to #326; keep this PR
-   draft and treat Safari 27 detection as unresolved.
+macOS 27.4, Safari 27.4, Traditional Chinese, a debug build of `1ea2f39`, about 114
+tabs in 9 windows. Only windows that the check opened itself were touched.
+
+1. `Tests/e2e-current-dialog.py` passed (cancelling). Its window was opened with
+   `open --new-window --profile P --allow-hid`: `make new document` takes the profile
+   that Safari chooses, which can be somebody else's.
+2. Two windows with a `window.confirm` each: `dialog list --window-id` showed only the
+   dialog of its window, and `dialog dismiss --window-id --button 好` pressed it, first
+   in the inactive window and then in the front one. Each handler ran once and answered
+   `true`; pressing the first left the second open.
+3. An unrelated root appeared in both runs: `AXWindow/AXDialog`, no title, one button,
+   gone a few seconds later. The commands without `--window-id` refused with three
+   candidates and pressed nothing; the scoped ones were not affected.
+4. The card is at `AXWindow/AXStandardWindow > AXSplitGroup > AXTabGroup >
+   AXGroup/AXDialog`: an `AXStaticText` with the origin, an `AXTextArea` inside an
+   `AXScrollArea` with the message, and one `AXButton` for each button, with `AXPress`.
+   The group has no `AXModal` attribute.
+5. A card that is not exposed did not occur, so nothing is known about one. Stop
+   automatic actions there and leave it to the person.
+
+While any window has a dialog, JavaScript sent to another window gets no answer (#489).
