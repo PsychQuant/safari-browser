@@ -72,10 +72,9 @@ extension SafariBridge {
         /// taken off the end, and a page cannot put a profile into the name. Compared by Unicode scalars: a `Character`
         /// can join the end of the separator with the start of the title.
         ///
-        /// Else the name is the title alone, the title changed between the reads, or Safari cut one of them. A title with
-        /// a separator in it could then be all of the name, so there is no profile; for any other the first separator
-        /// counts. A page of the default profile that changes from `Work — x` to `x` just then is still taken for one
-        /// of Work.
+        /// Else the name is the title alone, Safari cut one of them, or the title changed in each of the three readings
+        /// that the script makes. A title with a separator in it could then be all of the name, so there is no profile;
+        /// for any other, and without a title, the first separator counts.
         static func profile(ofWindowNamed name: String, currentTabTitle: String?) -> String? {
             func found(_ profile: String?) -> String? { profile?.isEmpty == false ? profile : nil }
             guard let title = currentTabTitle else { return found(parseProfile(fromWindowName: name).profile) }

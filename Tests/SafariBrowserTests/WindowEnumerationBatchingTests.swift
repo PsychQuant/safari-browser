@@ -145,8 +145,9 @@ final class WindowEnumerationBatchingTests: XCTestCase {
         let positional = try lines(s, from: "if tabCount > 0 and winID is missing value then",
                                    to: "else if tabCount > 0 then")
         let byID = try lines(s, from: "else if tabCount > 0 then", to: "else")
-        XCTAssertEqual(positional.first { !$0.hasPrefix("--") }, "set currentIdx to index of current tab of window w",
-                       "the current tab is read first inside the guard (#85)")
+        XCTAssertEqual(positional.filter { !$0.hasPrefix("--") }.prefix(3),
+                       ["repeat 3 times", "set winName to name of window w", "set currentIdx to index of current tab of window w"],
+                       "the current tab is read inside the guard (#85), after the name (#364)")
         XCTAssertFalse(positional.contains { $0.contains("window id") }, positional.joined(separator: "\n"))
         func guardBlock(_ branch: [String]) throws -> [String] {
             let start = try XCTUnwrap(branch.firstIndex(of: "set stable to false"))

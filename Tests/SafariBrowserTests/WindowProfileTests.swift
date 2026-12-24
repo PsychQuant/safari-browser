@@ -42,6 +42,7 @@ final class WindowProfileTests: XCTestCase {
             ("No separator", ["y"], 1, nil),
             ("Work — Cafe\u{301}", ["Café"], 1, "Work"),
             (" — x", ["y"], 1, nil),
+            ("Work — b", ["Work — \u{301}x"], 1, nil),
         ] as [(String, [String], Int, String?)] {
             XCTAssertEqual(try profile(name, titles, current: current), expected, "\(name.debugDescription) \(titles)")
         }
@@ -57,7 +58,7 @@ final class WindowProfileTests: XCTestCase {
         let decoded = try SafariBridge.decodeWindowEnumeration(windows)
         XCTAssertEqual(decoded.map(\.profile), [nil, "Work"])
         let resolved = try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in windows }) {
-            try await SafariBridge.resolveNativeTarget(from: .urlMatch(.contains("page.example")), profile: "Work")
+            try await SafariBridge.resolveNativeTarget(from: .urlMatch(.contains("page.example")), profile: "Work", probeDialog: false)
         }
         XCTAssertEqual(resolved.windowID, 2)
     }
@@ -72,10 +73,102 @@ final class WindowProfileTests: XCTestCase {
         out.start()
         do {
             try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in windows }) { try await DocumentsCommand.parse([]).run() }
+                try await WindowDialogObservation.$provider.withValue({ .unavailable(reason: "test") }) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in windows }) { try await DocumentsCommand.parse([]).run() }
+                }
             }
         } catch { _ = out.stop(); throw error }
         let lines = out.stop().split(separator: "\n")
         XCTAssertEqual(lines.map { $0.contains("[Work]") }, [false, true], "\(lines)")
+    }
+
+    /// The script itself, run by `osascript`, with Safari's answers in place of its reads. Each answer list is used from
+    /// the front, and its last one again.
+    private func enumerate(names: [String], current: [Int], titles: [[String]], byPosition: Bool = false) async throws -> (window: SafariBridge.WindowInfo, nameReads: Int) {
+        func list(_ values: [String]) -> String { "{" + values.joined(separator: ", ") + "}" }
+        func text(_ value: String) -> String { "\"" + value + "\"" }
+        var script = SafariBridge.listAllWindowsScript
+        for (read, answer) in [
+            ("tell application \"Safari\"\n", "tell me\n"), ("count of windows", "1"), ("id of window w", byPosition ? "missing value" : "7"),
+        ] + ["window w", "window id winID"].flatMap({ ref in [
+            ("URL of every tab of \(ref)", "my takeURLs()"), ("name of every tab of \(ref)", "my takeTitles()"),
+            ("URL of tab t of \(ref)", "\"\""), ("name of tab t of \(ref)", "\"\""),
+            ("count of tabs of \(ref)", "my tabsNow()"), ("index of current tab of \(ref)", "my takeIndex()"), ("name of \(ref)", "my takeName()"),
+        ] }) {
+            XCTAssertTrue(script.contains(read), read)
+            script = script.replacingOccurrences(of: read, with: answer)
+        }
+        script = """
+            property nameList : \(list(names.map(text)))
+            property indexList : \(list(current.map(String.init)))
+            property titleLists : \(list(titles.map { list($0.map(text)) }))
+            property nameReads : 0
+            on takeName()
+                set nameReads to nameReads + 1
+                set answer to item 1 of nameList
+                if (count of nameList) > 1 then set nameList to rest of nameList
+                return answer
+            end takeName
+            on takeIndex()
+                set answer to item 1 of indexList
+                if (count of indexList) > 1 then set indexList to rest of indexList
+                return answer
+            end takeIndex
+            on tabsNow()
+                return count of item 1 of titleLists
+            end tabsNow
+            on takeURLs()
+                set answer to {}
+                repeat (count of item 1 of titleLists) times
+                    set end of answer to "https://a.example/"
+                end repeat
+                return answer
+            end takeURLs
+            on takeTitles()
+                set answer to item 1 of titleLists
+                if (count of titleLists) > 1 then set titleLists to rest of titleLists
+                return answer
+            end takeTitles
+
+            """ + script.replacingOccurrences(of: "return output", with: "return {output, nameReads}")
+        let out = try await SafariBridge.runShell("/usr/bin/osascript", ["-s", "s", "-e", script], timeout: 20)
+        let reply = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cut = try XCTUnwrap(reply.range(of: "}, ", options: .backwards), reply)
+        let window = try XCTUnwrap(SafariBridge.decodeWindowEnumeration(String(reply[reply.index(after: reply.startIndex)..<reply.index(after: cut.lowerBound)])).first)
+        return (window, try XCTUnwrap(Int(reply[cut.upperBound...].dropLast()), reply))
+    }
+
+    // spectra-scenario: window-enumeration / A title does not decide the profile / the title or the tab changes while it is read
+    func testTheWindowIsReadAgainWhenItsNameChangedMeanwhile() async throws {
+        for byPosition in [false, true] {
+            // Nothing changes: two reads of the name.
+            var got = try await enumerate(names: ["Work — Inbox"], current: [1], titles: [["Inbox", "b"]], byPosition: byPosition)
+            XCTAssertEqual([got.window.profile, got.window.tabs.first?.title], ["Work", "Inbox"])
+            XCTAssertEqual(got.nameReads, 2)
+            // The new title is the end of the old one, which would leave `Work — Inbox` as the profile.
+            got = try await enumerate(names: ["Work — Inbox — Gmail", "Work — Gmail"], current: [1], titles: [["Gmail"]], byPosition: byPosition)
+            XCTAssertEqual(got.window.profile, "Work")
+            // A counter in a title with a separator, which would leave no profile.
+            got = try await enumerate(names: ["Work — Mail (1) — Inbox", "Work — Mail (2) — Inbox"], current: [1], titles: [["Mail (2) — Inbox"]], byPosition: byPosition)
+            XCTAssertEqual(got.window.profile, "Work")
+            // A page of the default profile: `Work — x` becomes `x`.
+            got = try await enumerate(names: ["Work — x", "x"], current: [1], titles: [["x"]], byPosition: byPosition)
+            XCTAssertNil(got.window.profile)
+            // The person goes from a page titled `Work — a` to the next tab, in the default profile.
+            got = try await enumerate(names: ["Work — a", "b"], current: [2], titles: [["Work — a", "b"]], byPosition: byPosition)
+            XCTAssertNil(got.window.profile)
+            XCTAssertEqual(got.window.currentTabIndex, 2)
+            // A tab was closed as well: the second reading counts the tabs again.
+            got = try await enumerate(names: ["Work — a", "Work — b"], current: [1], titles: [["a", "b"], ["b"]], byPosition: byPosition)
+            XCTAssertEqual(got.window.tabs.map(\.title), ["b"])
+            XCTAssertEqual(got.window.profile, "Work")
+        }
+    }
+
+    /// A title that never stands still ends after three readings, and the rule for a name that does not fit counts.
+    func testATitleThatNeverStandsStillIsReadThreeTimes() async throws {
+        let got = try await enumerate(names: (1...9).map { "Work — (\($0)) Inbox" }, current: [1], titles: [["Inbox"]])
+        XCTAssertEqual(got.nameReads, 6)
+        XCTAssertEqual(got.window.profile, "Work")
     }
 }
