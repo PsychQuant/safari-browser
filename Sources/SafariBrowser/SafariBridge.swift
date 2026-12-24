@@ -548,11 +548,12 @@ enum SafariBridge {
                     set _name to name of \(window)
                     if _name is missing value then set _name to ""
                 end try
-                return _url & linefeed & _name
+                return "u" & _url & linefeed & _name
             end tell
             """, target: target)
-        // A URL holds no line feed: the parser takes it out.
-        let parts = answer.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        // A URL holds no line feed: the parser takes it out. The `u` keeps the place of an empty address: an answer that
+        // comes through the daemon has no white space at its ends.
+        let parts = answer.dropFirst().split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         return (parts[0], parts.count == 2 && UrlMatcher.parseProfile(fromWindowName: parts[1]).profile != nil)
     }
 
@@ -2248,6 +2249,10 @@ enum SafariBridge {
             if case SafariBrowserError.processTimedOut(_, let seconds) = error {
                 throw SafariBrowserError.downloadFailed(
                     url: RedactedURL(url), statusCode: nil, reason: "Safari did not answer within \(seconds) seconds")
+            }
+            if let error = error as? DaemonClient.Error, error.isTimeout {
+                throw SafariBrowserError.downloadFailed(
+                    url: RedactedURL(url), statusCode: nil, reason: "Safari did not answer in time through the daemon")
             }
             throw error
         }

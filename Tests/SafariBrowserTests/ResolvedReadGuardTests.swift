@@ -230,6 +230,33 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(try XCTUnwrap(fake.scripts.last).contains("kind: 'url'"), "the page is not asked again:\n\(fake.scripts.last ?? "")")
     }
 
+    /// `--show-url` in the command itself: the whole address after a download that failed, and nothing about the
+    /// address when the download worked and the file cannot be written (#229).
+    func testShowURLIsAboutTheDownloadOnly() async throws {
+        let server = try OneRequestServer()
+        for (port, flag, said) in [(1, true, true), (1, false, false), (Int(server.port), true, false)] {
+            let address = "http://127.0.0.1:\(port)/x.png?sig=MARKER", fake = FakeSafari()
+            var failure: Error?
+            async let request = port == 1 ? "" : server.request()
+            let stderr = try await capturedStderr {
+                do {
+                    try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                            script.contains("kind: 'url'") ? "{\"kind\":\"url\",\"src\":\"\(address)\",\"page\":\"\",\"agent\":\"\"}" : try fake.respond(script)
+                        }) { try await SaveImageCommand.parse(["/nonexistent/x", "--element", "img", "--window-id", "101"] + (flag ? ["--show-url"] : [])).run() }
+                    }
+                } catch { failure = error }
+            }
+            XCTAssertEqual(stderr.contains("the address that failed: \(address)\n"), said, stderr)
+            XCTAssertEqual(stderr.contains("MARKER"), said, stderr)
+            XCTAssertFalse("\(try XCTUnwrap(failure))".contains("MARKER"), "\(failure!)")
+            if port == 1 { guard case SafariBrowserError.downloadFailed? = failure else { return XCTFail("\(failure!)") } } else {
+                XCTAssertEqual((failure! as NSError).domain, NSCocoaErrorDomain, "the file, not the download: \(failure!)")
+            }
+            _ = await request
+        }
+    }
+
     /// The headers a server gets, from a page whose own script says which page it is.
     func testTheCommandSendsTheRefererAndTheAgentOfThePage() async throws {
         let server = try OneRequestServer(), page = FakePage(), fake = FakeSafari()

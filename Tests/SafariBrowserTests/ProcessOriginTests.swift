@@ -30,6 +30,15 @@ final class ProcessOriginTests: XCTestCase {
         XCTAssertEqual(ProcessOrigin.chain(from: 100) { .init(id: $0, name: "a", parent: $0 + 1) }.count, 32)
     }
 
+    // spectra-scenario: blocking-dialog-probe / setup --check says which process it checked / a starter that has ended
+    func testAStarterThatHasEndedIsNotMissedSilently() {
+        func report(_ ids: [(pid_t, pid_t)]) -> String {
+            ProcessOrigin.report(signature: nil, chain: ids.map { .init(id: $0.0, name: "p\($0.0)", parent: $0.1) })
+        }
+        XCTAssertTrue(report([(40, 1), (1, 0)]).contains("  p1 (1)\n  … launchd takes over a process whose starter has ended"))
+        XCTAssertFalse(report([(40, 30), (30, 1), (1, 0)]).contains("starter"))
+    }
+
     /// `setup --check` reads two permissions and asks for none, so the command itself can run here.
     func testTheCommandPrintsTheReport() throws {
         let process = Process(), output = Pipe()

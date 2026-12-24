@@ -607,7 +607,9 @@ final class PDFCacheSafetyTests: XCTestCase {
 
     /// Answers the read of `pdf-cache get` for two windows, in their order from front to back.
     private func tabRead(_ target: SafariBridge.TargetDocument, firstMatch: Bool = false, order: [Int] = [1, 2],
-                         orderAtTheRead: [Int]? = nil, nameless: Bool = false, note: ((String) -> Void)? = nil) async throws -> (url: String, profilePrefix: Bool) {
+                         orderAtTheRead: [Int]? = nil, nameless: Bool = false, blank: Bool = false, note: ((String) -> Void)? = nil) async throws -> (url: String, profilePrefix: Bool) {
+        // The script's own answers, as the daemon hands them on: without white space at the ends.
+        @Sendable func answer(_ url: String, _ name: String) -> String { ("u" + url + "\n" + name).trimmingCharacters(in: .whitespacesAndNewlines) }
         let windows: [Int: FakeEnumeration.Window] = [
             1: .titledTabs(id: 1, profile: nil, urls: ["https://e.org/plain.pdf"]),
             2: .titledTabs(id: 2, profile: "Work", urls: ["https://e.org/x", "https://e.org/work.pdf"]),
@@ -623,14 +625,22 @@ final class PDFCacheSafetyTests: XCTestCase {
                 }
                 let id = number("window id ", in: script) ?? (orderAtTheRead ?? order)[(number("window ", in: script) ?? 1) - 1]
                 XCTAssertEqual(script.components(separatedBy: "window id \(id)").count, 3, "the address and the name of one window: \(script)")
+                // What the script does with an address or a name that is not there cannot run without Safari.
+                XCTAssertTrue(script.contains("if _url is missing value then set _url to \"\""), script)
+                XCTAssertNotNil(script.range(of: #"set _name to ""\s+try\s+set _name to name of window id \d+\s+if _name is missing value then set _name to ""\s+end try\s+return "u" & _url & linefeed & _name\s"#,
+                                             options: .regularExpression), script)
                 let tab = script.range(of: "set _url to URL of tab [0-9]+", options: .regularExpression)
                     .flatMap { Int(script[$0].split(separator: " ").last!) } ?? 1
-                return windows[id]!.tabs[tab - 1].url + "\n" + (nameless ? "" : windows[id]!.name!)
-            }) { try await SafariBridge.getCurrentURLAndProfilePrefix(target: target, firstMatch: firstMatch, warnWriter: note) }
+                return answer(blank ? "" : windows[id]!.tabs[tab - 1].url, nameless ? "" : windows[id]!.name!)
+            }) {
+                if let note { return try await SafariBridge.getCurrentURLAndProfilePrefix(target: target, firstMatch: firstMatch, warnWriter: note) }
+                return try await PDFCacheGet.liveTabURL(target, firstMatch)
+            }
         }
     }
 
     // spectra-scenario: pdf-cache / the window of the tab looks like a named profile's / how the window is read
+    // spectra-scenario: pdf-cache / the window of the tab looks like a named profile's / a tab without an address
     func testTheAddressAndTheNameOfTheWindowAreReadInOneScript() async throws {
         let plain = "https://e.org/plain.pdf", x = "https://e.org/x", work = "https://e.org/work.pdf"
         for (target, url, prefix) in [
@@ -652,6 +662,11 @@ final class PDFCacheSafetyTests: XCTestCase {
         XCTAssertEqual(moved.url, x); XCTAssertTrue(moved.profilePrefix)
         let nameless = try await tabRead(.windowIndex(2), nameless: true)
         XCTAssertEqual(nameless.url, x); XCTAssertFalse(nameless.profilePrefix)
+        let blank = try await tabRead(.windowIndex(2), blank: true)
+        XCTAssertEqual(blank.url, "", "the name of the window is not the address"); XCTAssertTrue(blank.profilePrefix)
+        // What the command itself uses takes the flag too.
+        let live = try await tabRead(.urlMatch(.contains("e.org")), firstMatch: true, order: [2, 1])
+        XCTAssertEqual(live.url, x)
     }
 
     func testGetWithNoTabFlagNeverReadsATab() async throws {

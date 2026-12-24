@@ -200,9 +200,12 @@ final class SaveImageCookieSlotTests: XCTestCase, @unchecked Sendable {
                     }) { try await SafariBridge.fetchResourceWithCookies(url: Self.first, sizeHardCapBytes: 10 * 1_048_576, timeoutSeconds: 30) }
                 }
                 XCTFail("\(failure)")
-            } catch SafariBrowserError.downloadFailed(_, nil, let reason) where "\(failure)".hasPrefix("processTimedOut") {
-                XCTAssertTrue(reason.contains("did not answer within 1 seconds"), reason)   // #229: the other one holds the script
-            } catch { XCTAssertEqual("\(error)", "\(failure)") }
+            } catch SafariBrowserError.downloadFailed(_, nil, let reason) where left == 1 {   // #229: a timeout of its own holds the script
+                XCTAssertTrue(reason.contains(failure is DaemonClient.Error ? "did not answer in time through the daemon" : "did not answer within 1 seconds"), reason)
+            } catch {
+                XCTAssertEqual(left, 0, "a timeout is a failed download: \(error)")
+                XCTAssertEqual("\(error)", "\(failure)")
+            }
             XCTAssertEqual(page.javaScripts.count, left == 1 ? 2 : 3, "\(failure): the scripts that were sent")
             XCTAssertEqual(page.keys(withPrefix: "__sbr_").count, left, "\(failure)")
         }

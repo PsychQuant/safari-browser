@@ -462,8 +462,8 @@ holds (`~/Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safa
 The reason it exists: a page-level or script-level request to a publisher can be judged automated
 traffic, and a copy Safari already has cannot. **Nothing here may send a request or drive Safari** —
 `Tests/SafariBrowserTests/PDFCacheTests.swift` pins that structurally (the implementation files name no
-network, script, or UI-automation API; the command file's only `SafariBridge` call is `getCurrentURL`,
-used to read the target tab's URL when a tab flag is given).
+network, script, or UI-automation API; the command file's only `SafariBridge` call is `getCurrentURLAndProfilePrefix`,
+used when a tab flag is given: it reads the target tab's URL and, in the same script, the name of its window, and a name that looks like a named profile's gives a warning, #243).
 
 - **Non-interference**: Non-interfering (reads files; writes only the destination). Data sensitivity:
   it exposes a record of every PDF viewed, so `list` has a default limit and `get` acts only on an

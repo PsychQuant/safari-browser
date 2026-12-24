@@ -72,7 +72,10 @@ enum ProcessOrigin {
         lines += ["", "Started by (process id), nearest first:"]
         lines += chain.enumerated().map { "  \(t($1.name)) (\($1.id))\($0 == 0 ? " — this process" : "")" }
         if chain.last?.id != 1 { lines.append("  … macOS does not tell the rest") }
-        lines += ["  macOS decides a permission for the process it holds responsible, usually an app in this list.",
+        if chain.count == 2, chain[1].id == 1 {
+            lines.append("  … launchd takes over a process whose starter has ended, so what started this one may be missing here")
+        }
+        lines += ["  macOS decides a permission for the process it holds responsible, usually the app the run was started from.",
                   "  When two runs answer differently, compare both lists: the build or the way they were started can be the reason."]
         return lines.joined(separator: "\n")
     }
