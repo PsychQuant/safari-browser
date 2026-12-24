@@ -36,7 +36,7 @@ The target SHALL be resolved once, before the first poll. Resolution time counts
 2. A URL-pattern target (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) SHALL be followed through its window's URL list. The first poll SHALL compare that list with the one read while resolving; every later poll with the previous poll's. While the tabs to its left are unchanged and its position still shows the URL it showed before, the tab is read in place. When that URL is shown by exactly one tab, and by exactly one tab before, the tab has moved there and SHALL be read at the new position. When its position shows another URL, the tabs to its left and the tab count are unchanged, the tabs to its right did not all move one place left, and the URL it showed is either shown by no tab now or was shown by several tabs before, it navigated: its new URL is read and becomes the URL to follow. Anything else SHALL fail with the target-tab-changed error; in particular a URL that was shown by one tab and is now shown by several tabs is ambiguous and is not followed, and so is a tab that navigates to the URL its right neighbour shows (the observation is the same as the tab closing and a tab opening at the end).
 3. `--document N`, `--window N --tab-in-window M` and `--window-id W --tab-in-window M` SHALL read the tab at that position in its window, and SHALL fail with the target-tab-changed error only when that position no longer exists. With `--window-id W --tab-in-window M`, a window or tab that does not exist at command start SHALL fail with a document-not-found error.
 
-When Safari gives no id for the window of the target, a target with `--profile`, a URL flag, `--document N` or `--tab-in-window M` SHALL fail before the first poll, with an error that names the target and the way that needs no id, `--window N` alone: a window number says neither which tab was meant nor whose window it is once the order of the windows changes. A target within a profile and `--document N` SHALL be looked up once, so that this is seen also when another window has an id or the order of the windows changes meanwhile. The default target and `--window N` SHALL be read as the current tab of the window that has that number at each poll, without a check that it is still the same window or tab; the error SHALL say so.
+When Safari gives no id for the window of the target, a target with `--profile`, a URL flag, `--document N` or `--tab-in-window M` SHALL fail before the first poll, with an error that names the target and the way that needs no id, `--window N` alone: a window number says neither which tab was meant nor whose window it is once the order of the windows changes. A target within a profile and `--document N` SHALL be looked up once, so that this is seen also when another window has an id or the order of the windows changes meanwhile. The default target and `--window N` SHALL be read as the current tab of the window that has that number at each poll, without a check that it is still the same window or tab; the error for a refused target SHALL say so. When no window has the number of `--window N` any more after a poll read one, the wait SHALL fail with the target-tab-changed error, and SHALL NOT list the tabs of other profiles.
 
 An empty `--for-url`, or one of white space only, SHALL be refused before anything is read.
 
@@ -162,6 +162,12 @@ A poll that reads a window's tab URLs (forms 2 and 3) SHALL read them as one App
 - **GIVEN** a first window without an id and a second one with an id, two tabs each, and a condition or address that holds in the second tab of the second window
 - **WHEN** user runs `safari-browser wait --document 2`, and the two windows change places after the windows were listed
 - **THEN** the wait is refused, and no page was read
+
+##### Example: the window closes
+
+- **GIVEN** two windows without an id, and a condition or address that holds in neither
+- **WHEN** user runs `safari-browser wait --window 2`, and the second window closes after the first poll
+- **THEN** the wait fails with the target-tab-changed error, which names window 2 and no address of the other window
 
 ---
 ### Requirement: Wait for JS condition
