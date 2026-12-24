@@ -344,13 +344,14 @@ struct InProcessStepDispatcher: StepDispatcher {
         case "get text":
             // Same two steps as `GetText.run` (#220): native text first; a page whose native
             // text is empty is read through its innerText, in chunks for a large page.
+            var tab = resolved
             let native = try await SafariBridge.getCurrentText(
-                target: resolved,
+                following: &tab,
                 firstMatch: target.firstMatch,
                 warnWriter: nil
             )
             guard native.isEmpty else { return native }
-            return try await SafariBridge.doJavaScriptLarge("document.body.innerText", target: resolved)
+            return try await SafariBridge.doJavaScriptLarge("document.body.innerText", target: tab, firstMatch: target.firstMatch)
 
         case "get source":
             return try await SafariBridge.getCurrentSource(

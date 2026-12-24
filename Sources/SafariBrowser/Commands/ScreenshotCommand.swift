@@ -83,6 +83,78 @@ struct ScreenshotCommand: AsyncParsableCommand {
         return ["1", "true", "yes", "on"].contains(raw)
     }
 
+    /// Resolve the targeting flags once (#233): the window to capture, and the document the page
+    /// steps (`--full`, `--element`) read and scroll. The page steps reuse the resolution, so
+    /// `--first-match` applies to them and warns once. The URL is not checked again: a tab that
+    /// navigates in between is captured and measured as it is by then.
+    ///
+    /// `window` is nil when no flag was given: `SafariBridge.resolveWindowForCapture` then keeps the
+    /// #23 fallback, a CG name match that needs no Accessibility permission. `--profile` alone is a
+    /// flag here: it names the profile's first window.
+    func resolveCaptureTarget() async throws -> (window: Int?, page: SafariBridge.TargetDocument) {
+        let named = target.resolve()
+        guard target.hasExplicitTarget || target.resolveProfile()?.isEmpty == false else { return (nil, named) }
+        let resolved = try await SafariBridge.resolveNativeTarget(
+            from: named, firstMatch: target.firstMatch,
+            warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile())
+
+        // #26 verify P1-2: fail-closed when the resolved target is a
+        // background tab. Screenshot captures window-level visible
+        // pixels — a background-tab target would silently produce
+        // the currently-visible (wrong) tab's screenshot. Rather
+        // than break the non-interference contract by switching
+        // tabs (upload/pdf/close do that explicitly) or silently
+        // wrong-target, refuse and point the user at alternatives.
+        if let tab = resolved.tabIndexInWindow {
+            throw SafariBrowserError.backgroundTabNotCapturable(windowIndex: resolved.windowIndex, tabIndex: tab)
+        }
+        // A window named by its id stays a window: the page steps follow its current tab.
+        if case .windowID(let id, nil, _) = named { return (resolved.windowIndex, .windowID(id)) }
+        // Any other target is a tab that is current in its window. The page steps address that tab only
+        // while it is still current, so they never measure or scroll another tab than the one captured.
+        if let id = resolved.windowID, let tab = resolved.anchorTabIndex {
+            return (resolved.windowIndex, .anchoredCurrentTab(windowID: id, tabInWindow: tab, profile: target.resolveProfile()))
+        }
+        return (resolved.windowIndex,
+                SafariBridge.concreteTarget(from: resolved, original: named, profile: target.resolveProfile()))
+    }
+
+    /// The window that is captured, and the page its later steps go to: the only place that finds either. Nothing is
+    /// captured before this returns.
+    func captureWindow(
+        session: GUISession = .live, trusted: Bool = AXIsProcessTrusted(),
+        resolve: ((Int?) async throws -> (cgID: String, axWindow: AXUIElement?))? = nil
+    ) async throws -> (id: String, axWindow: AXUIElement?, page: SafariBridge.TargetDocument) {
+        // #29 / #30: --content-only and --element both hard-fail
+        // without Accessibility. Check BEFORE the window is resolved
+        // so useless AX resolution doesn't run. --element flag takes
+        // precedence in the error message (most specific flag first).
+        if element != nil && !trusted {
+            throw SafariBrowserError.accessibilityRequired(flag: "--element")
+        }
+        if contentOnly && !trusted {
+            throw SafariBrowserError.accessibilityRequired(flag: "--content-only")
+        }
+
+        let (index, page) = try await resolveCaptureTarget()
+
+        // #23 verify R7: resolve both CG ID AND AX element so --full mode
+        // can do bounds operations on the SAME window we're about to
+        // capture. This eliminates the R6 F42 cross-API mismatch where
+        // CG ID came from AX but bounds resize went through AS `window N`
+        // (could be a different window).
+        let (id, axWindow) = try await SafariBridge.resolveWindowForCapture(window: index, session: session, trusted: trusted, resolve: resolve)
+        return (id, axWindow, page)
+    }
+
+    /// #233: a page step finds that another tab is shown now. The bridge says so by an internal mark, which is no
+    /// message for the user.
+    static func pageStepFailure(_ error: Error, page: SafariBridge.TargetDocument) -> Error {
+        guard case .anchoredCurrentTab(let window, let tab, _) = page, let failure = error as? SafariBrowserError,
+              SafariBridge.isTargetDangleError(failure) else { return error }
+        return SafariBrowserError.anchoredTargetChanged(target: "the tab of the screenshot (window id \(window) tab \(tab) at command start)")
+    }
+
     func run() async throws {
         // Session state precedes both permission and target resolution: a
         // locked desktop can return AX placeholders that look like no window.
@@ -112,74 +184,21 @@ struct ScreenshotCommand: AsyncParsableCommand {
             }
         }
 
-        // #29 / #30: --content-only and --element both hard-fail
-        // without Accessibility. Check BEFORE resolveWindowForCapture
-        // so useless AX resolution doesn't run. --element flag takes
-        // precedence in the error message (most specific flag first).
-        if element != nil && !AXIsProcessTrusted() {
-            throw SafariBrowserError.accessibilityRequired(flag: "--element")
+        let window = try await captureWindow()
+        do {
+            try await capture(windowID: window.id, axWindow: window.axWindow, docTarget: window.page)
+        } catch {
+            throw Self.pageStepFailure(error, page: window.page)
         }
-        if contentOnly && !AXIsProcessTrusted() {
-            throw SafariBrowserError.accessibilityRequired(flag: "--content-only")
-        }
+    }
 
-        // Preserve the #23 legacy fallback: when the user supplies no
-        // targeting flag AND Accessibility permission is absent,
-        // `resolveWindowForCapture(window: nil)` takes the CG name-
-        // match path which does not require AX. Only resolve to a
-        // concrete window index when the user explicitly asked for a
-        // target — otherwise the `nil` signal tells the capture
-        // resolver to preserve its existing fallback behavior.
-        let hasExplicitTarget = target.url != nil
-            || target.window != nil
-            || target.windowID != nil
-            || target.tab != nil
-            || target.document != nil
-
-        let resolvedWindowIndex: Int?
-        if hasExplicitTarget {
-            let resolved = try await SafariBridge.resolveNativeTarget(from: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile())
-
-            // #26 verify P1-2: fail-closed when the resolved target is a
-            // background tab. Screenshot captures window-level visible
-            // pixels — a background-tab target would silently produce
-            // the currently-visible (wrong) tab's screenshot. Rather
-            // than break the non-interference contract by switching
-            // tabs (upload/pdf/close do that explicitly) or silently
-            // wrong-target, refuse and point the user at alternatives.
-            if resolved.tabIndexInWindow != nil {
-                throw SafariBrowserError.backgroundTabNotCapturable(
-                    windowIndex: resolved.windowIndex,
-                    tabIndex: resolved.tabIndexInWindow ?? -1
-                )
-            }
-
-            resolvedWindowIndex = resolved.windowIndex
-        } else {
-            resolvedWindowIndex = nil
-        }
-
-        // #23 verify R7: resolve both CG ID AND AX element so --full mode
-        // can do bounds operations on the SAME window we're about to
-        // capture. This eliminates the R6 F42 cross-API mismatch where
-        // CG ID came from AX but bounds resize went through AS `window N`
-        // (could be a different window).
-        let (windowID, axWindow) = try await SafariBridge.resolveWindowForCapture(window: resolvedWindowIndex)
+    private func capture(windowID: String, axWindow: AXUIElement?, docTarget: SafariBridge.TargetDocument) async throws {
         // Default captures bypass the document resolver to preserve their CG
         // fallback. Probe the exact capture window after that resolution too.
         let probeKey: BlockingDialogGate.WindowKey
         if let id = Int(windowID), id > 0 { probeKey = .id(id) }
         else { probeKey = .front }
         BlockingDialogGate.shared.check(probeKey)
-
-        // JS target for dimensions / scroll state. Uses the full
-        // TargetOptions resolution so `--full --url plaud` reads
-        // plaud's dimensions via doJavaScript even when plaud is in a
-        // background tab of its owning window.
-        // #51: scope the --full JS dimensions read to --profile too (screenshot
-        // is honored), and drop the previously-unused firstMatch/warnWriter
-        // destructure.
-        let docTarget = try await target.resolveProfileScoped()
 
         if !full {
             // Simple path: capture whatever CG ID resolved. Always silent (-x).

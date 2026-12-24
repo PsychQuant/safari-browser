@@ -52,22 +52,24 @@ enum URLText {
     /// slashes), each rule below takes the reading that removes more, with one exception that goes
     /// the other way on purpose: the authority whose path parameters are removed starts after
     /// exactly two slashes, so that in `file:///app;jsessionid=…` the first segment is path.
-    static func redactURL(_ url: String) -> String {
+    ///
+    /// `limit` is for output in which the end of the address matters (`pdf-cache`, where it is the file name).
+    static func redactURL(_ url: String, limit: Int = maxLength) -> String {
         // The cap can cut inside a `;…` marker or drop the `://` a step relied on, and one more pass
         // would then change the text again, so the pass is repeated until the text stops changing.
         // At most five applications are made; in the inputs tried the second is the last that
         // changes anything, but that is not proved, and `testRedactionIsIdempotent` and the sweep
         // check the result rather than this bound.
-        var current = redactOnce(url)
+        var current = redactOnce(url, limit: limit)
         for _ in 0..<4 {
-            let next = redactOnce(current)
+            let next = redactOnce(current, limit: limit)
             if next == current { break }
             current = next
         }
         return current
     }
 
-    private static func redactOnce(_ url: String) -> String {
+    private static func redactOnce(_ url: String, limit: Int) -> String {
         var scalars = Array(url.unicodeScalars.filter { $0 != "\t" && $0 != "\n" && $0 != "\r" })
         if let scheme = scheme(of: scalars), payloadSchemes.contains(scheme.lowercased()) {
             return scheme + ":…"
@@ -78,8 +80,8 @@ enum URLText {
             scalars.removeSubrange(cut...)
         }
         scalars = removingPathParameters(removingUserinfo(scalars))
-        if scalars.count > maxLength {
-            scalars = Array(scalars[..<(maxLength - 1)]) + ["…"]
+        if scalars.count > limit {
+            scalars = Array(scalars[..<(limit - 1)]) + ["…"]
         }
         return String(String.UnicodeScalarView(scalars)) + marker
     }

@@ -33,9 +33,13 @@ The system SHALL capture the full scrollable page content when `--full` flag is 
 ---
 ### Requirement: Screenshot command accepts full TargetOptions
 
-The `screenshot` command SHALL accept `--url <pattern>`, `--window <n>`, `--tab <n>`, and `--document <n>` targeting flags. When targeting flags are supplied, the system SHALL resolve the target to a physical window index via the native path resolver. The subsequent capture behavior depends on whether the system has Accessibility permission, per the Hidden window capture requirement below.
+The `screenshot` command SHALL accept every targeting flag of `TargetOptions`: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window` and `--window-id` (each with or without `--tab-in-window`), `--tab`, `--document`, and `--profile`. When any of them is given, `--profile` alone included, the system SHALL resolve the target to a physical window index via the native path resolver before anything is captured, and a target that is not found or is ambiguous SHALL fail the command. `--profile` alone names the profile's first window. The subsequent capture behavior depends on whether the system has Accessibility permission, per the Hidden window capture requirement below.
 
-The `screenshot` command SHALL NOT reject `--url`, `--tab`, or `--document` at validation time.
+The `screenshot` command SHALL NOT reject `--url`, `--tab`, or `--document` at validation time. A target that resolves to a tab that is not its window's current tab SHALL be refused.
+
+The steps that read or scroll the page (`--full`, `--element`) SHALL address the target of that one resolution, so `--first-match` applies to them and warns once. For a target that names a tab, each step SHALL run only while the current tab of that window is still the one at the resolved position; for a target that names only a window, each step addresses the tab that is current in that window. A step before the capture, or the measurement of the element to crop to, that finds another position current SHALL fail the command; putting the scroll position back afterwards is best effort and does not. When the listing carried no window id, the steps address the resolved position instead and that check is not made.
+
+The check and the step are separate Apple events, so a tab switch that lands between them is not detected. The check compares positions: Safari gives a tab no stable identity, so a tab that took the position of a closed one is not told apart. The URL of the tab is not checked again: a tab that navigates after the resolution is captured and measured as it is by then. The capture itself is of the window, whichever tab it shows at that moment.
 
 #### Scenario: screenshot --url resolves target window
 
@@ -52,12 +56,54 @@ The `screenshot` command SHALL NOT reject `--url`, `--tab`, or `--document` at v
 - **THEN** the system SHALL identify which window owns the third document
 - **AND** SHALL capture that window's content
 
+#### Scenario: Each targeting flag picks the window that is captured
+
+- **WHEN** Safari's window 1 (id 101) shows `https://w1.example/1`, its window 2 (id 102) shows `https://w2.example/1`, each has two more tabs, and both belong to the profile `個人`
+- **THEN** the window resolved for the capture is the one in the table
+
+##### Example: flags and windows
+
+| Flags | Window |
+| ----- | ------ |
+| `--url w2.example/1` | 2 |
+| `--url-exact https://w2.example/1` | 2 |
+| `--url-endswith w2.example/1` | 2 |
+| `--url-regex w2\.example/1$` | 2 |
+| `--window-id 102` | 2 |
+| `--document 4` | 2 |
+| `--profile 個人` | 1 |
+| `--profile 其他` | none: document not found |
+| `--url-exact https://w2.example/2` | none: a background tab is refused |
+| (no flag) | none: no target is resolved |
+
+#### Scenario: Page steps read the tab that was captured
+
+- **WHEN** a URL pattern matches several tabs and `--first-match` is given
+- **THEN** the page steps address the tab the capture was resolved to, without listing the tabs again
+
+##### Example: ambiguous URL with --first-match
+
+- **GIVEN** the pattern `w1.example` matches three tabs of window id 101, the first being its current tab
+- **WHEN** the target of `screenshot --full --url w1.example --first-match` is resolved and a script is sent to it, as the page steps do
+- **THEN** the script addresses tab 1 of window id 101, the tabs were listed once, and one warning was printed by both together
+
+#### Scenario: A listing without window ids
+
+- **WHEN** the listing of the windows carries no id for the window that a flag names
+- **THEN** the page steps address the position that was resolved
+
+##### Example: the page steps go to the captured window
+
+- **GIVEN** two windows whose ids could not be read, window 1 with `https://w1.example/1` and window 2 with `https://w2.example/1`
+- **WHEN** `screenshot --full --url w2.example/1` runs
+- **THEN** window 2 is captured, and the page steps go to window 2 by its position
+
 ---
 ### Requirement: Hidden window capture via Accessibility bounds does not raise
 
 When the system has Accessibility permission (`AXIsProcessTrusted()` returns true) and the user supplies a targeting flag that resolves to a window that is not currently frontmost, the screenshot command SHALL capture that window using the Accessibility bounds path (`_AXUIElementGetWindow` + `kAXPositionAttribute` + `kAXSizeAttribute` + `screencapture -R`) WITHOUT raising the window to the front. This SHALL apply to background windows, minimized windows, and windows on non-active Spaces.
 
-When Accessibility permission is NOT granted, the screenshot command SHALL fall back to the legacy `screencapture -l <windowID>` path, which requires the window to be visible. In that case, the command SHALL emit a stderr warning indicating that enabling Accessibility permission would allow hidden-window capture.
+When Accessibility permission is NOT granted, a screenshot with a targeting flag that finds its tab or window SHALL fail with `accessibilityNotGranted`, whose message names the targeting flags and says how to grant the permission, and SHALL capture nothing: without Accessibility the window cannot be told from another one. A target that is not found, is ambiguous or is a background tab fails with its own error first, except a `--window N` that does not exist, given without `--profile` and `--tab-in-window`: there the permission is looked at first. `--element` and `--content-only` need the permission with and without a targeting flag; without it they SHALL fail with `accessibilityRequired`, which names the flag, before a window is looked for. Any other screenshot without a targeting flag needs no Accessibility permission: it finds the front window by its Core Graphics name.
 
 #### Scenario: Screenshot captures background window without raising
 
@@ -68,12 +114,12 @@ When Accessibility permission is NOT granted, the screenshot command SHALL fall 
 - **AND** window 1 SHALL remain the frontmost window
 - **AND** window 2 SHALL NOT be raised or brought to the active Space
 
-#### Scenario: Screenshot without Accessibility falls back with warning
+#### Scenario: A targeted screenshot without Accessibility fails
 
 - **WHEN** Accessibility permission is NOT granted
-- **AND** user runs `safari-browser screenshot --url plaud /tmp/plaud.png` while the plaud window is a background window
-- **THEN** the system SHALL emit a stderr warning describing how to enable Accessibility permission
-- **AND** SHALL attempt the legacy `screencapture -l` path against the resolved window ID
+- **AND** user runs `safari-browser screenshot --url plaud /tmp/plaud.png`
+- **THEN** the command SHALL fail with `accessibilityNotGranted`, and the message SHALL say how to grant the permission
+- **AND** no file SHALL be written
 
 #### Scenario: A window name cannot change which same-bounds window is captured
 
@@ -300,9 +346,14 @@ The `--element` option SHALL require Accessibility permission (for `getAXWebArea
 - **WHEN** `AXIsProcessTrusted()` returns false
 - **AND** the user runs `safari-browser screenshot /tmp/out.png --element "#target"`
 - **THEN** the system SHALL exit with `accessibilityRequired(flag: "--element")` error
-- **AND** the error's errorDescription SHALL include an alternative suggesting to re-run with `--window N` / `--url <pattern>` and crop externally
+- **AND** the error's errorDescription SHALL include an alternative that needs no permission: re-run without `--element` and without a flag that names a window or a tab, and crop externally
 - **AND** the system SHALL NOT write any file to `/tmp/out.png`
 
+##### Example: with and without a target
+
+- **GIVEN** no Accessibility permission
+- **WHEN** `screenshot --element h1` runs, and `screenshot --element h1 --url w2.example/1`
+- **THEN** both fail with `accessibilityRequired(flag: "--element")` before anything is sent to Safari
 
 <!-- @trace
 source: screenshot-element-crop
@@ -499,8 +550,10 @@ code:
 The `SafariBrowserError.accessibilityRequired(flag:)` error case's `errorDescription` SHALL produce a message whose alternative-recovery section adapts to the `flag` parameter:
 
 - When `flag` is `"--content-only"`, the alternative SHALL suggest re-running without `--content-only` to receive a chrome-included screenshot that can be cropped externally.
-- When `flag` is `"--element"`, the alternative SHALL suggest re-running with explicit `--window N` / `--url <pattern>` to capture the whole window, then cropping externally with tools like ImageMagick or `sips` to the element's bounding box.
+- When `flag` is `"--element"`, the alternative SHALL suggest re-running without `--element` to capture the whole window, then cropping externally with tools like ImageMagick or `sips` to the element's bounding box.
 - When `flag` is any other value, the alternative SHALL fall back to a generic "re-run without the flag" suggestion.
+
+Every alternative SHALL say that without a flag that names a window or a tab the front window is captured, and SHALL NOT suggest such a flag: a named window needs the permission as well.
 
 All message variants SHALL include the flag name verbatim, the System Settings path to grant Accessibility permission, and the rationale that JavaScript-based fallback was rejected during design for precision-sensitive operations.
 
@@ -509,7 +562,7 @@ All message variants SHALL include the flag name verbatim, the System Settings p
 - **WHEN** an `accessibilityRequired(flag: "--element")` error is raised
 - **THEN** the `errorDescription` SHALL contain the literal string `"--element"`
 - **AND** SHALL contain the System Settings path to Privacy & Security → Accessibility
-- **AND** SHALL suggest re-running with `--window N` or `--url <pattern>` to capture the whole window
+- **AND** SHALL suggest re-running without it to capture the whole window
 - **AND** SHALL mention an external cropping tool (ImageMagick or `sips`)
 
 #### Scenario: accessibilityRequired for --content-only suggests dropping the flag
@@ -517,6 +570,12 @@ All message variants SHALL include the flag name verbatim, the System Settings p
 - **WHEN** an `accessibilityRequired(flag: "--content-only")` error is raised
 - **THEN** the `errorDescription` SHALL contain the literal string `"--content-only"`
 - **AND** SHALL suggest re-running without `--content-only` as the alternative
+
+##### Example: no alternative names a target
+
+- **GIVEN** the errors for `--element`, `--content-only` and another flag
+- **WHEN** their descriptions are read
+- **THEN** each says what is captured without a targeting flag, and none contains `--window` or `--url`
 
 <!-- @trace
 source: screenshot-element-crop

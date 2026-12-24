@@ -73,7 +73,7 @@ enum SafariBridge {
     /// `document 1`, `count of tabs of front window`, and even the
     /// `current tab of front window` that #21 originally found blocked. Only
     /// `do JavaScript` blocks (which is #89's business, not targeting's).
-    enum TargetDocument: Sendable {
+    enum TargetDocument: Sendable, Equatable {
         case frontWindow
         case windowIndex(Int)
         /// Select document by URL via a `UrlMatcher` sum-type. Variance
@@ -812,25 +812,55 @@ enum SafariBridge {
 
     // MARK: - Focus-existing (Group 8: open default)
 
-    /// Pure helper: given an enumeration of windows, find the first tab
-    /// whose URL exactly matches `url`. Returns `(windowIndex,
-    /// tabInWindow, isCurrent)` or `nil`. Exact match (not substring)
-    /// so `open` does not focus unrelated pages that share a prefix.
-    static func findExactMatch(url: String, in windows: [WindowInfo]) -> (window: Int, tabInWindow: Int, isCurrent: Bool)? {
-        for window in windows {
-            for tab in window.tabs where tab.url == url {
-                return (window.windowIndex, tab.tabIndex, tab.isCurrent)
-            }
+    /// A tab whose URL is the one `open` was given.
+    struct TabMatch: Sendable, Equatable {
+        let window: Int
+        let windowID: Int?
+        let tabInWindow: Int
+        let isCurrent: Bool
+        /// Whether a new tab would be made in this same window: the front window, or that of the profile.
+        let wouldGetTheNewTab: Bool
+    }
+
+    /// Pure helper: the tabs whose URL exactly matches `url`, one for each window: its current tab when that is one,
+    /// else the first. Exact match (not substring) so `open` does not focus unrelated pages that share a prefix.
+    static func findExactMatches(url: String, in windows: [WindowInfo], profile: String? = nil) -> [TabMatch] {
+        let searched = windows.filter { profile == nil || $0.profile == profile }
+        let front = profile == nil ? 1 : searched.first?.windowIndex
+        return searched.compactMap { window in
+            let tabs = window.tabs.filter { $0.url == url }
+            guard let tab = tabs.first(where: \.isCurrent) ?? tabs.first else { return nil }
+            return TabMatch(window: window.windowIndex, windowID: window.windowID, tabInWindow: tab.tabIndex,
+                            isCurrent: tab.isCurrent, wouldGetTheNewTab: window.windowIndex == front)
         }
-        return nil
+    }
+
+    /// The first of them, in the order of the windows.
+    static func findExactMatch(url: String, in windows: [WindowInfo], profile: String? = nil) -> TabMatch? {
+        findExactMatches(url: url, in: windows, profile: profile).first
     }
 
     /// Async wrapper: enumerate Safari windows and search for an exact
     /// URL match. Used by `open` default dispatch (focus-existing) to
     /// decide between revealing the existing tab and opening a new one.
-    static func findExactMatchingTab(url: String) async throws -> (window: Int, tabInWindow: Int, isCurrent: Bool)? {
-        let windows = try await listAllWindows()
-        return findExactMatch(url: url, in: windows)
+    /// With `profile` (#360) only that profile's windows are searched.
+    ///
+    /// A match that is not in another Space comes first. When all of them are, the one in the window that would get the
+    /// new tab, which is the first that was searched, is made current there, and the window stays where it is: a new tab
+    /// next to it would only be a second one. Else the answer is `crossSpaceNewTab`.
+    static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (match: TabMatch, action: FocusAction)? {
+        let matches = findExactMatches(url: url, in: try await listAllWindows(), profile: profile)
+        let current = matches.isEmpty ? nil : getCurrentSpace()
+        func space(_ match: TabMatch) -> UInt64? { windowSpace(match.window, match.windowID) }
+        let here = matches.first { match in
+            guard let current, let other = space(match) else { return true }
+            return current == other
+        }
+        guard let match = here ?? matches.first else { return nil }
+        let action = selectFocusAction(targetWindow: match.window, targetIsCurrent: match.isCurrent,
+                                       currentSpace: current, targetSpace: here != nil ? nil : space(match))
+        // Also for the front window, which `selectFocusAction` decides without a look at its Space.
+        return (match, here == nil && match.wouldGetTheNewTab ? .crossSpaceTabSwitch : action)
     }
 
     /// One of four spatial-gradient outcomes for `open` focus-existing
@@ -843,11 +873,16 @@ enum SafariBridge {
     /// | `sameWindowTabSwitch` | Target is a background tab of the front window | passively interfering (no warning) |
     /// | `sameSpaceRaise` | Target is in a different window on the current Space | passively interfering (stderr warning) |
     /// | `crossSpaceNewTab` | Target is on a different macOS Space | non-interfering (new tab in current Space) |
+    ///
+    /// | `crossSpaceTabSwitch` | The same, in the window the new tab would go to | passively interfering (stderr note, not raised) |
+    ///
+    /// `selectFocusAction` does not choose the last one; `findExactMatchingTab` does (#360).
     enum FocusAction: Sendable, Equatable {
         case noop
         case sameWindowTabSwitch
         case sameSpaceRaise
         case crossSpaceNewTab
+        case crossSpaceTabSwitch
     }
 
     /// Pure policy function for the spatial-interference gradient.
@@ -938,60 +973,66 @@ enum SafariBridge {
         return detectSpace(cgWindowID: cgID)
     }
 
-    /// Raise (activate) AppleScript `window N` so it becomes the
-    /// frontmost Safari window. Used by spatial gradient Layer 3.
-    /// AppleScript `set index of window N to 1` reorders windows; the
-    /// subsequent `activate` of the application brings Safari to the
-    /// foreground if it isn't already.
-    static func activateWindow(_ n: Int) async throws {
-        try await runAppleScript("""
-            tell application "Safari"
-                set index of window \(n) to 1
-                activate
-            end tell
-            """)
+    /// The Space of a window by its id, or by its position when the listing gave none. A test seam too.
+    @TaskLocal static var windowSpace: @Sendable (_ position: Int, _ id: Int?) -> UInt64? = { position, id in
+        id.flatMap { CGWindowID(exactly: $0) }.map { detectSpace(cgWindowID: $0) } ?? detectWindowSpace(windowIndex: position)
     }
 
-    /// Focus an existing tab by applying the spatial-interference
-    /// gradient (Layers 1–4). Calls `selectFocusAction` to decide,
-    /// then executes the chosen action:
+    /// Makes a tab the current one of its window and, with `raise`, brings that window and Safari to the front
+    /// (spatial gradient Layers 2 and 3). The window is named by its id. The tab is switched before the window is
+    /// raised: raising renumbers the windows, so a position (a listing without ids) would then name another one (#360).
+    static func focusTabScript(window: Int, windowID: Int?, tab: Int, raise: Bool) -> String {
+        let ref = windowID.map { "window id \($0)" } ?? "window \(window)"
+        return """
+            tell application "Safari"
+                set current tab of \(ref) to tab \(tab) of \(ref)
+                \(raise ? "set index of \(ref) to 1\n    activate" : "")
+            end tell
+            """
+    }
+
+    /// Focus an existing tab by executing the action that
+    /// `findExactMatchingTab` chose from the spatial-interference
+    /// gradient (Layers 1–4):
     /// - `.noop`: return immediately.
-    /// - `.sameWindowTabSwitch`: `performTabSwitchIfNeeded`.
-    /// - `.sameSpaceRaise`: activate target window, then tab-switch;
-    ///   emits a stderr warning via `warnWriter`.
-    /// - `.crossSpaceNewTab`: open a new tab in the caller's current
-    ///   Space front window; emits a stderr note.
+    /// - `.sameWindowTabSwitch`: switch to the tab, by the window's id when there is one.
+    /// - `.sameSpaceRaise`: switch to the tab, then raise its window (raising
+    ///   renumbers the windows); emits a stderr warning via `warnWriter`.
+    /// - `.crossSpaceTabSwitch`: switch to the tab where it is, unless it is the
+    ///   current one already, without raising
+    ///   its window or Safari; emits a stderr note.
+    /// - `.crossSpaceNewTab`: open a new tab in the window `newTabWindow`
+    ///   gives: the front window, or the front one of the profile when
+    ///   `--profile` was given; emits a stderr note.
     ///
     /// The `url` parameter is used only by the `.crossSpaceNewTab`
     /// branch to open a new tab with the requested URL. For the other
     /// three branches it can be the empty string but callers typically
     /// pass the match URL for consistency.
     static func focusExistingTab(
-        window: Int,
-        tabInWindow: Int,
-        isCurrent: Bool,
+        _ match: TabMatch,
+        action: FocusAction,
         url: String = "",
+        profile: String? = nil,
+        newTabWindow: () async throws -> NewTabWindow = { .front },
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
-        let action = selectFocusAction(
-            targetWindow: window,
-            targetIsCurrent: isCurrent,
-            frontWindowIndex: 1,
-            currentSpace: getCurrentSpace(),
-            targetSpace: detectWindowSpace(windowIndex: window)
-        )
         switch action {
         case .noop:
             return
         case .sameWindowTabSwitch:
-            try await performTabSwitchIfNeeded(window: window, tab: tabInWindow)
+            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
         case .sameSpaceRaise:
-            warnWriter?("warning: open --focus-existing raised window \(window) to front (the matching tab lives in a background window).\n")
-            try await activateWindow(window)
-            try await performTabSwitchIfNeeded(window: window, tab: tabInWindow)
+            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: true))
+            warnWriter?("warning: open --focus-existing raised window \(match.window) to front (the matching tab lives in a background window).\n")
+        case .crossSpaceTabSwitch:
+            if !match.isCurrent {
+                try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
+            }
+            warnWriter?("note: open --focus-existing found the page in window \(match.window), in a different macOS Space — its tab is the current one there, and the window was not raised.\n")
         case .crossSpaceNewTab:
-            warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in the current Space.\n")
-            try await openURLInNewTab(url, window: .front)
+            warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in \(profile == nil ? "the current Space" : "the front window of the profile").\n")
+            try await openURLInNewTab(url, window: newTabWindow())
         }
     }
 
@@ -1201,6 +1242,12 @@ enum SafariBridge {
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
+        // #360: the front window is read once, so that the window looked at for a dialog is the one navigated.
+        // No window (or no answer) leaves the position, and with it the new document below.
+        var target = target
+        if case .frontWindow = target, let anchor = await readWindowAnchor(index: 1) {
+            target = .windowID(anchor.windowID, tabInWindow: nil)
+        }
         // #352: a window id names a window that must exist; with no window
         // open the reference fails (a targeting miss) instead of a new window.
         // `.resolvedTab` is that id once `--profile` collapsed the target.
@@ -1209,11 +1256,16 @@ enum SafariBridge {
         case .windowID(let id, _, _), .resolvedTab(let id, _, _, _): windowID = id
         default: break
         }
-        let docRef = try await resolveToAppleScript(
+        let resolved = try await resolveScriptTarget(
             target,
             firstMatch: firstMatch,
             warnWriter: warnWriter
         )
+        let docRef = resolved.reference
+        // #360: another page would take the dialog, and what someone was doing in it, away.
+        if case .present(let dialog) = BlockingDialogGate.shared.state(for: resolved.key) {
+            throw NavigationUnderDialog(message: dialog.message)
+        }
         // Route through runTargetedAppleScript so `--url typo open ...` also
         // gets the user-friendly documentNotFound error with available docs
         // listed, matching the read-only getter behavior.
@@ -1773,11 +1825,19 @@ enum SafariBridge {
     /// download based on the case.
     enum ElementResource: Equatable {
         /// URL string as resolved by the element (may be `http://`,
-        /// `https://`, `data:`, or any other scheme — caller validates).
-        case url(String)
+        /// `https://`, `data:`, or any other scheme — caller validates),
+        /// and the page it was read from.
+        case url(String, page: SourcePage = SourcePage())
         /// Inline SVG `outerHTML` serialized as a UTF-8 string. Caller
         /// writes directly to the output path; no HTTP request needed.
         case inlineSVG(String)
+    }
+
+    /// What a download says about the page an element was found in (#233): read in the same script as the
+    /// element, since a later question could reach another tab. Empty when the page did not give it.
+    struct SourcePage: Equatable, Sendable {
+        var url = ""
+        var userAgent = ""
     }
 
     /// #31: locate a DOM element by CSS selector and return either its
@@ -1799,7 +1859,9 @@ enum SafariBridge {
         selector: String,
         target: TargetDocument = .frontWindow,
         track: ResourceTrack = .currentSrc,
-        elementIndex: Int? = nil
+        elementIndex: Int? = nil,
+        firstMatch: Bool = false,
+        warnWriter: ((String) -> Void)? = nil
     ) async throws -> ElementResource {
         // JSON-encode selector to survive injection — same pattern as #30
         guard let data = try? JSONSerialization.data(withJSONObject: [selector]),
@@ -1877,7 +1939,7 @@ enum SafariBridge {
             src = hasDeclaredSrc ? (el.currentSrc || el.src) : '';
           }
           if (!src) return { error: 'has_no_src', tagName: tag };
-          return { kind: 'url', src: src };
+          return { kind: 'url', src: src, page: document.URL, agent: navigator.userAgent };
         })())
         """
 
@@ -1887,7 +1949,7 @@ enum SafariBridge {
         // SVG (megabyte-plus) the bridge may truncate — if that ever
         // happens, we can switch that specific code path to
         // doJavaScriptLarge. Keep the simple path until it breaks.
-        let jsonString = try await doJavaScript(js, target: target)
+        let jsonString = try await doJavaScript(js, target: target, firstMatch: firstMatch, warnWriter: warnWriter)
         return try parseElementResourceResponse(jsonString, selector: selector)
     }
 
@@ -1970,7 +2032,7 @@ enum SafariBridge {
                     reason: "url kind without valid src"
                 )
             }
-            return .url(src)
+            return .url(src, page: SourcePage(url: obj["page"] as? String ?? "", userAgent: obj["agent"] as? String ?? ""))
         case "inline_svg":
             guard let svgData = obj["data"] as? String else {
                 throw SafariBrowserError.elementSelectorInvalid(
@@ -2297,6 +2359,40 @@ enum SafariBridge {
         profile: String? = nil,
         captureURL: Bool = false
     ) async throws -> String {
+        var target = initialTarget
+        return try await doJavaScript(code, following: &target, firstMatch: firstMatch, warnWriter: warnWriter,
+                                      profile: profile, captureURL: captureURL)
+    }
+
+    /// As above for a command that reads more than once: `target` becomes the tab the code ran in, so that the next
+    /// read goes there too, and a tab that had to be looked up again is named once, not by every read (#233).
+    static func doJavaScript(
+        _ code: String,
+        following target: inout TargetDocument,
+        firstMatch: Bool = false,
+        warnWriter: ((String) -> Void)? = nil,
+        profile: String? = nil,
+        captureURL: Bool = false
+    ) async throws -> String {
+        try await withTabRetry(following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { target, script in
+            // #126: a dialog freezes this tab's JavaScript. Refuse now, by name,
+            // instead of letting osascript find out after its 30 s timeout (#108).
+            // On the retry the re-resolve consulted the gate again; a spent JS
+            // allowance may leave it unprobed.
+            try BlockingDialogGate.shared.throwIfBlocked(script.key)
+            return try await dispatchJS(code, docRef: script.reference, target: target, dialogKey: script.key, diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, captureURL: captureURL, profile: profile)
+        }
+    }
+
+    /// Resolve `initialTarget`, run `attempt` on it, and run it once more when the tab turned out
+    /// not to be the one that was resolved (#79; shared with `getCurrentText` since #233).
+    /// `attempt` must check the tab's URL itself (`urlGuardClause`, or `checkRegexTarget`).
+    /// `followed` becomes the tab the answer came from.
+    private static func withTabRetry<T>(
+        following followed: inout TargetDocument, firstMatch: Bool,
+        warnWriter: ((String) -> Void)?, profile: String?,
+        _ attempt: (TargetDocument, ResolvedScriptTarget) async throws -> T
+    ) async throws -> T {
         // #79 normalization (verify finding): a raw `.urlMatch` /
         // `.documentIndex` arriving here would get an identity-anchored
         // REF string but keep its original case value — bypassing the
@@ -2304,7 +2400,7 @@ enum SafariBridge {
         // `.resolvedTab`). Normalize at the boundary so the guarantee
         // cannot be skipped by any caller. Round-trip count is unchanged
         // (resolveToAppleScript would have enumerated anyway).
-        var target = initialTarget
+        var target = followed
         switch target {
         case .urlMatch, .documentIndex:
             target = try await resolveToConcreteTarget(
@@ -2318,11 +2414,10 @@ enum SafariBridge {
             warnWriter: warnWriter,
             profile: profile
         )
-        // #126: a dialog freezes this tab's JavaScript. Refuse now, by name,
-        // instead of letting osascript find out after its 30 s timeout (#108).
-        try BlockingDialogGate.shared.throwIfBlocked(scriptTarget.key)
         do {
-            return try await dispatchJS(code, docRef: scriptTarget.reference, target: target, dialogKey: scriptTarget.key, diagnosticTarget: scriptTarget.diagnosticTarget, warnWriter: warnWriter, captureURL: captureURL, profile: profile)
+            let value = try await attempt(target, scriptTarget)
+            followed = target
+            return value
         } catch let error as SafariBrowserError {
             // #79 bounded retry: the identity-anchored ref dangled
             // (window closed / tab moved / guard tripped). Re-resolve the
@@ -2334,11 +2429,15 @@ enum SafariBridge {
             guard case .resolvedTab(let originalWindowID, _, .some(let matcher), let carriedProfile) = target,
                   isTargetDangleError(error) else { throw error }
             let resolved: ResolvedWindowTarget
+            var retryWarnings: [String] = []
             do {
                 resolved = try await resolveNativeTarget(
                     from: .urlMatch(matcher),
                     firstMatch: firstMatch,
-                    warnWriter: nil,  // warning already fired on first resolve
+                    // #233: with `--first-match` and several tabs still matching, the retry may
+                    // pick another tab than the first warning named. It is named again below,
+                    // once the second attempt did not end on a tab that changed again.
+                    warnWriter: { retryWarnings.append($0) },
                     profile: carriedProfile ?? profile
                 )
             } catch let resolveError as SafariBrowserError {
@@ -2365,11 +2464,11 @@ enum SafariBridge {
                     expected: matcher.description, actualURL: nil)
             }
             let retry = try await resolveScriptTarget(retryTarget)
-            // #126: the re-resolve consulted the gate. Refuse if it has fresh
-            // evidence of a dialog; a spent JS allowance may leave it unprobed.
-            try BlockingDialogGate.shared.throwIfBlocked(retry.key)
             do {
-                return try await dispatchJS(code, docRef: retry.reference, target: retryTarget, dialogKey: retry.key, diagnosticTarget: retry.diagnosticTarget, warnWriter: warnWriter, captureURL: captureURL, profile: profile)
+                let value = try await attempt(retryTarget, retry)
+                if let warnWriter { retryWarnings.forEach(warnWriter) }
+                followed = retryTarget
+                return value
             } catch let retryError as SafariBrowserError where isTargetDangleError(retryError) {
                 throw SafariBrowserError.targetTabChanged(
                     expected: matcher.description,
@@ -2391,21 +2490,8 @@ enum SafariBridge {
         diagnosticTarget: BackgroundTabDiagnosticTarget?, warnWriter: ((String) -> Void)?,
         captureURL: Bool = false, profile: String? = nil
     ) async throws -> String {
-        // Regex matcher: Swift-side pre-check. The gap between check and
-        // dispatch is far narrower than resolve-to-execute was, and a miss
-        // still lands on the dangle/retry path via the thrown sentinel.
-        if case .resolvedTab(_, _, .some(let matcher), _) = target, urlGuardClause(for: matcher) == nil {
-            let currentURL = try await runTargetedAppleScript("""
-                tell application "Safari"
-                    return URL of \(docRef)
-                end tell
-                """, target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
-                profile: profile)
-            guard matcher.matches(currentURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                throw SafariBrowserError.appleScriptFailed(
-                    "SB_TARGET_CHANGED: URL of target tab no longer matches \(matcher.description)")
-            }
-        }
+        try await checkRegexTarget(target, docRef: docRef, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget,
+                                   warnWriter: warnWriter, profile: profile)
         // #321: a command that reads the page also learns whether the page is drawn.
         PageVisibilityWatch.current?.place = docRef
         let watch = PageVisibilityWatch.current.flatMap { $0.asks ? $0 : nil }
@@ -2414,6 +2500,26 @@ enum SafariBridge {
             target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
             profile: profile)
         return watch?.take(reply) ?? reply
+    }
+
+    /// Regex matcher: Swift-side pre-check, a round trip of its own. The gap between check and
+    /// dispatch is far narrower than resolve-to-execute was, and a miss still lands on the
+    /// dangle/retry path via the thrown sentinel. Nothing for any other target.
+    private static func checkRegexTarget(
+        _ target: TargetDocument, docRef: String, dialogKey: BlockingDialogGate.WindowKey,
+        diagnosticTarget: BackgroundTabDiagnosticTarget?, warnWriter: ((String) -> Void)?, profile: String?
+    ) async throws {
+        guard case .resolvedTab(_, _, .some(let matcher), _) = target, urlGuardClause(for: matcher) == nil else { return }
+        let currentURL = try await runTargetedAppleScript("""
+            tell application "Safari"
+                return URL of \(docRef)
+            end tell
+            """, target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
+            profile: profile)
+        guard matcher.matches(currentURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw SafariBrowserError.appleScriptFailed(
+                "SB_TARGET_CHANGED: URL of target tab no longer matches \(matcher.description)")
+        }
     }
 
     /// The AppleScript for one JS dispatch (pure, so the four shapes can be pinned and compiled
@@ -2522,6 +2628,25 @@ enum SafariBridge {
         profile: String? = nil,
         slot givenSlot: ResultSlot? = nil
     ) async throws -> String {
+        var target = initialTarget, ranIn: TargetDocument?
+        return try await doJavaScriptLarge(code, following: &target, ranIn: &ranIn, firstMatch: firstMatch, warnWriter: warnWriter,
+                                           profile: profile, slot: givenSlot)
+    }
+
+    /// As above for a command that reads on afterwards, also when the call throws (#233). `ranIn` becomes the tab the
+    /// code was run in, and stays nil when it was run in none. `target` becomes the tab of the last read: that is
+    /// another one when the code itself took its tab away from the pattern, and nothing of this call is there.
+    /// `resultIsThere` is called when the length of a result was read: the code ran then, whatever becomes of the page.
+    static func doJavaScriptLarge(
+        _ code: String,
+        following target: inout TargetDocument,
+        ranIn: inout TargetDocument?,
+        firstMatch: Bool = false,
+        warnWriter: ((String) -> Void)? = nil,
+        profile: String? = nil,
+        slot givenSlot: ResultSlot? = nil,
+        resultIsThere: () -> Void = {}
+    ) async throws -> String {
         // #231: a raw `.urlMatch` / `.documentIndex` is resolved ONCE here, as `doJavaScript` does at
         // its own boundary, so the reads that follow address the tab the first read used. Left raw,
         // each follow-up read re-resolved without `firstMatch` and an ambiguous `--url` failed on
@@ -2538,7 +2663,6 @@ enum SafariBridge {
         // would list the windows once more to check an id that was read from the profile's windows a moment
         // ago. A target that already names a window by id is left alone, and the store is given the profile
         // with it as before.
-        var target = initialTarget
         var storeProfile = profile
         switch target {
         case .urlMatch, .documentIndex:
@@ -2558,20 +2682,26 @@ enum SafariBridge {
         let ownsSlot = givenSlot == nil
         do {
             // Park the result in the slot. `storeProfile` is nil when the resolution above applied the profile (#372).
-            _ = try await doJavaScript(slot.storeScript(code), target: target, firstMatch: firstMatch, profile: storeProfile)
+            // #233: every round trip goes to the tab the one before it was answered by. What is stored is in that
+            // tab, so a tab that is looked up again after the store has none of it, and the read fails.
+            _ = try await doJavaScript(slot.storeScript(code), following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: storeProfile)
+            ranIn = target
+            // The reads get no `warnWriter`: the tab was named by now, and what another one answers is not used.
 
-            let lenStr = try await doJavaScript(slot.lengthScript, target: target, firstMatch: firstMatch)
+            let lenStr = try await doJavaScript(slot.lengthScript, following: &target, firstMatch: firstMatch)
             // #76 INVARIANT: for a caller that passed its own slot, an unset length and an empty result both come
             // back as "" and the slot is NOT removed here — JSCommand.runLargePath reads the slot's progress
             // afterward to tell "the code ran and its result is empty" from "the wrapper never started", and
             // removes the slot itself.
-            guard let totalLen = ResultSlot.parseLength(lenStr), totalLen > 0 else {
+            let length = ResultSlot.parseLength(lenStr)
+            if length != nil { resultIsThere() }   // also 0: an empty result, or one of code that threw
+            guard let totalLen = length, totalLen > 0 else {
                 // #272: a slot of this call's own whose length is unset is either there with nothing stored (the
                 // expression threw: an empty result, as before) or gone (the page was replaced between the store
                 // and this read, or the slot was reclaimed after a stall). Only this branch reads the progress, one
                 // more round trip; an empty result (length 0) does not. Only an answer of exactly `gone` is an error.
                 if ownsSlot, lenStr.trimmingCharacters(in: .whitespacesAndNewlines) == JSWrapper.lenUnsetSentinel,
-                   try await doJavaScript(slot.progressScript, target: target, firstMatch: firstMatch)
+                   try await doJavaScript(slot.progressScript, following: &target, firstMatch: firstMatch)
                        .trimmingCharacters(in: .whitespacesAndNewlines) == "gone" {
                     throw SafariBrowserError.appleScriptFailed(
                         "\(ResultSlot.incompleteTransferPrefix): the result slot was gone when its length was read "
@@ -2615,14 +2745,15 @@ enum SafariBridge {
     static func readResultSlot(
         _ slot: ResultSlot,
         length totalLen: Int,
-        target: TargetDocument,
+        target initialTarget: TargetDocument,
         firstMatch: Bool = false
     ) async throws -> String {
+        var target = initialTarget
         var result = ""
         var offset = 0
         while offset < totalLen {
             let raw = try await doJavaScript(
-                slot.readScript(offset: offset, total: totalLen), target: target, firstMatch: firstMatch)
+                slot.readScript(offset: offset, total: totalLen), following: &target, firstMatch: firstMatch)
             let frame = try ResultSlot.parseFrame(raw, offset: offset, total: totalLen)
             result += frame.text
             offset = frame.end
@@ -2788,33 +2919,47 @@ enum SafariBridge {
 
     /// Read the plain-text content of the target document. Document-scoped for modal bypass (#21).
     static func getCurrentText(
-        target: TargetDocument = .frontWindow,
+        target initialTarget: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
     ) async throws -> String {
-        let scriptTarget = try await resolveScriptTarget(
-            target,
-            firstMatch: firstMatch,
-            warnWriter: warnWriter,
-            profile: profile
-        )
-        let text = try await readProperty("text", of: scriptTarget.reference) {
-            try await runTargetedAppleScript($0, target: target, dialogKey: scriptTarget.key,
-                                             diagnosticTarget: scriptTarget.diagnosticTarget, warnWriter: warnWriter, profile: profile)
+        var target = initialTarget
+        return try await getCurrentText(following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+    }
+
+    /// As above; `target` becomes the tab the text was read from (#233).
+    static func getCurrentText(
+        following target: inout TargetDocument,
+        firstMatch: Bool = false,
+        warnWriter: ((String) -> Void)? = nil,
+        profile: String? = nil
+    ) async throws -> String {
+        let (text, scriptTarget) = try await withTabRetry(
+            following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
+        ) { target, script in
+            try await checkRegexTarget(target, docRef: script.reference, dialogKey: script.key,
+                                       diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)
+            let text = try await readProperty("text", of: script.reference, checking: target) {
+                try await runTargetedAppleScript($0, target: target, dialogKey: script.key,
+                                                 diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)
+            }
+            if text.isEmpty { try refuseIfDialogHoldsText(script.key) }
+            return (text, script)
         }
+        if text.isEmpty { await emitBackgroundTabHint(for: scriptTarget.diagnosticTarget, after: .emptyText, warnWriter: warnWriter) }
+        return text
+    }
+
+    private static func refuseIfDialogHoldsText(_ key: BlockingDialogGate.WindowKey) throws {
         // #89: this is the worst of the dialog symptoms — an empty string with
         // exit 0. A script reading it concludes "the page has no content",
         // which is the opposite of the truth: the page is fine and a dialog is
         // holding it. An empty page is legitimate too, so the probe only runs
         // when the result is empty, and only reclassifies when a dialog is
         // actually found.
-        if text.isEmpty {
-            BlockingDialogGate.shared.check(scriptTarget.key, forceRefresh: true)
-            try BlockingDialogGate.shared.throwIfBlocked(scriptTarget.key)
-            await emitBackgroundTabHint(for: scriptTarget.diagnosticTarget, after: .emptyText, warnWriter: warnWriter)
-        }
-        return text
+        BlockingDialogGate.shared.check(key, forceRefresh: true)
+        try BlockingDialogGate.shared.throwIfBlocked(key)
     }
 
     /// Set the target document's title via injected JavaScript
@@ -2843,6 +2988,19 @@ enum SafariBridge {
             profile: profile
         )
         return newTitle
+    }
+
+    /// Takes the marker pair off the title, when it has one, in one step in the page (#233): a title that was read
+    /// first could change before it is written, or be written to another tab than the one it was read from.
+    static func removeTitleMarker(
+        target: TargetDocument, firstMatch: Bool, warnWriter: ((String) -> Void)?, profile: String?
+    ) async throws {
+        let (before, after) = (MarkerConstants.prefix.jsStringLiteral, MarkerConstants.suffix.jsStringLiteral)
+        _ = try await doJavaScript(
+            "(function(){ var b = \(before), a = \(after), t = document.title; "
+                + "if (t.length >= b.length + a.length && t.slice(0, b.length) === b && t.slice(-a.length) === a) "
+                + "document.title = t.slice(b.length, t.length - a.length); return ''; })()",
+            target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
     }
 
     /// Read `document.title` via JS so the value is symmetric with
@@ -2998,26 +3156,42 @@ enum SafariBridge {
             warnWriter: warnWriter,
             profile: profile
         )
-        return try await readProperty("source", of: docRef) {
+        return try await readProperty("source", of: docRef, checking: nil) {
             try await runTargetedAppleScript($0, target: target, profile: profile)
         }
     }
 
     /// Reads `text` or `source`; for a command that reads the page also whether it is drawn (#321).
-    private static func readProperty(_ name: String, of ref: String, run: (String) async throws -> String) async throws -> String {
+    private static func readProperty(_ name: String, of ref: String, checking target: TargetDocument?,
+                                     run: (String) async throws -> String) async throws -> String {
         guard let watch = PageVisibilityWatch.current, watch.asks else {
-            return try await run("""
-                tell application "Safari"
-                    get \(name) of \(ref)
-                end tell
-                """)
+            return try await run(propertyReadScript(name, docRef: ref, checking: target, visibility: false))
         }
-        return watch.take(try await run("""
-            tell application "Safari"
-                set _r to \(name) of \(ref)
-                \(PageVisibilityWatch.returnStatement(in: ref))
-            end tell
-            """))
+        return watch.take(try await run(propertyReadScript(name, docRef: ref, checking: target, visibility: true)))
+    }
+
+    /// The AppleScript that reads a property of a tab (pure). A tab resolved from a URL pattern is checked
+    /// in the same script, as `jsDispatchScript` does (#233): `text of` reads whatever page the tab
+    /// shows by then. `source` is not checked (nil; #476). The check and the read are two Apple events, not one atomic step. With `visibility`, the state of
+    /// the page follows what was read.
+    static func propertyReadScript(_ name: String, docRef: String, checking target: TargetDocument?, visibility: Bool) -> String {
+        var check = ""
+        if case .resolvedTab(_, _, .some(let matcher), _) = target, let guardClause = urlGuardClause(for: matcher) {
+            check = """
+
+                    set _t to \(docRef)
+                    \(guardClause)
+                """
+        }
+        let read = visibility ? """
+                set _r to \(name) of \(check.isEmpty ? docRef : "_t")
+                \(PageVisibilityWatch.returnStatement(in: docRef))
+            """ : "    get \(name) of \(check.isEmpty ? docRef : "_t")"
+        return """
+        tell application "Safari"\(check)
+        \(read)
+        end tell
+        """
     }
 
     /// The state alone, for a command whose answer cannot carry it (#321): at most 2 seconds in all.
@@ -4181,15 +4355,16 @@ enum SafariBridge {
     static func resolveWindowForCapture(
         window: Int? = nil,
         session: GUISession = .live,
+        trusted: Bool = AXIsProcessTrusted(),
         resolve: ((Int?) async throws -> (cgID: String, axWindow: AXUIElement?))? = nil
     ) async throws -> (cgID: String, axWindow: AXUIElement?) {
         try session.requireAvailable()
         if let resolve { return try await resolve(window) }
         if let window {
-            return try await getWindowIDViaAX(windowIndex: window)
+            return try await getWindowIDViaAX(windowIndex: window, trusted: trusted)
         }
         // Default path (no --window): prefer AX if granted, else legacy.
-        if AXIsProcessTrusted() {
+        if trusted {
             return try getFrontWindowIDViaAX()
         }
         return (try getFrontWindowID(), nil)
@@ -4294,8 +4469,8 @@ enum SafariBridge {
         return try decodeWindowBoundsAndName(text, windowIndex: windowIndex)
     }
 
-    private static func getWindowIDViaAX(windowIndex: Int) async throws -> (cgID: String, axWindow: AXUIElement?) {
-        guard AXIsProcessTrusted() else {
+    private static func getWindowIDViaAX(windowIndex: Int, trusted: Bool) async throws -> (cgID: String, axWindow: AXUIElement?) {
+        guard trusted else {
             throw SafariBrowserError.accessibilityNotGranted
         }
 

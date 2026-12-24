@@ -99,17 +99,17 @@ safari-browser 預設行為應貼近人類用 Safari 的心智模型 — 與 Non
 
 - **Tab bar 是 ground truth** — 所有 target-resolution 走 `tabs of windows` 而非 `documents` collection（documents 每 window 只看得到 front tab，不是人類看到的）
 - **歧義時 fail-closed** — `.urlContains` 多 match 預設丟 `ambiguousWindowMatch`，不 silent first-match；想要舊行為加 `--first-match` opt-in（附 stderr warning）
-- **已開的網址 focus 而非重開** — `open <url>` 預設檢查 exact URL match：有就 focus existing（走 spatial gradient），無就 new-tab；想要 navigate front tab 語義加 `--replace-tab`
+- **已開的網址 focus 而非重開** — `open <url>` 預設檢查 exact URL match：有就 focus existing（走 spatial gradient），無就 new-tab；想要 navigate front tab 語義加 `--replace-tab`。只帶 `--profile` 時同樣如此、範圍限定在該 profile（#360）：它說的是誰的視窗，不是哪一個分頁。`open` 要換掉一個分頁的頁面時，視窗**確認**有對話框就在導頁前失敗（`NavigationUnderDialog`）；探測不出來照舊導頁
 - **空間感分級互動**（Spatial Gradient）— `focusExistingTab` 根據目標 tab 位置採不同動作：
 
   | Layer | 目標位置 | 行為 | Interference |
   |---|---|---|---|
   | 1 | Front tab of front window | noop | Non-interfering |
   | 2 | Background tab of front window | `set current tab` | Passively (no warning) |
-  | 3 | Different window, same Space | `activate window N` + tab-switch | Passively (stderr warning) |
-  | 4 | Different macOS Space | 不跨 Space raise，改開 new tab 在當前 Space | Non-interfering |
+  | 3 | Different window, same Space | tab-switch，之後才把視窗移到最前（抬升會重新編號視窗）| Passively (stderr warning) |
+  | 4 | Different macOS Space | 不跨 Space raise，改開 new tab 在當前 Space；帶 `--profile` 時開在該 profile 最前面的視窗。該視窗本來就有這一頁時只切分頁、不抬升 | Non-interfering；只切分頁時為 Passively (stderr note) |
 
-  Space detection 透過私 SPI `CGSGetActiveSpace` / `CGSGetWindowWorkspace`；權限不足時 fallback 到 Layer 3（保守）。
+  Space detection 透過私 SPI `CGSGetActiveSpace` / `CGSGetWindowWorkspace`；讀不到時（權限不足，或 macOS 27.4 上一律如此，#473）fallback 到 Layer 3（保守）。
 
 完整規範：`openspec/specs/human-emulation/spec.md`（tab-targeting-v2 archive 後生成）
 
@@ -194,7 +194,7 @@ safari-browser pdf --tab 2 --allow-hid out.pdf  # --tab alias for --document
 
 **錯誤、警告與註記裡的分頁 URL 不含 query／fragment／帳密（#227）**：七個位置（`documentNotFound` 清單、`ambiguousWindowMatch` 候選、`targetTabChanged` 的「Target position now shows」、`--first-match` 警告與其 no-match 清單、`js` 導頁註記、`upload` 導走錯誤、`open` 離開 PDF 的警告）以 `URLText.redactURL` 顯示 scheme／host／path；認得出的秘密被去掉並留標記：`?` 起的 query 與 fragment（`?…`／只有 fragment 時 `#…`）、authority 帳密（`…@`，含路徑裡另一個 URL 的帳密）、路徑參數（`;jsessionid=…` → `;…`；外層 authority 只認開頭的 `scheme://`）、`data:`／`javascript:` 的內容（`data:…`，前導空白不影響）、scheme／host／path 超過 200 個 scalar 的尾巴（留前 199 個加 `…`，`?…`／`#…` 標記在其後）。三則列 URL 的訊息（清單、ambiguous 候選、`--first-match` 警告）都說「URLs are shown shortened」（字串在 `URLText.shortenedNote`）。`?`／`#` 的切割不要求 URL 是階層式，分隔符在 Unicode scalar 上找（組合符藏不住）；`redactURL` 取不動點（再套一次不變）；路徑本身的秘密（`/reset/<token>`）認不出來，照原樣顯示。**在建構 payload 的地方套用，不是只在渲染**：daemon 的 wire error 與 log 的 `error` 欄位印的是 payload（`"\(error)"`），不經 `errorDescription`（log 的 `result` 欄位記指令回傳的內容，不在範圍，另案 #230）。`ambiguousWindowMatch` 渲染時再套一次（取不動點，無害）；`targetTabChanged` 的 URL 是 `RedactedURL`（建構時脫敏、沒有字串字面值轉換），目前沒有 producer 傳 URL 給它，保證是留給第一個會傳的；`documentNotFound` 沒有這種型別，靠各 producer 建構時脫敏。URL parser 先去掉 ASCII tab／LF／CR（`da<TAB>ta:` 是 `data:`，顯示時也不含它們）；其餘與字面讀法不同時取去掉較多的讀法：scheme 後的反斜線或多餘斜線開一個憑證用的 authority（`https:////u:p@host/`），唯獨路徑參數用的 authority 固定從兩個斜線後開始（`file:///app;jsessionid=…` 的參數要被去掉）；內嵌 URL 只有一個斜線或沒有（`https:u:p@host`）則認不出；`file:///` 第一段路徑含 `@` 會被當成帳密（`file:///a@b.pdf` → `file:///…@b.pdf`，接受的過度遮蔽）。`URLTextTests` 有兩個**形狀檢查（不是證明）**：`SafariBridge.swift`／`JSCommand.swift`／`UploadCommand.swift`／`Errors.swift` 中內插分頁 `.url` 的行都經過 `URLText`；各檔 `URLText.redactURL(` 的處數固定（15／1／2／1，增減都要有人決定）——它們看不到經由區域變數或字串相加的洩漏，所以每一處改動仍要靠行為測試（真實產生端）。`ambiguousWindowMatch` 帶 `tabIndex`（脫敏後，只差 query 的候選靠序號區分，也是 `--window N --tab-in-window M` 要的；用了 `--profile` 時 `--window` 是該 profile 內視窗的序位，不是列出的 Safari 視窗編號，訊息會說明）。使用者自己輸入的 pattern、`documents`／`tabs`／`cloud-tabs`（明確要求的輸出）、頁面載入的資源網址（`save-image` 下載錯誤，另案 #229）不在範圍內。
 
-**`--first-match` 的接法（#231）**：帶 `TargetOptions` 的指令有兩種：把旗標交給 bridge（`resolveWithFirstMatch()`，或 `doJavaScript(..., firstMatch:, warnWriter:)`；原始的 `.urlMatch` 目標在 `doJavaScript` 與 `doJavaScriptLarge` 的入口各解析一次，`doJavaScriptLarge` 之後的讀取用那個分頁），或用 `TargetOptions.resolveFirstMatchOnce()`：有 `--first-match`、沒有 `--profile`、目標是 URL 類旗標時只解析一次成具體分頁（一次列舉、多個匹配時一則警告），之後的讀取都跟著那個分頁；其他組合與 `resolveProfileScoped()` 相同。**兩種不要「統一」**：後者的單次解析與單一警告是刻意的。`FirstMatchResolutionTests` 有逐指令的行為測試與逐 struct 的形狀檢查（形狀檢查不是證明）；已知沒接的是 #233 列出的 `screenshot`、`wait` 的旗標判斷（`open`、`tab`、`tabs` 已由 #352 修掉）與目標導航後的重新解析，不是一份完整清單。
+**`--first-match` 的接法（#231）**：帶 `TargetOptions` 的指令有兩種：把旗標交給 bridge（`resolveWithFirstMatch()`，或 `doJavaScript(..., firstMatch:, warnWriter:)`；原始的 `.urlMatch` 目標在 `doJavaScript` 與 `doJavaScriptLarge` 的入口各解析一次，`doJavaScriptLarge` 之後的讀取用那個分頁），或用 `TargetOptions.resolveFirstMatchOnce()`：有 `--first-match`、沒有 `--profile`、目標是 URL 類旗標時只解析一次成具體分頁（一次列舉、多個匹配時一則警告），之後的讀取都跟著那個分頁；其他組合與 `resolveProfileScoped()` 相同。**兩種不要「統一」**：後者的單次解析與單一警告是刻意的。`FirstMatchResolutionTests` 有逐指令的行為測試與逐 struct 的形狀檢查（形狀檢查不是證明）；#233 之後：`screenshot` 只解析一次（`resolveCaptureTarget`），頁面步驟沿用那次的結果（指名分頁的目標是 `.anchoredCurrentTab`，分頁不再是目前分頁就失敗；只指名視窗的目標跟著那個視窗的目前分頁）；`get text` 不帶 selector 時也先檢查網址（`propertyReadScript` 同一段 AppleScript；`--url-regex` 另一段），與 `doJavaScript` 共用 `withTabRetry`；重試遵守呼叫端傳入的 `firstMatch`，又有多個符合時，重讀成功之後再印一次警告。截圖的頁面步驟只比對目前分頁的序號，遞補到同一個位置的分頁分辨不出來；擷取只認視窗 id。「有沒有給網址旗標」只問 `TargetOptions.hasURLFlag`，不要在指令裡自己列（`ResolvedReadGuardTests` 掃 `.url != nil`）。
 
 AI agent 在多視窗環境建議：先跑 `safari-browser documents` 看有哪些 documents，然後用 `--url <substring>` 明確指定；要固定某個視窗，用 `documents --json` 的 `window_id` 配 `--window-id`。避免靠 `front window` 或 `--window N` 的 z-order 猜測。
 
@@ -474,19 +474,20 @@ used to read the target tab's URL when a tab flag is given).
   profile's store is read; a named profile has its own). That does not identify the profile of a tab
   chosen with `--url` / `--window`: such a tab's URL is still looked up in the default store, so a miss or
   the default profile's version of the same URL is possible (#243). Never "newest" or "the only one".
+- **A listing row is not a next step** (#340): it is not tied to any tab and shows no query, and an agent reads the CLI's words at the moment of failure. On 2026-11-02 one followed "run `pdf-cache list`", picked a row with the same displayed URL, and copied another PDF with exit 0. Do not bring back wording that offers the listing or `--key` as the way out of a tab miss; `PDFCacheGuidanceTests` pins this.
 - **Matching is byte equality** (UTF-8, not Swift's canonical-equivalence `==`) of the tab URL (fragment removed)
   with the record's request URL.
   Several matches stop and list the candidates; zero matches stop and say so (with a count of the PDFs
   the scan could not interpret, because the one meant may be among them); there is no near-match
   fallback and no fallback between the two sources.
-- **URLs are shown without query or fragment** (`PDFCacheURL.redact`, delimiters found among Unicode
+- **URLs are shown without query, fragment, credentials or path parameters** (`PDFCacheURL.redact` cuts the query, keeps `has_query` as its own field, and hands the rest to `URLText.redactURL`, #342; delimiters found among Unicode
   *scalars* — `String.firstIndex(of: "?")` compares grapheme clusters and misses a `?` followed by a
   combining mark); matching uses the full string.
   The tests plant a `SECRET` query and assert it appears in no row, JSON, or error message of this
   command. The shared tab-resolution errors (`documentNotFound`, `ambiguousWindowMatch`) show open tabs'
   URLs without query, fragment or credentials for every command (`URLText.redactURL`, #227), so they agree with
   this guarantee. `--file` names and filesystem paths are
-  printed as given (`--file` needs the exact name; they are local file names, not URLs). Sizes and times come
+  printed as given (`--file` needs the actual name, or `<folder>/<name>` when several folders hold it, #337; rows and candidates escape odd characters, so what they show is not what to type for such a name; they are local file names, not URLs). Sizes and times come
   from the `lstat` that decided the entry is regular, never invented when a later lookup fails; the
   `readdir` loop clears errno before each call and reads it right after; the verification provider latches
   the first non-EINTR `pread` error so a read failure is never taken for end of file.
