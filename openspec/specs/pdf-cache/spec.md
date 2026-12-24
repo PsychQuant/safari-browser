@@ -48,7 +48,7 @@ When no selection is given, the command SHALL fail before reading the cache and 
 - **WHEN** `safari-browser pdf-cache get out.pdf --profile Work` runs, with or without a selection
 - **THEN** the command fails with a usage error that says only the default profile's cache is read, before any read
 
-The flag is the only way the command is told about a profile. A tab chosen with `--url`, `--window`, `--window-id`, `--tab` or `--document` can still belong to a named profile, and its URL is then looked up in the default profile's cache. The name of a window is the only sign of its profile, and it is no proof: a page title can look the same, and the default profile can have a name in front too. So when the name of the tab's window begins as a named profile's does, the command SHALL write one warning to stderr before it reads the cache, and SHALL refuse nothing for it. The warning SHALL say that only the default profile's cache is read, that a PDF found there can be another sign-in's copy, that finding none says nothing about this tab, and that `save-pdf` saves what the tab shows; it SHALL NOT print the name. When the windows cannot be read for this, there SHALL be no warning and no error.
+The flag is the only way the command is told about a profile. A tab chosen with `--url`, `--window`, `--window-id`, `--tab` or `--document` can still belong to a named profile, and its URL is then looked up in the default profile's cache. The name of a window is the only sign of its profile, and it is no proof: a page title can look the same, and the default profile can have a name in front too. So when the name of the tab's window begins as a named profile's does, the command SHALL write one warning to stderr before it reads the cache, and SHALL refuse nothing for it. The warning SHALL say that only the default profile's cache is read, that a PDF found there can be another sign-in's copy, that finding none says nothing about this tab, and that `save-pdf` saves what the tab shows; it SHALL NOT print the name. The name SHALL be read in the same script as the address, so that it is the name of the window the address came from. When the name cannot be read, there SHALL be no warning and no error.
 
 #### Scenario: two selection forms
 
@@ -74,8 +74,8 @@ The flag is the only way the command is told about a profile. A tab chosen with 
 ##### Example: how the window is read
 
 - **GIVEN** a window without a profile in its name, and a window named `Work — Tab 1` with two tabs
-- **WHEN** the tab is chosen by address, by window number or by window id
-- **THEN** only a tab of the second window counts, its background tab included; an address that matches several tabs, and windows that cannot be read, count as none
+- **WHEN** the tab is chosen by address, by window number, by window id, by document number, or with `--first-match` among several
+- **THEN** only a tab of the second window counts, its background tab included, also when the windows change places before the read; a name that cannot be read counts as none
 
 ---
 ### Requirement: A tab selection maps to a record by exact URL

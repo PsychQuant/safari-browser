@@ -274,9 +274,9 @@ The subcommand SHALL define three additional fail-closed error paths specific to
 - When the resolved element's tagName is NOT in the supported list (e.g., `div`, `canvas`, `iframe`, `object`, `embed`), the subcommand SHALL throw `unsupportedElement(selector:, tagName:)`.
 - When an HTTP request fails (non-2xx status code, network error, or timeout), the subcommand SHALL throw `downloadFailed(url:, statusCode:, reason:)` where `statusCode` is nil for network errors and `reason` captures the specific failure.
 
-The address of a resource is chosen by the page and can carry a credential, so every error of the subcommand that names one (`downloadFailed`, `downloadSizeCapExceeded`, `unsupportedURLScheme`) SHALL carry it only in the shortened form that `document-targeting` defines for the addresses of tabs: without query, fragment, credentials and path parameters, and a `data:` address without its content. This holds for the message and for the value of the error, which a log prints. An error of the network layer SHALL be turned into `downloadFailed`, because its own text holds the whole address. When the text of an error that the page raised holds the address, it SHALL be shortened there too. When something was left out of the address, the message SHALL say that `--show-url` prints it whole; for a `data:` address it SHALL NOT.
+The address of a resource is chosen by the page and can carry a credential, so every error of the subcommand that names one (`downloadFailed`, `downloadSizeCapExceeded`, `unsupportedURLScheme`) SHALL carry it only in the shortened form that `document-targeting` defines for the addresses of tabs: without query, fragment, credentials and path parameters, and a `data:` address without its content. This holds for the message and for the value of the error, which a log prints. Any error of the network layer, whatever its type, and a script of `--with-cookies` that runs out of time SHALL be turned into `downloadFailed`, because their own text can hold the whole address; a download that was cancelled is not a failure and stays a cancellation. When the text of an error that the page raised holds the address, it SHALL be shortened there too. When something was left out of the address, the message SHALL say that `--show-url` prints it whole; for a `data:` address it SHALL NOT.
 
-With `--show-url`, a failed download SHALL also print the whole address on stderr, with control characters escaped, and a `data:` address SHALL NOT be printed. The error itself stays the same.
+With `--show-url`, a failed download (not a file that cannot be written after it) SHALL also print the whole address on stderr, with control characters escaped, and a `data:` address SHALL NOT be printed. The error itself stays the same.
 
 Each of these errors SHALL NOT leave a partial file at the output path.
 
@@ -318,6 +318,12 @@ Each of these errors SHALL NOT leave a partial file at the output path.
 - **GIVEN** an image with a query in its address, and a connection that fails
 - **WHEN** the default download runs
 - **THEN** the error is `downloadFailed` without a status, its reason has the code of the network error, and no text holds the query
+
+##### Example: Safari does not answer in time
+
+- **GIVEN** an image with `?sig=MARKER` in its address, and a script with that address that runs out of time after 30 seconds
+- **WHEN** the download runs with `--with-cookies`
+- **THEN** the error is `downloadFailed`, it says that Safari did not answer within 30 seconds, and no text holds `MARKER`
 
 ##### Example: the page repeats the address in its error
 
