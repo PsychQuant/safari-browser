@@ -44,7 +44,7 @@ final class WindowEnumerationTransportTests: XCTestCase {
         let urls2 = ["https://b.example/1", "https://b.example/2", "https://b.example/3", "https://b.example/4"].map { u(Array($0.utf16)) }
         return """
             return {{1, 4711, \(u(Array(Self.windowName1.utf16))), 1, {\(urls1.joined(separator: ", "))}, {\(t[0]), \(t[1]), \(t[2])}}, \
-            {2, 5, \(u(Array("仕事 — Last".utf16))), 4, {\(urls2.joined(separator: ", "))}, {\(t[3]), \(t[5]), \(t[6]), \(t[4])}}, \
+            {2, 5, \(u(Array(("仕事 — " + Self.titles[4]).utf16))), 4, {\(urls2.joined(separator: ", "))}, {\(t[3]), \(t[5]), \(t[6]), \(t[4])}}, \
             {3, missing value, \(u(Array(("Forged — " + Self.measured).utf16))), 0, {}, {}}}
             """
     }
