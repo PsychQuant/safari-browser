@@ -135,6 +135,12 @@ Say when Safari does not draw a page, because its tab is in the background, its 
 - **WHEN** they end
 - **THEN** the command fails, the URL is not opened, and the error names `--window-id 300`
 
+##### Example: one without an id in a listing that ends late
+
+- **GIVEN** window 101 (Work) before a press for Work, and a listing that ends after the 30 seconds
+- **WHEN** it shows 101, 300 and a window of Work whose id cannot be read, or 300 was seen before and it shows 101 and that window
+- **THEN** the error does not name 300 and says how to list the windows of Work
+
 ##### Example: how to find it
 
 - **GIVEN** windows 101 and 102 (Work) that were open before the press
