@@ -1297,7 +1297,7 @@ A window-level target (the front window, or window N) is resolved to a window, n
 ---
 ### Requirement: A tab resolved from a URL pattern is checked again when its content is read
 
-When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its page-text read (`get text` without a selector) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab unmark`, for one) is checked and made again in the same way, warnings included. What `tab unmark` writes comes from the title it read, so it SHALL write only in a tab that still has that title, whether its characters are composed or not. There are two exceptions: the page steps of `screenshot` (`--full`, `--element`) check the position of the tab, not its URL, as the screenshot specification says, and the click of `upload --native` goes to the current tab of the window by its number (#353).
+When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its read of the page's text or source (`get text` without a selector, `get source`) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab unmark`, for one) is checked and made again in the same way, warnings included. What `tab unmark` writes comes from the title it read, so it SHALL write only in a tab that still has that title, whether its characters are composed or not. There are two exceptions: the page steps of `screenshot` (`--full`, `--element`) check the position of the tab, not its URL, as the screenshot specification says, and the click of `upload --native` goes to the current tab of the window by its number (#353).
 
 When the check fails, or the tab or its window is gone, the pattern SHALL be looked up once more, within the profile the tab was resolved in, and the read SHALL be made again only in a tab of the same window. Otherwise the command SHALL fail and SHALL NOT print the other page's content.
 
@@ -1319,6 +1319,20 @@ When a later read of a long element comes to a tab that has no such element, `ge
 | `--url-exact https://w1.example/2` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
 | `--url-endswith w1.example/2` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
 | `--url-regex w1\.example/2$` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
+
+#### Scenario: The tab leaves the pattern before its source is read
+
+- **WHEN** a URL flag was resolved to a tab, and that tab navigates away from the pattern before `get source` reads it
+- **THEN** the source of that other page is not printed
+
+##### Example: the source of the named page
+
+- **GIVEN** `get source --url a.example --first-match` with tabs 1 and 2 of one window, and tab 1 navigates elsewhere right after the first lookup
+
+| Tab 2 shows | Result |
+| ----------- | ------ |
+| `https://a.example/2` | the source of tab 2 |
+| `https://b.example/2` | target changed, and nothing is printed |
 
 #### Scenario: The first match navigates away before the read
 
