@@ -134,7 +134,7 @@ final class WindowBoundsAndNameTests: XCTestCase {
                 .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
                 .appendingPathComponent("Sources/SafariBrowser/SafariBridge.swift"),
             encoding: .utf8)
-        guard let start = bridge.range(of: "private static func getWindowIDViaAX(windowIndex: Int)"),
+        guard let start = bridge.range(of: "private static func getWindowIDViaAX(windowIndex: Int"),
               let end = bridge.range(of: "private static func getFrontWindowIDViaAX()", range: start.upperBound..<bridge.endIndex)
         else { return XCTFail("getWindowIDViaAX not found") }
         let body = String(bridge[start.upperBound..<end.lowerBound])

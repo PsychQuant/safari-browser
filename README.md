@@ -1338,9 +1338,9 @@ transitively authorized by `--native` / `--allow-hid` in the
 non-interference spec.
 
 `screenshot` deliberately does **not** tab-switch — it observes without
-interfering. A `--url` that resolves to a background tab captures the
-window's currently-visible content (which may differ from the targeted
-tab). Users who need DOM-level content of a background tab should
+interfering. A target that resolves to a background tab is refused: the
+capture would show the window's current tab, another page. Users who need
+DOM-level content of a background tab should
 switch tabs first, or use document-scoped commands (`snapshot --url`,
 `get text --url`, `get source --url`) that read via JavaScript without
 touching window focus.
@@ -1352,8 +1352,11 @@ and default `screenshot` (no flag) use AX when Accessibility is
 granted — eliminating the silent wrong-window failure modes that
 bedevil bounds- and title-based matching (see #23 verify R1-R6 for
 the saga). Without Accessibility, `screenshot` (no flag) falls back
-to the legacy CG name-match resolver; `screenshot --window N` throws
-`accessibilityNotGranted` with grant instructions.
+to the legacy CG name-match resolver; `screenshot` with any targeting
+flag that finds its tab or window throws `accessibilityNotGranted` with grant
+instructions.
+`--element` and `--content-only` need Accessibility with and without a
+targeting flag, and the error names the flag.
 
 When `--full` is combined with AX-resolved targeting, window bounds
 read/write also go through AX (`kAXPositionAttribute` /
@@ -1379,8 +1382,9 @@ that don't need a CG window ID: `snapshot --url <pattern>`, `get text
 --url <pattern>`, `get source --url <pattern>`, etc. — these read DOM
 content via JavaScript without crossing the window-ID boundary.
 
-`screenshot` (no `--window` flag) still works without Accessibility —
-it captures the current front Safari window via legacy CG name match.
+`screenshot` without a targeting flag (`--window`, `--window-id`, `--url`
+and its variants, `--document`, `--tab`, `--profile`), `--element` or
+`--content-only` still works without Accessibility — it captures the current front Safari window via legacy CG name match.
 
 ### Wait
 

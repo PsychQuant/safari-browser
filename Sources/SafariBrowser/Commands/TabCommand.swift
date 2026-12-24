@@ -33,7 +33,7 @@ struct TabSwitchCommand: AsyncParsableCommand {
         // `tab` names a window (#352: every flag that names a tab is rejected;
         // the URL flags other than --url and --tab-in-window used to be ignored).
         let t = documentTarget
-        if t.url != nil || t.urlExact != nil || t.urlEndswith != nil || t.urlRegex != nil
+        if t.hasURLFlag
             || t.tab != nil || t.document != nil || t.tabInWindow != nil {
             throw ValidationError(
                 "`tab` only supports --window, --window-id, and --profile for targeting; --url, --url-exact, --url-endswith, --url-regex, --tab, --document, and --tab-in-window are not allowed."
@@ -206,22 +206,8 @@ struct TabUnmarkCommand: AsyncParsableCommand {
             let target = try await self.target.pinWindowAtStart()
             let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
             let profile = target.resolveProfile()
-            // Read via document.title to match how setTabTitle wrote it.
-            let title = try await SafariBridge.getDocumentTitle(
-                target: resolvedTarget,
-                firstMatch: firstMatch,
-                warnWriter: warnWriter,
-                profile: profile
-            )
-            if let original = MarkerConstants.unwrap(title: title) {
-                try await SafariBridge.setTabTitle(
-                    original,
-                    target: resolvedTarget,
-                    firstMatch: firstMatch,
-                    warnWriter: warnWriter,
-                    profile: profile
-                )
-            }
+            try await SafariBridge.removeTitleMarker(
+                target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             // No marker present → nothing to do, exit 0.
         } catch {
             FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))

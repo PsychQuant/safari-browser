@@ -431,8 +431,10 @@ enum SafariBrowserError: LocalizedError {
             case "--element":
                 alternative = """
                     Alternative (no permission needed):
-                      Re-run with explicit `--window N` or `--url <pattern>`
-                      to capture the whole window, then crop externally to
+                      Without a flag that names a window or a tab, the front
+                      window is captured; bring the one you want to the front.
+                      Re-run without `--element` as well to capture the whole
+                      window, then crop externally to
                       the element's bounding box using ImageMagick's
                       `convert ... -crop` or `sips --cropOffset` + sizing.
                       You can read the element's bounds via
@@ -442,6 +444,8 @@ enum SafariBrowserError: LocalizedError {
             case "--content-only":
                 alternative = """
                     Alternative (no permission needed):
+                      Without a flag that names a window or a tab, the front
+                      window is captured; bring the one you want to the front.
                       Re-run without `--content-only` to receive a
                       chrome-included screenshot that you can crop with an
                       external tool.
@@ -449,6 +453,8 @@ enum SafariBrowserError: LocalizedError {
             default:
                 alternative = """
                     Alternative (no permission needed):
+                      Without a flag that names a window or a tab, the front
+                      window is captured; bring the one you want to the front.
                       Re-run without `\(flag)` — the resulting screenshot
                       will skip the \(flag)-specific processing but the
                       capture itself still works.
@@ -667,7 +673,9 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .accessibilityNotGranted:
             return """
-                Accessibility permission required for `screenshot --window N`.
+                Accessibility permission required for `screenshot` with a target
+                (`--window`, `--window-id`, `--url` and the other URL flags, `--tab`,
+                `--document`, `--profile`).
                 The CLI uses the AXUIElement private SPI (_AXUIElementGetWindow) to
                 map AppleScript window indices to Core Graphics window IDs without
                 raising the window — this avoids the silent wrong-window failure
@@ -677,7 +685,8 @@ enum SafariBrowserError: LocalizedError {
                   System Settings → Privacy & Security → Accessibility → enable
                   Terminal (or your shell) and re-run the command.
 
-                Without permission, `screenshot` (no --window flag) still works
+                Without permission, a `screenshot` that has none of these flags, and
+                neither `--element` nor `--content-only`, still works
                 — it captures the current front Safari window via the legacy CG
                 name match path. `pdf --window N` and `upload --native --window N`
                 also still work because they intentionally raise window N before

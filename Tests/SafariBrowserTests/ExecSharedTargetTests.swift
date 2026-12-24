@@ -30,6 +30,9 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
         func close(window: Int, tab: Int) {
             lock.withLock { if let i = windows.firstIndex(where: { $0.id == 100 + window }) { windows[i].tabs.remove(at: tab - 1) } }
         }
+        func openTab(window: Int, _ url: String) {
+            lock.withLock { if let i = windows.firstIndex(where: { $0.id == 100 + window }) { windows[i].tabs.append(url) } }
+        }
         func closeWindow(id: Int) { lock.withLock { windows.removeAll { $0.id == id } } }
         func openWindow(id: Int, tabs: [String]) { lock.withLock { windows.append((id, tabs)) } }
 
@@ -40,6 +43,9 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
                 return FakeEnumeration.sourceForm(windows.map {
                     .titledTabs(id: $0.id, profile: "個人", urls: $0.tabs)
                 })
+            }
+            if let id = Self.int(after: "URL of every tab of window id ", in: script), let window = windows.first(where: { $0.id == id }) {
+                return "{" + window.tabs.map(FakeEnumeration.quote).joined(separator: ", ") + "}"
             }
             guard let tab = Self.int(after: "tab ", in: script), let id = Self.int(after: "window id ", in: script) else {
                 return "ok"

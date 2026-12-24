@@ -60,7 +60,11 @@ struct SaveImageCommand: AsyncParsableCommand {
             selector: element,
             target: docTarget,
             track: trackEnum,
-            elementIndex: elementIndex
+            elementIndex: elementIndex,
+            // #233: a tab that navigated away is looked up again with the flag. Not when the download
+            // runs in the page too: both must happen in one tab.
+            firstMatch: target.firstMatch && !withCookies,
+            warnWriter: TargetOptions.stderrWarnWriter
         )
 
         // Dispatch based on resource kind
@@ -68,8 +72,8 @@ struct SaveImageCommand: AsyncParsableCommand {
         case .inlineSVG(let outerHTML):
             try writeSVG(outerHTML, to: path)
 
-        case .url(let urlString):
-            try await downloadURL(urlString, docTarget: docTarget)
+        case .url(let urlString, let page):
+            try await downloadURL(urlString, docTarget: docTarget, page: page)
         }
     }
 
@@ -93,7 +97,7 @@ struct SaveImageCommand: AsyncParsableCommand {
     ///   - https:  → URLSession
     ///   - --with-cookies → JS fetch bridge (overrides scheme choice for http/https)
     ///   - other   → unsupportedURLScheme fail-closed
-    private func downloadURL(_ urlString: String, docTarget: SafariBridge.TargetDocument) async throws {
+    private func downloadURL(_ urlString: String, docTarget: SafariBridge.TargetDocument, page: SafariBridge.SourcePage) async throws {
         let scheme = extractScheme(urlString)
 
         // data: URLs bypass URLSession regardless of --with-cookies
@@ -121,7 +125,7 @@ struct SaveImageCommand: AsyncParsableCommand {
                 url: urlString, target: docTarget
             )
         } else {
-            bytes = try await fetchViaURLSession(urlString, docTarget: docTarget)
+            bytes = try await fetchViaURLSession(urlString, page: page)
         }
         try writeBytes(bytes, to: path)
     }
@@ -131,7 +135,7 @@ struct SaveImageCommand: AsyncParsableCommand {
     /// (`refererHeader`, #336); a cross-origin redirect drops it.
     private func fetchViaURLSession(
         _ urlString: String,
-        docTarget: SafariBridge.TargetDocument
+        page: SafariBridge.SourcePage
     ) async throws -> Data {
         guard let url = URL(string: urlString) else {
             throw SafariBrowserError.downloadFailed(
@@ -139,23 +143,8 @@ struct SaveImageCommand: AsyncParsableCommand {
             )
         }
 
-        // Fetch the document URL (Referer source) and User-Agent from Safari JS side.
-        let documentURL = (try? await SafariBridge.doJavaScript("document.URL", target: docTarget))
-            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-        let userAgent = (try? await SafariBridge.doJavaScript("navigator.userAgent", target: docTarget))
-            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-
-        var request = URLRequest(url: url)
-        // #336: not the document URL as is: its fragment never, its path and query
-        // only to the same origin, nothing on an https -> http downgrade.
-        if let referer = Self.refererHeader(documentURL: documentURL, requestURL: url) {
-            request.setValue(referer, forHTTPHeaderField: "Referer")
-        }
-        if !userAgent.isEmpty {
-            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        }
-
-        let delegate = CrossOriginRefererDropDelegate(originalReferer: documentURL)
+        let request = Self.downloadRequest(for: url, page: page)
+        let delegate = CrossOriginRefererDropDelegate(originalReferer: page.url)
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
@@ -173,6 +162,19 @@ struct SaveImageCommand: AsyncParsableCommand {
             )
         }
         return data
+    }
+
+    static func downloadRequest(for url: URL, page: SafariBridge.SourcePage) -> URLRequest {
+        var request = URLRequest(url: url)
+        // #336: not the document URL as is: its fragment never, its path and query
+        // only to the same origin, nothing on an https -> http downgrade.
+        if let referer = refererHeader(documentURL: page.url, requestURL: url) {
+            request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        if !page.userAgent.isEmpty {
+            request.setValue(page.userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        return request
     }
 
     /// Write bytes to user path verbatim. Overwrites silently.

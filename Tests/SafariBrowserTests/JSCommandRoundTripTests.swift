@@ -169,7 +169,13 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                         "execution error: Safari got an error: Can’t get window id \(id). (-1728)")
                 }
                 // #366: the read answers with an AppleScript list in source form.
-                let answer = "{" + urls(ofWindow: id - idBase).map(FakeEnumeration.quote).joined(separator: ", ") + "}"
+                var shown = urls(ofWindow: id - idBase)
+                // #233: `js --large` reads the address of tab 53 this way, so it counts as a read of that address.
+                if let navigatedURL, id == idBase + 1, shown.count >= 53 {
+                    plainURLReads += 1
+                    if plainURLReads >= navigatesFromURLRead ?? 1 { shown[52] = navigatedURL }
+                }
+                let answer = "{" + shown.map(FakeEnumeration.quote).joined(separator: ", ") + "}"
                 if windowReads == 1 {
                     if navigateTab53AfterFirstURLRead { tab53Navigated = true }
                     if closeWindow1Tab1AfterFirstWindowRead { window1Tab1Closed = true }
@@ -465,16 +471,21 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(fake.javaScripts.count, 1, fake.transcript)
     }
 
-    func testAFormThatNavigatedIsAlsoCaughtAfterTheSecondForm() async throws {
-        // #82: with neither form known to parse, the statement form may be the one that navigated.
-        // The first check sees the tab where it was, the second form runs, and the second check
-        // finds it elsewhere: that is a navigation, not a syntax error.
+    // spectra-scenario: document-targeting / Code that is not known to run / after the second form
+    func testAPageThatLeavesIsNoNavigationOfCodeThatParsesInNeitherForm() async throws {
+        // #82, #233: neither form is known to parse, so it may have been the page that left. The second check
+        // finds it elsewhere: the code is not said to have run, and nothing is sent again.
         let fake = FakeSafari()
         fake.expressionFormParses = false
         fake.statementFormParses = false      // both replies are lost
         fake.navigatedURL = "https://w1.example/done"
         fake.navigatesFromURLRead = 2
-        try await runJS(["--window", "1", "--tab-in-window", "53", "1 +"], on: fake)
+        do {
+            try await runJS(["--window", "1", "--tab-in-window", "53", "1 +"], on: fake)
+            XCTFail("it is not known that the code ran")
+        } catch let error as SafariBrowserError {
+            guard case .appleScriptFailed(JSCommand.unknownRunMessage) = error else { return XCTFail("\(error)") }
+        }
         XCTAssertEqual(fake.javaScripts.count, 2, fake.transcript)
     }
 

@@ -193,8 +193,14 @@ Each chunk of a result read from a slot SHALL carry the position at which it end
 
 #### Scenario: The page was left
 - **WHEN** the slot is gone because the code navigated the page, so the tab's URL is not the one it had before
-- **THEN** the command SHALL report the navigation on stderr and succeed without a value, as it does for every other navigation (#82)
-- **AND** a target chosen with `--url` whose pattern the new page no longer matches is reported by the identity guard (#79) as before this change
+- **THEN** the command SHALL report the navigation on stderr and succeed without a value, as it does for every other navigation (#82), also when the new page no longer matches the `--url` pattern the target was chosen with
+- **AND** when another tab of the window was closed, moved or navigated meanwhile, it cannot be told that this tab navigated, and the command SHALL fail (the document-targeting specification has the rule)
+
+##### Example: other tabs, between the length and the first part
+
+- **GIVEN** `js --large --window 1 --tab-in-window 1` whose code gives 300,000 characters in tab 1 of three
+- **WHEN** after the length of the result was read, and before its first part, tab 1 goes to `https://elsewhere.example/home`, and either a new tab was opened or tab 3 went to another address
+- **THEN** the navigation is reported and the exit code is 0 with the new tab, and the command fails when tab 3 changed
 
 #### Scenario: A chunk boundary falls between the halves of a surrogate pair
 - **WHEN** a chunk would end between a high and a low surrogate
@@ -256,6 +262,14 @@ For `js --large` and `js --output`, the slot SHALL also say whether the user's c
 #### Scenario: The page is replaced by a navigation
 - **WHEN** the slot is gone and the tab's address is not the one it had before
 - **THEN** the command SHALL report the navigation and succeed without a value (#82)
+- **AND** when another tab of the window was closed, moved or navigated meanwhile, it SHALL fail as for a reload, because it cannot be told that this tab navigated (the document-targeting specification has the rule)
+- **AND** when the code is not known to run, because it parses in neither form here or is too long to be checked, it SHALL fail as well, unless the length of its result had been read (the document-targeting specification has the examples)
+
+##### Example: other tabs, before the code has answered
+
+- **GIVEN** `js --large --window 1 --tab-in-window 1` whose code gives 300,000 characters in tab 1 of three
+- **WHEN** before the code has answered, tab 1 goes to `https://elsewhere.example/home`, and either a new tab was opened or tab 3 went to another address
+- **THEN** the navigation is reported and the exit code is 0 with the new tab, and the command fails when tab 3 changed
 
 #### Scenario: What was thrown, whatever it is
 - **WHEN** the code throws a string, `null`, `undefined`, a number, a symbol, an object without `message`, an object without a prototype, or an `Error`

@@ -327,8 +327,7 @@ final class ErrorsTests: XCTestCase {
         XCTAssertTrue(description.contains("System Settings") && description.contains("Accessibility"),
                       "Expected System Settings path, got: \(description)")
         // --element's alternative is external crop, not drop-the-flag.
-        XCTAssertTrue(description.contains("--window") || description.contains("--url"),
-                      "Expected --window/--url capture hint, got: \(description)")
+        XCTAssertTrue(description.contains("without `--element`"), "Expected the whole window as the way out, got: \(description)")
         XCTAssertTrue(description.contains("ImageMagick") || description.contains("sips"),
                       "Expected external crop tool mention, got: \(description)")
     }
@@ -346,7 +345,14 @@ final class ErrorsTests: XCTestCase {
                        "ImageMagick hint leaked into --content-only path: \(description)")
     }
 
-    func testAccessibilityRequiredForUnknownFlagFallsBackToGeneric() {
+    // spectra-scenario: screenshot / accessibilityRequired for --content-only suggests dropping the flag / no alternative names a target
+    func testAccessibilityRequiredForUnknownFlagFallsBackToGeneric() throws {
+        // Each alternative captures a window without the permission, so it may not name one (#233).
+        for flag in ["--element", "--content-only", "--hypothetical-future-flag"] {
+            let text = try XCTUnwrap(SafariBrowserError.accessibilityRequired(flag: flag).errorDescription)
+            XCTAssertTrue(text.contains("Without a flag that names a window or a tab"), flag)
+            for target in ["--window", "--url"] { XCTAssertFalse(text.contains(target), "\(flag): \(target)") }
+        }
         let error = SafariBrowserError.accessibilityRequired(flag: "--hypothetical-future-flag")
         let description = error.errorDescription ?? ""
         XCTAssertTrue(description.contains("--hypothetical-future-flag"),
