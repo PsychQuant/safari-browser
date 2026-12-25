@@ -16,7 +16,7 @@ The native file dialog path SHALL:
 3. Use `repeat until exists` polling instead of fixed `delay` for all dialog state transitions
 4. Use `AXDefault` button attribute to click the confirm button (locale-independent), with `keystroke return` as fallback
 
-When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout, except when the check that follows a timeout of the click sees a dialog in that window: what blocks the page is known then, for example an alert that the page opens in the click, and the error names it, as for every command. Otherwise stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
+When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout, except when the click ran out of the time limit of its program and the check that follows sees a dialog in that window: what blocks the page is known then, for example an alert that the page opens in the click, and the error names it, as for every command. With a daemon the error stays, because it says that the click may have been carried out (`blocking-dialog-probe`); a line of its own names the dialog that is seen, and what follows is said too, since that check can take the file dialog for one of the page. In every case but that exception stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
 
 The `--js` flag names the default and SHALL be kept for scripts that give it. `--allow-hid` SHALL mean the same as `--native`. In the rest of this specification a `--js` upload is one through JavaScript, also when the flag was not given; only `--frame` asks for the flag itself.
 
@@ -62,7 +62,7 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 #### Scenario: The time runs out in the file dialog
 
 - **WHEN** the click on the file field, or the script that drives the file dialog, does not end within its time limit
-- **THEN** the command fails with the timeout, and stderr says what to do about the dialog, unless a dialog is seen that explains it
+- **THEN** the command fails with the timeout, and stderr says what to do about the dialog, unless the error names a dialog that is seen
 
 ##### Example: what is said then
 
@@ -77,10 +77,17 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 
 ##### Example: a dialog of the page in the click
 
-- **GIVEN** a file field whose click opens an alert with the text `Which kind of file?`
+- **GIVEN** no daemon, and a file field whose click opens an alert with the text `Which kind of file?`
 - **WHEN** the click gets no answer in time, and the check that follows sees that alert
 - **THEN** the error says that this dialog blocks the tab, and stderr says nothing of the file dialog
 - **AND** when the check sees none, the error is the timeout and stderr says that the file dialog may be open
+
+##### Example: a dialog of the page in the click, with a daemon
+
+- **GIVEN** the same field, and a click that a daemon carries out
+- **WHEN** the daemon does not answer in time, and the check that follows sees that alert
+- **THEN** the error is that of the daemon, which does not know whether the click was carried out
+- **AND** stderr has a line that names the dialog, and says that the file dialog may be open
 
 #### Scenario: Clipboard preserved during upload
 
