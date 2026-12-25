@@ -82,24 +82,31 @@ final class UploadGuidanceTests: XCTestCase {
     func testADialogThatIsSeenAfterTheClickHasALineAndTheTimeoutStays() async {
         let limit = SafariBrowserError.processTimedOut(command: "/usr/bin/osascript", seconds: 30)
         let daemon = DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.timedOut)
-        for (failure, sees, before) in [(limit, true, false), (limit, false, false), (daemon, true, false), (daemon, false, false), (limit, true, true)] as [(any Error, Bool, Bool)] {
+        let others = DialogHintWithoutAccessibilityTests().windows(withDialog: [202], listed: [101, 202])
+        let seen = BlockingDialogState.present(.init(message: "Which kind of file?", buttons: ["OK"]))
+        for (failure, after, before) in [(limit, seen, false), (limit, .clear, false), (limit, .unprobed, false), (daemon, seen, false), (daemon, .clear, false),
+                                         (daemon, .unprobed, false), (limit, seen, true)] as [(any Error, BlockingDialogState, Bool)] {
+            let sees = after == seen
             let looks = Looks()
             var printed: [String] = []
             let context = DaemonRequestContext(probe: { key in
                 if key == .id(5) { return .present(.init(message: "An earlier one", buttons: ["OK"])) }
-                return looks.next() == 1 || !sees ? .clear : .present(.init(message: "Which kind of file?", buttons: ["OK"]))
+                return looks.next() == 1 ? .clear : after
             }, environment: [:])
             // One that the command named at its start and that was closed is not the one after the click.
             if before { XCTAssertEqual(context.gate.check(.id(5)), .present(.init(message: "An earlier one", buttons: ["OK"]))) }
             do {
                 try await DaemonRequestContext.$current.withValue(context) {
-                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                        guard script.contains("do JavaScript") else { return "101" }
-                        throw failure
-                    }) {
-                        try await UploadCommand.runNativeUploadEffects(
-                            UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: 1), jsTarget: .windowIndex(1), warn: { printed.append($0) },
-                            runJS: { try await SafariBridge.doJavaScript($0, target: $1) }, runScript: { _ in XCTFail("the click failed") })
+                    // A look at all windows, which finds a dialog in another one.
+                    try await WindowDialogObservation.$provider.withValue({ others }) {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                            guard script.contains("do JavaScript") else { return "101" }
+                            throw failure
+                        }) {
+                            try await UploadCommand.runNativeUploadEffects(
+                                UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: 1), jsTarget: .windowIndex(1), warn: { printed.append($0) },
+                                runJS: { try await SafariBridge.doJavaScript($0, target: $1) }, runScript: { _ in XCTFail("the click failed") })
+                        }
                     }
                 }
                 XCTFail("the error is passed on")
@@ -107,6 +114,9 @@ final class UploadGuidanceTests: XCTestCase {
             let line = context.diagnostics.filter { $0.contains("BLOCKING DIALOG") && !$0.contains("An earlier one") }
             XCTAssertEqual(line.count, sees ? 1 : 0, "\(context.diagnostics)")
             XCTAssertEqual(line.first?.contains("Which kind of file?"), sees ? true : nil, "\(context.diagnostics)")
+            // Without one in this window, all windows are looked at, as after the timeout of any other command (#489).
+            XCTAssertEqual((context.diagnostics + printed).filter { $0.contains("a dialog is open in window id 202") }.count, sees ? 0 : 1, "\(context.diagnostics)")
+            XCTAssertEqual(context.diagnostics.joined().contains("could not inspect"), after == .unprobed, "\(context.diagnostics)")
             XCTAssertTrue(printed.contains { $0.contains("the file dialog of Safari may be open") }, "sees \(sees): \(printed)")
         }
     }

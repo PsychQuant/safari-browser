@@ -123,7 +123,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
 
     // MARK: - #489: a dialog in another window
 
-    private func windows(withDialog ids: [Int], complete: Bool = true, listed: Set<Int> = [71, 202, 303]) -> WindowDialogObservation {
+    func windows(withDialog ids: [Int], complete: Bool = true, listed: Set<Int> = [71, 202, 303]) -> WindowDialogObservation {
         var snapshot = DialogTreeSnapshot<Int>()
         snapshot.observedWindowIDs = listed
         snapshot.isComplete = complete

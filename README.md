@@ -883,9 +883,9 @@ prints the probe's cost and verdict. A dialog that opens during an operation
 cannot be predicted by the entry probe. Target-aware timeout paths recheck
 that window when both probe time and invocation allowance remain, and when it has no dialog, look at all
 windows once (#489). A dialog that is seen in the window of the target replaces the timeout as the error. The
-timeout stays, and a line names that dialog, when a daemon ran the command, for `js`, whose one check of that window was
-before the code ran, for the navigation of `open`, and for the
-click of `upload --native`, which opens a dialog itself. A dialog in another window never replaces the error. Safari only renders a dialog in a window's
+timeout stays, and a line names that dialog, when a daemon ran the command, for the navigation of `open`, and for the
+click of `upload --native`, which opens a dialog itself. For `js`, whose one check of that window was before the code
+ran, the timeout stays too, and the line names the window alone. A dialog in another window never replaces the error. Safari only renders a dialog in a window's
 *active* tab: an alert pending in a background tab freezes that tab's JavaScript
 without any dialog to find — `tab focus` the tab first (#131). Without the Accessibility grant the probe cannot run, and it
 says so once rather than staying quiet — no permission means no information,
