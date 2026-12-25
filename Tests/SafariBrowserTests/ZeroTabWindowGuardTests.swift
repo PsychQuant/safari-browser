@@ -326,14 +326,14 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         } catch { return (sent.all, error) }
     }
 
-    /// The tab goes away between the mark and the click. Its title is gone too, so there is nothing to put back.
-    // spectra-scenario: document-targeting / No tab in front / a marked tab that goes away
-    // spectra-scenario: tab-ownership-marker / ephemeral cleanup runs even on operation failure / the marked tab is gone
+    /// The same when the window of the marked tab could not be named: it was the one in front, and that is not asked again.
+    // spectra-scenario: tab-ownership-marker / ephemeral cleanup runs even on operation failure / the window has no id
     func testATabThatGoesAwayUnderItsMarkIsAskedAboutOnce() async throws {
         let sent = Sent()
         var thrown: Error?
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         do {
-            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+            try await DaemonRequestContext.$current.withValue(context) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                     sent.add(script)
                     if script == SafariBridge.frontTabCountScript { return "1 0" }
@@ -346,6 +346,7 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         XCTAssertTrue(thrown?.localizedDescription.contains("front window has no tab") == true, String(describing: thrown))
         XCTAssertEqual(sent.all.filter { $0 == SafariBridge.frontTabCountScript }.count, 1)
         XCTAssertEqual(sent.all.last, SafariBridge.frontTabCountScript, "nothing is asked once it is known: \(sent.all.suffix(3))")
+        XCTAssertEqual(context.diagnostics.filter { $0.contains("mark-tab") }, ["[mark-tab: title changed during operation; original not restored]\n"])
     }
 
     /// `open --replace-tab` sets the page of a window without a tab; what Safari answers to a `set` of nothing is -10006.

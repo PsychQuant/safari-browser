@@ -14,6 +14,12 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
         private var count = 0
         /// The tab that window 7 shows.
         var current = 1
+        /// Another window, without a tab, comes to the front after it was read which tab was marked. With `true`, that is
+        /// window 7 itself, whose tabs are gone.
+        var emptyWindowComes: Bool?
+        private var emptyInFront = false
+        /// Everything that was sent.
+        private(set) var sent: [String] = []
         /// The code that is sent goes through `osascript`, which takes composed characters apart.
         var decomposes = false
         /// The page of this tab does not answer from this script on.
@@ -33,6 +39,13 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
         func close(_ tab: Int) { lock.withLock { _ = _pages.remove(at: tab - 1) } }
 
         func respond(_ script: String) throws -> String {
+            lock.withLock { sent.append(script) }
+            if script == SafariBridge.frontTabCountScript { return emptyInFront ? "1 0" : "1 \(self.pages.count)" }
+            if emptyInFront, script.contains("window 1") { throw SafariBrowserError.appleScriptFailed("execution error: (-1728)") }
+            if let gone = emptyWindowComes, script == SafariBridge.windowAnchorScript(index: 1) {
+                defer { emptyInFront = true; if gone { lock.withLock { _pages = [] } } }
+                return "7\u{1D}\(current)"
+            }
             let pages = self.pages
             if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: nil, urls: pages.map(\.url))]) }
             if script == SafariBridge.tabURLsScript(windowID: 7) { return "{" + pages.map { "\"\($0.url)\"" }.joined(separator: ", ") + "}" }
@@ -41,6 +54,7 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
             guard let tab = named.map({ Int($0) ?? 0 }) ?? (script.contains("document of window id 7") || script.contains("document of window 1") ? current : nil), tab <= pages.count else {
                 throw SafariBrowserError.appleScriptFailed("execution error: (-1719)")
             }
+            guard pages.indices.contains(tab - 1) else { throw SafariBrowserError.appleScriptFailed("execution error: (-1728)") }
             let page = pages[tab - 1]
             if let named = script.range(of: "does not contain \"[^\"]*\"", options: .regularExpression),
                !page.url.contains(String(script[named].split(separator: "\"")[1])) {
@@ -112,6 +126,24 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
         let still = world()
         error = await run(click + ["--mark-tab"], in: still)
         XCTAssertNil(error); XCTAssertEqual(still.titles(), ["One", "Two"]); XCTAssertEqual(still.clicked(), ["1", "0"]); XCTAssertEqual(said, [])
+    }
+
+    /// A window without a tab comes to the front between the mark and the click. The marked tab is still in its window, and
+    /// its title is put back there. When it is gone, the line says so, and no other window is read.
+    // spectra-scenario: tab-ownership-marker / ephemeral cleanup runs even on operation failure / another window comes to the front
+    // spectra-scenario: tab-ownership-marker / ephemeral cleanup runs even on operation failure / the marked tab is gone
+    // spectra-scenario: document-targeting / No tab in front / a marked tab that goes away
+    func testAMarkedTabIsLookedForInItsWindowWhenNoTabIsInFront() async {
+        for gone in [false, true] {
+            let world = World([("https://a.example/1", "One")]); world.emptyWindowComes = gone
+            let error = await run(["click", "a", "--mark-tab"], in: world)
+            XCTAssertTrue(error?.localizedDescription.contains("front window has no tab") == true, "\(String(describing: error))")
+            XCTAssertEqual(world.titles(), gone ? [] : ["One"])
+            XCTAssertEqual(world.asked, gone ? [] : [1])
+            XCTAssertEqual(said, gone ? ["[mark-tab: title changed during operation; original not restored]\n"] : [])
+            XCTAssertEqual(world.sent.filter { $0 == SafariBridge.frontTabCountScript }.count, 1, "it is asked once what is in front")
+            XCTAssertFalse(world.sent.contains(SafariBridge.listAllWindowsScript), "the tabs of other windows are not read")
+        }
     }
 
     /// What was left in the page of the tab that was marked tells which one it is, not its place, address or title.

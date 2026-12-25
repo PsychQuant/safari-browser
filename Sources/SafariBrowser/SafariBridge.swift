@@ -1174,7 +1174,7 @@ enum SafariBridge {
                 // `JSCommand.anchoredFailure` to discard the listing.
                 throw error
             }
-            if case .appleScriptFailed(let msg) = error, isObjectNotFound(msg) {
+            if case .appleScriptFailed(let msg) = error, isObjectNotFound(msg), listsTabsOnMiss {
                 // #352: a window id names one window, so no other window's tabs
                 // are listed (or read) when it is not there.
                 if case .windowID(let windowID, let tab, let pinnedFrom) = target {
@@ -3285,7 +3285,11 @@ enum SafariBridge {
                 await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked, profile: profile) }
                 return result
             } catch SafariBrowserError.noTabInFront(let windowIsOpen) {
-                // Nothing is in front whose title could be put back: Safari is not asked again (#515).
+                // Another window can have come to the front, so the tab is looked for in the window where it was marked.
+                // Without the id of that window it was the one in front, and that is not asked again (#515).
+                if case .resolvedTab = marked.target {
+                    await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked, profile: profile) }
+                } else { sayTitleWasNotRestored() }
                 throw SafariBrowserError.noTabInFront(windowIsOpen: windowIsOpen)
             } catch {
                 // Cleanup runs even when the operation throws — preserve
@@ -3324,8 +3328,16 @@ enum SafariBridge {
             }
             return false
         }
-        if await !search() { emitDiagnosticLine("[mark-tab: title changed during operation; original not restored]", warnWriter: nil) }
+        // A miss is no error here, so nobody reads a list of the tabs that are open (#515).
+        if await !$listsTabsOnMiss.withValue(false, operation: search) { sayTitleWasNotRestored() }
     }
+
+    private static func sayTitleWasNotRestored() {
+        emitDiagnosticLine("[mark-tab: title changed during operation; original not restored]", warnWriter: nil)
+    }
+
+    /// Whether a target that is not found becomes the error that lists the open tabs, for which all windows are read.
+    @TaskLocal private static var listsTabsOnMiss = true
 
     /// Read the HTML source of the target document. Document-scoped for modal bypass (#21). A tab resolved from a URL
     /// pattern is checked in the same script and looked up once more, as for its text (#476).
