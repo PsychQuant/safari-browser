@@ -256,6 +256,25 @@ final class DialogTreeScannerTests: XCTestCase {
         XCTAssertEqual(scan(tabBarOnly).scanResult, .none)
         tabBarOnly.nodes[1]!.children = [6] // a tab button alone does not make a browser window
         XCTAssertEqual(scan(tabBarOnly).candidates.count, 1)
+        // What else has its role, or its subrole, is no tab bar.
+        for node in [Node(role: "AXOpaqueProviderGroup", subrole: "AXCollectionList"), Node(role: "AXGroup", subrole: "AXOpaqueProviderList")] {
+            tabBarOnly.nodes[5] = node
+            tabBarOnly.nodes[1]!.children = [5]
+            XCTAssertEqual(scan(tabBarOnly).candidates.map(\.element), [1], "\(node)")
+        }
+    }
+
+    /// The toolbar of a sheet, or of a group inside a dialog window, belongs to the dialog.
+    func testAToolbarInsideADialogIsPartOfIt() {
+        let bars: [Int: Node] = [
+            2: Node(role: "AXToolbar", children: [3]), 3: Node(role: "AXButton", title: "Share"),
+            5: Node(role: "AXOpaqueProviderGroup", subrole: "AXOpaqueProviderList", children: [6]), 6: Node(role: "AXButton", title: "General"),
+        ]
+        let sheet = Provider(nodes: [1: Node(role: "AXWindow", children: [7], id: 42), 7: Node(role: "AXSheet", children: [2, 5])].merging(bars) { $1 })
+        let window = Provider(nodes: [1: Node(role: "AXWindow", subrole: "AXDialog", children: [7], id: 42), 7: Node(children: [2, 5])].merging(bars) { $1 })
+        for provider in [sheet, window] {
+            XCTAssertEqual(scan(provider).scanResult, .one(.init(message: "", buttons: ["Share", "General"])))
+        }
     }
 
     // spectra-scenario: global-dialog-inspection / A web page window that reports a dialog subrole / with a sheet

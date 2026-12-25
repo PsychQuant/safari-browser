@@ -1117,6 +1117,11 @@ enum SafariBridge {
         if !named, let missing = try await noTabInFront() { throw missing }
     }
 
+    /// For a call that can itself open a dialog of Safari: `upload --native` clicks a file field. When a dialog is seen
+    /// after its timeout, it can be the one that was asked for. So it gets a line of its own, and the error stays the
+    /// timeout (#548).
+    @TaskLocal static var canOpenADialogOfSafari = false
+
     /// Run an AppleScript against a target document, translating "not found"
     /// errors from `.urlContains` / `.windowIndex` / `.documentIndex` into
     /// the user-friendly `documentNotFound` error that lists all available
@@ -1128,6 +1133,7 @@ enum SafariBridge {
         timeout: TimeInterval = SafariBridge.defaultProcessTimeout,
         dialogKey: BlockingDialogGate.WindowKey? = nil,
         dialogReplacesTimeout: Bool = true,
+        looksAtOtherWindows: Bool = true,
         diagnosticTarget: BackgroundTabDiagnosticTarget? = nil,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
@@ -1136,11 +1142,12 @@ enum SafariBridge {
         func explainTimeout(refusing: Bool) throws {
             guard let key = dialogKey else { return }
             let gate = BlockingDialogGate.shared
-            let after = gate.check(key, forceRefresh: true)
-            if refusing { try gate.throwIfBlocked(key) }
+            // Before a click that can open a dialog there was none, or it would have been refused: the one now is new.
+            let after = gate.check(key, forceRefresh: true, namesItAgain: canOpenADialogOfSafari)
+            if refusing, !canOpenADialogOfSafari { try gate.throwIfBlocked(key) }
             if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
                 emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
-            } else if let line = gate.otherWindowLine(than: key, after: after) {
+            } else if looksAtOtherWindows, let line = gate.otherWindowLine(than: key, after: after) {
                 emitDiagnosticLine(line, warnWriter: warnWriter)
             }
         }
@@ -2694,7 +2701,7 @@ enum SafariBridge {
     /// dispatch is far narrower than resolve-to-execute was, and a miss still lands on the
     /// dangle/retry path via the thrown sentinel. Nothing for any other target.
     private static func checkRegexTarget(
-        _ target: TargetDocument, docRef: String, dialogKey: BlockingDialogGate.WindowKey,
+        _ target: TargetDocument, docRef: String, dialogKey: BlockingDialogGate.WindowKey, looksAtOtherWindows: Bool = true,
         diagnosticTarget: BackgroundTabDiagnosticTarget?, warnWriter: ((String) -> Void)?, profile: String?
     ) async throws {
         guard case .resolvedTab(_, _, .some(let matcher), _) = target, urlGuardClause(for: matcher) == nil else { return }
@@ -2702,7 +2709,8 @@ enum SafariBridge {
             tell application "Safari"
                 return URL of \(docRef)
             end tell
-            """, target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
+            """, target: target, dialogKey: dialogKey, looksAtOtherWindows: looksAtOtherWindows,
+            diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
             profile: profile)
         guard matcher.matches(currentURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
             throw SafariBrowserError.appleScriptFailed(
@@ -3349,7 +3357,8 @@ enum SafariBridge {
     ) async throws -> String {
         var target = initialTarget
         return try await withTabRetry(following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { target, script in
-            try await checkRegexTarget(target, docRef: script.reference, dialogKey: script.key,
+            // `get source` runs nothing in the page, so a dialog in another window does not hold it (#553).
+            try await checkRegexTarget(target, docRef: script.reference, dialogKey: script.key, looksAtOtherWindows: false,
                                        diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)
             return try await readProperty("source", of: script.reference, checking: target) {
                 try await runTargetedAppleScript($0, target: target, profile: profile)

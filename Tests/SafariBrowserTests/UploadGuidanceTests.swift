@@ -63,6 +63,8 @@ final class UploadGuidanceTests: XCTestCase {
             if let said {
                 XCTAssertTrue(printed.last?.hasPrefix(said + " the file dialog of Safari may be open.\nBefore another try") == true, "\(printed)")
                 XCTAssertTrue(printed.last?.contains("press Esc") == true && printed.last?.hasSuffix("\n") == true, "\(printed)")
+                // How to finish by hand (#548).
+                XCTAssertTrue(printed.last?.contains("press Cmd+Shift+G in it\nand paste the file's full path (starting with /)") == true, "\(printed)")
             }
         }
     }
@@ -73,58 +75,64 @@ final class UploadGuidanceTests: XCTestCase {
         func next() -> Int { lock.withLock { count += 1; return count } }
     }
 
-    /// With a daemon the error says that the click may have been carried out, and stays. The dialog that is seen has a line
-    /// of its own (#489), and the advice about the file dialog stays: the look can take that one for a dialog of the page.
-    // spectra-scenario: file-upload / The time runs out in the file dialog / a dialog of the page in the click, with a daemon
-    func testWithADaemonTheClickKeepsItsTimeoutAndBothLinesAreSaid() async {
-        let looks = Looks()
-        var printed: [String] = []
-        let context = DaemonRequestContext(probe: { _ in
-            looks.next() == 1 ? .clear : .present(.init(message: "Which kind of file?", buttons: ["OK"]))
-        }, environment: [:])
-        do {
-            try await DaemonRequestContext.$current.withValue(context) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                    guard script.contains("do JavaScript") else { return "101" }
-                    throw DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.timedOut)
-                }) {
-                    try await UploadCommand.runNativeUploadEffects(
-                        UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: 1), jsTarget: .windowIndex(1), warn: { printed.append($0) },
-                        runJS: { try await SafariBridge.doJavaScript($0, target: $1) }, runScript: { _ in XCTFail("the click failed") })
-                }
-            }
-            XCTFail("the error is passed on")
-        } catch let error as DaemonClient.Error { XCTAssertTrue(error.isTimeout, "\(error)") } catch { XCTFail("\(error)") }
-        XCTAssertTrue(context.diagnostics.contains { $0.contains("BLOCKING DIALOG") }, "\(context.diagnostics)")
-        XCTAssertTrue(printed.contains { $0.contains("the file dialog of Safari may be open") }, "\(printed)")
-    }
-
-    /// Code of the page can open a dialog of its own in the click. The look after the timeout sees it, and then what blocks
-    /// the page is known. Through the bridge, which is what looks.
-    // spectra-scenario: file-upload / The time runs out in the file dialog / a dialog of the page in the click
-    func testADialogOfThePageInTheClickIsNamed() async {
-        for sees in [true, false] {
+    /// The click opens the file dialog, and code of the page can open a dialog of its own in it. The look after the timeout
+    /// cannot tell them apart. So the error stays the timeout, a line of its own names what is seen (#489), and the advice
+    /// about the file dialog is given (#548). Through the bridge, which is what looks.
+    // spectra-scenario: file-upload / The time runs out in the file dialog / a dialog that is seen after the click
+    func testADialogThatIsSeenAfterTheClickHasALineAndTheTimeoutStays() async {
+        let limit = SafariBrowserError.processTimedOut(command: "/usr/bin/osascript", seconds: 30)
+        let daemon = DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.timedOut)
+        let others = DialogHintWithoutAccessibilityTests().windows(withDialog: [202], listed: [101, 202])
+        let seen = BlockingDialogState.present(.init(message: "Which kind of file?", buttons: ["OK"]))
+        for (failure, after, before) in [(limit, seen, false), (limit, .clear, false), (limit, .unprobed, false), (daemon, seen, false), (daemon, .clear, false),
+                                         (daemon, .unprobed, false), (limit, seen, true), (daemon, seen, true)] as [(any Error, BlockingDialogState, Bool)] {
+            let sees = after == seen
             let looks = Looks()
             var printed: [String] = []
+            let context = DaemonRequestContext(probe: { key in
+                if key == .id(5) { return .present(.init(message: "An earlier one", buttons: ["OK"])) }
+                return looks.next() == 1 ? .clear : after
+            }, environment: [:])
+            // One that the command named at its start and that was closed is not the one after the click.
+            if before { XCTAssertEqual(context.gate.check(.id(5)), .present(.init(message: "An earlier one", buttons: ["OK"]))) }
             do {
-                try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in
-                    looks.next() == 1 || !sees ? .clear : .present(.init(message: "Which kind of file?", buttons: ["OK"]))
-                }, environment: [:])) {
-                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                        guard script.contains("do JavaScript") else { return "101" }
-                        throw SafariBrowserError.processTimedOut(command: "/usr/bin/osascript", seconds: 30)
-                    }) {
-                        try await UploadCommand.runNativeUploadEffects(
-                            UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: 1), jsTarget: .windowIndex(1), warn: { printed.append($0) },
-                            runJS: { try await SafariBridge.doJavaScript($0, target: $1) }, runScript: { _ in XCTFail("the click failed") })
+                try await DaemonRequestContext.$current.withValue(context) {
+                    // A look at all windows, which finds a dialog in another one.
+                    try await WindowDialogObservation.$provider.withValue({ others }) {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                            guard script.contains("do JavaScript") else { return "101" }
+                            throw failure
+                        }) {
+                            try await UploadCommand.runNativeUploadEffects(
+                                UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: 1), jsTarget: .windowIndex(1), warn: { printed.append($0) },
+                                runJS: { try await SafariBridge.doJavaScript($0, target: $1) }, runScript: { _ in XCTFail("the click failed") })
+                        }
                     }
                 }
                 XCTFail("the error is passed on")
-            } catch SafariBrowserError.javaScriptDialogBlocking(let message, let buttons) {
-                XCTAssertTrue(sees); XCTAssertEqual(message, "Which kind of file?"); XCTAssertEqual(buttons, ["OK"])
-            } catch SafariBrowserError.processTimedOut { XCTAssertFalse(sees) } catch { XCTFail("\(error)") }
-            XCTAssertEqual(printed.contains { $0.contains("the file dialog of Safari may be open") }, !sees, "\(printed)")
+            } catch { XCTAssertEqual("\(error)", "\(failure)", "sees \(sees)") }
+            let line = context.diagnostics.filter { $0.contains("BLOCKING DIALOG") && !$0.contains("An earlier one") }
+            XCTAssertEqual(line.count, sees ? 1 : 0, "\(context.diagnostics)")
+            XCTAssertEqual(line.first?.contains("Which kind of file?"), sees ? true : nil, "\(context.diagnostics)")
+            // Without one in this window, all windows are looked at, as after the timeout of any other command (#489).
+            XCTAssertEqual((context.diagnostics + printed).filter { $0.contains("a dialog is open in window id 202") }.count, sees ? 0 : 1, "\(context.diagnostics)")
+            XCTAssertEqual(context.diagnostics.joined().contains("could not inspect"), after == .unprobed, "\(context.diagnostics)")
+            XCTAssertTrue(printed.contains { $0.contains("the file dialog of Safari may be open") }, "sees \(sees): \(printed)")
         }
+    }
+
+    /// Only the click of the upload is like that: for any other call the dialog that is seen is the error.
+    func testTheClickAloneCanOpenADialogOfSafari() async throws {
+        for click in [true, false] {
+            var during: [Bool] = []
+            let effects: [UploadCommand.NativeUploadEffect] = click
+                ? [.openDialogByClickingFileInput(selector: "#f", js: "1")] : [.warnOnStderr("a"), .runCombinedScript("b")]
+            try await UploadCommand.runNativeUploadEffects(effects, jsTarget: .windowIndex(1), warn: { _ in during.append(SafariBridge.canOpenADialogOfSafari) },
+                                                           runJS: { _, _ in during.append(SafariBridge.canOpenADialogOfSafari); return "OK" },
+                                                           runScript: { _ in during.append(SafariBridge.canOpenADialogOfSafari) })
+            XCTAssertEqual(during, click ? [true] : [false, false])
+        }
+        XCTAssertFalse(SafariBridge.canOpenADialogOfSafari)
     }
 
     /// Before the field is clicked there is no dialog: only the two steps speak of one.

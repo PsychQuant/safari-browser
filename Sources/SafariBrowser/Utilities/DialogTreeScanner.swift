@@ -11,6 +11,8 @@ struct DialogTreeSnapshot<Node> {
     var observedWindowIDs: Set<Int> = []
     var isComplete = true
     var accessibilityDenied = false
+    /// The windows that report a dialog subrole and were seen to be browser windows.
+    var browserWindowIDs: Set<Int> = []
 }
 /// What a scan goes by to tell nodes apart, asked once for each node: a window is judged first and walked after it, and
 /// a second answer could differ from the one it was judged by (#333). A failure is kept as well.
@@ -126,6 +128,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     /// time each has the same share, also the last one, and what the others left is for the second time.
     private func scanInShares(_ windows: [P.Node], provider: P, deadline: DispatchTime, snapshot: inout DialogTreeSnapshot<P.Node>) {
         var found: [P.Node: DialogTreeSnapshot<P.Node>] = [:]
+        var browsers = Set<P.Node>()
         var todo = windows
         let share = Double((try? remaining(deadline)) ?? 0) / Double(max(windows.count, 1))
         for second in [false, true] {
@@ -141,6 +144,13 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     var visited = Set<P.Node>()
                     inspectWindow(window, id: id, reads: ReadOnce(provider), deadline: end, snapshot: &seen, visited: &visited)
                 } catch { seen.isComplete = false }
+                // Its toolbar could be read only one of the two times. A browser window is no dialog, whatever the other
+                // time made of it; a sheet that was seen in it stays (#553).
+                if !seen.browserWindowIDs.isEmpty { browsers.insert(window) }
+                if browsers.contains(window) {
+                    seen.candidates.removeAll { $0.element == window }
+                    found[window]?.candidates.removeAll { $0.element == window }
+                }
                 // What was seen the first time stays when the second one sees less.
                 if seen.isComplete || (found[window]?.candidates.count ?? 0) <= seen.candidates.count { found[window] = seen }
             }
@@ -220,10 +230,12 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 if dialog, depth == 0 {
                     let window = isBrowserWindow(node, reads: reads, deadline: deadline)
                     dialog = !window.browser
+                    if window.browser { snapshot.browserWindowIDs.insert(id) }
                     if !window.complete { snapshot.isComplete = false }
                 }
                 if dialog {
                     let detail = details(node, isWindow: depth == 0, id: id, reads: reads, deadline: deadline, visited: &visited)
+                    if detail.browser { snapshot.browserWindowIDs.insert(id) }
                     for candidate in [detail.candidate] + detail.nested {
                         if snapshot.candidates.contains(where: { $0.element == candidate.element }) {
                             snapshot.isComplete = false
@@ -249,10 +261,10 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
 
     private func details(
         _ element: P.Node, isWindow: Bool, id: Int, reads: ReadOnce<P>, deadline: DispatchTime, visited: inout Set<P.Node>
-    ) -> (candidate: CapturedDialog<P.Node>, nested: [CapturedDialog<P.Node>], complete: Bool) {
+    ) -> (candidate: CapturedDialog<P.Node>, nested: [CapturedDialog<P.Node>], complete: Bool, browser: Bool) {
         var pending: [(P.Node, Int)] = [(element, 0)]
         var inspected = 0
-        var complete = true
+        var complete = true, browser = false
         var nested: [CapturedDialog<P.Node>] = []
         var messages: [String] = []
         var buttons: [(element: P.Node, title: String)] = []
@@ -273,12 +285,12 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 let role = try reads.role(node, timeout: remaining(deadline))
                 if role == "AXWebArea" { continue }
                 if isWindow, depth == 1, DialogCandidate.isChromeRole(role) {
-                    complete = false
+                    (complete, browser) = (false, true)
                     continue
                 }
                 let subrole = try reads.subrole(node, timeout: remaining(deadline))
                 if isWindow, depth == 1, role == DialogCandidate.tabBar.role, subrole == DialogCandidate.tabBar.subrole {
-                    complete = false
+                    (complete, browser) = (false, true)
                     continue
                 }
                 // A second native dialog inside the candidate is a separate
@@ -319,6 +331,6 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         let dialog = SafariBridge.BlockingDialog(
             message: messages.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
             buttons: buttons.map(\.title))
-        return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons), nested, complete)
+        return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons), nested, complete, browser)
     }
 }

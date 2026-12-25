@@ -41,6 +41,8 @@ struct WindowDialogObservation: Sendable {
     let windowIDsWithDialog: [Int]
     /// Whether windows were looked at but not all of them could be read.
     var isIncomplete: Bool { reason == "incomplete" }
+    /// Whether every window could be read, and this one is not among them: Accessibility does not list it (#553).
+    func misses(_ windowID: Int) -> Bool { reason == nil && !observedWindowIDs.contains(windowID) }
     /// Whether the windows could not be looked at because Accessibility is not granted.
     var isDenied: Bool { reason == "denied" }
     private let observedWindowIDs: Set<Int>

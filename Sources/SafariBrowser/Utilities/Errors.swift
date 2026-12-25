@@ -109,6 +109,8 @@ enum SafariBrowserError: LocalizedError {
     case dialogButtonAmbiguous(titled: String, count: Int)
     /// The dialog changed between being read and being pressed.
     case dialogChangedBeforePress(nowMessage: String, nowButtons: [String], inAnotherWindow: Bool = false)
+    /// #547: the read just before the press found no dialog any more. `scope`: the windows that were looked at, when some were named.
+    case dialogGoneBeforePress(scope: String?)
     /// `AXUIElementPerformAction` did not return success. `delivered` is
     /// deliberately three-valued: `kAXErrorCannotComplete` means messaging
     /// failed *or the application has not yet responded*, and a non-responding
@@ -388,12 +390,18 @@ enum SafariBrowserError: LocalizedError {
 
         case .dialogChangedBeforePress(let nowMessage, let nowButtons, let inAnotherWindow):
             return """
-                \(inAnotherWindow ? "the dialog is now in another Safari window than the one it was read in"
+                \(inAnotherWindow ? "the dialog that is open now is in another Safari window than the one that was read"
                                   : "the dialog changed between reading it and pressing") — nothing was clicked.
                 It now reads: \(BlockingDialogWarning.messageText(nowMessage))
                 Buttons: \(BlockingDialogWarning.buttonsText(nowButtons))
                 Re-run `dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given, and decide again — pressing a button on a dialog you have
                 not read is the thing this command exists to avoid.
+                """
+
+        case .dialogGoneBeforePress(let scope):
+            return """
+                just before the press no blocking dialog was found any more\(scope.map { " in \($0)" } ?? "") — nothing was clicked.
+                \(DialogListCommand.undetectedDialogGuidance)
                 """
 
         case .dialogPressUnconfirmed(let axError, let certainlyNotDelivered):

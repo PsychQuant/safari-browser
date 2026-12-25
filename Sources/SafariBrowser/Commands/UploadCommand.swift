@@ -388,7 +388,7 @@ struct UploadCommand: AsyncParsableCommand {
             case .openDialogByClickingFileInput(let sel, let js):
                 // The click can have been carried out, although its answer did not come.
                 let answer = try await withDialogGuidance("Safari did not answer in time when the file field was clicked:", warn: warn) {
-                    try await runJS(js, jsTarget)
+                    try await SafariBridge.$canOpenADialogOfSafari.withValue(true) { try await runJS(js, jsTarget) }
                 }
                 if answer == "NOT_FOUND" {
                     throw SafariBrowserError.elementNotFound(sel)

@@ -68,11 +68,14 @@ enum BlockingDialogWarning {
     static func otherWindowLine(windowKey: BlockingDialogGate.WindowKey?, observation: WindowDialogObservation) -> String? {
         if windowKey == nil, observation.isDenied { return possibleDialogLine(windowKey: nil) }
         let ids = observation.windowIDsWithDialog
-        guard !ids.isEmpty || observation.isIncomplete else { return nil }
+        // The window of the target is one of Safari's. When it is not in the list, the look did not see all of them.
+        var incomplete = observation.isIncomplete
+        if case .id(let own) = windowKey, own > 0, observation.misses(own) { incomplete = true }
+        guard !ids.isEmpty || incomplete else { return nil }
         // What an incomplete look saw can turn out to be a page window whose own nodes could not be read.
         let seen = ids.isEmpty ? "not every Safari window could be read"
-            : "a dialog \(observation.isIncomplete ? "may be" : "is") open in " + ids.map { "window id \($0)" }.joined(separator: " and ")
-                + (observation.isIncomplete ? " (not every Safari window could be read)" : "")
+            : "a dialog \(incomplete ? "may be" : "is") open in " + ids.map { "window id \($0)" }.joined(separator: " and ")
+                + (incomplete ? " (not every Safari window could be read)" : "")
         var first = ids.first
         if case .id(let own) = windowKey, ids.contains(own) { first = own } // the likeliest cause
         return "⚠ \(windowKey?.humanDescription ?? "the script") did not answer, and \(seen): a dialog keeps the page of its own window from answering,"
@@ -251,8 +254,9 @@ final class BlockingDialogGate: @unchecked Sendable {
 
     /// Keep the short state lock away from AX work: the bounded worker may be
     /// waiting on an unresponsive application while other windows need a result.
+    /// `namesItAgain`: a dialog is named although the command named one before (#548).
     @discardableResult
-    func check(_ key: WindowKey, forceRefresh: Bool = false) -> BlockingDialogState {
+    func check(_ key: WindowKey, forceRefresh: Bool = false, namesItAgain: Bool = false) -> BlockingDialogState {
         guard environment[Self.optOutVariable] != "1" else { return .unprobed }
         let started = now()
         let lookup: (cached: BlockingDialogState?, token: UInt64, reserved: TimeInterval, epoch: UInt64, limited: Bool) = lock.withLock {
@@ -297,7 +301,7 @@ final class BlockingDialogGate: @unchecked Sendable {
             var lines: [String] = []
             if result == .accessibilityDenied { sawAccessibilityDenied = true }
             switch result {
-            case .present(let dialog) where !warnedPresent:
+            case .present(let dialog) where !warnedPresent || namesItAgain:
                 warnedPresent = true
                 lines.append(BlockingDialogWarning.firstLine(windowKey: key, dialog: dialog) + "\n")
             case .accessibilityDenied where !warnedUnavailable:
