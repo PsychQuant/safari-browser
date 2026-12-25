@@ -1599,8 +1599,9 @@ SAFARI_BROWSER_NAME=alpha safari-browser daemon start
 SAFARI_BROWSER_NAME=beta  safari-browser daemon start
 ```
 
-The log stays on disk. Of each text in a result it keeps the first 256 bytes, of each step of `exec` only the size,
-and of the code that was run nothing. Addresses of the form `scheme://…` lose their query, fragment and credentials there
+The log stays on disk. Of each text in a result it keeps the first 256 bytes, but only the size of the second and later
+pieces of a result above 256 KB, and of the arguments, values and errors of the steps of `exec`. Of the code that was run
+it keeps nothing. Addresses of the form `scheme://…` lose their query, fragment and credentials there
 (`https://h.example/p?…`), because those can sign someone in, and of a `data:` or `javascript:` address only that word
 stays. A secret that is part of a path, of an address of another form (`/reset?token=…`, `mailto:…`, `about:blank#…`) or
 of the text of a page can still be in it, so look at it before you give it to someone.

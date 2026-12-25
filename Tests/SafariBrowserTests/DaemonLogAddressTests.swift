@@ -26,6 +26,13 @@ final class DaemonLogAddressTests: XCTestCase {
             (#"JavaScript:go("a","SECRET")"#, "JavaScript:…"),
             ("javascript: go('SECRET')", "javascript:…"),
             (#"javascript:"SECRET""#, "javascript:…"),
+            // Right behind other text: another address, or a line break as JSON writes it.
+            (#"https://a.example/x,javascript:login('SECRET')"#, #"https://a.example/x,javascript:…"#),
+            (#"url(https://a.example/i.png),url(data:text/plain,SECRET)"#, #"url(https://a.example/i.png),url(data:…"#),
+            (#"{"a":"x\ndata:text/plain,SECRET"}"#, #"{"a":"x\ndata:…"#),
+            (#"{"a":"https:\/\/a.example\/?k=SECRET\u000adata:text/plain,SECRET"}"#, #"{"a":"https:\/\/a.example\/?…data:…"#),
+            (#"1data:text/plain,SECRET"#, #"1data:…"#),
+            (#"https://h.example/metadata:x and x-data:y, my.data:z"#, #"https://h.example/metadata:x and x-data:y, my.data:z"#),
             (#"{"javascript:", "https://b.example/"}"#, #"{"javascript:", "https://b.example/"}"#),
             (#"{"data:text/html,<a href=\"x\">SECRET</a>", "https://b.example/"}"#, #"{"data:…", "https://b.example/"}"#),
             ("<a href=https://h.example/p?x=SECRET>text</a>", "<a href=https://h.example/p?…>text</a>"),

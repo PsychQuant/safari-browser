@@ -652,7 +652,7 @@ takes the update lock after a kill).
 - **不需要 Full Disk Access，也不碰 Safari 的資料夾**：`copyVerified` 的保護資料夾檢查原本假設呼叫者打得開（pdf-cache 打得開）。第一版因此在沒有 FDA 時整份傳完才失敗；測試程序有 FDA，2301 個測試都過，是 verify 讀碼抓到的。`protectedFoldersByPathOnly` 只比對路徑文字（`TabPDFReader.cacheFolderPath` 只解析到 `~/Library/Containers`，搬走過也看得到），不開也不 stat 那個資料夾（呼叫者把目的地指到裡面時例外，那是他要求的，隨後被拒）：沒有 FDA 時那是別的 app 的資料，碰了可能跳權限對話框，而 `sandbox-exec` 只重現 errno，重現不了對話框。重現沒有 FDA 的 errno 用 `sandbox-exec`，**但 Safari 拒絕 sandbox 裡的行程送 Apple Event**（`-10004`，連什麼都不禁止的 sandbox 也一樣），所以那個案例不能跑真的 Safari，只能跑 `FakePage`（`make test-save-pdf-webkit` 第二步）。
 - **發布**：寫進 `mkdtemp` 的私有資料夾（0700／0600，去掉繼承的 ACL），交給 `PDFCacheOutput.copyVerified`，暫存一律刪除；`refuseExistingDestination` 只是傳輸前的提早判斷，最終判定在 `copyVerified`。硬終止時暫存會留在 `$TMPDIR`（owner-only）。
 - **錯誤**：`SavePDFFailure` 是封閉列舉。`notHeld` 只在 fetch 本身 reject 時使用，涵蓋「WebKit 沒持有完整文件」（被丟掉，或載入中止）與「CSP 擋下」：都是 `TypeError`，分不出來，訊息照實說；fetch 回答之後的失敗是 `readFailed`。啟動腳本沒回 `started` 是 `notScriptable`：WebKit 在 PDF 載入期間不執行任何腳本。分頁消失時經 `JSCommand.anchoredFailure` 指名目標，不列出全部 profile 的分頁。
-- **daemon**：AppleScript 在有 live socket 時走 daemon（所有指令都一樣），寫檔留在 CLI 程序。每個腳本含槽名，各占編譯快取一項；回傳的分塊前 256 bytes 會進 daemon log（#230 只縮短網址）。
+- **daemon**：AppleScript 在有 live socket 時走 daemon（所有指令都一樣），寫檔留在 CLI 程序。每個腳本含槽名，各占編譯快取一項；第一塊的前 256 bytes 會進 daemon log（網址已縮短，#230），之後的塊只記大小。
 - **實例**：ScienceDirect 上指令 1.7 秒存下 10 頁（2026-11-03）。**未量測**：WebKit 能持有多久（ScienceDirect 分頁 8 分鐘後仍在）；Safari 上 `text/pdf`（WKWebView 顯示成 PDF，e2e 不跑，怕觸發下載）；無 FDA 的環境下在真 Safari 上跑一次（見上，`sandbox-exec` 做不到）。
 - 頁面可以覆寫 `fetch`、`FileReader`，連 `document.contentType` 也可以（檢查跑在同一個頁面世界裡），所以有腳本的頁面騙得過它。實際顯示 PDF 的文件沒有頁面腳本；威脅模型是失誤，不是惡意頁面。
 

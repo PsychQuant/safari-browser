@@ -72,32 +72,54 @@ enum URLText {
     /// Whether an address inside a text ends before this.
     static func endsAddress(_ s: Unicode.Scalar) -> Bool { s.value <= 0x20 || s.value == 0x7F || s == "\"" || s == "<" || s == ">" || s.properties.isWhitespace }
 
+    private static func isInScheme(_ s: Unicode.Scalar) -> Bool {
+        s.isASCII && (s.properties.isAlphabetic || ("0"..."9").contains(s) || s == "+" || s == "-" || s == ".")
+    }
+
+    /// Where `data` or `javascript` begins when the `:` at `colon` ends it and something is behind that; nil for any other
+    /// word, `metadata` for example. Before it can stand the letters of an escape of JSON: `x\ndata:` is a line break.
+    private static func payloadWord(before colon: Int, in scalars: [Unicode.Scalar], from floor: Int) -> Int? {
+        for word in payloadSchemes where colon - word.count >= floor {
+            let start = colon - word.count
+            guard String(String.UnicodeScalarView(scalars[start..<colon])).lowercased() == word else { continue }
+            var run = start
+            while run > floor, isInScheme(scalars[run - 1]) { run -= 1 }
+            var front = scalars[run..<start]
+            if run > 0, scalars[run - 1] == "\\", let escape = front.first { front = front.dropFirst(escape == "u" ? 5 : 1) }
+            guard !front.contains(where: { $0.properties.isAlphabetic }) else { continue }
+            // White space can follow `javascript:`, but `data: none` is text.
+            return word == "data" && endsAddress(scalars[colon + 1]) ? nil : start
+        }
+        return nil
+    }
+
     /// `redactURL` for each address inside a text (#230), at any length. An address starts at a scheme that is followed by
     /// two slashes or backslashes (JSON can write `https:\/\/`) and runs to the next white space, control character,
-    /// quote or angle bracket. What follows `data:` or `javascript:` can hold all of these, so it runs to the end of the
-    /// line; only when a quote stands right before the scheme does the next quote without a backslash end it. White space
-    /// can follow `javascript:`, but `data: none` is text. An address without a scheme (`/p?token=…`), or with one but
-    /// without the slashes (`about:blank#…`, `mailto:`), is not told from other text and stays.
+    /// quote or angle bracket, or to a `data:` or `javascript:` before that, as in a list with commas. What follows these
+    /// two can hold all of that, so it runs to the end of the line; only when a quote stands right before the word does the
+    /// next quote without a backslash end it. An address without a scheme (`/p?token=…`), or with one but without the
+    /// slashes (`about:blank#…`, `mailto:`), is not told from other text and stays.
     static func redactingURLs(in text: String) -> String {
-        let ends = endsAddress
-        func inScheme(_ s: Unicode.Scalar) -> Bool { s.isASCII && (s.properties.isAlphabetic || ("0"..."9").contains(s) || s == "+" || s == "-" || s == ".") }
         let scalars = Array(text.unicodeScalars)
         var output = String.UnicodeScalarView(), copied = 0, index = 0
         while index < scalars.count {
             defer { index += 1 }
             guard scalars[index] == ":", index + 1 < scalars.count else { continue }
-            var start = index
-            while start > copied, inScheme(scalars[start - 1]) { start -= 1 }
-            while start < index, !scalars[start].properties.isAlphabetic { start += 1 }
-            guard start < index else { continue }
-            let scheme = String(String.UnicodeScalarView(scalars[start..<index])).lowercased()
-            let slashes = index + 2 < scalars.count && isSlash(scalars[index + 1]) && isSlash(scalars[index + 2])
-            let payload = payloadSchemes.contains(scheme)
-            guard slashes || scheme == "javascript" || (payload && !ends(scalars[index + 1])) else { continue }
-            let quoted = start > 0 && scalars[start - 1] == "\""
-            let end = (payload
-                ? scalars.indices[(index + 1)...].first { scalars[$0] == "\n" || (quoted && scalars[$0] == "\"" && scalars[$0 - 1] != "\\") }
-                : scalars[index...].firstIndex(where: ends)) ?? scalars.count
+            var start = index, end: Int
+            if let word = payloadWord(before: index, in: scalars, from: copied) {
+                let quoted = word > 0 && scalars[word - 1] == "\""
+                start = word
+                end = scalars.indices[(index + 1)...].first { scalars[$0] == "\n" || (quoted && scalars[$0] == "\"" && scalars[$0 - 1] != "\\") } ?? scalars.count
+            } else {
+                guard index + 2 < scalars.count, isSlash(scalars[index + 1]), isSlash(scalars[index + 2]) else { continue }
+                while start > copied, isInScheme(scalars[start - 1]) { start -= 1 }
+                while start < index, !scalars[start].properties.isAlphabetic { start += 1 }
+                guard start < index else { continue }
+                end = scalars[index...].firstIndex(where: endsAddress) ?? scalars.count
+                for next in (index + 1)..<end where scalars[next] == ":" && next + 1 < scalars.count {
+                    if let word = payloadWord(before: next, in: scalars, from: index + 1) { end = word; break }
+                }
+            }
             guard end > index + 1 else { continue }
             output.append(contentsOf: scalars[copied..<start])
             output.append(contentsOf: redactURL(String(String.UnicodeScalarView(scalars[start..<end])), limit: .max).unicodeScalars)
