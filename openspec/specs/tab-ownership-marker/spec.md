@@ -188,6 +188,13 @@ The marker is put on, looked for and taken off inside the page (Requirement: The
 - **WHEN** `safari-browser exec --script s.json --url test-page.html --mark-tab` is routed through the daemon
 - **THEN** the title after the command SHALL be byte-identical to the title before it
 
+
+<!-- @trace
+source: tab-ownership-marker
+updated: 2026-04-25
+code:
+-->
+
 ---
 ### Requirement: Non-interference classification
 

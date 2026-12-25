@@ -152,7 +152,7 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
     }
 
     /// #545: the click goes to the tab that was marked, or nowhere.
-    // spectra-scenario: tab-ownership-marker / The click goes to the marked tab / where the click goes
+    // spectra-scenario: tab-ownership-marker / where the click goes / where the click goes
     func testTheClickGoesToTheTabThatWasMarked() async {
         let urls = [("https://x.example/", "X"), ("https://a.example/1", "One"), ("https://a.example/2", "Two")], byURL = ["--url", "a.example", "--first-match"]
         let byNumber = ["--window-id", "7", "--tab-in-window", "2"], byWindow = ["--window-id", "7"]
