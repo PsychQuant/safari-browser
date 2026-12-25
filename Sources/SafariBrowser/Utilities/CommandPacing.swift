@@ -9,6 +9,8 @@ struct CommandPacing {
     @TaskLocal static var variables: [String: String] = [:]
     static let key = "SAFARI_BROWSER_PACING"
 
+    private static let numberFlags = "--pacing-min-ms, --pacing-max-ms, --pacing-median-ms and --pacing-scale-ms"
+
     /// The pacing of one step of an `exec` script.
     enum Mode: String { case cauchy, off }
 
@@ -32,13 +34,18 @@ struct CommandPacing {
             }
             variables[variable] = value
         }
+        // Nothing else that begins like this can stand here: a mistyped name, or a flag and its value in one argument.
+        if let first = rest.first, first.hasPrefix("--pacing") {
+            throw ValidationError("'\(first)' is not a pacing flag. They are --pacing cauchy|off, \(numberFlags), each with its value behind it: --pacing cauchy, or --pacing=cauchy.")
+        }
         if let flag = numbers.first, (variables[key] ?? environment[key]) != Mode.cauchy.rawValue {
             throw ValidationError("\(flag) needs --pacing cauchy.")
         }
         return (variables, Array(rest))
     }
 
-    /// For an unknown option of a command that is one of the flags above.
+    /// For an unknown option of a command that is one of the flags above. In front of the command `takeFlags` has
+    /// already refused every other option that begins with `--pacing`, so this one stands behind it.
     static func placeHint(forErrorMessage message: String) -> String? {
         guard message.contains("Unknown option '--pacing") else { return nil }
         return "Hint: --pacing goes before the command: safari-browser --pacing cauchy click \"#next\""
@@ -77,14 +84,14 @@ struct CommandPacing {
         let median = try number("MEDIAN", default: TruncatedCauchy.defaultMedian)!
         let scale = try number("SCALE", default: nil)
         guard maximum <= WaitCommand.longJitterMaxMilliseconds else {
-            throw ValidationError("SAFARI_BROWSER_PACING_MAX_MS must not exceed 3600000 milliseconds.")
+            throw ValidationError("SAFARI_BROWSER_PACING_MAX_MS (--pacing-max-ms) must not exceed 3600000 milliseconds.")
         }
         do {
             let distribution = try TruncatedCauchy(min: minimum, max: maximum, median: median, scale: scale)
             let range = try WaitCommand.JitterNanosecondRange(min: minimum, max: maximum)
             enabled = (distribution, range)
         } catch {
-            throw ValidationError("Invalid SAFARI_BROWSER_PACING settings: \(Self.environmentTerms(String(describing: error)))")
+            throw ValidationError("Invalid SAFARI_BROWSER_PACING settings: \(Self.environmentTerms(String(describing: error))) \(Self.numberFlags) set the same numbers for one run.")
         }
     }
 

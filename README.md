@@ -1481,7 +1481,8 @@ unset SAFARI_BROWSER_PACING
 | `SAFARI_BROWSER_PACING_SCALE_MS` | 0.8 times the distance from the median to the nearer bound |
 
 Each has its flag: `--pacing`, `--pacing-min-ms`, `--pacing-max-ms`, `--pacing-median-ms`,
-`--pacing-scale-ms`. A number flag needs pacing to be on.
+`--pacing-scale-ms`. A number flag needs pacing to be on. When a step of a script has
+`"pacing": "cauchy"`, the numbers are checked before the first step runs.
 
 The parameters use the same distribution, representability checks, and
 nearly-fixed warning as `wait --jitter`. There is no global seed or

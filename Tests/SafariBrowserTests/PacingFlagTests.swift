@@ -35,6 +35,25 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         XCTAssertGreaterThanOrEqual(number.seconds, 0.15, number.text)
     }
 
+    // spectra-scenario: command-pacing / A flag for one run / the variable of each flag
+    func testEachFlagStandsForItsVariable() throws {
+        let numbers = ["min": "150", "max": "170", "median": "160", "scale": "3"]
+        var expected = ["SAFARI_BROWSER_PACING": "cauchy"]
+        for (name, value) in numbers { expected["SAFARI_BROWSER_PACING_\(name.uppercased())_MS"] = value }
+        for glued in [false, true] {
+            func flag(_ name: String, _ value: String) -> [String] { glued ? ["\(name)=\(value)"] : [name, value] }
+            let flags = flag("--pacing", "cauchy") + numbers.flatMap { flag("--pacing-\($0.key)-ms", $0.value) }
+            let given = try CommandPacing.takeFlags(flags + ["click", "--pacing", "off"], environment: [:])
+            XCTAssertEqual(given.variables, expected)
+            XCTAssertEqual(given.rest, ["click", "--pacing", "off"], "what is behind the command stays with it")
+            let policy = try CommandPacing(environment: given.variables)
+            for _ in 0..<200 {
+                let wait = try XCTUnwrap(policy.prepare()).nanoseconds
+                XCTAssertTrue((150_000_000...170_000_000).contains(wait), "\(wait)")
+            }
+        }
+    }
+
     // spectra-scenario: command-pacing / A flag for one run / flags that cannot be used
     func testAFlagThatCannotBeUsedStopsBeforeTheCommand() async {
         for (flags, command, expected) in [
@@ -44,16 +63,24 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
             (["--pacing", "cauchy", "--pacing-min-ms", "soon"], ["history", "--limit", "0"], "--pacing-min-ms must be a finite number of milliseconds"),
             (["--pacing-min-ms", "5"], ["history", "--limit", "0"], "--pacing-min-ms needs --pacing cauchy"),
             (["--pacing", "off", "--pacing-min-ms", "5"], ["history", "--limit", "0"], "--pacing-min-ms needs --pacing cauchy"),
-            (["--pacing", "cauchy"], ["mcp"], "SAFARI_BROWSER_PACING"),
+            (["--pacing", "cauchy"], ["mcp"], "SAFARI_BROWSER_PACING=cauchy safari-browser mcp"),
+            (["--pacing", "off"], ["mcp"], "SAFARI_BROWSER_PACING=off safari-browser mcp"),
+            (["--pacing", "fast"], ["--help"], "--pacing must be cauchy or off"),
+            (["--pacing", "cauchy", "--pacing-max-ms", "3600001"], ["history", "--limit", "0"], "--pacing-max-ms"),
+            (["--pacing", "cauchy", "--pacing-max-ms", "2500"], ["history", "--limit", "0"], "--pacing-max-ms"),
+            (["--pacing-mn-ms", "5"], ["history", "--limit", "0"], "'--pacing-mn-ms' is not a pacing flag. They are --pacing cauchy|off, --pacing-min-ms, --pacing-max-ms, --pacing-median-ms and --pacing-scale-ms"),
+            (["--pacing cauchy"], ["history", "--limit", "0"], "'--pacing cauchy' is not a pacing flag"),
             ([], ["history", "--limit", "0", "--pacing", "cauchy"], "--pacing goes before the command"),
         ] {
             let result = await run(flags, command)
             XCTAssertEqual(result.code, 64, "\(flags) \(command)")
             XCTAssertTrue(result.text.contains(expected), "\(flags) \(command): \(result.text)")
+            XCTAssertEqual(result.text.contains("goes before the command"), flags.isEmpty, "\(flags) \(command): \(result.text)")
         }
         let help = await run(["--pacing", "cauchy"], ["--help"])
         XCTAssertEqual(help.code, 0)
-        XCTAssertTrue(help.text.contains("--pacing cauchy|off"), help.text)
+        let words = help.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        XCTAssertTrue(words.contains("--pacing cauchy before the command waits a random while after it, and --pacing off does not wait."), help.text)
     }
 
     private struct Recorder: StepDispatcher {
@@ -65,7 +92,54 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// Runs, for each step, a command that fails before it opens a file of the user, with what the step was given.
+    private struct Timed: StepDispatcher {
+        final class Seen: @unchecked Sendable { let lock = NSLock(); var waited: [Bool] = [] }
+        let seen = Seen()
+        func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
+            let numbers = ["SAFARI_BROWSER_PACING_MIN_MS": "600", "SAFARI_BROWSER_PACING_MEDIAN_MS": "610", "SAFARI_BROWSER_PACING_MAX_MS": "620"]
+            let start = ContinuousClock.now
+            _ = await CLIExecution.execute(arguments: ["history", "--limit", "0"], environment: numbers.merging(CommandPacing.variables, uniquingKeysWith: { $1 }), diagnosticSink: { _, _ in })
+            let spent = start.duration(to: .now)
+            seen.lock.withLock { seen.waited.append(spent >= .milliseconds(600)) }
+            return ""
+        }
+    }
+
     // spectra-scenario: command-pacing / A flag for one run / a step with its own pacing
+    func testTheStepsOfAScriptWaitAsTheRunOrTheStepSays() async throws {
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("steps-\(UUID().uuidString).json")
+        try Data(#"[{"cmd":"get url"},{"cmd":"get url","pacing":"cauchy"},{"cmd":"get url","pacing":"off"}]"#.utf8).write(to: script)
+        defer { try? FileManager.default.removeItem(at: script) }
+        for (flags, expected) in [([], [false, true, false]), (["--pacing", "cauchy"], [true, true, false])] {
+            let steps = Timed(), output = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO)
+            output.start()
+            let result = await ExecCommand.$stepDispatcher.withValue(steps) { await run(flags, ["exec", "--script", script.path]) }
+            let printed = output.stop()
+            XCTAssertEqual(result.code, 0, result.text)
+            XCTAssertEqual(steps.seen.waited, expected, "\(flags): \(printed)")
+        }
+    }
+
+    // spectra-scenario: command-pacing / A flag for one run / a number that a paced step cannot use
+    func testANumberThatAPacedStepCannotUseStopsBeforeTheFirstStep() async throws {
+        for (pacing, reached) in [("cauchy", false), ("off", true)] {
+            let recorder = Recorder()
+            let source = #"[{"cmd":"get url"},{"cmd":"get url","pacing":"\#(pacing)"}]"#
+            let output = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO)
+            output.start()
+            var failure: Error?
+            do {
+                try await ExecCommand.parse([]).execute(source: source, pacingEnabled: false, daemonOptedIn: false, viaDaemon: { _, _ in nil },
+                                                        environment: ["SAFARI_BROWSER_PACING_MIN_MS": "x"], stepDispatcher: recorder)
+            } catch { failure = error }
+            _ = output.stop()
+            XCTAssertEqual(recorder.seen.modes.count, reached ? 2 : 0, pacing)
+            XCTAssertEqual(failure.map { "\($0)".contains("SAFARI_BROWSER_PACING_MIN_MS must be a finite number") } ?? true, true, "\(String(describing: failure))")
+            XCTAssertEqual(failure == nil, reached)
+        }
+    }
+
     func testAStepCanHaveItsOwnPacing() async throws {
         let source = #"[{"cmd":"get url"},{"cmd":"get url","pacing":"cauchy"},{"cmd":"get url","pacing":"off"}]"#
         let recorder = Recorder()
@@ -81,9 +155,13 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         let shown = try await CommandPacing.$variables.withValue(["SAFARI_BROWSER_PACING": "cauchy", "SAFARI_BROWSER_PACING_MIN_MS": "7"]) {
             try await CommandDispatch.runSubprocess(executable: "/usr/bin/env", arguments: [])
         }.split(separator: "\n")
-        XCTAssertEqual(shown.filter { $0.hasPrefix("SAFARI_BROWSER_PACING") }.sorted(), ["SAFARI_BROWSER_PACING=cauchy", "SAFARI_BROWSER_PACING_MIN_MS=7"])
+        // The shell of the developer can have others of these variables, so only the two that were given are compared.
+        XCTAssertEqual(shown.filter { $0.hasPrefix("SAFARI_BROWSER_PACING=") || $0.hasPrefix("SAFARI_BROWSER_PACING_MIN_MS=") }.sorted(), ["SAFARI_BROWSER_PACING=cauchy", "SAFARI_BROWSER_PACING_MIN_MS=7"])
         XCTAssertTrue(shown.contains { $0.hasPrefix("PATH=") }, "the process keeps the other variables")
-        // Any other value is a mistake in the script.
+    }
+
+    // spectra-scenario: script-exec / a pacing that is not one / the values
+    func testAnotherPacingIsAMistakeInTheScript() {
         for bad in ["\"fast\"", "true", "null"] {
             XCTAssertThrowsError(try ScriptInterpreter.parseScript(source: #"[{"cmd":"get url","pacing":\#(bad)}]"#, maxSteps: 9), bad) {
                 XCTAssertEqual(($0 as? ScriptParseError)?.code, "invalidStepSchema", bad)
@@ -111,6 +189,9 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         await DaemonDispatch.registerPhase1Handlers(on: server, cache: PreCompiledScripts.CompileCache())
         try await server.start(socketPath: folder + "/s")
         let fd = try TestUnixSocket.connect(path: folder + "/s")
+        XCTAssertThrowsError(try DaemonDispatch.stepsToRun(#"[{"cmd":"get url"},{"cmd":"get url","pacing":"cauchy"}]"#, maxSteps: 9)) {
+            XCTAssertTrue("\($0)".contains("runs as its own command"), "\($0)")
+        }
         // Its first step has a false condition and the second is the paced one, so nothing here can reach Safari.
         try TestUnixSocket.writeLine(fd: fd, line: #"{"method":"exec.runScript","params":{"steps":[{"cmd":"get url","if":"$no exists"},{"cmd":"get url","if":"$no exists","pacing":"cauchy"}]},"requestId":1}"#)
         let answer = try TestUnixSocket.readLine(fd: fd)

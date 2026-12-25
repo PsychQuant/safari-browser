@@ -230,6 +230,27 @@ class CommandPacingTests(unittest.TestCase):
             self.assertGreaterEqual(run([], None, 'cauchy'), 3, 'a step can turn its own pacing on')
             self.assertLess(run([], None, None), 3)
 
+    # spectra-scenario: script-exec / the program of a step / called by its name
+    def test_the_steps_run_the_program_that_runs_whatever_it_was_called(self):
+        # A shell that finds the program through PATH gives it its bare name. That name was then looked up in the
+        # current directory: no step ran, or another file there did.
+        for other in (False, True):
+            with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
+                env, mark = environment(directory, 'off'), Path(directory, 'ran')
+                programs, here = Path(directory, 'bin'), Path(directory, 'here')
+                programs.mkdir(); here.mkdir()
+                Path(programs, 'safari-browser').symlink_to(BIN)
+                env['PATH'] = str(programs) + ':/usr/bin:/bin'
+                if other:
+                    Path(here, 'safari-browser').write_text('#!/bin/sh\n: > %s\n' % mark)
+                    Path(here, 'safari-browser').chmod(0o755)
+                missing = str(Path(directory, 'owned-does-not-exist.js'))
+                script = json.dumps([{'cmd': 'js', 'args': ['--file', missing], 'onError': 'continue'}])
+                result = subprocess.run(['safari-browser', 'exec'], env=env, cwd=here, input=script.encode(), capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertIn('owned-does-not-exist.js', json.loads(result.stdout)[0]['error']['message'])
+                self.assertFalse(mark.exists(), 'the file of that name in the current directory did not run')
+
     def test_runtime_error_pacing_matches_standalone_and_both_mcp_modes(self):
         with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
             env = environment(directory)

@@ -47,7 +47,9 @@ enum CommandDispatch {
         }
 
         let invocation = invocation(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs)
-        return try await runner(currentExecutablePath(), invocation)
+        // The file that runs, not the name it was called by: called through PATH, that name would be looked up in the
+        // current directory (#289).
+        return try await runner(MCPWorkerContext.executableURL().path, invocation)
     }
 
     /// The argument list of the child that runs one step. Pure, so the shape is testable.
@@ -139,13 +141,6 @@ enum CommandDispatch {
         private var data = Data()
         func set(_ value: Data) { lock.lock(); defer { lock.unlock() }; data = value }
         var value: Data { lock.lock(); defer { lock.unlock() }; return data }
-    }
-
-    private static func currentExecutablePath() -> String {
-        // ProcessInfo's arguments[0] is reliable when invoked via PATH
-        // resolution by the shell; fall back to /proc-style introspection
-        // on macOS via _NSGetExecutablePath if needed (kept simple here).
-        return CommandLine.arguments.first ?? "safari-browser"
     }
 }
 

@@ -78,18 +78,27 @@ enum DaemonDispatch {
         }
     }
 
+    /// The steps of a request. The daemon runs them without a wait between them. The CLI does not send it a script with
+    /// a paced step (#289); one that comes anyway is refused here, so before its first step, not run faster than it asks.
+    static func stepsToRun(_ source: String, maxSteps: Int) throws -> [ScriptStep] {
+        let steps: [ScriptStep]
+        do {
+            steps = try ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)
+        } catch let parse as ScriptParseError {
+            throw ExecRunScriptError.parseError(parse.code, parse.message)
+        } catch {
+            throw ExecRunScriptError.parseError("invalidScriptFormat", "\(error)")
+        }
+        guard !steps.contains(where: { $0.pacing == .cauchy }) else {
+            throw ExecRunScriptError.malformedEnvelope("a step with \"pacing\": \"cauchy\" runs as its own command, not in the daemon")
+        }
+        return steps
+    }
+
     /// Errors raised by `exec.runScript` for envelope-level problems.
     /// Per-step errors are recorded inside the returned result array;
     /// these only fire for malformed envelopes that the daemon cannot
     /// recover from.
-    /// The daemon runs steps without a wait between them. The CLI does not send it a script with a paced step (#289);
-    /// one that comes anyway is refused before its first step, not run faster than it asks.
-    static func refusePacedSteps(_ steps: [ScriptStep]) throws {
-        guard !steps.contains(where: { $0.pacing == .cauchy }) else {
-            throw ExecRunScriptError.malformedEnvelope("a step with \"pacing\": \"cauchy\" runs as its own command, not in the daemon")
-        }
-    }
-
     enum ExecRunScriptError: Error, CustomStringConvertible {
         case malformedEnvelope(String)
         case parseError(String, String)
@@ -213,15 +222,7 @@ enum DaemonDispatch {
                 guard let stepsJSON = String(data: stepsData, encoding: .utf8) else {
                     throw ExecRunScriptError.malformedEnvelope("steps could not be re-encoded as UTF-8")
                 }
-                let parsedSteps: [ScriptStep]
-                do {
-                    parsedSteps = try ScriptInterpreter.parseScript(source: stepsJSON, maxSteps: maxSteps)
-                } catch let parse as ScriptParseError {
-                    throw ExecRunScriptError.parseError(parse.code, parse.message)
-                } catch {
-                    throw ExecRunScriptError.parseError("invalidScriptFormat", "\(error)")
-                }
-                try refusePacedSteps(parsedSteps)
+                let parsedSteps = try stepsToRun(stepsJSON, maxSteps: maxSteps)
 
                 let context = DaemonRequestContext.current ?? DaemonRequestContext()
                 try context.configureDialogProbe(probeOptions)
