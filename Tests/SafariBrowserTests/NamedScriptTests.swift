@@ -49,6 +49,8 @@ final class NamedScriptTests: XCTestCase {
         var safari = PinFakeSafari()
         let page = FakePage()
         private(set) var steps: [[String]] = [], osascript: [(arguments: [String], input: String)] = [], notes: [String] = []
+        /// Whether the process of each step keeps away from the daemon.
+        private(set) var avoided: [Bool] = []
         /// How long each script for `osascript` may take, as its caller said.
         private(set) var limits: [TimeInterval?] = []
         var answer: ([String]) -> String = { _ in "" }
@@ -60,7 +62,7 @@ final class NamedScriptTests: XCTestCase {
         func run(_ name: String, _ options: [String], in library: ScriptLibrary, environment: [String: String] = [:]) async throws -> (output: String, stopped: Bool) {
             let processes = ScriptProcesses(
                 step: { [self] _, arguments, note in
-                    steps.append(arguments)
+                    steps.append(arguments); avoided.append(CommandDispatch.avoidsDaemon)
                     if !stderr.isEmpty { note(stderr) }
                     if fails(arguments) { throw SafariBrowserError.appleScriptFailed("it failed") }
                     return answer(arguments).trimmingCharacters(in: .newlines)   // as `CommandDispatch.runSubprocess` does
@@ -220,12 +222,15 @@ final class NamedScriptTests: XCTestCase {
     // spectra-scenario: script-library / Running a script / what is written where
     func testTheCommandsWriteToTheRightPlace() async throws {
         try write("none", "[]", to: root.appendingPathComponent("named"))
-        for (words, stdout, stderr) in [(["run", "none"], "[]\n", ""), (["show", "none"], "[]\n", "directory: "), (["list"], "none\tdirectory\t\t\n", "")] {
+        for (words, stdout, stderr) in [(["run", "none"], "[]\n", ""), (["show", "none"], "[]\n", "directory: "), (["list"], "none\tdirectory\t\t\n", ""), (["list", "--json"], nil, "")] as [([String], String?, String)] {
             let command = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script"] + words + ["--dir", root.appendingPathComponent("named").path]) as? any AsyncParsableCommand)
             let written = try await output { var command = command; try await command.run() }
-            XCTAssertEqual(written.stdout, stdout, "\(words)")
+            if let stdout { XCTAssertEqual(written.stdout, stdout, "\(words)") } else { XCTAssertNoThrow(try JSONSerialization.jsonObject(with: Data(written.stdout.utf8)), written.stdout) }
             XCTAssertTrue(stderr.isEmpty ? written.stderr.isEmpty : written.stderr.hasPrefix(stderr) && written.stderr.hasSuffix("none.json\n"), "\(words): \(written.stderr)")
         }
+        let save = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script", "save", "kept", "--script", root.appendingPathComponent("named/none.json").path, "--to", "global"]) as? ScriptCommand.Save)
+        let saved = try await output { try save.save(in: library()) }
+        XCTAssertEqual(saved.stdout, personal.appendingPathComponent("kept.json").path + "\n"); XCTAssertEqual(saved.stderr, "")
         // A run that has something to say, and a step whose process writes to stderr.
         try write("one", #"[{"cmd": "get url"}]"#, to: root.appendingPathComponent("named"))
         let run = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script", "run", "one"]) as? ScriptCommand.Run)
@@ -395,6 +400,8 @@ final class NamedScriptTests: XCTestCase {
             // What a step captures is there for `after`, and not for `before`, also when both ask the same.
             (#"{"steps": [{"cmd": "get url", "var": "u", "before": {"js": "x", "equals": "$u"}, "after": {"js": "x", "equals": "$u", "within": 0}}]}"#, "$u is neither"),
             (#"{"params": {"a": {}}, "steps": [{"cmd": "js", "args": ["${raw:a}"]}]}"#, "raw"),
+            (#"{"params": {"a": {}}, "steps": [{"cmd": "get url", "after": {"js": "${raw:a}", "equals": "x"}}]}"#, "raw"),
+            (#"{"params": {"a": {}}, "steps": [{"cmd": "get url", "var": "u"}, {"cmd": "get url", "if": "$u equals \"${raw:a}\""}]}"#, "raw"),
             (#"{"params": {"a": {}}, "steps": [{"cmd": "get url", "var": "a"}]}"#, "'a', which is a parameter"),
             (#"{"params": {"a": {}}, "steps": [{"cmd": "js", "args": ["$b"]}]}"#, "$b is neither"),
             (#"{"params": {"a": {"required": "no"}}, "steps": []}"#, "required"),
@@ -669,6 +676,10 @@ final class NamedScriptTests: XCTestCase {
         for text in [run.output] + machine.notes { XCTAssertFalse(text.contains("ss$w"), text) }
         XCTAssertTrue(run.output.contains("x.example\\/?p=(secret)"), run.output)
         XCTAssertTrue(machine.notes.contains("title (secret) here\n"), "\(machine.notes)")
+        XCTAssertEqual(machine.avoided, [true, true, true], "the daemon writes the answer of a page to its log")
+        try write("open", #"[{"cmd": "get url"}]"#, to: project)
+        let without = Machine(); _ = try await without.run("open", ["--window-id", "4711"], in: library())
+        XCTAssertEqual(without.avoided, [false], "a run without a secret")
         let results = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(run.output.utf8)) as? [[String: Any]])
         XCTAssertEqual(results.map { $0["value"] as? String }, ["", "", "(secret)", "https://x.example/?p=(secret)", #"{"p":"(secret)"}"#])
         do {
@@ -683,6 +694,23 @@ final class NamedScriptTests: XCTestCase {
             _ = try await SecretStepDispatcher(secrets: ScriptSecrets([secret])).dispatch(cmd: "wait", args: ["--js", "'" + secret + "'"], sharedTargetArgs: [])
             XCTFail("a secret went to a process of its own")
         } catch let error as ScriptDispatchError { XCTAssertFalse(error.message.contains("ss$w"), error.message) }
+    }
+
+    /// The process of a step as it is started: what it writes to stderr goes where the run says, and it is told to keep away
+    /// from the daemon.
+    func testTheProcessOfAStepKeepsAwayFromTheDaemon() async throws {
+        for avoids in [true, false] {
+            let notes = ExecSubprocessOutputTests.Output()
+            let said = try await CommandDispatch.$avoidsDaemon.withValue(avoids) {
+                try await ScriptProcesses().step("/bin/sh", ["-c", "echo note >&2; env"]) { notes.append($0) }
+            }
+            XCTAssertEqual(notes.text, "note\n")
+            let environment = Dictionary(said.split(separator: "\n").compactMap { line -> (String, String)? in
+                let pair = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false); return pair.count == 2 ? (String(pair[0]), String(pair[1])) : nil
+            }) { $1 }
+            XCTAssertEqual(SafariBridge.shouldUseDaemon(flag: false, env: environment, socketExists: { _ in true }), !avoids)
+            XCTAssertEqual(environment["PATH"], ProcessInfo.processInfo.environment["PATH"], "the rest is as it was")
+        }
     }
 
     // spectra-scenario: script-library / Secrets / a step with a secret does what the command does

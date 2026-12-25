@@ -30,6 +30,8 @@ struct ScriptSecrets: Sendable {
         return (try? encoder.encode(value)).map { String(String(decoding: $0, as: UTF8.self).dropFirst().dropLast()) } ?? value
     }
 
+    var isEmpty: Bool { forms.isEmpty }
+
     func isIn(_ text: String) -> Bool { forms.contains { text.range(of: $0, options: .literal) != nil } }
 
     /// Writes what the process of a step wrote to its stderr.
@@ -63,7 +65,8 @@ struct ScriptProcesses: Sendable {
 
 /// Runs the steps that have a secret in their arguments in this process, and the others as `exec` does (#493). Every
 /// process shows its arguments to all others, so a secret must not become one: not of a child, not of `osascript`, which
-/// therefore gets such a script on its standard input. The daemon does not get it either; it writes requests to its log.
+/// therefore gets such a script on its standard input. No step of a run with a secret goes to the daemon: it writes
+/// requests and results to its log, and the page can answer any step with the secret.
 /// The target of the whole script is not looked at: it is in the arguments of this process already.
 struct SecretStepDispatcher: StepDispatcher {
     let secrets: ScriptSecrets
@@ -109,7 +112,9 @@ struct SecretStepDispatcher: StepDispatcher {
         let write = secrets.writer(to: note)
         guard ([cmd] + args).contains(where: secrets.isIn) else {
             // Its page can still answer with a secret.
-            return try await CommandDispatch.dispatch(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs) { try await processes.step($0, $1, write) }
+            return try await CommandDispatch.$avoidsDaemon.withValue(!secrets.isEmpty) {
+                try await CommandDispatch.dispatch(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs) { try await processes.step($0, $1, write) }
+            }
         }
         if let why = Self.obstacle(cmd: cmd, args: args) { throw ScriptDispatchError.secretInAnArgument(why) }
         let step = Self.parts(cmd: cmd, args: args)

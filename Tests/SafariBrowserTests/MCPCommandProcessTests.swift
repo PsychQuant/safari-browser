@@ -3,7 +3,84 @@ import Darwin
 import XCTest
 @testable import SafariBrowser
 
+/// What a caller sets and asks of a child, with Foundation's `Process` and with the one of this program.
+private protocol StartsAProgram: AnyObject {
+    var executableURL: URL? { get set }
+    var arguments: [String]? { get set }
+    var environment: [String: String]? { get set }
+    var standardInput: Any? { get set }
+    var standardOutput: Any? { get set }
+    var standardError: Any? { get set }
+    var terminationStatus: Int32 { get }
+    func run() throws
+    func waitUntilExit()
+}
+extension Process: StartsAProgram {}
+extension MCPCommandProcess: StartsAProgram {}
+
 final class MCPCommandProcessTests: XCTestCase {
+    /// Outside of MCP only the characters of the arguments may differ from what Foundation's `Process` does (#566). Each
+    /// way to start and to end a program is tried with both, and what the program sees has to be the same.
+    // spectra-scenario: js-execution / A program is started as Foundation starts it / what a program sees
+    func testAChildIsStartedAsFoundationStartsIt() throws {
+        // The message of a failure shows what was seen: of a variable only its name, because its value can be a credential.
+        let probe = """
+        import hashlib, json, os, resource, signal, stat, sys
+        def kind(fd):
+            try: s = os.fstat(fd)
+            except OSError: return 'closed'
+            if stat.S_ISFIFO(s.st_mode): return 'pipe'
+            return 'null' if stat.S_ISCHR(s.st_mode) and s.st_rdev == os.stat('/dev/null').st_rdev else 'file'
+        seen = {'arguments': sys.argv[2:], 'folder': os.getcwd(), 'environment': sorted((n, hashlib.sha256(os.fsencode(v)).hexdigest()[:12]) for n, v in os.environ.items()), 'own group': os.getpgrp() == os.getpid(), 'session': os.getsid(0),
+                'umask': os.umask(0), 'nice': os.nice(0), 'blocked': sorted(int(s) for s in signal.pthread_sigmask(signal.SIG_BLOCK, [])),
+                'ignored': sorted(int(s) for s in signal.valid_signals() if signal.getsignal(s) == signal.SIG_IGN), 'streams': [kind(0), kind(1), kind(2)],
+                'open': [fd for fd in range(3, 256) if kind(fd) != 'closed'], 'limits': [resource.getrlimit(r) for r in (resource.RLIMIT_NOFILE, resource.RLIMIT_CORE)]}
+        open(sys.argv[1], 'w').write(json.dumps(seen, sort_keys=True))
+        """
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), file = folder.appendingPathComponent("seen")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let text = folder.appendingPathComponent("text"); try Data("echo x\n".utf8).write(to: text)
+        let inherited = open("/etc/hosts", O_RDONLY); defer { close(inherited) }   // without close-on-exec
+
+        /// What the child of each of the two saw, and how it ended.
+        func seen(ignoring: Bool, _ set: (StartsAProgram) -> Void) -> [String] {
+            [Process() as StartsAProgram, MCPCommandProcess(useMCPIsolation: false)].map { child in
+                try? FileManager.default.removeItem(at: file)
+                child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                child.arguments = ["-c", probe, file.path, "", "a b", "-x", "$(x) '\""]
+                set(child)
+                var blocked = sigset_t(), before = sigset_t(); sigemptyset(&blocked)
+                let signals = ignoring ? [SIGTERM, SIGINT, SIGHUP, SIGPIPE, SIGUSR1] : [], handlers = signals.map { Darwin.signal($0, SIG_IGN) }
+                if ignoring { sigaddset(&blocked, SIGUSR2); sigaddset(&blocked, SIGTERM) }
+                pthread_sigmask(SIG_BLOCK, &blocked, &before)
+                let started: Void? = try? child.run()
+                pthread_sigmask(SIG_SETMASK, &before, nil)
+                for (signal, handler) in zip(signals, handlers) { Darwin.signal(signal, handler) }
+                guard started != nil else { return "not started" }
+                child.waitUntilExit()
+                return "\(child.terminationStatus) " + ((try? String(contentsOf: file, encoding: .utf8)) ?? "")
+            }
+        }
+        func shell(_ line: String) -> (StartsAProgram) -> Void { { $0.executableURL = URL(fileURLWithPath: "/bin/sh"); $0.arguments = ["-c", line] } }
+        func streams(_ stream: @escaping () -> Any?) -> (StartsAProgram) -> Void { { $0.standardInput = stream(); $0.standardOutput = stream(); $0.standardError = stream() } }
+        let ways: [(String, start: Bool, ignoring: Bool, (StartsAProgram) -> Void)] = [
+            ("as it is", true, false, { _ in }), ("signals that the parent ignores or blocks", true, true, { _ in }),
+            ("no streams", true, false, streams { nil }), ("the null device", true, false, streams { FileHandle.nullDevice }), ("pipes", true, false, streams { Pipe() }),
+            ("one pipe for both", true, false, { let pipe = Pipe(); $0.standardOutput = pipe; $0.standardError = pipe }),
+            ("a file", true, false, { let handle = FileHandle(forUpdatingAtPath: text.path); $0.standardOutput = handle; $0.standardError = handle }),
+            ("an empty environment", true, false, { $0.environment = [:] }), ("an environment", true, false, { $0.environment = ["A": "b=c", "PATH": "/bin"] }),
+            ("exit 3", true, false, shell("exit 3")), ("exit 255", true, false, shell("exit 255")), ("KILL", true, false, shell("kill -KILL $$")), ("TERM", true, false, shell("kill -TERM $$")),
+            ("no such program", false, false, { $0.executableURL = folder.appendingPathComponent("none") }), ("a folder", false, false, { $0.executableURL = folder }),
+            ("a file that is no program", false, false, { $0.executableURL = text }),
+        ]
+        for (what, starts, ignoring, set) in ways {
+            let both = seen(ignoring: ignoring, set)
+            XCTAssertEqual(both[1], both[0], what)
+            XCTAssertEqual(both[0] != "not started", starts, "\(what): \(both[0])")
+        }
+    }
+
     private func fixture(_ script: String, isolated: Bool = true) -> MCPCommandProcess {
         let child = MCPCommandProcess(useMCPIsolation: isolated)
         child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -36,6 +113,17 @@ final class MCPCommandProcessTests: XCTestCase {
         child.waitUntilExit()
         XCTAssertEqual(actual, "absent\n")
         XCTAssertEqual(child.terminationStatus, 0)
+    }
+
+    /// `daemon start` uses it when the log cannot be opened, and a child has to start with it.
+    func testTheNullDeviceIsAStreamLikeAnyOther() throws {
+        for isolated in [false, true] {
+            let child = fixture("import os,sys; print('x'); print('y', file=sys.stderr); sys.exit(0 if sys.stdin.read() == '' and os.fstat(1).st_rdev == os.stat('/dev/null').st_rdev else 3)", isolated: isolated)
+            (child.standardInput, child.standardOutput, child.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, FileHandle.nullDevice)
+            try child.run()
+            child.waitUntilExit()
+            XCTAssertEqual(child.terminationStatus, 0, "isolated=\(isolated)")
+        }
     }
 
     /// #566: Foundation's `Process` takes these characters apart, and Swift then still calls the two texts equal.

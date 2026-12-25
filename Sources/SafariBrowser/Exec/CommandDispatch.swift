@@ -113,6 +113,9 @@ enum CommandDispatch {
         return true
     }
 
+    /// Whether the commands that are started here keep away from the daemon, which writes requests and results to its log.
+    @TaskLocal static var avoidsDaemon = false
+
     /// Executes the running `safari-browser` binary with the given
     /// arguments. Drains both pipes concurrently and relays stderr on either
     /// success or failure. Non-zero exit raises an error that
@@ -123,9 +126,11 @@ enum CommandDispatch {
             FileHandle.standardError.write(Data($0.utf8))
         }
     ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
+        let environment = avoidsDaemon ? ProcessInfo.processInfo.environment.merging([MCPWorkerContext.directKey: "1"]) { $1 } : nil
+        return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = MCPCommandProcess()
+                process.environment = environment
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
                 let stdoutPipe = Pipe()

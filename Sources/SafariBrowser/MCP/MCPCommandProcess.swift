@@ -82,7 +82,7 @@ final class MCPCommandProcess: @unchecked Sendable {
                 let end = index == 0 ? pipe.fileHandleForReading : pipe.fileHandleForWriting
                 original = end.fileDescriptor
                 childPipeEnds.append(end)
-            } else if let handle = stream as? FileHandle {
+            } else if let handle = stream as? FileHandle, handle !== FileHandle.nullDevice { // that one has no descriptor
                 original = handle.fileDescriptor
             } else {
                 original = Darwin.open("/dev/null", index == 0 ? O_RDONLY : O_WRONLY)

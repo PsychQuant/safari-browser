@@ -74,6 +74,10 @@ struct NamedScript {
         let secret = Set(parameters.filter(\.secret).map(\.name))
         func usesSecret(_ texts: [String]) -> Bool { !secret.isDisjoint(with: texts.flatMap(VariableStore.references)) }
         var known = Set(parameters.map(\.name))
+        func refuseCode(of texts: [String], _ index: Int) throws {
+            guard let name = texts.flatMap(VariableStore.rawReferences).first(where: { name in parameters.contains { $0.name == name } }) else { return }
+            throw Problem("step \(index): ${raw:\(name)} would make code of a parameter; a parameter is a value, so write $\(name)")
+        }
         for (index, step) in steps.enumerated() {
             guard VariableStore.references(in: step.cmd).isEmpty else {
                 throw Problem("step \(index): no value is put into 'cmd', so what begins with $ there would stay as it is; write it into 'args'")
@@ -82,6 +86,7 @@ struct NamedScript {
                 throw Problem("step \(index): '\(TerminalText.escaped(step.cmd, limit: 80))' is no command that a script can use")
             }
             if let condition = step.ifExpression {
+                try refuseCode(of: [condition], index)
                 do {
                     let name = try ExpressionEvaluator.parse(condition).name
                     guard known.contains(name) else { throw Problem("step \(index): $\(name) in 'if' is neither a parameter nor captured by an earlier step") }
@@ -91,9 +96,7 @@ struct NamedScript {
             // `after` is asked when the step has captured its value.
             let own = known.union(step.varName.map { [$0] } ?? [])
             for (text, known) in (step.args + texts(step.before)).map({ ($0, known) }) + texts(step.after).map({ ($0, own) }) {
-                if let name = VariableStore.rawReferences(in: text).first(where: { name in parameters.contains { $0.name == name } }) {
-                    throw Problem("step \(index): ${raw:\(name)} would make code of a parameter; a parameter is a value, so write $\(name)")
-                }
+                try refuseCode(of: [text], index)
                 let names = VariableStore.references(in: text)
                 if let unknown = names.first(where: { !known.contains($0) }) {
                     throw Problem("step \(index): $\(unknown) is neither a parameter nor captured by an earlier step")
