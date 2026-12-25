@@ -25,7 +25,7 @@ No executable check: the sentence added here only points at the other requiremen
 
 ---
 ### Requirement: Bounded complete probing
-The entry probe SHALL bound each caller wait below 100 ms and SHALL share a total 200 ms probe budget across one logical command and SHALL keep at most one AX worker in flight. A busy worker SHALL cause immediate unprobed without queuing. WebArea descendants SHALL be excluded from native UI inspection; a page ARIA dialog MUST NOT be treated as a native blocker. Deadline, failed native-UI reads, and unexamined truncated native-UI branches SHALL produce unprobed, never clear. Window chrome left out under Requirement: Window chrome exclusion is not a truncated branch. Late results MUST NOT modify a timed-out request's gate cache.
+The entry probe SHALL bound each caller wait below 100 ms and SHALL share a total 200 ms probe budget across one logical command and SHALL keep at most one AX worker in flight. A busy worker SHALL cause immediate unprobed without queuing. WebArea descendants SHALL be excluded from native UI inspection; a page ARIA dialog MUST NOT be treated as a native blocker. The probe SHALL look at the window and the eight levels below it, as the global scanner does; a node of the eighth level that has children is a truncated branch. The text and the buttons of a dialog SHALL come from the dialog and the five levels below it. Deadline, failed native-UI reads, and unexamined truncated native-UI branches SHALL produce unprobed, never clear. Window chrome left out under Requirement: Window chrome exclusion is not a truncated branch. Late results MUST NOT modify a timed-out request's gate cache.
 
 #### Scenario: Provider blocks
 - **WHEN** window ID, role, children, text, or button reading stops responding
@@ -38,6 +38,23 @@ The entry probe SHALL bound each caller wait below 100 ms and SHALL share a tota
 #### Scenario: Deep native dialog
 - **WHEN** an AXDialog exists at depth 3 and all preceding reads succeed
 - **THEN** the probe returns present.
+
+#### Scenario: A window without a dialog
+
+- **WHEN** a Safari window with a page and no dialog is probed, and every read is answered in time
+- **THEN** the probe returns clear, and nothing is printed
+
+##### Example: the levels of a plain window
+
+- **GIVEN** a window as Safari 27.4 has it: split group, tab group, two groups, scroll area, and in it at level 6 the page and a scroll bar
+- **WHEN** the window is probed
+- **THEN** the answer is clear, also when the page has an ARIA dialog; with a sheet at any level down to the eighth, outside of the page, it is present; and with something below the eighth level it is unprobed
+
+##### Example: the text of a dialog
+
+- **GIVEN** a sheet with a text at its fifth level and another text below that
+- **WHEN** the window is probed
+- **THEN** the message is the first text alone
 
 ---
 ### Requirement: Window chrome exclusion
@@ -67,7 +84,7 @@ The list was measured on Safari 27.2 (2026-11-01, #328). The cause of the report
 
 #### Scenario: Window with many tabs
 - **WHEN** the tab bar holds more tab buttons than the node budget and the rest of the window is read completely
-- **THEN** the probe returns clear rather than unprobed. (On Safari 27.2 a normal window is not read completely yet: the page's scroll area sits at the depth limit, #187, so it still answers unprobed until that is fixed.)
+- **THEN** the probe returns clear rather than unprobed.
 
 ---
 ### Requirement: Debug match path
