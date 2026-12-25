@@ -248,6 +248,7 @@ enum DaemonLog {
     /// underlying UTF-8 bytes at a valid character boundary at or below
     /// the cap and appends the truncation marker.
     private static func truncateString(_ s: String) -> String {
+        if isLaterPiece(s) { return "<redacted \(s.utf8.count) bytes>" }
         // Of a long result only the start can end up in the log, so only that is looked at, to the end of an address in it.
         let start = s.unicodeScalars.index(s.startIndex, offsetBy: scannedScalars, limitedBy: s.endIndex) ?? s.endIndex
         let head = s.unicodeScalars[start...].firstIndex(where: URLText.endsAddress) ?? s.endIndex
@@ -268,6 +269,15 @@ enum DaemonLog {
         let prefix = Array(bytes[0..<cut])
         let prefixString = String(decoding: prefix, as: UTF8.self)
         return prefixString + "…(truncated)"
+    }
+
+    /// Whether this is a piece of a large result that the client reads back in several (`ResultSlot.readScript`:
+    /// `<end>:<text>` and U+001E), and not the first one. It can begin in the middle of an address, which is then not known
+    /// for one (#230).
+    private static func isLaterPiece(_ s: String) -> Bool {
+        let scalars = s.unicodeScalars
+        guard scalars.last == "\u{1E}", let colon = scalars.firstIndex(of: ":"), let end = Int(String(scalars[..<colon])) else { return false }
+        return end > ResultSlot.chunkSize
     }
 
     // MARK: - Control-char sanitization (#66)

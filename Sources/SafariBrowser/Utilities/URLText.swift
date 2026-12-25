@@ -75,8 +75,9 @@ enum URLText {
     /// `redactURL` for each address inside a text (#230), at any length. An address starts at a scheme that is followed by
     /// two slashes or backslashes (JSON can write `https:\/\/`) and runs to the next white space, control character,
     /// quote or angle bracket. What follows `data:` or `javascript:` can hold all of these, so it runs to the end of the
-    /// line, or to a quote that no backslash stands before. An address without a scheme (`/p?token=…`) is not told from
-    /// other text and stays.
+    /// line; only when a quote stands right before the scheme does the next quote without a backslash end it. White space
+    /// can follow `javascript:`, but `data: none` is text. An address without a scheme (`/p?token=…`), or with one but
+    /// without the slashes (`about:blank#…`, `mailto:`), is not told from other text and stays.
     static func redactingURLs(in text: String) -> String {
         let ends = endsAddress
         func inScheme(_ s: Unicode.Scalar) -> Bool { s.isASCII && (s.properties.isAlphabetic || ("0"..."9").contains(s) || s == "+" || s == "-" || s == ".") }
@@ -84,17 +85,20 @@ enum URLText {
         var output = String.UnicodeScalarView(), copied = 0, index = 0
         while index < scalars.count {
             defer { index += 1 }
-            guard scalars[index] == ":", index + 1 < scalars.count, !ends(scalars[index + 1]) else { continue }
+            guard scalars[index] == ":", index + 1 < scalars.count else { continue }
             var start = index
             while start > copied, inScheme(scalars[start - 1]) { start -= 1 }
             while start < index, !scalars[start].properties.isAlphabetic { start += 1 }
             guard start < index else { continue }
             let scheme = String(String.UnicodeScalarView(scalars[start..<index])).lowercased()
             let slashes = index + 2 < scalars.count && isSlash(scalars[index + 1]) && isSlash(scalars[index + 2])
-            guard slashes || payloadSchemes.contains(scheme) else { continue }
-            let end = (payloadSchemes.contains(scheme)
-                ? scalars.indices[index...].first { scalars[$0] == "\n" || (scalars[$0] == "\"" && scalars[$0 - 1] != "\\") }
+            let payload = payloadSchemes.contains(scheme)
+            guard slashes || scheme == "javascript" || (payload && !ends(scalars[index + 1])) else { continue }
+            let quoted = start > 0 && scalars[start - 1] == "\""
+            let end = (payload
+                ? scalars.indices[(index + 1)...].first { scalars[$0] == "\n" || (quoted && scalars[$0] == "\"" && scalars[$0 - 1] != "\\") }
                 : scalars[index...].firstIndex(where: ends)) ?? scalars.count
+            guard end > index + 1 else { continue }
             output.append(contentsOf: scalars[copied..<start])
             output.append(contentsOf: redactURL(String(String.UnicodeScalarView(scalars[start..<end])), limit: .max).unicodeScalars)
             copied = end

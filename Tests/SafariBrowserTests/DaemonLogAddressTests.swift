@@ -20,7 +20,13 @@ final class DaemonLogAddressTests: XCTestCase {
             ("https://h.example/a;jsessionid=SECRET/b", "https://h.example/a;…/b"),
             ("data:text/html,SECRET", "data:…"),
             ("data:text/html,<p title='a'>SECRET</p>", "data:…"),
+            (#"data:text/html,<input value="SECRET"> SECRET"#, "data:…"),
+            ("data:text/html,SECRET\nend", "data:…\nend"),
             ("javascript:go('SECRET')", "javascript:…"),
+            (#"JavaScript:go("a","SECRET")"#, "JavaScript:…"),
+            ("javascript: go('SECRET')", "javascript:…"),
+            (#"javascript:"SECRET""#, "javascript:…"),
+            (#"{"javascript:", "https://b.example/"}"#, #"{"javascript:", "https://b.example/"}"#),
             (#"{"data:text/html,<a href=\"x\">SECRET</a>", "https://b.example/"}"#, #"{"data:…", "https://b.example/"}"#),
             ("<a href=https://h.example/p?x=SECRET>text</a>", "<a href=https://h.example/p?…>text</a>"),
             (#"x:\\srv\share?SECRET rest"#, #"x:\\srv\share?… rest"#),
@@ -50,6 +56,18 @@ final class DaemonLogAddressTests: XCTestCase {
             let far = try logged(query + " https://me:SECRETSECRET@b.example/ " + String(repeating: "y", count: 1000))
             XCTAssertEqual(far, "https://a.example/?… https://…@b.example/…(truncated)", "\(start)")
         }
+    }
+
+    // spectra-scenario: persistent-daemon / An address in the log has no query / a large result that is read back in pieces
+    func testALaterPieceOfALargeResultIsLoggedAsItsSize() throws {
+        let slot = ResultSlot.make(), size = ResultSlot.chunkSize
+        XCTAssertTrue(slot.readScript(offset: 0, total: 1).contains(#"return e + ':' + t.substring(a, e) + '\u001e'"#), "the form of a piece")
+        for text in ["f.pdf?X-Amz-Signature=SECRET", "\u{301}?sig=SECRET", "SECRET"] {
+            let piece = "\(size + text.utf16.count):\(text)\u{1E}"
+            XCTAssertEqual(try logged(piece), "<redacted \(piece.utf8.count) bytes>", text)
+        }
+        XCTAssertEqual(try logged("\(size):https://h.example/p?sig=SECRET\u{1E}"), "\(size):https://h.example/p?…\\x1E", "the first piece begins with the result")
+        XCTAssertEqual(try logged("\(size + 5): lines"), "\(size + 5): lines", "text that is no piece")
     }
 
     // spectra-scenario: persistent-daemon / An address in the log has no query / the target of a request
