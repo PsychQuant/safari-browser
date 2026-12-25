@@ -26,6 +26,7 @@ final class ScopedDialogCommandTests: XCTestCase {
         XCTAssertFalse(message.contains("dialog list again"))
         XCTAssertTrue(message.contains("--window-id"))
         XCTAssertTrue(message.contains("manually"))
+        XCTAssertTrue(message.contains("with the same `--profile` in both commands if one was given"))
     }
 
     private func observation(_ provider: DialogTreeScannerTests.Provider = DialogTreeScannerTests.dialog) -> WindowDialogObservation {
@@ -38,9 +39,9 @@ final class ScopedDialogCommandTests: XCTestCase {
                      ["--button", "Continue", "--window-id", "42"],
                      ["--button", "Continue", "--expect-window-id", "42", "--expect-message", "Source Body"]] {
             let command = try DialogDismissCommand.parse(args)
-            let expectedScope: Int? = args.count == 2 ? nil : 42
+            let expectedScope: DialogScope? = args.count == 2 ? nil : .window(42)
             var inspections = 0, presses = 0
-            try command.execute(inspect: { scope in
+            try command.execute(in: expectedScope, inspect: { scope in
                 XCTAssertEqual(scope, expectedScope)
                 inspections += 1
                 return observation()
@@ -64,7 +65,7 @@ final class ScopedDialogCommandTests: XCTestCase {
         multiple.nodes[1]!.children.append(10)
         multiple.nodes[10] = .init(role: "AXSheet")
         for value in [WindowDialogObservation.unavailable(reason: "incomplete"), observation(other), observation(multiple)] {
-            XCTAssertThrowsError(try command.execute(inspect: { _ in value },
+            XCTAssertThrowsError(try command.execute(in: .window(42), inspect: { _ in value },
                 press: { _, _, _ in XCTFail("unconfirmed candidate must not press"); return .pressed }))
         }
     }
@@ -80,7 +81,7 @@ final class ScopedDialogCommandTests: XCTestCase {
             default: p.nodes[2]!.children = [3, 4, 7, 6]
             }
             let reread = DialogTreeScanner<DialogTreeScannerTests.Provider>().scan(provider: p, deadline: .now() + 1)
-            XCTAssertThrowsError(try command.execute(inspect: { _ in observation() },
+            XCTAssertThrowsError(try command.execute(in: .window(42), inspect: { _ in observation() },
                 press: { expectedID, _, decide in
                     DialogPressExecutor.perform(snapshot: reread, deadline: .now() + 1, session: .init { [:] },
                         expectedWindowID: expectedID, decide: decide,
@@ -94,17 +95,17 @@ final class ScopedDialogCommandTests: XCTestCase {
             var p = DialogTreeScannerTests.dialog
             if title == "Continue" { p.nodes[6]!.title = "Continue" }
             let command = try DialogDismissCommand.parse(["--button", title, "--window-id", "42"])
-            XCTAssertThrowsError(try command.execute(inspect: { _ in observation(p) },
+            XCTAssertThrowsError(try command.execute(in: .window(42), inspect: { _ in observation(p) },
                 press: { _, _, _ in XCTFail("button must be uniquely named"); return .pressed }))
         }
     }
 
     func testScopedListingNamesStableIDAndRecoveryScope() throws {
-        let text = try DialogListCommand.output(for: observation().scanResult, windowID: 42)
+        let text = try DialogListCommand.output(for: observation().scanResult, scope: .window(42), windowID: 42)
         XCTAssertEqual(text.components(separatedBy: "\n").first, "blocking dialog present")
         XCTAssertTrue(text.contains("Safari window id 42"))
         XCTAssertTrue(text.contains("dialog dismiss --window-id 42 --button"))
-        let none = try DialogListCommand.output(for: .none, windowID: 42)
+        let none = try DialogListCommand.output(for: .none, scope: .window(42))
         XCTAssertEqual(none, "Safari window id 42\nno blocking dialog found")
         XCTAssertTrue(SafariBrowserError.noBlockingDialog().localizedDescription.contains("exposes"))
         XCTAssertTrue(SafariBrowserError.noBlockingDialog().localizedDescription.contains("manually"))
@@ -201,14 +202,15 @@ final class ScopedDialogCommandTests: XCTestCase {
                     .init(message: "Source Body", buttons: ["Cancel", "Continue"])) + "\n")
                 XCTAssertTrue(listing.contains("  safari-browser dialog dismiss --button "), listing)
                 XCTAssertFalse(listing.contains("window"), listing)
+                var dismissal = ""
+                let pressed = try await pressing(DialogTreeScannerTests.dialog) {
+                    dismissal = try await self.captured { try await DialogDismissCommand.parse(["--button", "Continue"]).run() }
+                }
+                XCTAssertEqual(pressed, [7])
+                XCTAssertFalse(dismissal.contains("window id"), dismissal)
+                XCTAssertTrue(dismissal.hasSuffix("pressed; a dialog is still present: \"Source Body\"\n"), dismissal)
             }
         }
-        let dismissal = try await captured {
-            try DialogDismissCommand.parse(["--button", "Continue"]).execute(
-                inspect: { _ in self.observation() }, press: { _, _, _ in .pressed })
-        }
-        XCTAssertFalse(dismissal.contains("window id"), dismissal)
-        XCTAssertTrue(dismissal.hasSuffix("pressed; a dialog is still present: \"Source Body\"\n"), dismissal)
     }
 
     // spectra-scenario: scoped-dialog-inspection / After the press / what is said
@@ -224,14 +226,22 @@ final class ScopedDialogCommandTests: XCTestCase {
             (observation(two), ["--window-id", "42"], "pressed; more than one dialog is now present in Safari window id 42; inspect Safari before another action\n", ""),
             (none, [], "pressed; no dialog remains\n", note),
             (none, ["--window-id", "42"], "inspection scope: Safari window id 42\npressed; no dialog remains\n", note),
+            (observation(two), ["--profile", "Work"], "pressed; more than one dialog is now present in the windows of profile \"Work\"; inspect Safari before another action\n", ""),
+            (none, ["--profile", "Work"], "inspection scope: the windows of profile \"Work\"\npressed; no dialog remains\n", note),
             (incomplete, [], "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.\n", note),
+            (incomplete, ["--window-id", "42"], "inspection scope: Safari window id 42\npressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.\n", note),
+            (incomplete, ["--profile", "Work"], "inspection scope: the windows of profile \"Work\"\npressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.\n", note),
+            (.unavailable(reason: "locked"), ["--profile", "Work"], "inspection scope: the windows of profile \"Work\"\npressed; could not re-check: \(SafariBrowserError.guiSessionLocked.localizedDescription)\n", ""),
+            (.unavailable(reason: "unavailable"), ["--profile", "Work"], "inspection scope: the windows of profile \"Work\"\npressed; could not re-check: \(SafariBrowserError.guiSessionUnavailable.localizedDescription)\n", ""),
+            (.unavailable(reason: "denied"), ["--profile", "Work"], "inspection scope: the windows of profile \"Work\"\npressed; could not re-check (Accessibility no longer available)\n", ""),
         ] as [(WindowDialogObservation, [String], String, String)] {
+            let scope: DialogScope? = args.isEmpty ? nil : args[0] == "--profile" ? .init(windowIDs: [42, 43], label: "the windows of profile \"Work\"") : .window(42)
             var reads = 0
             let command = try DialogDismissCommand.parse(["--button", "Continue"] + args)
             var errors = ""
             let output = try await captured {
                 errors = try await self.captured(STDERR_FILENO) {
-                    try command.execute(inspect: { _ in reads += 1; return reads == 1 ? self.observation() : after }, press: { _, _, _ in .pressed })
+                    try command.execute(in: scope, inspect: { _ in reads += 1; return reads == 1 ? self.observation() : after }, press: { _, _, _ in .pressed })
                 }
             }
             XCTAssertTrue(output.hasSuffix(said), output)
@@ -266,7 +276,7 @@ final class ScopedDialogCommandTests: XCTestCase {
         two.nodes[1]!.children.append(10)
         two.nodes[10] = .init(role: "AXSheet")
         let scan = observation(two).scanResult
-        XCTAssertThrowsError(try DialogListCommand.output(for: scan, windowID: 42)) { error in
+        XCTAssertThrowsError(try DialogListCommand.output(for: scan, scope: .window(42))) { error in
             XCTAssertTrue(error.localizedDescription.contains("in Safari window id 42"), error.localizedDescription)
             XCTAssertFalse(error.localizedDescription.contains("close the extra window"), error.localizedDescription)
         }
@@ -276,7 +286,7 @@ final class ScopedDialogCommandTests: XCTestCase {
         }
         for args in [["--window-id", "42"], ["--expect-window-id", "42", "--expect-message", "Source Body"]] {
             let command = try DialogDismissCommand.parse(["--button", "Continue"] + args)
-            XCTAssertThrowsError(try command.execute(inspect: { _ in observation(two) }, press: { _, _, _ in .pressed })) {
+            XCTAssertThrowsError(try command.execute(in: .window(42), inspect: { _ in observation(two) }, press: { _, _, _ in .pressed })) {
                 XCTAssertTrue($0.localizedDescription.contains("in Safari window id 42"), $0.localizedDescription)
             }
         }

@@ -730,7 +730,7 @@ target was in the background. Normal non-empty results add no activity query.
 The diagnostic uses a direct osascript call with a 0.3-second timeout plus the
 existing maximum one-second termination grace, without requiring AX permission.
 
-`dialog list` waits up to 800 ms for a complete inspection of all windows. Unresponsive windows, failed reads or traversal limits produce a nonzero incomplete-inspection error, never a successful “no dialog” answer. Entry and global probes share one worker; retry after an in-flight inspection finishes. Dismissal re-reads synchronously and refuses an incomplete or expired observation before pressing a named button.
+`dialog list` waits up to 800 ms for a complete inspection of all windows. Unresponsive windows, failed reads or traversal limits produce a nonzero incomplete-inspection error, never a successful “no dialog” answer. `--window` and `--profile` first ask Safari for its windows, which has the time limit of any other script (30 s); when Safari does not answer that, use `--window-id` without `--profile`, which asks it nothing. Entry and global probes share one worker; retry after an in-flight inspection finishes. Dismissal re-reads synchronously and refuses an incomplete or expired observation before pressing a named button.
 
 Dialog messages include Safari’s read-only alert body as well as its source heading. Editable prompt fields are excluded; unreadable or incomplete AX details can still limit the message. Text output escapes control characters and marks truncation.
 
@@ -739,6 +739,7 @@ safari-browser dialog list                     # show the dialog's text and butt
 safari-browser dialog dismiss --button "取消"   # press the button you named
 safari-browser dialog list --window-id 2838    # look at one window only
 safari-browser dialog dismiss --window-id 2838 --button "取消"
+safari-browser dialog list --profile Work      # look at the windows of one profile only
 ```
 
 `--window-id` takes Safari's stable window ID, which the warning below and
@@ -746,6 +747,18 @@ safari-browser dialog dismiss --window-id 2838 --button "取消"
 `--window`. Only that window is inspected, so another window that does not
 answer, or that has a dialog of its own, no longer stops the command. The IDs
 of all windows are still read.
+
+`--profile P` looks at the windows of that profile only, and `--window N` at the
+N-th window from the front, with `--profile` of that profile. Both are turned
+into window IDs once, when the command starts. A profile without a window, or a
+window that is not there, is an error and not "no dialog". When one of the
+windows cannot be looked at whole, the inspection is incomplete. There is no
+`--url`: Safari exposes the dialog of the tab that a window shows, so `--url`
+could name one tab and find the dialog of another.
+
+When several dialogs are found, their text is shown only if you said where to
+look, with one of these options or with `--expect-window-id`: without them they
+can belong to windows of any profile.
 
 For an automated handoff, supply `--expect-window-id` and `--expect-message`
 together when dismissing. The ID is Safari’s stable window ID, not the index
