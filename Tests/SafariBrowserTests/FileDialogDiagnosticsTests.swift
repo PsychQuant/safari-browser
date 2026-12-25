@@ -9,6 +9,26 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         var values: [String] { lock.lock(); defer { lock.unlock() }; return storage }
     }
 
+    /// The scripts of these tests only write to the log, so they run for real.
+    @discardableResult
+    private func reallyRun(_ script: String, timeout: TimeInterval = SafariBridge.defaultProcessTimeout,
+                           warnWriter: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        try await SafariBridge.$fileDialogStandIn.withValue(nil) {
+            try await SafariBridge.runFileDialogScript(script, timeout: timeout, warnWriter: warnWriter)
+        }
+    }
+
+    /// Any other test that gets as far as a file dialog fails there, and nothing happens on the Mac that runs it (#544).
+    func testInATestTheScriptOfAFileDialogDoesNotRun() async {
+        let file = NSTemporaryDirectory() + "sb-dialog-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        do {
+            try await SafariBridge.runFileDialogScript("do shell script \"touch \" & quoted form of \"\(file)\"")
+            XCTFail("the script ran")
+        } catch { XCTAssertTrue(error is SafariBridge.FileDialogInATest, "\(error)") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file))
+    }
+
     func testLargeStderrBeforeStdoutDoesNotBlockCompletion() async throws {
         let result = try await SafariBridge.runShell(
             "/usr/bin/awk", ["BEGIN { for (i = 0; i < 20000; i++) print \"confirmation diagnostic\" > \"/dev/stderr\"; print \"completed\" }"],
@@ -27,7 +47,7 @@ final class FileDialogDiagnosticsTests: XCTestCase {
 
     func testSuccessfulAppleScriptKeepsStdoutAndRelaysLog() async throws {
         let captured = Capture()
-        let output = try await SafariBridge.runFileDialogScript(
+        let output = try await reallyRun(
             "log \"confirmation AXPress\"\nreturn \"saved\"", warnWriter: { captured.append($0) })
         XCTAssertEqual(output, "saved")
         XCTAssertEqual(captured.values.count, 1)
@@ -39,7 +59,7 @@ final class FileDialogDiagnosticsTests: XCTestCase {
     func testAppleScriptFailureRelaysLogBeforeOriginalError() async throws {
         let captured = Capture()
         do {
-            try await SafariBridge.runFileDialogScript(
+            try await reallyRun(
                 "log \"attempted confirmation\"\nerror \"confirmation failed\" number 7",
                 warnWriter: { captured.append($0) })
             XCTFail("Expected AppleScript failure")
@@ -88,8 +108,8 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         for limit in Self.limits.dropFirst() {
             let captured = Capture()
             do {
-                try await SafariBridge.runFileDialogScript("log \"before file timeout\"\ndelay 300",
-                                                           timeout: limit, warnWriter: { captured.append($0) })
+                try await reallyRun("log \"before file timeout\"\ndelay 300",
+                                    timeout: limit, warnWriter: { captured.append($0) })
                 return XCTFail("Expected timeout")
             } catch let error as SafariBrowserError {
                 guard case .processTimedOut = error else { return XCTFail("Wrong error: \(error)") }
@@ -108,7 +128,7 @@ final class FileDialogDiagnosticsTests: XCTestCase {
             let ordinary = try await SafariBridge.runShell("/bin/sh", ["-c", "printf 'unrelated' >&2; printf 'ok'"])
             XCTAssertEqual(ordinary, "ok")
             XCTAssertTrue(context.diagnostics.isEmpty)
-            _ = try await SafariBridge.runFileDialogScript("log \"file operation\"\nreturn \"ok\"")
+            _ = try await reallyRun("log \"file operation\"\nreturn \"ok\"")
         }
         XCTAssertEqual(context.diagnostics.count, 1)
         XCTAssertTrue(try XCTUnwrap(context.diagnostics.first).contains("file operation"))
@@ -118,8 +138,8 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         let context = DaemonRequestContext()
         let captured = Capture()
         try await DaemonRequestContext.$current.withValue(context) {
-            _ = try await SafariBridge.runFileDialogScript("log \"file operation\"",
-                                                          warnWriter: { captured.append($0) })
+            _ = try await reallyRun("log \"file operation\"",
+                                    warnWriter: { captured.append($0) })
         }
         XCTAssertTrue(context.diagnostics.isEmpty)
         XCTAssertEqual(captured.values.count, 1)

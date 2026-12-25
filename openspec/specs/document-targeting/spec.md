@@ -1309,7 +1309,7 @@ A window-level target (the front window, or window N) is resolved to a window, n
 ---
 ### Requirement: A tab resolved from a URL pattern is checked again when its content is read
 
-When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its read of the page's text or source (`get text` without a selector, `get source`) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab unmark`, for one) is checked and made again in the same way, warnings included. What `tab unmark` writes comes from the title it read, so it SHALL write only in a tab that still has that title, whether its characters are composed or not. There are three exceptions: the page steps of `screenshot` (`--full`, `--element`) check the position of the tab, not its URL, as the screenshot specification says; the click of `upload --native` goes to the current tab of the window by its number (#353); and the removal of the buffer of a failed `upload --js` goes to the place in which the last script of the upload ran, whatever address is there by then, as the file-upload specification says (the name of the buffer is its own, so nothing else is removed).
+When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its read of the page's text or source (`get text` without a selector, `get source`) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab unmark`, for one) is checked and made again in the same way, warnings included. What `tab unmark` writes comes from the title it read, so it SHALL write only in a tab that still has that title, whether its characters are composed or not. There are four exceptions: the page steps of `screenshot` (`--full`, `--element`) check the position of the tab, not its URL, as the screenshot specification says; the click of `upload --native` goes to the current tab of the window by its number (#353); the removal of the buffer of a failed `upload --js` goes to the place in which the last script of the upload ran, whatever address is there by then, as the file-upload specification says (the name of the buffer is its own, so nothing else is removed); and the title that an ephemeral marker replaced is put back in the page that was marked, which is told by what the marker left in it and not by its address, as the tab-ownership-marker specification says ("The marker stays with one tab").
 
 When the check fails, or the tab or its window is gone, the pattern SHALL be looked up once more, within the profile the tab was resolved in, and the read SHALL be made again only in a tab of the same window. Otherwise the command SHALL fail and SHALL NOT print the other page's content.
 
@@ -1524,13 +1524,13 @@ When a command without a targeting flag and without `--profile` asks Safari for 
 
 #### Scenario: No tab in front
 
-- **WHEN** a command that reads or acts on the page in front runs without a targeting flag, and the front window has no tab or Safari has no window
+- **WHEN** a command that reads or acts on the page in front runs without a targeting flag and without `--profile`, and the front window has no tab or Safari has no window
 - **THEN** the command fails and the error says which of the two it is and what to do
 - **AND** nothing runs in another window
 
 ##### Example: what the error says
 
-- **GIVEN** `js`, `get url`, `click a`, `reload` or `snapshot` without a targeting flag, and Safari answers -1728
+- **GIVEN** `js`, `get url`, `click a`, `reload` or `snapshot` without a targeting flag and without `--profile`, and Safari answers -1728
 
 | Safari then says | The error |
 | ---------------- | --------- |
@@ -1542,12 +1542,12 @@ When a command without a targeting flag and without `--profile` asks Safari for 
 ##### Example: the two that drive a dialog
 
 - **GIVEN** Safari without a window, or a front window without a tab
-- **WHEN** user runs `pdf --allow-hid out.pdf` or `upload --native "input" file` without a targeting flag
+- **WHEN** user runs `pdf --allow-hid out.pdf` or `upload --native "input" file` without a targeting flag and without `--profile`
 - **THEN** the error says which of the two it is, and nothing else was asked of Safari
 
 ##### Example: the file dialog without an answer
 
-- **GIVEN** `upload --native "input" file` without a targeting flag, no answer to how many tabs there are, and -1728 for the page in front
+- **GIVEN** `upload --native "input" file` without a targeting flag and without `--profile`, no answer to how many tabs there are, and -1728 for the page in front
 - **WHEN** the command fails
 - **THEN** the error is the one with -1728, and the tabs of other windows were not listed
 
@@ -1576,6 +1576,17 @@ When a command without a targeting flag and without `--profile` asks Safari for 
 - **GIVEN** `click a --mark-tab`, and the tab in front goes away after its title was marked
 - **WHEN** the click finds no page
 - **THEN** the error says that the front window has no tab, and it was asked once what is in front
+
+#### Scenario: The file dialog for a profile
+
+- **WHEN** user runs `upload --native` with `--profile` and no other targeting flag
+- **THEN** the page is that of the first window of the profile, whatever is in front
+
+##### Example: a page of another profile in front
+
+- **GIVEN** a page of another profile in front, and window 2 as the first window of the profile `Work`
+- **WHEN** user runs `upload --native "input" file --profile Work`
+- **THEN** the file field is clicked in window 2 and nowhere else, and window 2 is raised for the keys
 
 ---
 ### Requirement: The error of a program that ran out of time names no script
