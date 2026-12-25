@@ -296,6 +296,7 @@ mkdir -p "$DIST_DIR" || die "cannot create $DIST_DIR"
 ABOVE="$(cd "$DIST_DIR" && pwd -P)" && [ -n "$ABOVE" ] || die "cannot enter $DIST_DIR"
 while :; do
   [ ! "$ABOVE" -ef "$WORK" ] || die "DIST_DIR is inside $WORK, which is deleted at the end of the run."
+  [ ! "$ABOVE" -ef .build ] || die "DIST_DIR is inside .build, which may be cleaned while Apple looks at the binary; the result would be lost."
   [ "$ABOVE" != / ] || break
   ABOVE="$(dirname "$ABOVE")"
 done
@@ -549,9 +550,12 @@ if [ "$NOTARIZE" = 1 ]; then
   # is used; anything else is left out and said.
   REPO_SLUG=""
   ORIGIN_URL="${ORIGIN_URL%/}"; ORIGIN_URL="${ORIGIN_URL%.git}"
-  # The host, not a folder of that name in the path: scheme://[user@]github.com/o/r, or [user@]github.com:o/r.
-  ORIGIN_SHAPE='^([a-z+]+://([^/@]+@)?github\.com/|([^/@:]+@)?github\.com:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$'
-  [[ "$ORIGIN_URL" =~ $ORIGIN_SHAPE ]] && REPO_SLUG="${BASH_REMATCH[4]}/${BASH_REMATCH[5]}"
+  # The host, not a folder of that name in the path: scheme://[user@]github.com[:port]/o/r, or [user@]github.com:o/r.
+  # A host means the same in capital letters.
+  ORIGIN_SHAPE='^([a-z+]+://([^/@]+@)?github\.com(:[0-9]+)?/|([^/@:]+@)?github\.com:)([a-z0-9_.-]+)/([a-z0-9_.-]+)$'
+  shopt -s nocasematch
+  [[ "$ORIGIN_URL" =~ $ORIGIN_SHAPE ]] && REPO_SLUG="${BASH_REMATCH[5]}/${BASH_REMATCH[6]}"
+  shopt -u nocasematch
   REPO_FLAG=""
   [ -n "$REPO_SLUG" ] && REPO_FLAG=" --repo $(printf '%q' "$REPO_SLUG")"
   echo
