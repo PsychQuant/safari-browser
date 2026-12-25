@@ -1729,7 +1729,7 @@ safari-browser tab is-marked --url plaud && echo "tab is busy"
 safari-browser tab unmark --url plaud
 ```
 
-Marker is hardcoded zero-width characters (no caller-supplied content — security side-channel concern). Default OFF; opt-in only. Page-driven title changes during the operation surface as a stderr warning, no force-restore. v1 wires `ClickCommand` as the reference integration; broader command rollout is v2. See `openspec/specs/tab-ownership-marker/spec.md`.
+Marker is hardcoded zero-width characters (no caller-supplied content — security side-channel concern). Default OFF; opt-in only. Page-driven title changes during the operation surface as a stderr warning, no force-restore. The click goes to the tab that was marked; when that tab closes, leaves the pattern of `--url` or loads another page before the click, the command fails and nothing is clicked. v1 wires `ClickCommand` as the reference integration; broader command rollout is v2. See `openspec/specs/tab-ownership-marker/spec.md`.
 
 ## Comparison with agent-browser
 
