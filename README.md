@@ -1498,9 +1498,17 @@ safari-browser wait --js "window.loaded" --document 2
 
 ### Automatic command pacing
 
-Automatic spacing is **off by default**. Enable it in the calling environment
-to add one bounded Cauchy delay after each ordinary command, including each
-executed `exec` step:
+Automatic spacing is **off by default**. Turn it on for one command, with a flag in front of
+the command, to add one bounded Cauchy delay after it; for `exec`, after each step that runs:
+
+```bash
+safari-browser --pacing cauchy click "#next"
+safari-browser --pacing cauchy --pacing-min-ms 1500 --pacing-median-ms 4000 --pacing-max-ms 20000 exec --script steps.json
+```
+
+A step of a script can have its own, `{"cmd": "click", "args": ["#next"], "pacing": "cauchy"}` or
+`"off"`, which wins for that step. The flags are read only in front of the command, and they win
+over the variables below, which do the same for everything that runs in their environment:
 
 ```bash
 export SAFARI_BROWSER_PACING=cauchy
@@ -1525,6 +1533,10 @@ unset SAFARI_BROWSER_PACING
 | `SAFARI_BROWSER_PACING_MEDIAN_MS` | 3000 ms, strictly between the bounds |
 | `SAFARI_BROWSER_PACING_SCALE_MS` | 0.8 times the distance from the median to the nearer bound |
 
+Each has its flag: `--pacing`, `--pacing-min-ms`, `--pacing-max-ms`, `--pacing-median-ms`,
+`--pacing-scale-ms`. A number flag needs pacing to be on. When a step of a script has
+`"pacing": "cauchy"`, the numbers are checked before the first step runs.
+
 The parameters use the same distribution, representability checks, and
 nearly-fixed warning as `wait --jitter`. There is no global seed or
 `allow-long-wait` setting. When pacing is disabled, its numeric parameters are
@@ -1542,14 +1554,16 @@ Command completion and command-duration traces include the wait; MCP responses
 and buffered output can therefore arrive after it. Tab switching and new-tab
 actions are ordinary paced operations.
 
-With pacing enabled, `exec` chooses its existing subprocess-per-step path
+With pacing enabled, for the run or for one of its steps, `exec` chooses its existing subprocess-per-step path
 before sending any batch RPC. Each child still has ordinary daemon routing,
 but this mode pays per-step process/connection overhead instead of using the
-single `exec.runScript` optimization. `off` restores the original batch path.
+single `exec.runScript` optimization. With `off` for the run and no step with `"cauchy"`, the
+original batch path is used.
 No transmitted batch is retried to change its pacing mode.
 
 MCP hosts inherit pacing from their launch environment; restart a host to
-change it. The existing tool timeout includes all pacing waits and is not
+change it. `--pacing` in front of `mcp` is an error, and the tools have no option for it; a step
+of a script given to the `exec` tool can have its own. The existing tool timeout includes all pacing waits and is not
 extended automatically. Budget command execution **plus the configured maximum
 delay**, and for an `exec` batch include every eligible step. For example,
 `SAFARI_BROWSER_PACING=cauchy safari-browser mcp --timeout=90` leaves room for
