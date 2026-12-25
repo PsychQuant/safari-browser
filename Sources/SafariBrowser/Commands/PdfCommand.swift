@@ -8,13 +8,13 @@ struct PdfCommand: AsyncParsableCommand {
 
     static let configuration = CommandConfiguration(
         commandName: "pdf",
-        abstract: "Export page as PDF (requires --allow-hid for keyboard simulation)"
+        abstract: "Export page as PDF (requires --allow-hid: it brings Safari to the front and presses keys; an agent should ask the person first)"
     )
 
     @Argument(help: "Output file path (default: page.pdf)")
     var path: String = "page.pdf"
 
-    @Flag(name: .long, help: "Allow keyboard/mouse simulation (required for PDF export)")
+    @Flag(name: .long, help: "Allow keyboard/mouse simulation (required for PDF export). Brings Safari to the front; an agent should ask the person first (#494).")
     var allowHid = false
 
     @Flag(name: .long, help: "Allow replacing an existing PDF destination (also requires --allow-hid)")
@@ -34,13 +34,15 @@ struct PdfCommand: AsyncParsableCommand {
                 PDF export requires System Events (keyboard/mouse simulation).
                 Re-run with --allow-hid:
                   safari-browser pdf --allow-hid "\(path)"
-                ⚠️  --allow-hid will control your keyboard. Do not type until it completes.
+                ⚠️  --allow-hid brings Safari to the front and controls your keyboard. Do not type until it completes.
+                An agent should ask the person first.
 
                 """.utf8))
             throw SafariBrowserError.appleScriptFailed("PDF export requires --allow-hid flag")
         }
 
         let destination = try Self.effectiveDestination(path, overwrite: overwrite)
+        try await BackgroundTabs.check(target, for: .reads)
         let published = try await PDFExportTransaction.run(destination: destination, overwrite: overwrite) { staging, deadline in
             if let nativeExporter = Self.nativeExporter {
                 try await nativeExporter(staging.path)

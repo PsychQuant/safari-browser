@@ -79,7 +79,7 @@ fi
 # Setup: open tab A in its own window — single tab is enough for cases 1-4.
 # Case 5 adds tab B (a distinct nonced URL) in the same window so that
 # `--url <nonce>` then matches two tabs.
-"$SB" open "$URL_A" --new-window > /dev/null 2>&1
+"$SB" open "$URL_A" --new-window --foreground > /dev/null 2>&1
 sleep 1
 
 # Start the daemon in its own namespace so concurrent dev work on the
@@ -158,7 +158,7 @@ compare_parity "get url --url <nonce> (unique)" get url --url "$MARK"
 # 5. Ambiguous --url — add tab B (a distinct nonced URL → a genuine second tab,
 # never a focus-existing no-op) so `--url <nonce>` now matches BOTH tabs. Both
 # modes must exit non-zero with ambiguousWindowMatch.
-"$SB" open --new-tab "$URL_B" > /dev/null 2>&1
+"$SB" open --foreground --new-tab "$URL_B" > /dev/null 2>&1
 
 # Wait until BOTH nonced tabs are actually registered before probing. Under
 # load the new tab can take a moment to appear; probing too early would see

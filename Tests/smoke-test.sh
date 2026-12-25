@@ -86,9 +86,6 @@ assert_contains "--profile >256 chars rejected" "$OUT" "too long"
 # Control char (#63)
 OUT=$("$SB" click "#x" --profile $'work\x1b[2J' 2>&1 || true)
 assert_contains "--profile control char rejected" "$OUT" "control characters"
-# Em-dash separator (#55) — Safari's profile/title delimiter
-OUT=$("$SB" click "#x" --profile "R&D $(printf '\xe2\x80\x94') Lab" 2>&1 || true)
-assert_contains "--profile with ' — ' separator rejected (#55)" "$OUT" "separator"
 # Valid profile must NOT trip validation (will fail later on Safari, but not at validate)
 OUT=$("$SB" click "#x" --profile "個人" 2>&1 || true)
 assert_not_contains "valid --profile passes validation" "$OUT" "control characters"

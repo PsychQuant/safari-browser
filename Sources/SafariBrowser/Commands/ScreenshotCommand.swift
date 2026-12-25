@@ -86,6 +86,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
     /// #23 fallback, a CG name match that needs no Accessibility permission. `--profile` alone is a
     /// flag here: it names the profile's first window.
     func resolveCaptureTarget() async throws -> (window: Int?, page: SafariBridge.TargetDocument) {
+        try await BackgroundTabs.check(target, for: full ? .changes : .reads) // `--full` scrolls the page and resizes its window
         let named = target.resolve()
         guard target.hasExplicitTarget || target.resolveProfile()?.isEmpty == false else { return (nil, named) }
         let resolved = try await SafariBridge.resolveNativeTarget(

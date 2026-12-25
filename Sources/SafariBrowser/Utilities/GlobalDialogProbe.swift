@@ -15,6 +15,7 @@ final class GlobalDialogProbe: @unchecked Sendable {
     @TaskLocal static var shared = GlobalDialogProbe(worker: .shared) { AXDialogProbeProvider() }
     private let worker: BoundedAXWorker
     private let inspect: @Sendable (DispatchTime, Int?) -> WindowDialogObservation
+    private let inspectEach: @Sendable (DispatchTime) -> WindowDialogObservation
 
     init<P: DialogProbeProvider>(
         worker: BoundedAXWorker = BoundedAXWorker(),
@@ -25,11 +26,29 @@ final class GlobalDialogProbe: @unchecked Sendable {
             WindowDialogObservation(snapshot: DialogTreeScanner<P>().scan(
                 provider: provider(), deadline: deadline, targetWindowID: windowID))
         }
+        inspectEach = { deadline in
+            var scanner = DialogTreeScanner<P>()
+            scanner.sharesTimeBetweenWindows = true
+            return WindowDialogObservation(snapshot: scanner.scan(provider: provider(), deadline: deadline))
+        }
     }
 
     func observe(budget: TimeInterval = 0.8, windowID: Int? = nil) -> WindowDialogObservation {
         worker.run(budget: budget, fallback: .unavailable(reason: "incomplete")) { [inspect] deadline in
             inspect(deadline, windowID)
+        }
+    }
+
+    /// #489: in which windows a dialog was seen, also when another window does not answer. Each window has its share of
+    /// the time, and the look ends before the caller stops waiting, so that what was seen is not lost with the rest. The
+    /// check of one window that came before can still hold the worker; that is waited for, within the same time.
+    func lookForDialogs(budget: TimeInterval = 0.8) -> WindowDialogObservation {
+        let end = DispatchTime.now() + budget
+        func left() -> TimeInterval { Double(Int64(end.uptimeNanoseconds) - Int64(DispatchTime.now().uptimeNanoseconds)) / 1_000_000_000 }
+        while !worker.isQuiescent, left() > 0 { Thread.sleep(forTimeInterval: 0.005) }
+        return worker.run(budget: left(), fallback: .unavailable(reason: "incomplete")) { [inspectEach] deadline in
+            let now = DispatchTime.now().uptimeNanoseconds
+            return inspectEach(DispatchTime(uptimeNanoseconds: now + (max(deadline.uptimeNanoseconds, now) - now) / 10 * 9))
         }
     }
 
