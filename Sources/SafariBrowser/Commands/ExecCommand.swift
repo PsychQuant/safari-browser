@@ -99,7 +99,7 @@ struct ExecCommand: AsyncParsableCommand {
 
         // What stays true when the attempt of a step succeeds: the steps do not share it (#563).
         if readFailed, let n = target.window, steps.filter({ Self.usesExecLevelTarget([$0], marked: false) }).count > 1 {
-            note("note: Safari did not say the id of window \(n) before the first step, so each step looks up which window is number \(n) then. When another window comes to the front between two steps, they act in different windows. `\(ProgramName.running) documents` shows the ids, and `--window-id` names one window for all steps.\n")
+            note("note: the id of window \(n) could not be read before the first step (no such window or tab, or Safari did not answer in time), so each step that uses it looks up which window is number \(n) then. When another window comes to the front between two of them, they can act in different windows. `--window-id` names one window for all steps; `\(ProgramName.running) documents --json` shows the ids, as window_id.\n")
         }
 
         // Only the daemon wraps a whole run in the tab-ownership marker. A script that runs step by

@@ -305,7 +305,12 @@ final class WindowPinCommandTests: XCTestCase {
                     note: { notes.append($0) }, environment: [:], stepDispatcher: recorder)
             }
             XCTAssertEqual(notes.count, said ? 1 : 0, "\(source): \(notes)")
-            if said { XCTAssertTrue(notes[0].hasPrefix("note: Safari did not say the id of window 2 before the first step, so each step looks up which window is number 2 then."), notes[0]) }
+            if said {
+                XCTAssertTrue(notes[0].hasPrefix("note: the id of window 2 could not be read before the first step (no such window or tab, or Safari did not answer in time), so each step that uses it looks up which window is number 2 then."), notes[0])
+                XCTAssertTrue(notes[0].contains("they can act in different windows. `--window-id` names one window for all steps; `\(ProgramName.running) documents --json` shows the ids, as window_id."), notes[0])
+                let row = DocumentsCommand.jsonRows([.init(index: 1, window: 1, tabInWindow: 1, title: "t", url: "https://a.example/", isCurrent: true, windowID: 7)], observation: .unavailable(reason: "disabled"))
+                XCTAssertEqual(row.first?["window_id"] as? Int, 7, "what the note names is there")
+            }
         }
         // The daemon ran the whole script: it makes one attempt for all steps, and speaks for itself.
         let fake = PinFakeSafari(); var notes: [String] = []

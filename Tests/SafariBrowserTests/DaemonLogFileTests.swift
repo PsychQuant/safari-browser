@@ -71,6 +71,31 @@ final class DaemonLogFileTests: XCTestCase {
         }
     }
 
+    private func run(_ program: String, _ arguments: [String]) throws -> String {
+        let process = Process(), out = Pipe()
+        process.executableURL = URL(fileURLWithPath: program); process.arguments = arguments; process.standardOutput = out
+        try process.run()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "\(program) \(arguments)")
+        return text
+    }
+
+    /// A folder can hand down an access list that lets everyone read what is made in it, whatever its mode is.
+    // spectra-scenario: persistent-daemon / The log is for its owner alone / an access list of the folder
+    func testAnAccessListOfTheFolderIsNotThatOfTheLog() throws {
+        let directory = try directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = try run("/bin/chmod", ["+a", "everyone allow read,file_inherit", directory.path])
+        let made = directory.appendingPathComponent("made"), there = directory.appendingPathComponent("there")
+        try Data("old\n".utf8).write(to: there)
+        XCTAssertTrue(try run("/bin/ls", ["-le", there.path]).contains("allow read"), "the folder hands it down")
+        for log in [made, there] {
+            try XCTUnwrap(DaemonLogFile(path: log.path)).write("new\n")
+            XCTAssertFalse(try run("/bin/ls", ["-le", log.path]).contains("allow"), log.lastPathComponent)
+        }
+    }
+
     /// `daemon start` opens the log before the daemon does.
     // spectra-scenario: persistent-daemon / The log is for its owner alone / daemon start
     func testDaemonStartMakesTheLogForItsOwnerAlone() throws {
@@ -95,6 +120,18 @@ final class DaemonLogFileTests: XCTestCase {
                 XCTAssertEqual(try mode(of: log), 0o600, "\(action), a log is there: \(isThere)")
             }
         }
+        // A daemon that ends before it opens its log, because something else is at the place of its pid file.
+        let folder = URL(fileURLWithPath: "/tmp/sb564-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: URL(fileURLWithPath: DaemonClient.pidPath(dir: folder.path, name: "l")), withIntermediateDirectories: true)
+        let process = Process()
+        process.executableURL = program
+        process.arguments = ["daemon", "start", "--name", "l", "--socket-dir", folder.path, "--allow-unsafe-socket-dir"]
+        process.environment = ["SAFARI_BROWSER_DAEMON_IDLE_TIMEOUT": "20", "TMPDIR": NSTemporaryDirectory()]
+        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        try process.run(); process.waitUntilExit()
+        XCTAssertNotEqual(process.terminationStatus, 0, "no daemon")
+        XCTAssertEqual(try mode(of: URL(fileURLWithPath: DaemonClient.logPath(dir: folder.path, name: "l"))), 0o600)
     }
 
     func testLateWriterKeepsOriginalInodeAfterRotation() throws {

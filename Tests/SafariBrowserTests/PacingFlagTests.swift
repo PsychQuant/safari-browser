@@ -164,6 +164,7 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: command-pacing / A flag for one run / a step with its own pacing
     func testAStepCanHaveItsOwnPacing() async throws {
         let source = #"[{"cmd":"get url"},{"cmd":"get url","pacing":"cauchy"},{"cmd":"get url","pacing":"off"}]"#
         let recorder = Recorder()

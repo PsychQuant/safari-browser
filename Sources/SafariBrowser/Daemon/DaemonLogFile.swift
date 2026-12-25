@@ -22,8 +22,14 @@ final class DaemonLogFile: @unchecked Sendable {
         let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode_t(0o600))
         guard fd >= 0 else { return nil }
         var info = stat()
-        if fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o077 != 0 {
-            _ = fchmod(fd, info.st_mode & 0o700)   // fails for a file of somebody else, who can change it anyway
+        // A file of somebody else is left as it is: they can change it anyway. Nothing here is a reason to have no log.
+        if fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() {
+            _ = fchmod(fd, info.st_mode & 0o700)
+            // A folder can hand down an access list that lets others read a file whatever its mode is.
+            if let empty = acl_init(0) {
+                _ = acl_set_fd_np(fd, empty, ACL_TYPE_EXTENDED)
+                acl_free(UnsafeMutableRawPointer(empty))
+            }
         }
         return fd
     }
