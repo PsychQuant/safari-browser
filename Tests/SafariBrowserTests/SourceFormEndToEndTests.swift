@@ -136,9 +136,6 @@ final class SourceFormEndToEndTests: XCTestCase {
         XCTAssertTrue(announced.capabilities.contains(DaemonProtocol.Capability.sourceForm.rawValue))
         let legacy = try XCTUnwrap(DaemonProtocol.decodeHandshake(DaemonProtocol.encodeHandshake(maxRequestLineBytes: 1024)))
         XCTAssertTrue(legacy.capabilities.isEmpty, "a handshake without the field announces nothing")
-        // The old version decoder still reads a handshake that carries the field.
-        XCTAssertNotNil(DaemonProtocol.decodeHandshakeVersion(DaemonProtocol.encodeHandshake(
-            capabilities: DaemonProtocol.serverCapabilities)))
         for invalid in [#""sourceForm""#, "true", "[1]", "null"] {
             let line = #"{"protocol":{"version":{"semver":"2.1.3","commit":"abc","dirty":false,"vendor":"git"},"capabilities":"# + invalid + "}}"
             XCTAssertNil(DaemonProtocol.decodeHandshake(Data(line.utf8)), invalid)

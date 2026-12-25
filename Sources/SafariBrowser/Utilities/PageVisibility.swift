@@ -81,20 +81,24 @@ final class PageVisibilityWatch: @unchecked Sendable {
     /// what was read is not put at risk (#467).
     static let askedWithinSeconds = 8
 
-    /// Before a read, and before a check that it relies on: `_s` is when it begins, `_a` the address of the page
-    /// ("" when there is none). `_u` is that address already in a script that captures it.
-    static func beginStatement(in ref: String, captured: Bool) -> String {
-        "set _s to current date\n    " + (captured ? "set _a to _u" : """
+    /// `_s` is when the script begins. Everything that Safari is asked comes after it: it can take seconds to say where
+    /// the page is, and they count (#541).
+    static let clockStatement = "set _s to current date"
+
+    /// Before a read, and before a check that it relies on: `_a` is the address of the page ("" when there is none).
+    /// `_u` is that address already in a script that captures it.
+    static func addressStatement(in ref: String, captured: Bool) -> String {
+        captured ? "set _a to _u" : """
             set _a to ""
                 try
                     set _a to URL of \(ref)
                     if _a is missing value then set _a to ""
                 end try
-            """)
+            """
     }
 
     /// Puts the state of `ref` into `_v`; "" when it cannot be read or is no text, when the read took long, and when the
-    /// address is not the one of `beginStatement`: the page that answered is not known to be the one that was read then.
+    /// address is not the one of `addressStatement`: the page that answered is not known to be the one that was read then.
     /// It comes after the read of the page, so nothing is put between a check of the target and the code that relies on it.
     /// A page can replace the property, so only the two known words get into the reply: anything else could end the prefix early.
     static func readStatement(in ref: String) -> String {
