@@ -309,6 +309,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
 
     /// The command that the error suggests is copied into a shell, with whatever the file is called.
     // spectra-scenario: file-upload / A command that an error suggests / a name with quotes and a command in it
+    // spectra-scenario: file-upload / A command that an error suggests / names that a reader of whole characters gets wrong
     func testTheSuggestedCommandNamesTheFileAndNothingElse() async throws {
         func suggested(_ selector: String, _ path: String) throws -> String {
             var text = ""
