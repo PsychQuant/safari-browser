@@ -85,7 +85,7 @@ Without `--foreground`, "use" means what the requirement "What the person is loo
 - **WHEN** Safari has a tab at `https://web.plaud.ai/` (not currently focused)
 - **AND** user runs `safari-browser open https://web.plaud.ai/ --foreground`
 - **THEN** the system SHALL focus the existing tab rather than navigate the current tab or open a new duplicate tab
-- **AND** focus resolution SHALL follow the spatial gradient (switch tab within window, or raise window in current Space, or, for a tab in another Space, what its layer 4 and the two exceptions to it say)
+- **AND** focus resolution SHALL follow the spatial gradient (switch tab within window, or raise window in current Space, or, for a tab in another Space, what its layer 4 and the exception to it say)
 
 #### Scenario: --replace-tab preserves legacy behavior
 
@@ -103,9 +103,9 @@ When a command that was given `--foreground` must reveal a target tab that is no
 3. **Target is in a different window within the same macOS Space** — activate that window (raise to front) and, if necessary, switch its current tab. This action is classified as passively interfering; an `stderr` warning SHALL be emitted.
 4. **Target is in a window on a different macOS Space** — do NOT perform cross-Space raise. Instead, fall back to opening a new tab in the current Space's front window (or the inferred user-active window).
 
-Layer 4 has two exceptions. A match in the window in which the new tab would be made (the front window; with `--profile`, the front window of that profile) is not left alone: when it is in another Space, its tab SHALL be made the current one there, because a new tab would only be a second one next to it, the window and Safari SHALL NOT be raised, and stderr SHALL say so. This comes before layers 1 and 2: they are for a front window that is not known to be in another Space. A tab that is the current one there already needs no script, and stderr says the same. With `--profile` the new tab of layer 4 is made in the front window of that profile, wherever it is (#360).
+Layer 4 has one exception: the window in which the new tab would be made (the front window; with `--profile`, the front window of that profile, #360) is in another Space as well. A new tab would not be in this Space either, and only be a second one. So none SHALL be made: the tab that was found, that of this window before one of another, SHALL be made the current one of its window, the window and Safari SHALL NOT be raised, and stderr SHALL say in which window the page is and that it is in another Space. This comes before layers 1 and 2: they are for a front window that is not known to be in another Space. A tab that is the current one there already needs no script, and stderr says the same. When it is not known in which Space that window is, the new tab SHALL be made there, and stderr SHALL say that it could not tell.
 
-Space membership SHALL be read from the window server: the Spaces of a window (`CGSCopySpacesForWindows`; one that is on all desktops has several) and the Space that each display shows (`CGSCopyManagedDisplaySpaces`). A window SHALL count as being in this Space when a display shows one of its Spaces. When the window server names no Space of the window, or not the one of every display, the system SHALL take the window for one in this Space (layer 3), and SHALL say on stderr that it could not tell when it raises it. Neither question needs a permission; the id of the window is read from the listing of Safari, or, when that gave none, with Accessibility (#473).
+Space membership SHALL be read from the window server: the Spaces of a window (`CGSCopySpacesForWindows`; one that is on all desktops has several) and the Space that each display shows (`CGSCopyManagedDisplaySpaces`). A window SHALL count as being in this Space when a display shows one of its Spaces. When the window server names no Space of the window, or not the one of every display, the system SHALL take the window for one in this Space (layer 3), and SHALL say on stderr that it could not tell when it raises it. Neither question needs a permission; the id of the window is read from the listing of Safari, or, when that gave none, with Accessibility, by the position of the window. A window that has an id SHALL NOT be asked for by its position, because another window can be there (#473).
 
 #### Scenario: Same-window background tab switches without warning
 
@@ -123,7 +123,7 @@ Space membership SHALL be read from the window server: the Spaces of a window (`
 
 #### Scenario: Cross-Space target falls back to new tab
 
-- **WHEN** `--foreground` is given and the target tab exists in window 3 which is on a different macOS Space from the caller's current Space
+- **WHEN** `--foreground` is given and the target tab exists in window 3 which is on a different macOS Space from the caller's current Space, and the front window is in the current Space
 - **AND** the window server says in which Space the window is
 - **THEN** the system SHALL NOT raise window 3 or switch Space
 - **AND** SHALL open a new tab in the current Space's front window navigated to the requested URL
@@ -168,7 +168,17 @@ Space membership SHALL be read from the window server: the Spaces of a window (`
 | ----- | -------------------- | ------------------------- |
 | 7 and 8 | 8 | raises it |
 | 7 | 1, 7 and 9 | raises it |
-| 7 and 8 | 9 | leaves it and makes a new tab in front |
+| 7 and 8 | 9, and the front window is in 7 | leaves it and makes a new tab in front |
+| 7 and 8 | 9, and so is the front window | makes the tab the current one of its window, raises nothing and makes no tab |
+| 7 and 8 | 9, and the Space of the front window is not known | leaves it, makes a new tab in front, and says that the Space of the front window could not be told |
+
+##### Example: which window is asked for
+
+| Id in the listing | What the window server says of that id | Spaces |
+| ----------------- | ------------------------------------- | ------ |
+| 42 | 7 | 7 |
+| 42 | none | not known; its position is not asked |
+| none | | those of the window at its position |
 
 ---
 ### Requirement: Daemon mode behavioural parity with stateless mode

@@ -211,7 +211,7 @@ When a command that was given `--foreground` (such as `open <url> --foreground`)
 
 Which Space a window is in, and what follows when that is not known, SHALL be as the requirement "Spatial interaction gradient" of `human-emulation` says (#473).
 
-Layer 4 has two exceptions. A match in the window in which the new tab would be made (the front window; with `--profile`, the front window of that profile) is not left alone: when it is in another Space, its tab SHALL be made the current one there, because a new tab would only be a second one next to it, the window and Safari SHALL NOT be raised, and stderr SHALL say so. This comes before layers 1 and 2: they are for a front window that is not known to be in another Space. A tab that is the current one there already needs no script, and stderr says the same. With `--profile` the new tab of layer 4 is made in the front window of that profile, wherever it is (#360).
+Layer 4 has one exception: the window in which the new tab would be made (the front window; with `--profile`, the front window of that profile, #360) is in another Space as well. A new tab would not be in this Space either, and only be a second one. So none SHALL be made: the tab that was found, that of this window before one of another, SHALL be made the current one of its window, the window and Safari SHALL NOT be raised, and stderr SHALL say in which window the page is and that it is in another Space. This comes before layers 1 and 2: they are for a front window that is not known to be in another Space. A tab that is the current one there already needs no script, and stderr says the same. When it is not known in which Space that window is, the new tab SHALL be made there, and stderr SHALL say that it could not tell.
 
 This gradient SHALL apply uniformly to every command that performs focus-existing, not only `open`.
 
@@ -237,7 +237,7 @@ This gradient SHALL apply uniformly to every command that performs focus-existin
 #### Scenario: Layer 4 — cross-Space target triggers new-tab fallback
 
 - **WHEN** `--foreground` is given and the target tab exists in window 3 which is on macOS Space B
-- **AND** the caller's current context is on Space A
+- **AND** the caller's current context and the front window are on Space A
 - **AND** the window server reports that the window is on Space B
 - **THEN** the system SHALL NOT raise window 3 or switch Space
 - **AND** SHALL open a new tab in the front window of Space A navigated to the target URL
