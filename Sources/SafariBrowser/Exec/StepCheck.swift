@@ -1,7 +1,8 @@
 import Foundation
 
 /// What a step wants to be true before it runs (`before`) or after it ran (`after`) (#493). `js` runs in the tab of the
-/// step, and what the `js` command would print for it has to be exactly `equals`.
+/// step, and what the `js` command would print for it has to be exactly `equals`, apart from line breaks at the ends: the
+/// value of a step has none there.
 struct StepCheck: Equatable {
     static let defaultWithin = 5000, longestWithin = 600_000
     static let interval: UInt64 = 250_000_000
@@ -41,7 +42,7 @@ extension ScriptInterpreter {
         let code: String, expected: String
         do {
             code = try await store.substitute(inCode: check.js)
-            expected = try await store.substitute(check.equals)
+            expected = try await store.substitute(check.equals).trimmingCharacters(in: .newlines)
         } catch let error as ScriptDispatchError { return "`\(check.js)` could not be asked: \(error.message)" }
         let target = CommandDispatch.targetWords(cmd: step.cmd, args: args)
         let asked = code.hasPrefix("-") ? target + ["--", code] : [code] + target
@@ -50,7 +51,12 @@ extension ScriptInterpreter {
             try DaemonRequestContext.checkStillWanted()
             let seen: String
             do {
-                let value = try await dispatcher.dispatch(cmd: "js", args: asked, sharedTargetArgs: sharedTargetArgs)
+                func ask() async throws -> String {
+                    try await dispatcher.dispatch(cmd: "js", args: asked, sharedTargetArgs: sharedTargetArgs).trimmingCharacters(in: .newlines)
+                }
+                var value = try await ask()
+                // `js` prints nothing as well when another page came while the code ran, so nothing has to be the answer twice.
+                if expected.isEmpty, value.isEmpty { value = try await ask() }
                 // By bytes: for Swift, two spellings of an accented letter are equal.
                 if value.utf8.elementsEqual(expected.utf8) { return nil }
                 seen = "gave \(quoted(value))"

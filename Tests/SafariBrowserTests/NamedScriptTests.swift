@@ -94,7 +94,7 @@ final class NamedScriptTests: XCTestCase {
         try write("mine", "[]", to: personal)
         let both = try library().find("both")
         XCTAssertEqual(both.location, .project)
-        XCTAssertEqual(both.url.resolvingSymlinksInPath().path, project.appendingPathComponent("both.json").resolvingSymlinksInPath().path)
+        XCTAssertEqual(both.file.resolvingSymlinksInPath().path, project.appendingPathComponent("both.json").resolvingSymlinksInPath().path)
         XCTAssertEqual(both.alsoAt, [.personal])
         XCTAssertEqual(try library().find("mine").location, .personal)
         // Outside of a repository there is no project.
@@ -110,6 +110,11 @@ final class NamedScriptTests: XCTestCase {
         XCTAssertTrue(machine.notes[0].contains(".safari-browser/scripts/both.json") && machine.notes[0].contains("in: global"), "\(machine.notes)")
         _ = try await machine.run("mine", [], in: library())
         XCTAssertEqual(machine.notes.count, 1, "a name that is in one place needs no note")
+        // A link that leads nowhere is there: the script of the other place does not run in its stead.
+        try FileManager.default.createSymbolicLink(at: project.appendingPathComponent("mine.json"), withDestinationURL: root.appendingPathComponent("gone.json"))
+        for find in [{ _ = try self.library().find("mine") }, { _ = try self.library(directory: self.project.path).find("mine") }] {
+            XCTAssertThrowsError(try find()) { XCTAssertTrue(message($0).contains("mine.json") && message($0).contains("leads nowhere"), message($0)) }
+        }
         for name in ["../both", "a/b", "", ".hidden", "-x", "a b"] { XCTAssertThrowsError(try library().find(name), name) }
     }
 
@@ -162,6 +167,12 @@ final class NamedScriptTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: personal, withDestinationURL: real)
         XCTAssertEqual(try library().list().map(\.name), ["form"])
         XCTAssertNoThrow(try library().find("form"))
+        // A link to a folder that is gone: neither an empty list nor the script of another place.
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("other/.git"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("other/.safari-browser"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("other/.safari-browser/scripts"), withDestinationURL: root.appendingPathComponent("gone"))
+        XCTAssertThrowsError(try library(in: "other").list())
+        XCTAssertThrowsError(try library(in: "other").find("form")) { XCTAssertTrue(message($0).contains("leads nowhere"), message($0)) }
         try FileManager.default.createDirectory(at: project.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: project)
         XCTAssertThrowsError(try library().list()) { XCTAssertTrue(message($0).contains(".safari-browser/scripts"), message($0)) }
@@ -180,13 +191,17 @@ final class NamedScriptTests: XCTestCase {
         XCTAssertEqual(try given([], ["id=FORM"], ["FORM": "654321"]), ["id": "654321", "note": ""])
         for (arguments, environment, word) in [
             ([], [], "id"), (["id="], [], "id"), (["id=12345"], [], "[0-9]{6}"), (["id=1234567"], [], "[0-9]{6}"), (["id=123456\n"], [], "[0-9]{6}"),
-            (["id=123456", "other=1"], [], "number 2 of --arg"), (["id=123456", "id=123457"], [], "id"), (["id"], [], "number 1"), ([], ["id=UNSET"], "id"),
+            (["id=123456", "other=1"], [], "number 2 of --arg"), (["id=123456", "other=1"], [], "(it has id, note)"), (["id=123456", "id=123457"], [], "id"), (["id"], [], "number 1"), ([], ["id=UNSET"], "id"),
             (["id=123456"], ["id=FORM"], "id"),
         ] as [([String], [String], String)] {
             XCTAssertThrowsError(try given(arguments, environment, ["FORM": "123456"]), "\(arguments)") {
                 XCTAssertTrue("\(($0 as? LocalizedError)?.errorDescription ?? "\($0)")".contains(word), "\($0)")
             }
         }
+        // An empty value is none, also where a pattern would not take it.
+        let digits = try NamedScript(Data(#"{"params": {"n": {"required": false, "pattern": "[0-9]+"}}, "steps": []}"#.utf8))
+        XCTAssertEqual(try digits.values(arguments: ["n="], fromEnvironment: [], environment: [:]).values, ["n": ""])
+        XCTAssertThrowsError(try digits.values(arguments: ["n=x"], fromEnvironment: [], environment: [:]))
         // The same as commands: the window that `--window` counts is not asked for before the parameters are right.
         try write("form", Self.form, to: project)
         let good = Machine()
@@ -248,11 +263,24 @@ final class NamedScriptTests: XCTestCase {
             (#"{"params": {"mode": {}}, "steps": [{"cmd": "get url", "if": "$mdoe exists"}]}"#, "mdoe"),
             (#"{"params": {"a": {}}, "steps": [{"cmd": "clik"}]}"#, "clik"),
             (##"{"params": {"id": {}}, "steps": [{"cmd": "fill #f $id"}]}"##, "'args'"), (#"{"params": {"what": {}}, "steps": [{"cmd": "get $what"}]}"#, "'args'"),
+            (##"{"params": {"v": {}}, "steps": [{"cmd": "fill #f ${raw:v}"}]}"##, "'args'"),
+            // In code, where no value can stand: known before any value is, and so before the first step.
+            (#"{"params": {"n": {}}, "steps": [{"cmd": "js", "args": ["'T: $n'"], "onError": "continue"}]}"#, "step 0: $n stands"),
+            (#"{"steps": [{"cmd": "get url", "var": "u"}, {"cmd": "js --large", "args": ["f('$u')"]}]}"#, "step 1: $u stands"),
+            (#"{"params": {"n": {}}, "steps": [{"cmd": "wait", "args": ["--js", "return document.title === $n"]}]}"#, "has to be an expression"),
+            (#"{"params": {"n": {}}, "steps": [{"cmd": "wait", "args": ["--js=document.title === $n;"]}]}"#, "has to be an expression"),
+            (#"{"params": {"n": {}}, "steps": [{"cmd": "get url", "before": {"js": "title === 'Form $n'", "equals": "true"}}]}"#, "step 0: $n stands"),
+            (#"{"params": {"n": {}}, "steps": [{"cmd": "get url", "after": {"js": "'a' $n", "equals": "true"}}]}"#, "step 0: $n stands"),
         ] {
             XCTAssertThrowsError(try NamedScript(Data(text.utf8)), text) {
                 XCTAssertTrue("\(($0 as? LocalizedError)?.errorDescription ?? "\($0)")".contains(word), "\(text): \($0)")
             }
         }
+        for code in ["return document.title === $n", "if ($n) { f(); }", "document.title === `T: ${$n}`", "$n"] {
+            XCTAssertNoThrow(try NamedScript(Data(#"{"params": {"n": {}}, "steps": [{"cmd": "js", "args": ["\#(code)"]}]}"#.utf8)), code)
+        }
+        // What captured text makes of code is not known before the run.
+        XCTAssertNoThrow(try NamedScript(Data(#"[{"cmd": "get text", "var": "c"}, {"cmd": "js", "args": ["(${raw:c}) + $c"]}, {"cmd": "js", "args": ["'${raw:c} $c"]}]"#.utf8)))
         // A name that an earlier step captures is known, and so is a price.
         XCTAssertNoThrow(try NamedScript(Data(#"{"steps": [{"cmd": "get url", "var": "b"}, {"cmd": "js", "args": ["$b + '$5'"], "if": "$b exists"}]}"#.utf8)))
         XCTAssertNoThrow(try NamedScript(Data(##"{"params": {"a": {}}, "steps": [{"cmd": "fill", "args": ["#f", "\\${raw:a}"]}]}"##.utf8)), "a price in braces is text")
@@ -351,6 +379,18 @@ final class NamedScriptTests: XCTestCase {
         let other = try await run(step, answers: [decomposed]), same = try await run(step, answers: [composed])
         XCTAssertEqual(other.results.map(\.errorCode), ["checkFailed"])
         XCTAssertEqual(same.results.map(\.status), [.ok, .ok])
+        // The value of a step has no line breaks at its ends, so those of a check are not compared either. Spaces are.
+        for (expected, answer, code) in [(#"a\n"#, "a", nil), ("a", "a\n", nil), (#"\na\nb\n"#, "a\nb", nil), (#"a\nb"#, "ab", "checkFailed"), ("a ", "a", "checkFailed")] as [(String, String, String?)] {
+            let run = try await run(#"{"cmd": "click", "args": ["a"], "before": {"js": "t", "equals": "\#(expected)"}}"#, answers: [answer])
+            XCTAssertEqual(run.results.first?.errorCode, code, "\(expected) and \(answer)")
+        }
+        // Nothing is also what `js` prints when another page came while the code ran. So it has to be the answer twice.
+        for key in ["before", "after"] {
+            let empty = #"{"cmd": "click", "args": ["a"], "\#(key)": {"js": "t", "equals": ""\#(key == "after" ? #", "within": 0"# : "")}}"#, first = key == "after" ? [""] : []
+            let twice = try await run(empty, answers: first + ["", "", ""]), other = try await run(empty, answers: first + ["", "the new page"])
+            XCTAssertEqual(twice.results.map(\.status), [.ok, .ok], key); XCTAssertEqual(twice.calls.filter { $0.hasPrefix("js t") }.count, 2, key)
+            XCTAssertNotNil(other.results.first?.errorCode, key); XCTAssertEqual(other.calls.filter { $0.hasPrefix("js t") }.count, 2, key)
+        }
     }
 
     // spectra-scenario: script-library / Secrets / a check that quotes a secret
@@ -480,6 +520,27 @@ final class NamedScriptTests: XCTestCase {
             let run = try await machine.run("minus", given + ["--window-id", "4711"], in: library(), environment: ["PASSWORD": "-7up"])
             XCTAssertFalse(run.stopped, run.output)
             XCTAssertTrue(machine.steps.isEmpty && machine.osascript.contains { $0.input.contains("-7up") }, step)
+        }
+    }
+
+    /// With pacing on, a step with a secret waits as a step that has a process of its own does. A machine under load only
+    /// makes this longer.
+    func testAStepWithASecretWaitsWhenPacingIsOn() async throws {
+        try write("login", ##"{"params": {"pw": {"secret": true}}, "steps": [{"cmd": "fill", "args": ["#p", "$pw"]}, {"cmd": "fill", "args": ["#q", "$pw"]}]}"##, to: project)
+        let pacing = ["SAFARI_BROWSER_PACING": "cauchy", "SAFARI_BROWSER_PACING_MIN_MS": "300", "SAFARI_BROWSER_PACING_MAX_MS": "400", "SAFARI_BROWSER_PACING_MEDIAN_MS": "350"]
+        let machine = Machine(), began = ContinuousClock.now
+        let run = try await machine.run("login", ["--arg-env", "pw=PASSWORD", "--window-id", "4711"], in: library(), environment: pacing.merging(["PASSWORD": "x-9f3"]) { a, _ in a })
+        XCTAssertFalse(run.stopped, run.output)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - began, .milliseconds(600), "each of the two waits")
+    }
+
+    /// #493: the flags are usage errors, and the variable is said to have no effect on the run.
+    func testTheMarkerOfTheEnvironmentIsNotAppliedAndThatIsSaid() async throws {
+        try write("one", #"[{"cmd": "get url"}]"#, to: project)
+        for (value, count) in [("1", 1), ("persist", 1), ("0", 0)] {
+            let machine = Machine()
+            _ = try await machine.run("one", [], in: library(), environment: ["SAFARI_BROWSER_MARK_TAB": value])
+            XCTAssertEqual(machine.notes.filter { $0.contains("SAFARI_BROWSER_MARK_TAB") }.count, count, value)
         }
     }
 

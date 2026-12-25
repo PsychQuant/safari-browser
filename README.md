@@ -1722,7 +1722,7 @@ A step can say what has to be true before it runs and after it ran, and the run 
  "after": {"js": "document.querySelector('.status').textContent", "equals": "Saved", "within": 10000}}
 ```
 
-The CLI asks for `after` again and again until its time, in milliseconds, is over. A timer inside of the page would run slowly in a tab that nobody sees. The code runs in the tab of the step, and what it gives has to be the same text byte for byte. A check that cannot be asked ends the run as well, also with `"onError": "continue"`.
+The CLI asks for `after` again and again until its time, in milliseconds, is over. A timer inside of the page would run slowly in a tab that nobody sees. The code runs with the target flags of the step, looked up again at each question, and what it gives has to be the same text byte for byte; only line breaks at the ends are not compared. A check that cannot be asked ends the run as well, also with `"onError": "continue"`.
 
 ### Scripts with a name (`script`)
 

@@ -6,7 +6,7 @@ struct ScriptLibrary {
     enum Location: String, CaseIterable { case project, personal = "global", directory }
 
     struct Entry {
-        let name: String, location: Location, url: URL
+        let name: String, location: Location, file: URL
         var alsoAt: [Location] = []
         var script: NamedScript?
         var problem: String?
@@ -54,20 +54,31 @@ struct ScriptLibrary {
         return folder.appendingPathComponent(name + ".json")
     }
 
+    /// Whether something is at this path, also a link that leads nowhere. What is there and cannot be read is an error, so
+    /// that no script of another place runs instead.
+    private static func isThere(_ url: URL) -> Bool { (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil }
+
+    private static func refuseALinkToNothing(_ url: URL, _ what: String) throws {
+        guard isThere(url), !FileManager.default.fileExists(atPath: url.path) else { return }
+        throw NamedScript.Problem("\(what) \(url.path) is a link that leads nowhere")
+    }
+
     func find(_ name: String) throws -> Entry {
-        let found = try places.map { ($0.location, try Self.file(name, in: $0.folder)) }.filter { FileManager.default.fileExists(atPath: $0.1.path) }
+        for place in places { try Self.refuseALinkToNothing(place.folder, "the folder") }
+        let found = try places.map { ($0.location, try Self.file(name, in: $0.folder)) }.filter { Self.isThere($0.1) }
         guard let first = found.first else {
             _ = try Self.file(name, in: home)   // also without a place to look in, a name has to be one
             throw NamedScript.Problem("there is no script '\(name)' in " + places.map(\.folder.path).joined(separator: " or in "))
         }
-        return Entry(name: name, location: first.0, url: first.1, alsoAt: found.dropFirst().map(\.0))
+        try Self.refuseALinkToNothing(first.1, "the script '\(name)',")
+        return Entry(name: name, location: first.0, file: first.1, alsoAt: found.dropFirst().map(\.0))
     }
 
     /// Every script of every place. One that cannot be read is in the list, with the reason. A folder that is not there has
     /// none; one that is there and cannot be read is an error, and not an empty list.
     func list() throws -> [Entry] {
         try places.flatMap { place -> [Entry] in
-            guard FileManager.default.fileExists(atPath: place.folder.path) else { return [] }
+            guard Self.isThere(place.folder) else { return [] }
             let files: [URL]
             // By its path, and not by its URL: a folder that is a symbolic link cannot be listed by that.
             do { files = try FileManager.default.contentsOfDirectory(atPath: place.folder.path).map { place.folder.appendingPathComponent($0) } } catch {
@@ -75,7 +86,7 @@ struct ScriptLibrary {
             }
             return files.filter { $0.pathExtension == "json" }.map { ($0.deletingPathExtension().lastPathComponent, $0) }
                 .filter { (try? Self.file($0.0, in: place.folder)) != nil }.sorted { $0.0 < $1.0 }.map { name, url in
-                    var entry = Entry(name: name, location: place.location, url: url)
+                    var entry = Entry(name: name, location: place.location, file: url)
                     do { entry.script = try NamedScript(Data(contentsOf: url)) } catch { entry.problem = (error as? LocalizedError)?.errorDescription ?? "\(error)" }
                     return entry
                 }
@@ -84,7 +95,7 @@ struct ScriptLibrary {
 
     static func json(_ entries: [Entry]) -> String {
         let rows = entries.map { entry -> [String: Any] in
-            var row: [String: Any] = ["name": entry.name, "location": entry.location.rawValue, "path": entry.url.path]
+            var row: [String: Any] = ["name": entry.name, "location": entry.location.rawValue, "path": entry.file.path]
             if let problem = entry.problem { row["problem"] = problem }
             if let text = entry.script?.description { row["description"] = text }
             if let script = entry.script {

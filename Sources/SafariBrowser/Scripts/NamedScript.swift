@@ -72,7 +72,7 @@ struct NamedScript {
         func usesSecret(_ texts: [String]) -> Bool { !secret.isDisjoint(with: texts.flatMap(VariableStore.references)) }
         var known = Set(parameters.map(\.name))
         for (index, step) in steps.enumerated() {
-            guard !VariableStore.containsReference(step.cmd) else {
+            guard VariableStore.references(in: step.cmd).isEmpty else {
                 throw Problem("step \(index): no value is put into 'cmd', so what begins with $ there would stay as it is; write it into 'args'")
             }
             guard CommandDispatch.isCommand(cmd: step.cmd, args: step.args) else {
@@ -98,11 +98,28 @@ struct NamedScript {
                     throw Problem("step \(index): $\(unknown) is neither a parameter nor captured by an earlier step")
                 }
             }
+            try Self.checkCode(index, step)
             if usesSecret(step.args), !SecretStepDispatcher.canRunHere(cmd: step.cmd, args: step.args) { throw Self.cannotTakeSecret(index, step) }
             for check in checks where usesSecret([check.js]) { try Self.checkTakesSecret(index, step) }
             if let name = step.varName {
                 guard !parameters.contains(where: { $0.name == name }) else { throw Problem("step \(index) captures into '\(name)', which is a parameter") }
                 known.insert(name)
+            }
+        }
+    }
+
+    /// In code a name has to stand where a value can (script-exec, "Variable capture and substitution"). For that it does
+    /// not matter which value it is, so it is known before the run. What `${raw:name}` puts into code is not: that is looked
+    /// at when the step runs.
+    private static func checkCode(_ index: Int, _ step: ScriptStep) throws {
+        let isCondition = step.cmd.split(separator: " ").first == "wait"
+        let code = ScriptCode.positions(cmd: step.cmd, args: step.args).sorted { $0.key < $1.key }.map { (String(step.args[$0.key].dropFirst($0.value)), isCondition) }
+            + [step.before, step.after].compactMap { $0 }.map { ($0.js, false) }
+        for (text, expressionOnly) in code where VariableStore.rawReferences(in: text).isEmpty {
+            do { _ = try ScriptCode(text) { _ in "x" }.rendered(expressionOnly: expressionOnly) } catch ScriptDispatchError.referenceIsNotAValue(let name) {
+                throw Problem("step \(index): $\(name) stands where no value can: inside a string, a template, a regular expression or a comment, or in code that does not parse with it. "
+                    + "It is a string there, quotes included, so write 'Title: ' + $\(name) instead of 'Title: $\(name)'"
+                    + (expressionOnly ? "; and the condition of `wait` has to be an expression, not a statement such as `return …` or `…;`" : ""))
             }
         }
     }
@@ -141,7 +158,8 @@ struct NamedScript {
             var hasSecret = secrets.isIn(step.cmd) || step.args.contains(where: usesSecret)
             for (position, arg) in step.args.enumerated() {
                 guard let value = try await known(arg, index, {
-                    code[position] == nil ? try await store.substitute(arg) : try await store.substitute(inCode: String(arg.dropFirst(code[position]!)))
+                    code[position] == nil ? try await store.substitute(arg) : try await store.substitute(
+                        inCode: String(arg.dropFirst(code[position]!)), expressionOnly: step.cmd.split(separator: " ").first == "wait")
                 }) else { continue }
                 if code[position] == nil, ScriptInterpreter.readsAsOption(value, at: position, of: step) {
                     throw Problem("step \(index): \(ScriptDispatchError.valueReadAsOption(arg).message)")
@@ -156,7 +174,8 @@ struct NamedScript {
         }
     }
 
-    /// The values of a run. No message contains a value, nor what was given in the place of a name: a shell that put a
+    /// The values of a run. An empty one is none: a required parameter needs another, and one that can be left out is left
+    /// out, whatever its pattern is. No message contains a value, nor what was given in the place of a name: a shell that put a
     /// password there would show it.
     func values(arguments: [String], fromEnvironment: [String], environment: [String: String]) throws -> Values {
         var result = Values()

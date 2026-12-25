@@ -59,9 +59,13 @@ struct ScriptCommand: AsyncParsableCommand {
             let entry = try library.find(name)
             if !entry.alsoAt.isEmpty {
                 let others = entry.alsoAt.map(\.rawValue).joined(separator: ", ")
-                note("note: running the \(entry.location.rawValue) script \(entry.url.path); there is one with this name in: \(others).\n")
+                note("note: running the \(entry.location.rawValue) script \(entry.file.path); there is one with this name in: \(others).\n")
             }
-            let script = try NamedScript(Data(contentsOf: entry.url), maxSteps: maxSteps)
+            // The flags are usage errors. The variable is inherited by the process of each step, so a script runs with it.
+            if target.markTabResolved(env: environment) != .off {
+                note("note: the tab-ownership marker (SAFARI_BROWSER_MARK_TAB) is not applied around a script. A `click` step marks its tab for its own duration, unless it has a secret in it.\n")
+            }
+            let script = try NamedScript(Data(contentsOf: entry.file), maxSteps: maxSteps)
             let given = try script.values(arguments: arg, fromEnvironment: argEnv, environment: environment)
             try await script.check(given)
             let secrets = ScriptSecrets(given.secrets)
@@ -97,8 +101,8 @@ struct ScriptCommand: AsyncParsableCommand {
 
         func run() async throws {
             let entry = try folder.library.find(name)
-            FileHandle.standardError.write(Data("\(entry.location.rawValue): \(entry.url.path)\n".utf8))
-            print(String(decoding: try Data(contentsOf: entry.url), as: UTF8.self).trimmingCharacters(in: .newlines))
+            FileHandle.standardError.write(Data("\(entry.location.rawValue): \(entry.file.path)\n".utf8))
+            print(String(decoding: try Data(contentsOf: entry.file), as: UTF8.self).trimmingCharacters(in: .newlines))
         }
     }
 
