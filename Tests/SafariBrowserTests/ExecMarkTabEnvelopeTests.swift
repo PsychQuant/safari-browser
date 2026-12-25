@@ -139,6 +139,6 @@ private actor FixtureTitles {
             XCTFail("Unexpected native request in a pure envelope test")
             throw SafariBrowserError.appleScriptFailed("Unexpected fixture request")
         }
-        return "42"
+        return source == SafariBridge.windowAnchorScript(index: 1) ? "42\u{1D}1" : "42"
     }
 }
