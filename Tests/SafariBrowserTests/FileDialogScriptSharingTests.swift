@@ -135,6 +135,7 @@ final class FileDialogScriptSharingTests: XCTestCase {
     /// closed for `upload`, left open here because #15's scope was upload.
     /// Sharing the navigation as *text* (#105) is what made merging possible
     /// without either caller giving up its single invocation.
+    // spectra-scenario: pdf-export / PDF export uses clipboard for path
     func testPdfExportIsOneScriptCarryingTheSharedFragment() {
         let s = PdfCommand.exportScript(path: path, windowIndex: 2)
 
