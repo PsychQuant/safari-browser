@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Allow explicit native dialog inspection and dismissal within one stable Safari window without traversing unrelated windows. Preserve complete evidence and named-button safeguards within that scope.
+Allow explicit native dialog inspection and dismissal within one Safari window, or the windows of one profile, by their stable ids, without traversing unrelated windows. Preserve complete evidence and named-button safeguards within that scope.
 
 ## Requirements
 

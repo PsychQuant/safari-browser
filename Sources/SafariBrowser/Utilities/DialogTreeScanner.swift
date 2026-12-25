@@ -11,6 +11,8 @@ struct DialogTreeSnapshot<Node> {
     var observedWindowIDs: Set<Int> = []
     var isComplete = true
     var accessibilityDenied = false
+    /// The windows that report a dialog subrole and were seen to be browser windows.
+    var browserWindowIDs: Set<Int> = []
 }
 /// What a scan goes by to tell nodes apart, asked once for each node: a window is judged first and walked after it, and
 /// a second answer could differ from the one it was judged by (#333). A failure is kept as well.
@@ -126,6 +128,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     /// time each has the same share, also the last one, and what the others left is for the second time.
     private func scanInShares(_ windows: [P.Node], provider: P, deadline: DispatchTime, snapshot: inout DialogTreeSnapshot<P.Node>) {
         var found: [P.Node: DialogTreeSnapshot<P.Node>] = [:]
+        var browsers = Set<P.Node>()
         var todo = windows
         let share = Double((try? remaining(deadline)) ?? 0) / Double(max(windows.count, 1))
         for second in [false, true] {
@@ -141,6 +144,13 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     var visited = Set<P.Node>()
                     inspectWindow(window, id: id, reads: ReadOnce(provider), deadline: end, snapshot: &seen, visited: &visited)
                 } catch { seen.isComplete = false }
+                // Its toolbar could be read only one of the two times. A browser window is no dialog, whatever the other
+                // time made of it; a sheet that was seen in it stays (#553).
+                if !seen.browserWindowIDs.isEmpty { browsers.insert(window) }
+                if browsers.contains(window) {
+                    seen.candidates.removeAll { $0.element == window }
+                    found[window]?.candidates.removeAll { $0.element == window }
+                }
                 // What was seen the first time stays when the second one sees less.
                 if seen.isComplete || (found[window]?.candidates.count ?? 0) <= seen.candidates.count { found[window] = seen }
             }
@@ -220,6 +230,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 if dialog, depth == 0 {
                     let window = isBrowserWindow(node, reads: reads, deadline: deadline)
                     dialog = !window.browser
+                    if window.browser { snapshot.browserWindowIDs.insert(id) }
                     if !window.complete { snapshot.isComplete = false }
                 }
                 if dialog {

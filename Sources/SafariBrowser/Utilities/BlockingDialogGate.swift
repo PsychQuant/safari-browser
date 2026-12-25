@@ -68,11 +68,14 @@ enum BlockingDialogWarning {
     static func otherWindowLine(windowKey: BlockingDialogGate.WindowKey?, observation: WindowDialogObservation) -> String? {
         if windowKey == nil, observation.isDenied { return possibleDialogLine(windowKey: nil) }
         let ids = observation.windowIDsWithDialog
-        guard !ids.isEmpty || observation.isIncomplete else { return nil }
+        // The window of the target is one of Safari's. When it is not in the list, the look did not see all of them.
+        var incomplete = observation.isIncomplete
+        if case .id(let own) = windowKey, own > 0, observation.misses(own) { incomplete = true }
+        guard !ids.isEmpty || incomplete else { return nil }
         // What an incomplete look saw can turn out to be a page window whose own nodes could not be read.
         let seen = ids.isEmpty ? "not every Safari window could be read"
-            : "a dialog \(observation.isIncomplete ? "may be" : "is") open in " + ids.map { "window id \($0)" }.joined(separator: " and ")
-                + (observation.isIncomplete ? " (not every Safari window could be read)" : "")
+            : "a dialog \(incomplete ? "may be" : "is") open in " + ids.map { "window id \($0)" }.joined(separator: " and ")
+                + (incomplete ? " (not every Safari window could be read)" : "")
         var first = ids.first
         if case .id(let own) = windowKey, ids.contains(own) { first = own } // the likeliest cause
         return "⚠ \(windowKey?.humanDescription ?? "the script") did not answer, and \(seen): a dialog keeps the page of its own window from answering,"

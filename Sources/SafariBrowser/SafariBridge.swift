@@ -1117,6 +1117,11 @@ enum SafariBridge {
         if !named, let missing = try await noTabInFront() { throw missing }
     }
 
+    /// For a call that can itself open a dialog of Safari: `upload --native` clicks a file field. When a dialog is seen
+    /// after its timeout, it can be the one that was asked for. So it gets a line of its own, and the error stays the
+    /// timeout (#548).
+    @TaskLocal static var canOpenADialogOfSafari = false
+
     /// Run an AppleScript against a target document, translating "not found"
     /// errors from `.urlContains` / `.windowIndex` / `.documentIndex` into
     /// the user-friendly `documentNotFound` error that lists all available
@@ -1137,7 +1142,7 @@ enum SafariBridge {
             guard let key = dialogKey else { return }
             let gate = BlockingDialogGate.shared
             let after = gate.check(key, forceRefresh: true)
-            if refusing { try gate.throwIfBlocked(key) }
+            if refusing, !canOpenADialogOfSafari { try gate.throwIfBlocked(key) }
             if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
                 emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
             } else if let line = gate.otherWindowLine(than: key, after: after) {
@@ -2694,7 +2699,7 @@ enum SafariBridge {
     /// dispatch is far narrower than resolve-to-execute was, and a miss still lands on the
     /// dangle/retry path via the thrown sentinel. Nothing for any other target.
     private static func checkRegexTarget(
-        _ target: TargetDocument, docRef: String, dialogKey: BlockingDialogGate.WindowKey,
+        _ target: TargetDocument, docRef: String, dialogKey: BlockingDialogGate.WindowKey?,
         diagnosticTarget: BackgroundTabDiagnosticTarget?, warnWriter: ((String) -> Void)?, profile: String?
     ) async throws {
         guard case .resolvedTab(_, _, .some(let matcher), _) = target, urlGuardClause(for: matcher) == nil else { return }
@@ -3349,7 +3354,8 @@ enum SafariBridge {
     ) async throws -> String {
         var target = initialTarget
         return try await withTabRetry(following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { target, script in
-            try await checkRegexTarget(target, docRef: script.reference, dialogKey: script.key,
+            // No key: `get source` runs nothing in the page, and its other read looks for no dialog either (#553).
+            try await checkRegexTarget(target, docRef: script.reference, dialogKey: nil,
                                        diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)
             return try await readProperty("source", of: script.reference, checking: target) {
                 try await runTargetedAppleScript($0, target: target, profile: profile)
