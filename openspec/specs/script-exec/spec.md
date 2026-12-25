@@ -589,13 +589,13 @@ When command pacing is enabled, the client SHALL choose the existing subprocess-
 
 #### Scenario: a daemon that does not announce the source form capability
 
-- **WHEN** pacing is off, every step can run in-process, and the daemon's handshake has no `capabilities` entry `"sourceForm"`
+- **WHEN** pacing is off, no step has `"pacing": "cauchy"`, every step can run in-process, and the daemon's handshake has no `capabilities` entry `"sourceForm"`
 - **THEN** no `exec.runScript` request is sent, and the steps run through the subprocess path
 - **AND** a `[daemon fallback: …]` line naming `safari-browser daemon stop` and `safari-browser daemon start` is printed for the withheld `exec.runScript`, one more for each step that enumerates windows (each step is its own command and checks the capability again), plus one when `exec --window N --profile P` resolves the window in the parent before routing (`pinWindowAtStart`)
 
 #### Scenario: a script with a value in code and an older daemon
 
-- **WHEN** the code of a `js` step has a `$name` or a `${raw:name}`, and the daemon announces `"sourceForm"` but not `"valuesInCode"`
+- **WHEN** the code of a `js` step has a `$name` or a `${raw:name}`, pacing is off, no step has `"pacing": "cauchy"`, and the daemon announces `"sourceForm"` but not `"valuesInCode"`
 - **THEN** no `exec.runScript` request is sent, one `[daemon fallback: …]` line is printed, and the script runs step by step
 
 ##### Example: the daemon does not announce it
