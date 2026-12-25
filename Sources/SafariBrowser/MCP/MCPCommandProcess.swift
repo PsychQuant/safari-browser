@@ -5,7 +5,7 @@ import Darwin
 /// each `é` taken apart into a letter and a mark, and the page then gets another text than the one that was typed (#566).
 ///
 /// Inside MCP a child stays in its parent's owned process group, or it would escape cancellation. Outside it gets a group
-/// of its own, as `Process` gives it one.
+/// of its own, and no signal is ignored in it because its parent ignores it, both as with `Process`.
 final class MCPCommandProcess: @unchecked Sendable {
     var executableURL: URL?
     var arguments: [String]?
@@ -115,7 +115,12 @@ final class MCPCommandProcess: @unchecked Sendable {
         sigemptyset(&emptyMask)
         var defaultSignals = sigset_t()
         sigemptyset(&defaultSignals)
-        sigaddset(&defaultSignals, SIGPIPE)
+        if useMCPIsolation {
+            sigaddset(&defaultSignals, SIGPIPE)
+        } else {
+            sigfillset(&defaultSignals)
+            for signal in [SIGKILL, SIGSTOP] { sigdelset(&defaultSignals, signal) }
+        }
         error = posix_spawnattr_setsigmask(&attributes, &emptyMask)
         guard error == 0 else { throw failure(error, "Command signal mask could not be configured") }
         error = posix_spawnattr_setsigdefault(&attributes, &defaultSignals)

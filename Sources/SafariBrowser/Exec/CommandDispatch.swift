@@ -175,12 +175,6 @@ enum CommandDispatch {
         var value: Data { lock.lock(); defer { lock.unlock() }; return data }
     }
 
-    private static func currentExecutablePath() -> String {
-        // ProcessInfo's arguments[0] is reliable when invoked via PATH
-        // resolution by the shell; fall back to /proc-style introspection
-        // on macOS via _NSGetExecutablePath if needed (kept simple here).
-        return CommandLine.arguments.first ?? "safari-browser"
-    }
 }
 
 /// Adapter that wraps the subprocess `CommandDispatch` enum as a

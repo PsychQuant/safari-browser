@@ -74,6 +74,20 @@ final class MCPCommandProcessTests: XCTestCase {
         }
     }
 
+    /// A program started from a shell with `trap '' TERM` ignores the signal, and so does every child that it does not
+    /// give the usual handling. A daemon started so could not be ended with `kill`.
+    func testAChildOutsideMCPDoesNotIgnoreWhatItsParentIgnores() throws {
+        let signals = [SIGTERM, SIGINT, SIGHUP], before = signals.map { Darwin.signal($0, SIG_IGN) }
+        defer { for (signal, handler) in zip(signals, before) { Darwin.signal(signal, handler) } }
+        let output = Pipe()
+        let child = fixture("import signal; print([signal.getsignal(s) == signal.SIG_IGN for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)])", isolated: false)
+        child.standardOutput = output
+        try child.run()
+        let ignored = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        child.waitUntilExit()
+        XCTAssertEqual(ignored, "[False, False, False]\n")
+    }
+
     func testLiteralArgvEnvironmentAndPipes() throws {
         let input = Pipe(), output = Pipe(), errors = Pipe()
         let child = fixture("import sys,os; sys.stdout.buffer.write(sys.stdin.buffer.read()); print(sys.argv[1],file=sys.stderr); print(os.environ['MCP_FIXTURE'],file=sys.stderr); sys.exit(7)")
