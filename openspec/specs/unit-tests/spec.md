@@ -177,7 +177,7 @@ code:
 ---
 ### Requirement: A unit test run that says nothing is ended
 
-`scripts/run-unit-tests.py` SHALL end a run that has written no output for the silence limit, and SHALL exit with status 1. It SHALL write to stderr that there was no output for that time, and the last lines that were written, also one without a line end. It SHALL name every test that had started and not ended, or say that no test was running. This holds for XCTest and for Swift Testing, whose lines are read as Swift 6.4.4 writes them; two tests of one name are counted. The whole output, the start of a last line included, SHALL be kept in a file that only the user can read, and stderr SHALL say where it is, or why it could not be kept: whoever ran the tests behind a filter has nothing else. A part of the output SHALL NOT be left behind when the file cannot be written whole. So that the lines tell this, the tests SHALL be run with `NSUnbufferedIO=YES`: without it XCTest holds its lines back when it writes into a pipe, and the last one that comes is about a test of long ago. The processes of the run SHALL be ended with it, also those in a process group of their own. When they cannot be listed, stderr SHALL say that some of them may still run. The run SHALL be ended also when stderr cannot be written.
+`scripts/run-unit-tests.py` SHALL end a run that has written no output for the silence limit, and SHALL exit with status 1. It SHALL write to stderr that there was no output for that time, and the last lines that were written, also one without a line end. It SHALL name every test that had started and not ended, or say that no test was running. This holds for XCTest and for Swift Testing, whose lines are read as Swift 6.4.4 writes them: a line of Swift Testing starts a test only with the symbol for that (◇), and the lines of an issue (✘) and of a comment (↳) neither start nor end one, whatever words they hold; two tests of one name are counted. The whole output, the start of a last line included, SHALL be kept in a file that only the user can read, and stderr SHALL say where it is, or why it could not be kept: whoever ran the tests behind a filter has nothing else. A part of the output SHALL NOT be left behind when the file cannot be written whole. So that the lines tell this, the tests SHALL be run with `NSUnbufferedIO=YES`: without it XCTest holds its lines back when it writes into a pipe, and the last one that comes is about a test of long ago. Before the processes of the run are ended, stderr SHALL say which they are, each with its number, its parent, how long it has run and its command, and SHALL name a file, also one that only the user can read, with the call stacks of the test process and of those that it started, eight at most (#528). That SHALL take 60 seconds at most; when any of it cannot be read, or not in that time, stderr SHALL say so, and the run is ended as without it. It is left out when nobody reads the runner any more. The processes of the run SHALL be ended with it, also those in a process group of their own. When they cannot be listed, stderr SHALL say that some of them may still run. The run SHALL be ended also when stderr cannot be written.
 
 When `swift` has ended, its output SHALL have 15 seconds, or the silence limit if that is shorter, to end as well. A process that has left the tree of the run SHALL NOT keep the runner waiting for longer, whether it writes or not: the exit status is 1 then.
 
@@ -214,9 +214,24 @@ The limit SHALL be 30 minutes, or the number of seconds in `UNIT_TEST_SILENCE_LI
 | a test of Swift Testing with quotes and "passed after" in its name started | its name, in the quotes it is written in, had not ended |
 | two tests `same()` of Swift Testing started, and one passed | `same()` had not ended |
 | a test with arguments started, and one of its cases passed | the test had not ended |
+| a test of Swift Testing started, then an issue or a comment that says `Test other() started.` or `Test hang() passed after 1 seconds.` | only the first test had not ended |
+| the line that says a test started, without a line end | that test had not ended |
 | only tests of both kinds that ended, or nothing | no test was running |
 
 In each case the file holds what was written.
+
+##### Example: what its processes were doing
+
+- **GIVEN** a `swift` that started a process named `xctest`, which started another one, and says nothing
+- **WHEN** the limit has passed
+- **THEN** stderr lists the three processes, and names a file with the call stacks of the last two
+- **AND** all three are ended
+
+##### Example: the call stacks cannot be read
+
+- **GIVEN** the same run, and no program that reads call stacks, or one that does not end
+- **WHEN** the limit has passed
+- **THEN** stderr says that not all of it could be read, the processes are ended, and the exit status is 1
 
 ##### Example: the output cannot be kept
 
@@ -300,6 +315,18 @@ In each case the file holds what was written.
 - **WHEN** the runner cannot write that line
 - **THEN** `swift` is ended within a minute, the exit status is 1, and stderr says that the output could not be passed on
 - **AND** the file with the whole output holds both, the line and `HALF`
+
+##### Example: the reader has gone and swift closed its output
+
+- **GIVEN** a `swift` that writes a line, closes its output and does not end, a runner whose reader has gone, and a limit of 30 minutes
+- **WHEN** the runner cannot write that line
+- **THEN** `swift` is ended within a minute, and stderr says that the output could not be passed on
+
+##### Example: the reader has gone after more was read
+
+- **GIVEN** a run that wrote `one`, `two` and `HALF` without a line end before the runner found that it could not write `one`
+- **WHEN** it is ended
+- **THEN** the file with the whole output holds all three
 
 ##### Example: the reader has gone and the run hangs
 
