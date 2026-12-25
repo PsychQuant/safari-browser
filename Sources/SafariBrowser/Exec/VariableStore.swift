@@ -149,11 +149,11 @@ enum ScriptDispatchError: Error, Equatable {
         case .referenceIsNotAValue(let name):
             return "$\(name) is a string in code (a `js` step, `wait --js`), quotes included, and here it is inside a string, a template, a regular expression or a comment, "
                 + "or the code does not parse. Write 'Title: ' + $\(name) instead of 'Title: $\(name)'. ${raw:\(name)} inserts the text as it is; "
-                + "text that comes from a page then runs as code. The condition of `wait` has to be an expression, not a statement such as `return …` or `…;`"
+                + "text that comes from a page then runs as code. The condition of `wait` has to be an expression, not a statement such as `return …` or `…;`, and not one with a parenthesis that has no other half"
         case .valueReadAsOption(let argument):
             return "the argument \(argument) begins with `-` once its value is in it, so the command would read it as an option; the step was not run. "
                 + "If it may begin with `-`, put \"--\" in front of the arguments that are no options, and options in front of that: "
-                + "{\"cmd\":\"fill\",\"args\":[\"--\",\"#field\",\"$v\"]}"
+                + "{\"cmd\":\"fill\",\"args\":[\"--\",\"#field\",\"$v\"]}. For the value of an option write it in one piece: --url=$v"
         }
     }
 }
