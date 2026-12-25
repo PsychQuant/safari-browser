@@ -123,7 +123,7 @@ struct JSCommand: AsyncParsableCommand {
         anchored: SafariBridge.TargetDocument
     ) -> SafariBrowserError {
         switch anchored {
-        case .anchoredCurrentTab(let windowID, let tab, _):
+        case .anchoredCurrentTab(let windowID, let tab, let profile):
             // The current-tab guard trips as SB_TARGET_CHANGED; a closed tab or
             // window surfaces as -1719 / -1728. Both mean the anchored tab is
             // no longer where the command started.
@@ -137,6 +137,9 @@ struct JSCommand: AsyncParsableCommand {
                 // names the id, so the window is `window N` or `window id W`, not both forms.
                 let window = pinnedFrom.map { "window \($0.window)" } ?? "window id \(id)"
                 return .anchoredTargetChanged(target: "the current tab of \(window) (\(anchor))")
+            case .frontWindow where profile?.isEmpty == false:
+                // Another window can be in front of it.
+                return .anchoredTargetChanged(target: "the current tab of the front window of profile \"\(profile ?? "")\" (\(anchor))")
             default:
                 return .anchoredTargetChanged(target: "the front window's current tab (\(anchor))")
             }
