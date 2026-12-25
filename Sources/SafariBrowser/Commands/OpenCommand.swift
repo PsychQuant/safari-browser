@@ -167,6 +167,9 @@ struct OpenCommand: AsyncParsableCommand {
             return report(match.windowID.map { .init(window: $0, tab: match.tabInWindow) }, isNew: false)
         }
         if let found = try await SafariBridge.findExactMatchingTab(url: url, profile: profile) {
+            if let window = found.notKnown {
+                FileHandle.standardError.write(Data("note: open could not tell in which macOS Space window \(window) is, so it is taken for one in this Space.\n".utf8))
+            }
             let place = try await SafariBridge.focusExistingTab(
                 found.match,
                 action: found.action,
@@ -230,7 +233,11 @@ enum OpenedTab {
         }
         print(place.flags)
         guard !foreground else { return BackgroundTabs.shown(in: place.window) }
-        if isNew { TargetOptions.stderrWarnWriter("note: opened in the background. Give the flags above to the next command. --foreground shows the page; an agent should ask the person first.\n") }
+        if isNew {
+            TargetOptions.stderrWarnWriter(place.isInFront
+                ? "note: the page is the one in front in Safari, and Safari itself was not brought forward. Give the flags above to the next command.\n"
+                : "note: opened in the background. Give the flags above to the next command. --foreground shows the page; an agent should ask the person first.\n")
+        }
         if !BackgroundTabs.add(place) {
             TargetOptions.stderrWarnWriter("note: this could not be noted, so a later command that names no tab is not stopped and acts on the tab in front. Give it the flags above.\n")
         }

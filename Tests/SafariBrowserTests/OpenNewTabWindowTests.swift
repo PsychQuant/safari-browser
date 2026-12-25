@@ -3,6 +3,17 @@ import Foundation
 import XCTest
 @testable import SafariBrowser
 
+/// The Spaces of a test: the one that the person looks at is `current`, and `space` says where each window is. The Mac that
+/// runs the test is not asked, so it may change its Space meanwhile (#550).
+enum Spaces {
+    static let current: UInt64 = 7
+    static func run<T>(_ space: @escaping @Sendable (Int, Int?) -> UInt64?, _ body: () async throws -> T) async rethrows -> T {
+        try await SafariBridge.$shownSpaces.withValue({ [current] }) {
+            try await SafariBridge.$windowSpaces.withValue({ position, id in space(position, id).map { [$0] } }, operation: body)
+        }
+    }
+}
+
 /// #351 (folded into #352): `open --new-tab` created the tab in another window.
 ///
 /// - `--window N`: the script ran `activate` and then `tell window N`. `window N` is a z-order position, and activating
@@ -17,6 +28,16 @@ import XCTest
 /// is in `ForegroundTests`. The tests of raising a window here ask for it.
 final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     typealias Fake = WindowIDCommandTests.TwoProfileFake
+
+    /// The tests of this class say themselves which Space is looked at. Without that the Mac is asked. The person can change
+    /// the Space in between (#550), so an answer counts when the Mac says the same before and after it.
+    func testWithoutATestTheMacIsAskedForItsSpaces() {
+        for _ in 1...50 {
+            let before = WindowSpaces.shown(), asked = SafariBridge.shownSpaces()
+            if before == WindowSpaces.shown() { return XCTAssertEqual(asked, before) }
+        }
+        XCTFail("the Space changed fifty times")
+    }
 
     // MARK: 3.2 the script
 
@@ -197,7 +218,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / the page is open there
     func testAProfileAloneFocusesTheTabThatShowsThePage() async throws {
         let fake = Fake()
-        try await SafariBridge.$windowSpace.withValue({ _, _ in nil }) { try await open(["https://own.example/2", "--profile", "個人", "--foreground"], on: fake) }
+        try await SafariBridge.$windowSpaces.withValue({ _, _ in nil }) { try await open(["https://own.example/2", "--profile", "個人", "--foreground"], on: fake) }
         XCTAssertEqual(navigations(fake), [])
         XCTAssertEqual(tabsMade(fake), 0)
         let focus = fake.scripts.filter { $0.contains("set current tab of") }
@@ -209,7 +230,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     /// The window is behind another one: raising it must not make the tab switch land in the other window.
     func testATabInABackgroundWindowIsFocusedByItsWindowsID() async throws {
         let fake = Fake()
-        try await SafariBridge.$windowSpace.withValue({ _, _ in nil }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
+        try await SafariBridge.$windowSpaces.withValue({ _, _ in nil }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
         XCTAssertEqual(tabsMade(fake), 0)
         XCTAssertEqual(navigations(fake), [])
         let focus = fake.scripts.filter { $0.contains("set current tab of") }
@@ -229,6 +250,44 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
         do { try await run() } catch { _ = err.stop(); throw error }
         return err.stop()
+    }
+
+    /// The page is in window 202 behind the front one, 101, which is here. The person sees Space 7 on one display and 8 on
+    /// the other.
+    // spectra-scenario: human-emulation / The Space of a window is read / which windows count as being here
+    // spectra-scenario: human-emulation / Space detection unavailable falls back to same-Space behavior / not known
+    func testAWindowIsHereWhenOneOfItsSpacesIsShown() async throws {
+        let note = "note: open could not tell in which macOS Space window 2 is", raised = "warning: open --focus-existing raised window 2"
+        for (shown, of, isRaised, isUnknown) in [([7, 8], [7], true, false), ([7, 8], [8], true, false), ([7], [1, 7, 9], true, false), ([7, 8], [9], false, false),
+                                                 ([7], nil, true, true), (nil, [7], true, true), (nil, nil, true, true)] as [(Set<UInt64>?, Set<UInt64>?, Bool, Bool)] {
+            let fake = Fake(), what = "\(String(describing: shown)) \(String(describing: of))"
+            let printed = try await said {
+                try await SafariBridge.$shownSpaces.withValue({ shown }) {
+                    try await SafariBridge.$windowSpaces.withValue({ _, id in id == 202 ? of : [7] }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
+                }
+            }
+            XCTAssertEqual(printed.contains(raised), isRaised, "\(what): \(printed)")
+            XCTAssertEqual(printed.contains(note), isUnknown, "\(what): \(printed)")
+            XCTAssertEqual(newTabScripts(fake), isRaised ? [] : [SafariBridge.openURLInNewTabScript("https://work.example/2", window: .front, foreground: true)], what)
+        }
+        // With the front window in another Space as well a new tab would not be here either, so the page is used where it is.
+        // When its Space is not known, the tab is made, and that is said.
+        for (front, isMade) in [([9], false), ([7], true), (nil, true)] as [(Set<UInt64>?, Bool)] {
+            let fake = Fake(), what = String(describing: front)
+            let printed = try await said {
+                try await SafariBridge.$shownSpaces.withValue({ [7, 8] }) {
+                    try await SafariBridge.$windowSpaces.withValue({ _, id in id == 202 ? [9] : front }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
+                }
+            }
+            XCTAssertEqual(newTabScripts(fake).count, isMade ? 1 : 0, what)
+            XCTAssertEqual(fake.scripts.filter { $0.contains("set current tab of window id 202 to tab 2 of window id 202") }.count, isMade ? 0 : 1, what)
+            if !isMade { XCTAssertFalse(fake.scripts.contains { $0.contains("activate") || $0.contains("set index") }, "\(fake.scripts)") }
+            XCTAssertTrue(printed.contains(isMade ? "opening a new tab in the current Space" : "found the page in window 2, in a different macOS Space"), "\(what): \(printed)")
+            XCTAssertEqual(printed.contains("note: open could not tell in which macOS Space window 1 is"), front == nil, "\(what): \(printed)")
+        }
+        // In the front window nothing is raised over another one, so nothing is said.
+        let front = try await said { try await SafariBridge.$windowSpaces.withValue({ _, _ in nil }) { try await open(["https://own.example/2", "--foreground"], on: Fake()) } }
+        XCTAssertFalse(front.contains("could not tell"), front)
     }
 
     private static let behind = SafariBridge.TabMatch(window: 2, windowID: 202, tabInWindow: 2, isCurrent: false, wouldGetTheNewTab: false)
@@ -257,11 +316,10 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: human-emulation / Cross-window same-Space raise emits warning
     /// Without `--profile`: the page is open only behind the front window, in another Space.
     func testAPageOpenOnlyInAnotherSpaceGetsANewTabInFront() async throws {
-        guard let current = SafariBridge.getCurrentSpace() else { throw XCTSkip("the current Space cannot be read here") }
         let page = "https://work.example/2"
-        for (space, elsewhere) in [(UInt64.max, true), (current, false)] {
+        for (space, elsewhere) in [(UInt64.max, true), (Spaces.current, false)] {
             let fake = Fake()
-            let printed = try await said { try await SafariBridge.$windowSpace.withValue({ _, id in id == 202 ? space : current }) { try await open([page, "--foreground"], on: fake) } }
+            let printed = try await said { try await Spaces.run({ _, id in id == 202 ? space : Spaces.current }) { try await open([page, "--foreground"], on: fake) } }
             XCTAssertTrue(printed.hasPrefix(elsewhere ? "note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed"
                                                       : "warning: open --focus-existing raised window 2 to front"), printed)
             XCTAssertEqual(navigations(fake), [])
@@ -309,9 +367,8 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
 
     /// Work has two windows, 202 in front of 303, and the window in front of both is another profile's.
     private func openInWork(_ url: String, inAnotherSpace: Set<Int>, _ tabs: (front: [String], back: [String])) async throws -> Fake {
-        guard let current = SafariBridge.getCurrentSpace() else { throw XCTSkip("the current Space cannot be read here") }
         let fake = Fake(windows: [(101, "個人", ["https://own.example/1"]), (202, "Work", tabs.front), (303, "Work", tabs.back)])
-        try await SafariBridge.$windowSpace.withValue({ _, id in id.map(inAnotherSpace.contains) == true ? .max : current }) {
+        try await Spaces.run({ _, id in id.map(inAnotherSpace.contains) == true ? .max : Spaces.current }) {
             try await open([url, "--profile", "Work", "--foreground"], on: fake)
         }
         XCTAssertEqual(navigations(fake), [])
@@ -345,21 +402,29 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(fake.scripts.contains { $0.contains("set index") || $0.contains("activate") }, "a window in another Space is not raised")
     }
 
+    // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / no window of the profile is here
+    func testAPageIsUsedWhereItIsWhenNoWindowOfTheProfileIsHere() async throws {
+        let page = "https://work.example/2"
+        let fake = try await openInWork(page, inAnotherSpace: [202, 303], (["https://work.example/1"], [page]))
+        XCTAssertEqual(tabsMade(fake), 0)
+        XCTAssertEqual(fake.scripts.filter { $0.contains("set current tab") }.count, 0, "it is the current one there already: \(fake.scripts)")
+        XCTAssertFalse(fake.scripts.contains { $0.contains("set index") || $0.contains("activate") }, "\(fake.scripts)")
+    }
+
     // spectra-scenario: navigation / The front window is in another Space and has the page / the current tab and another one
     /// Without `--profile` the new tab would go to the front window. When that is in another Space, `open` says so; in
     /// this Space it is silent.
     func testAPageOfAFrontWindowInAnotherSpaceIsNotPassedOverInSilence() async throws {
-        guard let current = SafariBridge.getCurrentSpace() else { throw XCTSkip("the current Space cannot be read here") }
         for (page, switched) in [("https://own.example/1", false), ("https://own.example/2", true)] {
-            for space in [UInt64.max, current] {
+            for space in [UInt64.max, Spaces.current] {
                 let fake = Fake()
-                let printed = try await said { try await SafariBridge.$windowSpace.withValue({ _, _ in space }) { try await open([page, "--foreground"], on: fake) } }
+                let printed = try await said { try await Spaces.run({ _, _ in space }) { try await open([page, "--foreground"], on: fake) } }
                 XCTAssertEqual(tabsMade(fake), 0)
                 let sets = fake.scripts.filter { $0.contains("set current tab") }
-                XCTAssertEqual(sets.count, switched || space == current ? 1 : 0, "\(sets)")
+                XCTAssertEqual(sets.count, switched || space == Spaces.current ? 1 : 0, "\(sets)")
                 XCTAssertTrue(sets.allSatisfy { $0.contains("set current tab of window id 101 to tab \(switched ? 2 : 1)") }, "\(sets)")
-                XCTAssertEqual(fake.scripts.contains { $0.contains("set index") && $0.contains("activate") }, space == current, "only what is in this Space comes forward")
-                XCTAssertEqual(printed, space == current ? "" : """
+                XCTAssertEqual(fake.scripts.contains { $0.contains("set index") && $0.contains("activate") }, space == Spaces.current, "only what is in this Space comes forward")
+                XCTAssertEqual(printed, space == Spaces.current ? "" : """
                     note: open --focus-existing found the page in window 1, in a different macOS Space — \
                     its tab is the current one there, and the window was not raised.\n
                     """, page)
@@ -370,10 +435,21 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     /// The Space is asked by the id of the window: the position may be another window's by then.
     func testTheSpaceIsAskedByTheWindowsID() async throws {
         let asked = ExecSubprocessOutputTests.Output(), fake = Fake()
-        try await SafariBridge.$windowSpace.withValue({ asked.append("\($0) \($1 ?? 0);"); return nil }) {
+        try await Spaces.run({ asked.append("\($0) \($1 ?? 0);"); return nil }) {
             try await open(["https://work.example/2", "--foreground"], on: fake)
         }
-        XCTAssertEqual(asked.text, SafariBridge.getCurrentSpace() == nil ? "" : "2 202;")
+        XCTAssertEqual(asked.text, "2 202;")
+    }
+
+    /// When the Space in front cannot be read there is nothing to compare with: no window is asked, and the page counts as
+    /// one that is here.
+    func testWithoutTheSpaceInFrontNoWindowIsAskedForItsOwn() async throws {
+        let asked = ExecSubprocessOutputTests.Output(), fake = Fake()
+        try await Spaces.run({ asked.append("\($0) \($1 ?? 0);"); return 8 }) {
+            try await SafariBridge.$shownSpaces.withValue({ nil }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
+        }
+        XCTAssertEqual(asked.text, "")
+        XCTAssertTrue(fake.scripts.contains { $0.contains("set index") && $0.contains("activate") })
     }
 
     /// The page is open twice in one window, and the second of them is the tab that is shown.
@@ -420,6 +496,35 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
                 XCTAssertTrue(text.contains("Nothing was navigated") && text.contains("--new-tab") && text.contains("Save as") && text.contains("report.pdf"), text)
             }
             XCTAssertFalse(fake.scripts.contains { $0.contains("https://n.example/") }, "\(args)")
+        }
+    }
+
+    // spectra-scenario: blocking-dialog-probe / back, forward and reload do not leave a page under a dialog / each of the three
+    /// They run JavaScript in the page, and no command does that while a dialog is known in the window (#126, #455).
+    func testBackForwardAndReloadDoNotLeaveAPageUnderADialog() async throws {
+        let dialog = BlockingDialogState.present(.init(message: "Save as\nreport.pdf", buttons: ["Cancel", "Save"]))
+        for (name, js) in [("back", "history.back()"), ("forward", "history.forward()"), ("reload", "location.reload()")] {
+            for (flags, window) in [(["--window-id", "202"], BlockingDialogGate.WindowKey.id(202)), (["--window", "2"], .id(202)), (["--url", "work.example/2"], .id(202)), ([], .id(101))] {
+                for (state, others, leaves) in [(dialog, BlockingDialogState.clear, false), (.unprobed, dialog, true), (.accessibilityDenied, .accessibilityDenied, true)] {
+                    let fake = Fake(), command = try XCTUnwrap(SafariBrowser.parseAsRoot([name] + flags) as? any AsyncParsableCommand)
+                    let probe: @Sendable (BlockingDialogGate.WindowKey) -> BlockingDialogState = { $0 == window ? state : others }
+                    var refused: Error?
+                    do {
+                        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: probe, environment: [:])) {
+                            // Window 2 is the one with the id 202, the front window that with 101; the stand-in does not say so by itself.
+                            try await DaemonRequestContext.$appleScriptRunner.withValue({
+                                $0.contains("set _id to id of window 2") ? "202\u{1D}1" : $0.hasSuffix("to get id of window 1") ? "101" : try fake.respond($0)
+                            }) {
+                                var command = command
+                                try await command.run()
+                            }
+                        }
+                    } catch { refused = error }
+                    XCTAssertEqual(fake.scripts.contains { $0.contains(js) }, leaves, "\(name) \(flags) \(state)")
+                    let text = refused?.localizedDescription ?? ""
+                    if leaves { XCTAssertNil(refused, "\(name) \(flags): \(text)") } else { XCTAssertTrue(text.contains("Save as") && text.contains("Cancel"), "\(name) \(flags): \(text)") }
+                }
+            }
         }
     }
 

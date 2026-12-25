@@ -209,9 +209,9 @@ When a command that was given `--foreground` (such as `open <url> --foreground`)
 | 3. Same Space | Target is in a different window sharing the caller's current macOS Space | Activate that window and, if needed, switch its current tab | Passively interfering; stderr warning SHALL be emitted |
 | 4. Cross-Space | Target is in a window on a different macOS Space | Do NOT raise across Space; fall back to opening a new tab in the current Space | Non-interfering (the cross-Space target is left undisturbed) |
 
-Space membership SHALL be detected via the CGWindow API (`kCGWindowWorkspace` or equivalent). If Space detection fails due to missing permissions, the system SHALL default to the same-Space behavior (layer 3, raise window) rather than introduce unauthorized cross-Space interference, and SHALL emit a stderr note that Space detection was unavailable.
+Which Space a window is in, and what follows when that is not known, SHALL be as the requirement "Spatial interaction gradient" of `human-emulation` says (#473).
 
-Layer 4 has two exceptions. A match in the window in which the new tab would be made (the front window; with `--profile`, the front window of that profile) is not left alone: when it is in another Space, its tab SHALL be made the current one there, because a new tab would only be a second one next to it, the window and Safari SHALL NOT be raised, and stderr SHALL say so. This comes before layers 1 and 2: they are for a front window that is not known to be in another Space. A tab that is the current one there already needs no script, and stderr says the same. With `--profile` the new tab of layer 4 is made in the front window of that profile, wherever it is (#360).
+Layer 4 has one exception: the window in which the new tab would be made (the front window; with `--profile`, the front window of that profile, #360) is in another Space as well. A new tab would not be in this Space either, and only be a second one. So none SHALL be made: the tab that was found, that of this window before one of another, SHALL be made the current one of its window, the window and Safari SHALL NOT be raised, and stderr SHALL say in which window the page is and that it is in another Space. This comes before layers 1 and 2: they are for a front window that is not known to be in another Space. A tab that is the current one there already needs no script, and stderr says the same. When it is not known in which Space that window is, the new tab SHALL be made there, and stderr SHALL say that it could not tell.
 
 This gradient SHALL apply uniformly to every command that performs focus-existing, not only `open`.
 
@@ -237,18 +237,18 @@ This gradient SHALL apply uniformly to every command that performs focus-existin
 #### Scenario: Layer 4 — cross-Space target triggers new-tab fallback
 
 - **WHEN** `--foreground` is given and the target tab exists in window 3 which is on macOS Space B
-- **AND** the caller's current context is on Space A
-- **AND** CGWindow API successfully reports the window is on Space B
+- **AND** the caller's current context and the front window are on Space A
+- **AND** the window server reports that the window is on Space B
 - **THEN** the system SHALL NOT raise window 3 or switch Space
 - **AND** SHALL open a new tab in the front window of Space A navigated to the target URL
 - **AND** stderr SHALL contain a note indicating an existing tab exists on another Space and was left undisturbed
 
 #### Scenario: Space detection failure falls back to layer 3
 
-- **WHEN** the CGWindow API call to determine a window's Space membership fails (e.g., screen recording permission denied)
+- **WHEN** the window server does not say in which Space the window is
 - **AND** a focus-existing operation needs to classify a cross-window target
 - **THEN** the system SHALL proceed as if the target is in the same Space (layer 3: raise window)
-- **AND** stderr SHALL contain a note indicating Space detection was unavailable and suggesting the screen recording permission
+- **AND** stderr SHALL contain a note indicating Space detection was unavailable. No permission would change that, so it names none
 
 #### Scenario: Gradient applies to any focus-existing invocation
 
@@ -460,7 +460,7 @@ Unless a flag in the table of "Explicit opt-in for interfering operations" asks 
 
 Three commands change what the front window shows because that is all they are for, and this is a closed list: `tab <N>` for that window, `tab focus` with a target in that window, and `close` for its current tab. They still SHALL NOT activate Safari or raise a window. `open --replace-tab`, `open` with a flag that names the current tab of that window, and every command that acts on that tab without a target change its page, not which tab is shown.
 
-A new tab SHALL be made behind the current one. `open` SHALL find a tab that shows the page already: in a window that is not the front one it SHALL be made the current tab there, and the window SHALL stay where it is; in the front window nothing SHALL be switched. For a new window Safari gives no way to make it behind the others; the window that was in front SHALL be put back in front after it. When Safari gives that window no id, it cannot be named and is not put back, and stderr SHALL say that the new window is in front of it. Which window a person sees besides the front one, on another display for example, is not known, and does not count.
+A new tab SHALL be made behind the current one. `open` SHALL find a tab that shows the page already: in a window that is not the front one it SHALL be made the current tab there, and the window SHALL stay where it is; in the front window nothing SHALL be switched. For a new window Safari gives no way to make it behind the others; the window that was in front SHALL be put back in front after it. When Safari gives that window no id, it cannot be named and is not put back, and stderr SHALL say that the new window is in front of it. Then, and when Safari had no window before, the new page is the one in front in Safari: stderr SHALL say that, and SHALL NOT call it a page in the background nor advise `--foreground` (#542). Which window a person sees besides the front one, on another display for example, is not known, and does not count.
 
 `open` and `tab new` SHALL print the flags that name the tab, `--window-id <id> --tab-in-window <n>`, as the one line of stdout, and nothing else there, also with `--foreground` and for a window opened through Safari's menu; what happened is said on stderr. The place SHALL be asked of the tab that was made, not of the current tab, which is the person's. `open` prints nothing on stdout when a flag named the tab that it navigated, nor with `--replace-tab`, which names the current one. When Safari gives a new window no id, `open --new-window` prints nothing there and SHALL say on stderr that it is not known which tab it is and that later commands are not stopped because of it. A page that was noted before stays noted, unless `--foreground` was given. A new tab in a window that has no id SHALL fail before it is made: nothing could name it.
 
@@ -505,6 +505,13 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 - **GIVEN** a Safari that answers `missing value` for the id of the window in front
 - **WHEN** `open <url> --new-window` makes window 300
 - **THEN** stdout is `--window-id 300 --tab-in-window 1`, and stderr says that the new window is in front of the other one
+
+##### Example: the new page is the one in front
+
+- **GIVEN** a Safari without a window, or one that answers `missing value` for the id of the window in front
+- **WHEN** `open <url>`, `tab new` or `open <url> --new-window` makes window 300 in the first, or `open <url> --new-window` in the second
+- **THEN** stdout is `--window-id 300 --tab-in-window 1`, and stderr says that the page is the one in front in Safari, without `in the background` and without `--foreground`
+- **AND** the tab is noted, because the person can go to another page before the next command
 
 ##### Example: a window without an id
 
@@ -623,3 +630,5 @@ The commands that change a page are a closed list: `back`, `forward`, `reload`, 
 - **WHEN** they run in the daemon after that `open`
 - **THEN** the first five fail with the flags of the tab in their message and no JavaScript is run, the next three run and say which tab they read, and `documents` runs
 - **AND** with `--mark-tab-persist` the run fails before a title is changed
+
+---

@@ -176,7 +176,7 @@ class CommandPacingTests(unittest.TestCase):
                     result = subprocess.run([BIN, 'exec', '--script', str(source)], env=env,
                                             capture_output=True, timeout=mcp.WAIT)
                     elapsed = time.monotonic() - start
-                    self.assertEqual(result.returncode, 0, result.stderr.decode())
+                    self.assertEqual(result.returncode, 1, result.stderr.decode())  # two steps fail (#558)
                     output = json.loads(result.stdout)
                     self.assertEqual(len(daemon.requests) - before, 0, 'Paced exec must not send batch RPC')
                     self.assertEqual([row['status'] for row in output], ['error', 'error', 'skipped'])
@@ -199,7 +199,7 @@ class CommandPacingTests(unittest.TestCase):
                     before = len(daemon.requests)
                     result = subprocess.run([BIN, 'exec', '--script', str(source)], env=env,
                                             capture_output=True, timeout=mcp.WAIT)
-                    self.assertEqual(result.returncode, 0, result.stderr.decode())
+                    self.assertEqual(result.returncode, 1, result.stderr.decode())  # two steps fail (#558)
                     output = json.loads(result.stdout)
                     self.assertEqual(len(daemon.requests) - before, 0, 'no batch RPC for a script with `js --file`')
                     self.assertEqual([row['status'] for row in output], ['error', 'error', 'skipped'])

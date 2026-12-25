@@ -74,7 +74,7 @@ When `--mark-tab` is opted in (without `--mark-tab-persist`), the system SHALL a
 
 - **WHEN** `--mark-tab` is invoked
 - **AND** the operation throws (e.g., `elementNotFound`)
-- **THEN** the marker SHALL still be removed before the CLI exits
+- **THEN** cleanup SHALL still run before the CLI exits. When it takes the marker off, and when it leaves the title and writes one line instead, is what Requirement: The marker stays with one tab and Requirement: Best-effort title-restore on race say, as after an operation that went well
 - **AND** the original error SHALL still be surfaced to the caller
 
 ##### Example: the marked tab is gone
@@ -82,6 +82,7 @@ When `--mark-tab` is opted in (without `--mark-tab-persist`), the system SHALL a
 - **GIVEN** `click a --mark-tab` without a target, and a front window whose tab goes away after it was marked
 - **WHEN** the click finds no tab in front
 - **THEN** the error says that the front window has no tab, one line says that the title was not restored, and the tabs of other windows are not read
+- **AND** the same holds when that window was closed and no other is there; the error then says that Safari has no window
 
 ##### Example: another window comes to the front
 

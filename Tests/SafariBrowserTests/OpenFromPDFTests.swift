@@ -29,7 +29,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         var inFront = true, tellsIDs = true
         /// A tab to the left closed, or the tab was moved: another page is at its place. And what a new page says of
         /// the time it began to load.
-        var isElsewhere = false, loads = "{ timeOrigin: NAVIGATED }"
+        var isElsewhere = false, loads = "{ timeStamp: Date.now() - NAVIGATED }"
         /// When the page got the new address, in milliseconds, and how long Safari takes to answer after that.
         private(set) var navigated = 0
         private var navigationTakes: TimeInterval = 0
@@ -37,7 +37,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         /// How long Safari takes to list its tabs, before the navigation.
         var listTakes: TimeInterval = 0
         /// The page of another tab loaded a second before the command began, not years before: the limit is close to it.
-        private let loadedBefore = "{ timeOrigin: \(Int(Date().timeIntervalSince1970 * 1000) - 1000) }"
+        private let loadedBefore = "{ timeStamp: Date.now() - \(Int(Date().timeIntervalSince1970 * 1000) - 1000) }"
         /// What the script reads as the numbers of the tab and the window, when it is not what Safari would tell.
         var numbers: String?
         private let at: String
@@ -54,12 +54,13 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             self.follows = follows; self.failing = failing
         }
 
-        /// `loads` is what the page says of the time it began to load, in place of `performance`.
-        private static func document(_ url: String, type: String, loads: String = "{ timeOrigin: 5 }") -> JSContext {
+        /// `loads` is an event that the page makes now: its time counts from when the page began to load. Every page has a
+        /// global named `performance` of its own, which says nothing about that (#539).
+        private static func document(_ url: String, type: String, loads: String = "{ timeStamp: Date.now() - 5 }") -> JSContext {
             let context = JSContext()!
-            context.evaluateScript("var performance = \(loads);")
+            context.evaluateScript("var performance = 'ours';")
             context.evaluateScript("""
-                var window = this, document = { contentType: '\(type)' }, went = null, at = '\(url)';
+                var window = this, document = { contentType: '\(type)', createEvent: function () { return \(loads); } }, went = null, at = '\(url)';
                 var location = { get href() { return at; }, set href(u) { went = u; } };
                 function URL(u, base) { this.href = u.replace(/^(https:\\/\\/)([^\\/]*)/, function(m, s, h) { return s + h.toLowerCase().replace(/:443$/, ''); }); }
                 """)
@@ -199,7 +200,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             """)
         XCTAssertEqual(tab.reads, 2, "it is not waited for")
         // A page that does not say when it loaded is not taken for the new one either.
-        for loads in ["undefined", "{}", "{ timeOrigin: '9e15' }", "{ get timeOrigin() { throw 1 } }", "{ timeOrigin: NaN }"] {
+        for loads in ["undefined", "{}", "{ timeStamp: '5' }", "{ get timeStamp() { throw 1 } }", "{ timeStamp: NaN }"] {
             let tab = Tab("https://conf.example/p.pdf", .after(reads: 1, URL(string: "https://conf.example/news")!)); tab.loads = loads
             let printed = try await open("https://conf.example/news", tab)
             XCTAssertTrue(printed.contains("is not known to have loaded after the navigation"), "\(loads): \(printed)")
@@ -217,7 +218,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         let printed = try await open("https://conf.example/news", tab, target: .urlMatch(.contains("p.pdf")))
         XCTAssertEqual(printed, "")
         // A tenth of a second is taken off, and no more: the clock of a page can be a little behind.
-        let number = try XCTUnwrap(tab.sent.last?.range(of: "(?<=timeOrigin >= )[0-9]+", options: .regularExpression)), since = try XCTUnwrap(Int(tab.sent.last![number]))
+        let number = try XCTUnwrap(tab.sent.last?.range(of: "(?<=age >= )[0-9]+", options: .regularExpression)), since = try XCTUnwrap(Int(tab.sent.last![number]))
         XCTAssertGreaterThanOrEqual(since, before - 100)
         XCTAssertLessThanOrEqual(since, tab.navigated - 100)
     }
@@ -311,6 +312,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         return sent.text
     }
 
+    // spectra-scenario: navigation / A tab that shows a PDF goes to the page / a page with a global of that name
     // spectra-scenario: navigation / A tab that shows a PDF goes to the page / a redirect is not a failure
     func testAnyOtherDocumentEndsTheWaitQuietly() async throws {
         // Another address than the one asked for, and the address of the PDF itself.

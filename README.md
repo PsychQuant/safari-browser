@@ -495,9 +495,9 @@ another tab. For a run in which that can happen, name the tab with `--url`.
 raised, and Safari comes to the front. An agent should ask the person first. With
 it, a page that is open only in another macOS Space is left there, and gets a new
 tab in the front window; when it is that very window which has the page, its tab
-is made the current one there instead, and the window is not raised. Where the
-Space of a window cannot be read, as on macOS 27.4, every window counts as being
-in this Space, so its window is raised (#473).
+is made the current one there instead, and the window is not raised. With several
+displays, a window counts as being here when one of them shows it. When macOS does
+not say in which Space a window is, the window is raised, and stderr says so.
 
 With `--profile P` it does the same within P's windows; the page P shows now is
 left alone. `--replace-tab`, or a flag that names a tab or a window, puts the
@@ -507,7 +507,7 @@ open, because another page can take the dialog away: answer it first, or use
 
 When `open` navigates a tab that shows a PDF, it looks for 5 seconds (the last answer may take one more) whether the tab
 really runs another document, and warns on stderr if it still runs the PDF: Safari can give the tab its new address and keep the old
-document, and then `js` answers for the PDF. Going to another tab or window meanwhile changes nothing: it is the tab that was navigated that is looked at. It is known by its number, though, so when a tab to its left is closed, or it is moved, during those seconds, another tab is looked at. When its page loaded before the navigation, a note says that it could not be checked; when it loaded after it, nothing is said. The exit status does not change; `open --new-tab` avoids the case.
+document, and then `js` answers for the PDF. Going to another tab or window meanwhile changes nothing: it is the tab that was navigated that is looked at. It is known by its number, though, so when a tab to its left is closed, or it is moved, during those seconds, another tab is looked at. When its page began to load before the navigation, a note says that it could not be checked; when it began after it, nothing is said. The exit status does not change; `open --new-tab` avoids the case.
 A PDF tab that runs no JavaScript at that moment is not checked, and neither is a jump to another place in the same
 PDF (`#page=2`), unless the page cannot say that the address is one.
 
@@ -1712,7 +1712,7 @@ restart each existing daemon namespace with `daemon stop` followed by `daemon st
 before relying on these settings: a daemon still running the older executable
 ignores the new options.
 
-Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its position is reused while the tab there shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). The exit code is 1 when an entry has `"status": "error"`, whatever its `onError` says. Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its position is reused while the tab there shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
 
 ### Tab ownership marker (opt-in)
 
