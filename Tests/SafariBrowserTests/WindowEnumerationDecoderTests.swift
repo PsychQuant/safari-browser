@@ -40,6 +40,7 @@ final class WindowEnumerationDecoderTests: XCTestCase {
         assertCorrupt("  \n")
     }
 
+    // spectra-scenario: window-enumeration / unequal URL and name lists / rejected shapes
     func testRejectedShapes() {
         let rejected: [(String, String)] = [
             (#"{{1, 7, "w", 1, {"u"}, {"t"}, 9}}"#, "seven elements"),

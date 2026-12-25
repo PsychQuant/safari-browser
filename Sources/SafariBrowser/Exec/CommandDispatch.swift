@@ -130,7 +130,7 @@ enum CommandDispatch {
         }
     }
 
-    /// The message of a failed step starts with its error, not with what the command said on the way there (#377, #379):
+    /// What the message of a failed step is made of: not what the command said on the way to its error (#377, #379),
     /// the lines that this program itself begins with `note: ` or `[daemon fallback: `. Only at the front, because
     /// behind the first line of an error the text can be that of a page. They stay on stderr.
     static func withoutLeadingNotes(_ text: String) -> String {

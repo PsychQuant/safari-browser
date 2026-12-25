@@ -180,8 +180,8 @@ enum URLText {
 
 /// The address of a tab or of a resource that cannot be carried unredacted: the only way to make one is from a raw URL, which
 /// is redacted on the way in (#227). An error payload that holds one — `targetTabChanged` does —
-/// therefore prints only what may be shown, in `"\(error)"` (which a daemon's wire error and log
-/// line use) as well as in `errorDescription`, and a producer cannot pass a raw string by mistake:
+/// therefore prints only what may be shown, in `"\(error)"` (which a daemon's log
+/// line uses) as well as in `errorDescription`, and a producer cannot pass a raw string by mistake:
 /// there is no string-literal conversion.
 struct RedactedURL: Equatable, Sendable, CustomStringConvertible {
     let text: String

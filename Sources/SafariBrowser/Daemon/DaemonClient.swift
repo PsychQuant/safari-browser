@@ -47,6 +47,8 @@ enum DaemonClient {
             case .connectFailed(let r): return "daemon connect failed: \(r)"
             case .ioError(let r):       return "daemon io error: \(r)"
             case .protocolError(let r): return "daemon protocol error: \(r)"
+            // The text that the command prints without the daemon (#379): nothing is put in front of it.
+            case .remoteError("handlerError", let m): return m
             case .remoteError(let c, let m): return "daemon remote error [\(c)]: \(m)"
             }
         }
