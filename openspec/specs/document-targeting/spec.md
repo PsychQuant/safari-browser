@@ -1269,7 +1269,7 @@ The id read at command start is not carried to the next command: a second comman
 
 - **WHEN** user runs a listed command with `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--document`, `--tab`, `--window-id`, `--profile` alone, or no targeting flag
 - **THEN** no AppleScript is sent to resolve a window id before the command's own steps
-- **AND** with `--mark-tab` or `--mark-tab-persist` one is, before the mark
+- **AND** with `--mark-tab` or `--mark-tab-persist` one is, before the mark, unless `--tab-in-window` is given too
 
 ---
 ### Requirement: A large JavaScript result under a profile resolves a positional target once
@@ -1595,3 +1595,20 @@ When a program that the CLI starts through its process runner (`SafariBridge.run
 - **WHEN** it is run
 - **THEN** the error begins with `Process timed out after 1 seconds: /usr/bin/osascript`, and the next line is the hint
 - **AND** it contains neither `SECRET`, `a.example` nor `delay`
+
+---
+### Requirement: A tab that changed under a profile
+
+When a command that is bound to the current tab of a window (`js`, `wait`) was given `--profile` and no other targeting flag, and that tab closed or another one became the current one, the error SHALL name the front window of that profile, and not the front window: a window of another profile can be in front of it (#534). The error SHALL NOT say that the page was loaded anew: that is said of a tab that was marked only, since these commands do not notice it.
+
+#### Scenario: A tab that changed under a profile
+
+- **WHEN** `js` or `wait` runs with `--profile` alone, and another tab becomes the current one before the script runs
+- **THEN** the command fails, and the error names the front window of the profile
+
+##### Example: another window in front
+
+- **GIVEN** a window of the profile `Home` in front of window 7 of the profile `Work`, whose first tab is the current one
+- **WHEN** `js "1" --profile Work`, `wait --js "true" --profile Work` or `wait --for-url a.example --profile Work` runs, and the second tab becomes the current one
+- **THEN** the error names "the current tab of the front window of profile "Work" (window id 7 tab 1 at command start)"
+- **AND** without `--profile`, and with window 7 in front, it names "the front window's current tab (window id 7 tab 1 at command start)"
