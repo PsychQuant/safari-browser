@@ -136,13 +136,7 @@ struct SecretStepDispatcher: StepDispatcher {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ try await osascript(["-"], $0) }) {
                 try await DaemonRequestContext.$appleScriptSourceFormRunner.withValue({ try await osascript(["-s", "s", "-"], $0) }) {
                     try await DaemonRequestContext.$current.withValue(context) {
-                        guard step.cmd == "js" else {
-                            return try await here.dispatch(cmd: step.cmd, args: step.args, text: step.text, sharedTargetArgs: sharedTargetArgs)
-                        }
-                        // The command itself: it says when the code threw or did not parse, which a bare `do JavaScript` swallows.
-                        let own = InProcessStepDispatcher.extractTargetArgs(step.args), code = (InProcessStepDispatcher.stripTargetFlags(step.args) + step.text)[0]
-                        let command = try JSCommand.parse((own.isEmpty ? sharedTargetArgs : own) + ["--", code])
-                        return try await JSCommand.$note.withValue({ context.emit($0) }) { try await command.value(of: code) } ?? ""
+                        try await here.dispatch(cmd: step.cmd, args: step.args, text: step.text, sharedTargetArgs: sharedTargetArgs)
                     }
                 }
             }

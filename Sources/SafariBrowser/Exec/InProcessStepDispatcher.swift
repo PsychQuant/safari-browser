@@ -252,8 +252,8 @@ struct InProcessStepDispatcher: StepDispatcher {
         BlockingDialogGate.shared.beginCommand()
         // #226: a `js` step is one logical `js` command, which `JSCommand` runs inside a single-probe
         // allowance (#181): at most one real dialog probe, and a timeout reports the original error
-        // instead of a second inspection. This path does not go through `JSCommand`, so the same
-        // allowance is opened here, per step (`beginCommand` above already gives each step its own
+        // instead of a second inspection. That allowance is around the resolution of the target too, so it
+        // is opened here, per step (`beginCommand` above already gives each step its own
         // evidence and budget). The other in-process commands never had it as their own processes.
         if cmd == "js" {
             return try await BlockingDialogGate.withSingleProbe {
@@ -305,7 +305,8 @@ struct InProcessStepDispatcher: StepDispatcher {
                                            warn: { DaemonRequestContext.current?.emit($0) })
         }
         let resolved = cmd == "documents" ? target.resolve()
-            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart(for: .stepsDecide)).target
+            // `js` looks its window up once, so the note that it is looked up at each step is not for it (#283).
+            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart(for: .stepsDecide, note: cmd == "js" ? { _ in } : nil)).target
             : try await sharedResolution.resolve(args: effectiveTargetArgs, firstMatchNote: target.firstMatch ? { DaemonRequestContext.current?.emit($0) } : nil, {
                 try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target))
             })
@@ -321,12 +322,18 @@ struct InProcessStepDispatcher: StepDispatcher {
             guard let code = cmdArgs.first else {
                 throw ScriptDispatchError.unsupportedArguments(cmd)
             }
-            return try await SafariBridge.doJavaScript(
-                code,
-                target: resolved,
-                firstMatch: target.firstMatch,
-                warnWriter: nil
-            )
+            // As the command runs it (#283): Safari takes a bare script for a program, where `return` is an error, and it
+            // answers an error with nothing. `resolved` was checked against a `--profile` when it was settled.
+            let say: @Sendable (String) -> Void = { DaemonRequestContext.current?.emit($0) }
+            let given = (target: target.resolve(), profile: target.resolveProfile()), tellOfTheOther = tellsOfSeveralMatches ? say : nil
+            let value = try await JSCommand.$note.withValue(say) {
+                try await PageVisibilityWatch.$warn.withValue(say) {
+                    try await PageVisibilityWatch.reading {
+                        try await JSCommand.value(of: code, in: resolved, given: given, firstMatch: target.firstMatch, warnWriter: tellOfTheOther)
+                    }
+                }
+            }
+            return (value ?? "").trimmingCharacters(in: .newlines)   // as from a process of its own
 
         case "click":
             guard cmdArgs.count == 1 else { throw ScriptDispatchError.unsupportedArguments(cmd) }
