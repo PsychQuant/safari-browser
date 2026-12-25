@@ -4277,9 +4277,9 @@ enum SafariBridge {
                     -- and the title that is taken off the name could be another
                     -- one. Three readings at most. Once one is complete, it stays
                     -- when a later read fails: the window may be gone by then.
-                    -- When it was not the last one, the next id read by position
-                    -- fails, and the listing with it (#537): the windows behind it
-                    -- moved up, and to go on would leave one of them out.
+                    -- When it was not the last one, the windows behind it moved
+                    -- up: one of them is left out, the read of the last position
+                    -- fails, and the listing with it (#537).
                     set got to missing value
                     repeat with reading from 1 to 3
                         try

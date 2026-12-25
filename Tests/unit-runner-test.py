@@ -239,6 +239,20 @@ class UnitRunnerTests(unittest.TestCase):
             ('◇ Test "it recorded an issue" started.\n✘ Test "it recorded an issue" failed after 0.001 seconds with 1 issue.\n◇ Test k() started.\n'
              '━ Test k() recorded a known issue at T.swift:4:47: Issue recorded\n━ Test k() passed after 0.001 seconds with 1 known issue.\n','No test was running.'),
             (swift+'HALF◇ Test hang() started.\n','These tests had started and not ended: hang().'),
+            # What is behind the first line of an issue or a comment, with words before the quoted line, and a warning.
+            ("✘ Test two() recorded an issue at T.swift:7:24: one\n  saw: ◇ Test a() started.\n  saw: Test Case '-[T.A q]' started.\n"
+             '↳ one\n\n◇ Test hang() started.\n','These tests had started and not ended: hang().'),
+            ('◇ Test hang() started.\n↳ one\n  two\n  saw: ✔ Test hang() passed after 0.001 seconds.\n','These tests had started and not ended: hang().'),
+            ('⚠︎ Test two() recorded a warning at T.swift:7:24: ◇ Test g() started.\n  ◇ Test h() started.\n','No test was running.'),
+            ('HALF✘ Test two() recorded an issue at T.swift:7:24: ◇ Test g() started.\n  ◇ Test h() started.\n','No test was running.'),
+            # A test wrote such a symbol, and no line end.
+            ('a ➜ b'+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
+            ('a ↳ b'+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
+            ('  ✓ half'+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
+            ('a ⎙ b◇ Test hang() started.\n','These tests had started and not ended: hang().'),
+            (case('testHung','started')+'a ⎙ b'+case('testHung','passed (0.001 seconds)'),'No test was running.'),
+            *((symbol+' '+case('testHung','started')+again,said) for symbol in '◇✘━⚠➜' for again,said in (
+                ('','These tests had started and not ended: -[T.A testHung].'),(case('testHung','passed (0.001 seconds)'),'No test was running.'))),
             # The line has no end yet.
             (case('testHung','started').rstrip('\n'),'These tests had started and not ended: -[T.A testHung].'),
             (done+swift,'No test was running.'),
@@ -256,10 +270,11 @@ class UnitRunnerTests(unittest.TestCase):
                 self.assertEqual(kept.read_text(),written)
                 self.assertEqual(kept.stat().st_mode&0o777,0o600)
 
-    def look(self, limit=600, sample=None, name='xctest', late=''):
+    def look(self, limit=600, sample=None, name='xctest', late='', most=None, runner=None):
         """What the runner says about a `swift` that waits for a test process, which waits for a process of its own. When
         a file `late` is there, `swift` writes that its test has ended, and takes the file away."""
-        runner=self.runner(); runner.LOOK_LIMIT=limit; runner.SAMPLE=sample or runner.SAMPLE; self.kept=self.temporary()
+        runner=runner or self.runner(); runner.LOOK_LIMIT=limit; runner.SAMPLE=sample or runner.SAMPLE; self.kept=self.temporary()
+        runner.MOST_STACKS=most or runner.MOST_STACKS
         swift=(f'import os,subprocess,time\nprint("Test Case \'-[T.A testSlow]\' started.",flush=True)\n'
                f"child=subprocess.Popen([{name!r},'-c','sleep 300; :'],executable='/bin/sh')\n"
                f'while child.poll() is None:\n    if os.path.exists({late!r}): print("Test Case \'-[T.A testSlow]\' passed (3.000 seconds).\\nLATE",end="",flush=True); os.remove({late!r})\n'
@@ -270,9 +285,10 @@ class UnitRunnerTests(unittest.TestCase):
         try:
             until=time.monotonic()+60
             while len(tree:=runner.below([child.pid],runner.processes()))<3 and time.monotonic()<until: time.sleep(.05)
-            self.assertEqual(len(tree),3)
+            self.assertEqual(len(tree),3); self.tree=tree
             with unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, \
                  unittest.mock.patch.object(runner.tempfile,'tempdir',self.kept):
+                self.said=said
                 self.assertEqual(runner.run(child,1,passer),1)
             self.assertEqual(child.wait(timeout=60),-signal.SIGKILL)
             for pid in tree[1:]: self.assert_gone(pid)
@@ -309,12 +325,61 @@ class UnitRunnerTests(unittest.TestCase):
     # spectra-scenario: unit-tests / A test never returns / the call stacks cannot be read
     def test_a_run_is_ended_without_the_call_stacks(self):
         for sample,why in (('/usr/bin/false',r'no call stack of (\d+) \(/usr/bin/false gave none\), (\d+) \(/usr/bin/false gave none\)'),
-                           ('/nonexistent/sample',r'no call stack of (\d+) \(not in 600 s\), (\d+) \(not in 600 s\); FileNotFoundError')):
+                           ('/nonexistent/sample',r'no call stack of (\d+) \(/nonexistent/sample: No such file or directory\), (\d+) \(/nonexistent/sample: No such file or directory\)\.'),
+                           ('exec sleep 300',r'no call stack of (\d+) \(not in \d+ s\), (\d+) \(not in \d+ s\)\.')):
             with self.subTest(sample=sample):
-                tree,said=self.look(sample=sample)
-                found=re.search('What its processes were doing could not all be read: '+why,said)
+                slow=sample.startswith('exec')
+                if slow: sample=self.stand_in(f'echo $$ >> "$0.pids"; {sample}\n')
+                pids=Path(sample+'.pids')
+                for limit in (6,30,120) if slow else (600,):  # a busy machine needs a part of it for the list, and for the stand-in to write
+                    tree,said=self.look(limit,sample)
+                    found=re.search('What its processes were doing could not all be read: '+why,said)
+                    if found and (not slow or pids.exists()): break
+                for pid in pids.read_text().split() if slow else []: self.assert_gone(int(pid))
                 self.assertEqual([int(pid) for pid in found.groups()],tree[1:],said)
                 self.assertIn("The last lines:\nTest Case '-[T.A testSlow]' started.",said)
+
+    # spectra-scenario: unit-tests / A test never returns / more processes than are read
+    def test_no_more_call_stacks_are_read_than_that(self):
+        tree,said=self.look(sample=self.stand_in('echo "stack of $1" > "$5"\n'),most=1)
+        self.assertEqual(self.stacks(said),f'stack of {tree[1]}\n\n')
+        self.assertIn(f'no call stack of {tree[2]} (only 1 are read).',said)
+        self.assertEqual(self.runner().MOST_STACKS,8)
+
+    # spectra-scenario: unit-tests / A test never returns / nothing could be looked at
+    def test_what_cannot_be_looked_at_is_said_and_the_run_is_ended(self):
+        runner=self.runner(); folder=tempfile.mkdtemp
+        def none(*a,**k):
+            if threading.current_thread() is threading.main_thread(): return folder(*a,**k)
+            raise OSError(28,'No space left on device')
+        for what,spoil in (('no thread',unittest.mock.patch.object(runner.Look,'start',side_effect=RuntimeError("can't start new thread"))),
+                           ('no list',unittest.mock.patch.object(runner.Look,'ps',side_effect=ValueError('ps says nothing about them'))),
+                           ('no folder',unittest.mock.patch.object(runner.tempfile,'mkdtemp',none))):
+            with self.subTest(what=what), spoil:
+                _,said=self.look(runner=runner)
+                self.assertRegex(said,"could not all be read: .*(can't start new thread|ps says nothing about them|No space left on device)")
+                self.assertNotIn('not in',said)
+                self.assertEqual('(not read)' in said,what=='no folder')
+
+    # spectra-scenario: unit-tests / A test never returns / the processes cannot be listed, and swift ends
+    def test_processes_that_nobody_could_list_are_said(self):
+        runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); processes=runner.processes
+        def gone(*_):
+            child.kill(); child.wait(); raise ValueError('the list of processes is not complete')
+        passer=runner.Passer(os.open(os.devnull,os.O_WRONLY)); passer.start()
+        with unittest.mock.patch.object(runner,'processes',side_effect=lambda *a: gone() if child.poll() is None else processes(*a)), \
+             unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',self.temporary()):
+            self.assertEqual(runner.end_run(child,'no output for 1 s',['one\n'],'',passer),1)
+        os.close(passer.descriptor)
+        self.assertIn('FAIL: no output for 1 s. The processes could not be listed, so some of them may still run.',said.getvalue())
+
+    # spectra-scenario: unit-tests / A test never returns / Ctrl-C while the call stacks are read
+    def test_a_run_that_is_interrupted_meanwhile_leaves_nothing(self):
+        sample=self.stand_in(f'echo $$ >> "$0.pids"; kill -INT {os.getpid()}; exec sleep 300\n')
+        with self.assertRaises(KeyboardInterrupt): self.look(sample=sample)
+        self.assertEqual(os.listdir(self.kept),[]); self.assertIn('FAIL: no output for 1 s; the run is ended; it was interrupted',self.said.getvalue())
+        started=Path(sample+'.pids').read_text().split(); self.assertEqual(len(started),1,'no other one is started after that')
+        for pid in [int(started[0]),*self.tree[1:]]: self.assert_gone(pid)
 
     # spectra-scenario: unit-tests / A test never returns / one of the call stacks cannot be read
     def test_the_call_stacks_that_could_be_read_are_kept(self):
@@ -689,7 +754,7 @@ class UnitRunnerTests(unittest.TestCase):
         runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300'],stdout=subprocess.PIPE)
         passer=runner.Passer(os.open(os.devnull,os.O_WRONLY)); passer.start(); passer.failure=BrokenPipeError(32,'Broken pipe')
         try:
-            with unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner,'look_at') as looked:
+            with unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner,'Look') as looked:
                 self.assertEqual(runner.end_run(child,'nobody reads',['one\n'],'',passer),1)
             self.assertEqual(child.wait(timeout=60),-signal.SIGKILL)
         finally: child.kill(); child.wait(); child.stdout.close(); os.close(passer.descriptor)
