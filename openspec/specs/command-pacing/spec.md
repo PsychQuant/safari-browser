@@ -45,6 +45,16 @@ Help, root and command-group usage, parse or parser-validation errors, explicit 
 - **WHEN** a batch dispatches two eligible steps and skips a third by its condition
 - **THEN** there SHALL be two additional waits, one after each dispatched operation, and no container or skipped-step wait
 
+#### Scenario: A container adds no wait
+- **WHEN** `exec` or `script run` ends
+- **THEN** it SHALL add no wait to those of the steps that it dispatched
+
+##### Example: containers without steps
+
+- **GIVEN** pacing that is on, and a script file with `[]`
+- **WHEN** `exec --script` runs it, and again `script run` by its name
+- **THEN** neither waits
+
 #### Scenario: One-shot wrapper does not double wait
 - **WHEN** isolated MCP invokes an eligible inner command through its hidden wrapper
 - **THEN** the inner command SHALL receive one wait and the wrapper SHALL receive none
