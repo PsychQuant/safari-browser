@@ -65,7 +65,7 @@ final class FirstMatchResolutionTests: XCTestCase, @unchecked Sendable {
             ("upload --js", { try await self.run(UploadCommand.self, ["input", upload, "--js"] + $1, on: $0) }),
             ("upload without Accessibility", { fake, args in
                 let command = try UploadCommand.parse(["input", upload] + args)
-                try await self.inContext(fake) { try await command.run(accessibilityProbe: { false }) }
+                try await self.inContext(fake) { try await command.run() }
             }),
             ("cookies get NAME", { try await self.run(CookiesGet.self, ["session"] + $1, on: $0) }),
             ("cookies get --json", { try await self.run(CookiesGet.self, ["--json"] + $1, on: $0) }),

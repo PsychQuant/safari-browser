@@ -5,6 +5,7 @@ import XCTest
 final class ScreenshotCaptureArgumentsTests: XCTestCase {
     // spectra-scenario: screenshot / Screenshot captures background window without raising / how the window is captured
     // spectra-scenario: non-interference / Background-window screenshot is fully non-interfering / no sound
+    // spectra-scenario: non-interference / Screenshot is silent
     func testTheWindowIsCapturedByItsNumberAndWithoutASound() async throws {
         let path = NSTemporaryDirectory() + "sb-capture-\(UUID().uuidString).png"
         defer { try? FileManager.default.removeItem(atPath: path) }
