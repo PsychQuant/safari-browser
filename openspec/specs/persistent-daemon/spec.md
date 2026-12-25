@@ -354,6 +354,12 @@ The daemon SHALL rely on filesystem permissions as its sole authentication mecha
 - **WHEN** the client asks it
 - **THEN** the request fails with "the socket belongs to another user" before anything is sent, and the command falls back
 
+##### Example: nothing is sent
+
+- **GIVEN** a socket that greets as a daemon and counts the bytes that it gets
+- **WHEN** the client asks it, once as the user of that socket and once as another one
+- **THEN** it gets the request the first time, and nothing the second time
+
 #### Scenario: TCP binding attempt rejected
 
 - **WHEN** an operator tries to start the daemon with a hypothetical `--listen-tcp :9999` option
@@ -1019,7 +1025,7 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 ---
 ### Requirement: An error of the daemon reads as it does without it
 
-When a handler of the daemon fails with an error that has a text for people, the daemon SHALL send that text as the `message` of the error, so that the user reads what the command prints without the daemon, advice included (#379). Any other error SHALL be sent as the program describes it. The log SHALL keep the error as the program describes it.
+When a handler of the daemon fails with an error that has a text for people, the daemon SHALL send that text as the `message` of the error, so that the user reads what the command prints without the daemon, advice included (#379). The client SHALL print that text with nothing in front of it. Any other error SHALL be sent as the program describes it. The log SHALL keep the error as the program describes it.
 
 #### Scenario: An error of a handler
 
@@ -1031,3 +1037,4 @@ When a handler of the daemon fails with an error that has a text for people, the
 - **GIVEN** a handler that fails with a document-not-found error for `plaud`, and one that fails with an error of the daemon itself
 - **WHEN** the client asks both
 - **THEN** the first message is the text that the error has for the user, and the second is `exec.runScript envelope: no steps`
+- **AND** what the client prints for each is what the command prints for the same error without the daemon
