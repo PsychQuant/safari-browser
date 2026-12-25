@@ -69,8 +69,9 @@ LOCK=".build/stamp-version.lockfile"
 # open file and stays when perl ends. (`lockf` on a descriptor is not in every macOS.) With the lock, the pid of this
 # script takes the place of what the file held. Status 75: another run has it. Any other: no lock can be
 # taken; 1 is what perl also ends with for reasons of its own, so it does not mean "wait".
+# `binmode`: an environment can give every file of perl a UTF-8 layer, and `syswrite` ends perl on such a file.
 try_lock() {
-  perl -MFcntl=:flock -MErrno=EWOULDBLOCK -e 'open(my $f, ">&=", 9) or exit 2;
+  perl -MFcntl=:flock -MErrno=EWOULDBLOCK -e 'open(my $f, ">&=", 9) or exit 2; binmode($f);
     flock($f, LOCK_EX | LOCK_NB) or exit($! == EWOULDBLOCK ? 75 : 3);
     truncate($f, 0); syswrite($f, getppid() . "\n");'
 }

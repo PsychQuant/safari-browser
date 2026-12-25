@@ -168,6 +168,18 @@ assert_eq "TERM while the stamp is being written exits 143" "143" "$?"
 placeholder_back "$R" && ok "and the placeholder is back" || fail "and the placeholder is back"
 assert_eq "and no temporary file is left" "0" "$(ls "$R/tmp" | wc -l | tr -d ' ')"
 
+# It can also come when the backup is there and still empty. An empty backup must not be copied over the file.
+R="$TMPROOT/midbackup"; new_repo "$R"; mkdir -p "$R/tmp" "$TMPROOT/slowmktemp"
+printf '#!/bin/bash\n%s "$@"; CODE=$?\ntouch "%s"; sleep 1\nexit $CODE\n' "$(command -v mktemp)" "$TMPROOT/made" > "$TMPROOT/slowmktemp/mktemp"
+chmod 755 "$TMPROOT/slowmktemp/mktemp"
+( cd "$R" && PATH="$TMPROOT/slowmktemp:$PATH" TMPDIR="$R/tmp" exec "$SCRIPT" "$FILE" -- true ) &
+PID=$!
+N=0; while [ $N -lt 400 ] && [ ! -f "$TMPROOT/made" ]; do sleep 0.05; N=$((N + 1)); done
+kill -TERM "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+assert_eq "TERM while the backup is being made exits 143" "143" "$?"
+placeholder_back "$R" && ok "and the file is as it was" || fail "and the file is as it was" "$(cat "$R/$FILE")"
+assert_eq "and no backup is left" "0" "$(ls "$R/tmp" | wc -l | tr -d ' ')"
+
 # 10. a source archive unpacked inside ANOTHER repository must not borrow that repository's tag
 R="$TMPROOT/outer"; new_repo "$R"
 mkdir -p "$R/vendor/pkg/$(dirname "$FILE")"; printf '%s\n' "$PLACEHOLDER" > "$R/vendor/pkg/$FILE"
@@ -325,6 +337,13 @@ for WRONG in 1 127; do
   OUT="$(cd "$R" && ends_soon env PATH="$TMPROOT/noperl-$WRONG:$PATH" "$SCRIPT" "$FILE" -- echo ran 2>&1)"; CODE=$?
   assert_eq "a perl that ends with $WRONG ends the run, and its command is not run" "2 stamp-version: cannot lock .build/stamp-version.lockfile (perl ended with $WRONG)" "$CODE $OUT"
   placeholder_back "$R" && ok "and the file was not stamped (perl $WRONG)" || fail "and the file was not stamped (perl $WRONG)" "$(cat "$R/$FILE")"
+done
+
+# An environment that gives the files of perl a UTF-8 layer does not keep it from the lock.
+for LAYER in PERL_UNICODE=SDA PERLIO=:utf8 PERL5OPT=-CSD; do
+  R="$TMPROOT/layer-${LAYER%%=*}"; new_repo "$R"
+  OUT="$(cd "$R" && ends_soon env "$LAYER" "$SCRIPT" "$FILE" -- cat "$FILE" 2>&1)"; CODE=$?
+  assert_eq "a run with $LAYER gets the lock" '0 enum BuildVersion { static let value = "v1.2.3" }' "$CODE $OUT"
 done
 
 # 16. no case left a backup behind. Cases 6, 9, 12 and 14 use a TMPDIR of their own and check it
