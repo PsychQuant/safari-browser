@@ -70,7 +70,7 @@ Claude Code plugin 位於另一個 repo：
 - **Contribution guide**: `psychquant-claude-plugins/plugins/safari-browser/skills/CONTRIBUTING-PLAYBOOKS.md`
 - **Authoritative spec**: `openspec/specs/playbook-skills/spec.md`（本 repo）
 - **Seeds**: `safari-plaud-upload`, `safari-github-star`
-- **User-local override**: 個人 playbook 放 `~/.claude/skills/safari-<site>-<action>/SKILL.md` — Claude 原生 skill loader 直接吃，plugin 不做任何 custom precedence
+- **User-local override**: 個人 playbook 放 `~/.claude/skills/safari-<site>-<action>/SKILL.md`（針對一種頁面的可以叫 `<kind>-<action>`，不受上面的封閉清單限制）— Claude 原生 skill loader 直接吃，plugin 不做任何 custom precedence
 - **跨 repo 同步**: 規範住本 repo，實作住 plugin repo —— 改規範時記得同步檢查 plugin 裡的 seeds 和 CONTRIBUTING-PLAYBOOKS.md 沒有 drift
 
 ## References

@@ -47,6 +47,13 @@ The names that follow show it:
 - **WHEN** a contributor places a playbook at `plugins/safari-browser/skills/plaud/upload/SKILL.md`
 - **THEN** Claude Code's skill loader MUST NOT discover it, and reviewers SHALL reject the contribution
 
+
+<!-- @trace
+source: playbook-skills-convention
+updated: 2026-04-21
+code:
+-->
+
 ---
 ### Requirement: Playbook skill frontmatter
 
@@ -188,6 +195,13 @@ No executable check: a personal playbook is in neither repository, and Claude Co
 - **WHEN** both `~/.claude/skills/safari-plaud-upload/SKILL.md` and the plugin's `safari-plaud-upload` skill exist
 - **THEN** Claude Code's native skill loading selects one based on its built-in rules (description relevance, load order); this specification does not impose a custom precedence
 
+
+<!-- @trace
+source: playbook-skills-convention
+updated: 2026-04-21
+code:
+-->
+
 ---
 ### Requirement: Main safari-browser skill references playbooks
 
@@ -204,6 +218,13 @@ No executable check: the skills are not in this repository. In the plugin reposi
 
 - **WHEN** a reviewer compares the main skill's `## Playbooks` section with `openspec/specs/playbook-skills/spec.md`
 - **THEN** the main skill contains only the summary described above; the full convention lives in the spec
+
+
+<!-- @trace
+source: playbook-skills-convention
+updated: 2026-04-21
+code:
+-->
 
 ---
 ### Requirement: The playbook for forms
