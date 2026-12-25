@@ -58,8 +58,11 @@ struct NamedScript {
             return value
         }
         let pattern = try value("pattern", "text", String.self)
-        if let pattern, (try? NSRegularExpression(pattern: pattern)) == nil {
-            throw Problem("the pattern of the parameter '\(name)' is no regular expression")
+        if let pattern {
+            guard (try? NSRegularExpression(pattern: pattern)) != nil else { throw Problem("the pattern of the parameter '\(name)' is no regular expression") }
+            guard (try? NSRegularExpression(pattern: ofAWholeValue(pattern))) != nil else {
+                throw Problem("the pattern of the parameter '\(name)' cannot be compared with a whole value: a comment at its end needs a line break behind it")
+            }
         }
         return Parameter(name: name, description: try value("description", "text", String.self), required: try value("required", "true or false", Bool.self) ?? true,
                          secret: try value("secret", "true or false", Bool.self) ?? false, pattern: pattern)
@@ -84,12 +87,10 @@ struct NamedScript {
                     guard known.contains(name) else { throw Problem("step \(index): $\(name) in 'if' is neither a parameter nor captured by an earlier step") }
                 } catch let error as ScriptDispatchError { throw Problem("step \(index): 'if': \(error.message)") }
             }
-            let checks = [step.before, step.after].compactMap { $0 }
+            func texts(_ check: StepCheck?) -> [String] { check.map { [$0.js, $0.equals] } ?? [] }
             // `after` is asked when the step has captured its value.
-            let own = step.varName.map { Set([$0]) } ?? []
-            for (text, known) in step.args.map({ ($0, known) }) + checks.flatMap({ check in
-                [check.js, check.equals].map { ($0, check == step.after ? known.union(own) : known) }
-            }) {
+            let own = known.union(step.varName.map { [$0] } ?? [])
+            for (text, known) in (step.args + texts(step.before)).map({ ($0, known) }) + texts(step.after).map({ ($0, own) }) {
                 if let name = VariableStore.rawReferences(in: text).first(where: { name in parameters.contains { $0.name == name } }) {
                     throw Problem("step \(index): ${raw:\(name)} would make code of a parameter; a parameter is a value, so write $\(name)")
                 }
@@ -100,7 +101,7 @@ struct NamedScript {
             }
             try Self.checkCode(index, step)
             if usesSecret(step.args), !SecretStepDispatcher.canRunHere(cmd: step.cmd, args: step.args) { throw Self.cannotTakeSecret(index, step) }
-            for check in checks where usesSecret([check.js]) { try Self.checkTakesSecret(index, step) }
+            for check in [step.before, step.after].compactMap({ $0 }) where usesSecret([check.js]) { try Self.checkTakesSecret(index, step) }
             if let name = step.varName {
                 guard !parameters.contains(where: { $0.name == name }) else { throw Problem("step \(index) captures into '\(name)', which is a parameter") }
                 known.insert(name)
@@ -174,6 +175,8 @@ struct NamedScript {
         }
     }
 
+    private static func ofAWholeValue(_ pattern: String) -> String { "\\A(?:\(pattern))\\z" }
+
     /// The values of a run. An empty one is none: a required parameter needs another, and one that can be left out is left
     /// out, whatever its pattern is. No message contains a value, nor what was given in the place of a name: a shell that put a
     /// password there would show it.
@@ -212,7 +215,7 @@ struct NamedScript {
             result.values[parameter.name] = value
             if value.isEmpty {
                 if parameter.required { throw Problem("the parameter '\(parameter.name)' is missing" + (parameter.description.map { " (\($0))" } ?? "")) }
-            } else if let pattern = parameter.pattern, value.range(of: "\\A(?:\(pattern))\\z", options: .regularExpression) == nil {
+            } else if let pattern = parameter.pattern, value.range(of: Self.ofAWholeValue(pattern), options: .regularExpression) == nil {
                 throw Problem("the value of the parameter '\(parameter.name)' does not match \(pattern)")
             }
         }

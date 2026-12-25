@@ -54,18 +54,27 @@ struct ScriptLibrary {
         return folder.appendingPathComponent(name + ".json")
     }
 
-    /// Whether something is at this path, also a link that leads nowhere. What is there and cannot be read is an error, so
-    /// that no script of another place runs instead.
-    private static func isThere(_ url: URL) -> Bool { (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil }
+    /// Whether something is at this path, also a link that leads nowhere. When that cannot be told, it is an error, so that
+    /// no script of another place runs instead: a folder that may not be read, a file in the place of a folder, or a link on
+    /// the way that leads nowhere, which looks like a folder that is not there.
+    private static func isThere(_ url: URL) throws -> Bool {
+        var info = stat()
+        if lstat(url.path, &info) == 0 { return true }
+        let code = errno
+        guard code == ENOENT else { throw NamedScript.Problem("\(url.path) cannot be read: \(String(cString: strerror(code)))") }
+        let folder = url.deletingLastPathComponent()
+        if folder.path != url.path { try refuseALinkToNothing(folder, "the folder") }
+        return false
+    }
 
     private static func refuseALinkToNothing(_ url: URL, _ what: String) throws {
-        guard isThere(url), !FileManager.default.fileExists(atPath: url.path) else { return }
+        guard try isThere(url), !FileManager.default.fileExists(atPath: url.path) else { return }
         throw NamedScript.Problem("\(what) \(url.path) is a link that leads nowhere")
     }
 
     func find(_ name: String) throws -> Entry {
         for place in places { try Self.refuseALinkToNothing(place.folder, "the folder") }
-        let found = try places.map { ($0.location, try Self.file(name, in: $0.folder)) }.filter { Self.isThere($0.1) }
+        let found = try places.map { ($0.location, try Self.file(name, in: $0.folder)) }.filter { try Self.isThere($0.1) }
         guard let first = found.first else {
             _ = try Self.file(name, in: home)   // also without a place to look in, a name has to be one
             throw NamedScript.Problem("there is no script '\(name)' in " + places.map(\.folder.path).joined(separator: " or in "))
@@ -78,7 +87,7 @@ struct ScriptLibrary {
     /// none; one that is there and cannot be read is an error, and not an empty list.
     func list() throws -> [Entry] {
         try places.flatMap { place -> [Entry] in
-            guard Self.isThere(place.folder) else { return [] }
+            guard try Self.isThere(place.folder) else { return [] }
             let files: [URL]
             // By its path, and not by its URL: a folder that is a symbolic link cannot be listed by that.
             do { files = try FileManager.default.contentsOfDirectory(atPath: place.folder.path).map { place.folder.appendingPathComponent($0) } } catch {

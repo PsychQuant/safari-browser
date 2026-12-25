@@ -62,8 +62,9 @@ struct ScriptInterpreter {
                         continue
                     }
                 } catch let err as ScriptDispatchError {
-                    results.append(.error(step: index, code: err.code, message: err.message))
-                    if step.onError == .abort { break }
+                    let end = try await failed(err, at: index, step, args: step.args, sharedTargetArgs: sharedTargetArgs, store: store)
+                    results.append(end.result)
+                    if end.endsTheRun { break }
                     continue
                 }
             }
@@ -89,8 +90,9 @@ struct ScriptInterpreter {
                 }
                 substitutedArgs = collected
             } catch let err as ScriptDispatchError {
-                results.append(.error(step: index, code: err.code, message: err.message))
-                if step.onError == .abort { break }
+                let end = try await failed(err, at: index, step, args: step.args, sharedTargetArgs: sharedTargetArgs, store: store)
+                results.append(end.result)
+                if end.endsTheRun { break }
                 continue
             }
 
@@ -115,35 +117,37 @@ struct ScriptInterpreter {
                     break
                 }
                 results.append(.ok(step: index, value: value, varName: step.varName))
-            } catch let err as ScriptDispatchError {
-                results.append(.error(step: index, code: err.code, message: err.message))
-                if step.onError == .abort { break }
-            } catch let err as SafariBrowserError {
-                let code = Self.errorCode(for: err)
-                results.append(.error(
-                    step: index,
-                    code: code,
-                    message: err.errorDescription ?? "\(err)"
-                ))
-                if step.onError == .abort { break }
-            } catch let err as BackgroundTabNotNamed {
-                results.append(.error(step: index, code: "tabNotNamed", message: err.message))
-                if step.onError == .abort { break }
             } catch is CancellationError {
                 // Not a step error: it must not be recorded as `internalError` and, under
                 // `onError: continue`, followed by the next step.
                 throw CancellationError()
             } catch {
-                results.append(.error(
-                    step: index,
-                    code: "internalError",
-                    message: "\(error)"
-                ))
-                if step.onError == .abort { break }
+                let end = try await failed(error, at: index, step, args: substitutedArgs, sharedTargetArgs: sharedTargetArgs, store: store)
+                results.append(end.result)
+                if end.endsTheRun { break }
             }
         }
 
         return results
+    }
+
+    /// The result of a step that failed, and whether the run ends with it. `onError: continue` is about the error of the
+    /// step, and not about what the next step needs: a click that timed out can have done its work, or not. So `after` is
+    /// asked, and the run ends when it does not hold (#493).
+    private func failed(_ error: any Error, at index: Int, _ step: ScriptStep, args: [String], sharedTargetArgs: [String],
+                        store: VariableStore) async throws -> (result: StepResult, endsTheRun: Bool) {
+        let code: String, message: String
+        switch error {
+        case let error as ScriptDispatchError: (code, message) = (error.code, error.message)
+        case let error as SafariBrowserError: (code, message) = (Self.errorCode(for: error), error.errorDescription ?? "\(error)")
+        case let error as BackgroundTabNotNamed: (code, message) = ("tabNotNamed", error.message)
+        default: (code, message) = ("internalError", "\(error)")
+        }
+        guard step.onError == .continue, let check = step.after,
+              let fault = try await fault(of: check, for: step, args: args, sharedTargetArgs: sharedTargetArgs, store: store) else {
+            return (.error(step: index, code: code, message: message), step.onError == .abort)
+        }
+        return (.error(step: index, code: "readBackFailed", message: "the step failed (\(message)), and \(fault)"), true)
     }
 
     /// The words of a page must not become an option of the step's command (#492). The script's own `-` and what follows

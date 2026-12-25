@@ -20,6 +20,11 @@ struct ScriptCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Look only in this folder, for example the scripts of a plugin")
         var dir: String?
         var library: ScriptLibrary { ScriptLibrary(directory: dir) }
+
+        /// An empty one, as from a variable that is not set, would be the working directory.
+        func validate() throws {
+            guard dir?.isEmpty != true else { throw ValidationError("--dir needs a folder.") }
+        }
     }
 
     struct Run: AsyncParsableCommand {
@@ -29,7 +34,7 @@ struct ScriptCommand: AsyncParsableCommand {
 
         @Argument(help: "Name of the script") var name: String
         @Option(name: .long, help: "Value of a parameter, as name=value (repeatable)") var arg: [String] = []
-        @Option(name: .long, help: "Value of a parameter from an environment variable, as name=VARIABLE (repeatable); it is in no argument of a process, and the output has (secret) in its place")
+        @Option(name: .long, help: "Value of a parameter from an environment variable, as name=VARIABLE (repeatable); it is in no argument of a process, and the output has (secret) in its place, but not in the place of a form that the page made of it, such as %20 for a space")
         var argEnv: [String] = []
         @Option(name: .long, help: "Maximum number of steps allowed in one invocation") var maxSteps: Int = ScriptInterpreter.defaultMaxSteps
         @OptionGroup var folder: Folder
