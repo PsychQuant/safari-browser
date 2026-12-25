@@ -26,6 +26,8 @@ final class MCPChildReservation {
     enum Retirement: Equatable { case reaped(Int32), pending, ownershipLost }
     let pid: pid_t
     private let group: Bool
+    /// Born with TERM held back: a supervisor, which ends by itself when its worker has, once it has written down how (#559).
+    private let endsLast: Bool
     private var terminal: Retirement?
     private var stopStarted: TimeInterval?
     private var killSent = false
@@ -35,7 +37,7 @@ final class MCPChildReservation {
     var firstKillSent: Bool { killSent }
 
     // Only a successful local spawn can create signal authority.
-    fileprivate init(pid: pid_t, group: Bool) { self.pid = pid; self.group = group }
+    fileprivate init(pid: pid_t, group: Bool, endsLast: Bool) { self.pid = pid; self.group = group; self.endsLast = endsLast }
 
     func observe() throws -> Observation {
         if let terminal {
@@ -81,7 +83,10 @@ final class MCPChildReservation {
             }
             let now = ProcessInfo.processInfo.systemUptime
             let target = group ? -pid : pid
-            if observation == .exited || (stopStarted.map { now - $0 >= 0.15 } ?? false) {
+            let waited = stopStarted.map { now - $0 } ?? 0
+            // What still runs 0.15 s after the TERM is killed. A supervisor that is alone by then has a worker that ended in
+            // time, and has yet to write that down: the KILL would lose the status. It gets 1 s in all (#559).
+            if observation == .exited || waited >= 0.15 && !(endsLast && waited < 1 && groupIsQuiescent) {
                 // Fork/group-membership changes can finish after the first
                 // signal. Keep killing live members while this leader is reserved.
                 if !killSent || !groupIsQuiescent {
@@ -239,7 +244,7 @@ enum MCPWorkerSpawn {
         guard pid > 0 else { throw MCPWorkerLaunchError.spawn }
         // Keep the copies alive until posix_spawn has consumed its actions.
         withExtendedLifetime(owned) {}
-        return MCPChildReservation(pid: pid, group: group == .create)
+        return MCPChildReservation(pid: pid, group: group == .create, endsLast: blockTermination)
     }
 }
 

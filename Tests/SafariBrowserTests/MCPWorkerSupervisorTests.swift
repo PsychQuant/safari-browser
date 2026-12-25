@@ -182,6 +182,42 @@ final class MCPWorkerSupervisorTests: XCTestCase {
         XCTAssertTrue(hasExited(member.pid))
     }
 
+    /// #559: a supervisor whose worker has ended has yet to write down how. It needs 0.4 s for that here, more than the
+    /// 0.15 s that a worker gets, and ends with 7. A busy machine can make it later than the second that it has, so one of
+    /// ten tries has to do; a KILL after 0.15 s ends every one of them. While a member of its group still runs, and for a
+    /// program that is no supervisor, nothing is waited for.
+    // spectra-scenario: mcp-persistent-worker / Actual CLI completes during TERM grace / the supervisor is alone
+    func testASupervisorThatIsAloneMayFinish() throws {
+        let script = """
+        import os,signal,sys,time
+        signal.pthread_sigmask(signal.SIG_BLOCK,[signal.SIGTERM])
+        if sys.argv[1] == 'with a member' and os.fork() == 0:
+            time.sleep(60)
+        os.write(3, b'ready')
+        signal.sigwait([signal.SIGTERM])
+        time.sleep(60 if sys.argv[1] == 'with a member' else .4)
+        os._exit(7)
+        """
+        for (kind, ends) in [("alone", Int32(7) << 8), ("with a member", SIGKILL), ("no supervisor", SIGKILL)] {
+            var tries: [(status: Int32, seconds: TimeInterval)] = []
+            repeat {
+                var ready: [Int32] = [-1, -1]
+                XCTAssertEqual(pipe(&ready), 0)
+                defer { for fd in ready { Darwin.close(fd) } }
+                let leader = try MCPWorkerSpawn.child(executable: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-c", script, kind],
+                    environment: ProcessInfo.processInfo.environment, descriptors: [3: ready[1]], blockTermination: kind != "no supervisor")
+                defer { _ = leader.retire(timeout: 10) }
+                XCTAssertEqual(read(ready[0], until: 5, timeout: mcpStartupBudget), Data("ready".utf8))
+                let began = ProcessInfo.processInfo.systemUptime
+                guard case .reaped(let status) = leader.retire(timeout: 10) else { return XCTFail("\(kind) is not ended: \(tries)") }
+                tries.append((status, ProcessInfo.processInfo.systemUptime - began))
+                XCTAssertTrue(MCPWorkerGroup.containsOnly(group: leader.pid, allowed: [], allowZombies: true), "all of the group is gone")
+            } while !(tries.last!.status == ends && tries.last!.seconds < 0.9) && tries.count < 10
+            XCTAssertEqual(tries.last?.status, ends, "\(kind): \(tries)")
+            XCTAssertLessThan(tries.last?.seconds ?? 10, 0.9, "\(kind): \(tries)")
+        }
+    }
+
     /// #249: the late-join fixture of `MCPProcessOwnershipTests` waits for this signal instead of inferring
     /// the first KILL from its own clock.
     func testFirstKillSignalTurnsTrueInThePassThatSendsTheKillAndNotBefore() throws {

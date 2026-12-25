@@ -182,8 +182,8 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
                           "An inherited budget may shorten, but never extend, the configured timeout")
     }
 
-    /// Ends a run as the product does, but sends the KILL only when the supervisor has ended by itself. The product waits a
-    /// fixed 0.15 s, in which a busy machine may not run the worker's handler and the supervisor to their ends (#556).
+    /// Ends a run as the product does, but sends the KILL only when the supervisor has ended by itself. The product gives
+    /// the worker 0.15 s, in which a busy machine may not run its handler to the end (#556).
     private final class KillAfterTheSupervisorEnded: @unchecked Sendable {
         private let lock = NSLock()
         private var asked: TimeInterval?
@@ -197,7 +197,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
     }
 
     /// One run of a worker that ends 0.1 s after TERM, by that signal, and what it wrote about that.
-    private func runWithASlowEnd(timeout: TimeInterval, in directory: URL) async -> (result: MCPCommandResult, said: String?) {
+    private func runWithASlowEnd(timeout: TimeInterval, in directory: URL, lifecycle: MCPProcessRunner.Lifecycle) async -> (result: MCPCommandResult, said: String?) {
         let marker = directory.appendingPathComponent(UUID().uuidString)
         let script = """
         import os,signal,sys,time,pathlib
@@ -211,8 +211,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         print('ready',flush=True)
         time.sleep(60)
         """
-        let end = KillAfterTheSupervisorEnded()
-        let result = await fixture(timeout: timeout, cleanupTimeout: 5, lifecycle: .init(retire: { end.retire($0) }))
+        let result = await fixture(timeout: timeout, cleanupTimeout: 5, lifecycle: lifecycle)
             .run(arguments: [script, marker.path], input: Data(), expectedImage: "fixture")
         return (result, try? String(contentsOf: marker, encoding: .utf8))
     }
@@ -226,7 +225,8 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: directory) }
         for number in 1...4 {
             let (run, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in
-                let run = await runWithASlowEnd(timeout: timeout, in: directory)
+                let end = KillAfterTheSupervisorEnded()
+                let run = await runWithASlowEnd(timeout: timeout, in: directory, lifecycle: .init(retire: { end.retire($0) }))
                 return (run, !run.result.stdout.isEmpty && run.said == "completed", run.result.failure)
             }
             XCTAssertEqual(run.result.stdout, Data("ready\n".utf8))
@@ -236,15 +236,17 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// With the KILL of the product, 0.15 s after the TERM. A worker that ends at the TERM leaves the supervisor all of that
-    /// time to write its status down. A busy machine can take it away, so one run of ten is enough here. A supervisor that
-    /// needs longer every time has none.
-    func testTheSupervisorWritesTheStatusBeforeTheKill() async {
+    /// With the KILL of the product, and a worker that needs 0.1 s of its 0.15 s after the TERM: the supervisor has yet to
+    /// write its status down then, and may take longer than what is left (#559). A busy machine can keep the worker from
+    /// ending in time, so one run of ten is enough here.
+    func testTheStatusOfAWorkerThatEndedInTimeGetsThrough() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         var codes: [String] = []
         repeat {
             let (result, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in
-                let result = await fixture(timeout: timeout, cleanupTimeout: 5)
-                    .run(arguments: ["import time; print('ready',flush=True); time.sleep(60)"], input: Data(), expectedImage: "fixture")
+                let result = await runWithASlowEnd(timeout: timeout, in: directory, lifecycle: .init()).result
                 return (result, !result.stdout.isEmpty, result.failure)
             }
             XCTAssertEqual(result.stdout, Data("ready\n".utf8))
