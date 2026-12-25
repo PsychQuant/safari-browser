@@ -199,7 +199,7 @@ The `upload` command SHALL NOT reject `--url`, `--tab`, or `--document` at valid
 ---
 ### Requirement: Upload command preserves 10 MB JS hard cap under targeting flags
 
-The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (established by #24) regardless of targeting flags. An upload without `--native` and `--allow-hid` takes that path, so the cap holds for it too; the error SHALL name `--native`, and say that it needs Accessibility and brings Safari to the front (#494). The command that the error suggests SHALL have the selector and the file as it was given, each as one word in the single quotes of the shell, so that it means the same when it is copied, whatever the file is called; one with a control character in it, such as a line break, SHALL be left out for `<selector>` or `<file>` (#552).
+The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (established by #24) regardless of targeting flags. An upload without `--native` and `--allow-hid` takes that path, so the cap holds for it too; the error SHALL name `--native`, and say that it needs Accessibility and brings Safari to the front (#494). The command that the error suggests SHALL have the selector and the file as it was given, each as one word in the single quotes of the shell and behind `--`, so that it means the same when it is copied, whatever the file is called; one with a control character in it, such as a line break, SHALL be left out for `<selector>` or `<file>` (#552).
 
 #### Scenario: A large file without --native is refused
 
@@ -215,7 +215,13 @@ The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (e
 
 - **GIVEN** the selector `input[name="f"]` and a file that is called `$(printf x)`, followed by a backtick, a `"`, a `'` and a backslash
 - **WHEN** the line is given to `/bin/sh`
-- **THEN** its words are `upload`, `--native`, the selector and the name of the file, as they were given; for a name with a line break the line has `<file>`
+- **THEN** its words are `upload`, `--native`, `--url`, the pattern, `--`, the selector and the name of the file, as they were given; for a name with a line break the line has `<file>`
+
+##### Example: names that a reader of whole characters gets wrong
+
+- **GIVEN** a file that is called `x'` with a combining accent behind the quote, followed by `;echo INJECTED;'`, and one that is called `-big.bin`
+- **WHEN** the line is given to `/bin/sh`, and its words to the command
+- **THEN** nothing is run but the command, and it gets the two names as they are
 
 ---
 ### Requirement: Upload into a file field inside a frame of the page
@@ -252,6 +258,7 @@ The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit,
 - **GIVEN** files of 5, 6 and 11 MB
 - **WHEN** each is uploaded, with and without `--frame`
 - **THEN** 5 MB brings no warning, 6 MB brings the same one in both cases, once the file was read and without `--native` in it, and 11 MB is refused before it is read; only the error without `--frame` advises `--native`
+- **AND** when the files cannot be read, 6 MB fails without the warning, and 11 MB is refused as before
 
 #### Scenario: A path that names no file
 

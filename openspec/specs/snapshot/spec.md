@@ -8,7 +8,7 @@ TBD - created by archiving change 'snapshot-refs'. Update Purpose after archive.
 
 ### Requirement: Scan interactive elements and assign refs
 
-The system SHALL scan the current page's DOM for interactive elements and assign sequential ref IDs (`@e1`, `@e2`, ...). The element references SHALL be stored in `window.__sbRefs` as an array. The output SHALL list each element with its ref ID, tag, type, and descriptive text. When an `input` has no other text than its value, that text is `value="…"` with the first 40 characters. What an `input[type=password]` holds SHALL NOT be printed in any form of the output, with and without `--page` and `--json`: Safari fills such a field in by itself, and what is printed ends up in a transcript or a log (#560). When it is filled in, its text is `value=(hidden)`.
+The system SHALL scan the current page's DOM for interactive elements and assign sequential ref IDs (`@e1`, `@e2`, ...). The element references SHALL be stored in `window.__sbRefs` as an array. The output SHALL list each element with its ref ID, tag, type, and descriptive text. When an `input` has no other text than its value, that text is `value="…"` with the first 40 characters. What an `input[type=password]` holds SHALL NOT be printed in any form of the output, with and without `--page` and `--json`: Safari fills such a field in by itself, and what is printed ends up in a transcript or a log (#560). When it is filled in and has no other text, the forms that print a value print `value=(hidden)`.
 
 #### Scenario: Snapshot a login form
 

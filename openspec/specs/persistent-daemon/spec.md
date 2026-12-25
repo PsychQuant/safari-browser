@@ -1077,7 +1077,7 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 
 #### Scenario: A title that is put back after the client left
 
-- **WHEN** the client leaves while a page is marked, and the tab moved
+- **WHEN** the client leaves while a page is marked, and the tab moved within its window
 - **THEN** the title is put back in the page that was marked, and no other title is touched
 
 ##### Example: the marked tab moved
