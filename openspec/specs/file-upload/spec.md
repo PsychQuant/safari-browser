@@ -16,7 +16,7 @@ The native file dialog path SHALL:
 3. Use `repeat until exists` polling instead of fixed `delay` for all dialog state transitions
 4. Use `AXDefault` button attribute to click the confirm button (locale-independent), with `keystroke return` as fallback
 
-When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout, except when the click ran out of the time limit of its program and the check that follows sees a dialog in that window: what blocks the page is known then, for example an alert that the page opens in the click, and the error names it, as for every command. With a daemon the error stays, because it says that the click may have been carried out (`blocking-dialog-probe`); a line of its own names the dialog that is seen, and what follows is said too, since that check can take the file dialog for one of the page. In every case but that exception stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
+When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout. When the check that follows the click sees a dialog in that window, a line of its own SHALL name it (`blocking-dialog-probe`). It can be one that the page opened in the click, an alert for example, or the file dialog itself, and that check cannot tell them apart. So the error SHALL NOT say that a dialog blocks the tab, as it does for other commands (#548). In every case stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand: Cmd+Shift+G in the dialog, and the full path of the file (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
 
 The `--js` flag names the default and SHALL be kept for scripts that give it. `--allow-hid` SHALL mean the same as `--native`. In the rest of this specification a `--js` upload is one through JavaScript, also when the flag was not given; only `--frame` asks for the flag itself.
 
@@ -62,7 +62,7 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 #### Scenario: The time runs out in the file dialog
 
 - **WHEN** the click on the file field, or the script that drives the file dialog, does not end within its time limit
-- **THEN** the command fails with the timeout, and stderr says what to do about the dialog, unless the error names a dialog that is seen
+- **THEN** the command fails with the timeout, and stderr says what to do about the dialog, also when a dialog is seen
 
 ##### Example: what is said then
 
@@ -75,19 +75,14 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 | the click, because the connection to a daemon broke | that | no |
 | the click, because there is no such field | that | no |
 
-##### Example: a dialog of the page in the click
+##### Example: a dialog that is seen after the click
 
-- **GIVEN** no daemon, and a file field whose click opens an alert with the text `Which kind of file?`
-- **WHEN** the click gets no answer in time, and the check that follows sees that alert
-- **THEN** the error says that this dialog blocks the tab, and stderr says nothing of the file dialog
-- **AND** when the check sees none, the error is the timeout and stderr says that the file dialog may be open
-
-##### Example: a dialog of the page in the click, with a daemon
-
-- **GIVEN** the same field, and a click that a daemon carries out
-- **WHEN** the daemon does not answer in time, and the check that follows sees that alert
-- **THEN** the error is that of the daemon, which does not know whether the click was carried out
-- **AND** stderr has a line that names the dialog, and says that the file dialog may be open
+- **GIVEN** a click on the file field that gets no answer in time, without a daemon and with one, and a dialog in that window with the text `Which kind of file?`
+- **WHEN** the check that follows sees that dialog
+- **THEN** the error is the timeout, or that of the daemon, which does not know whether the click was carried out
+- **AND** stderr has one line that names the dialog and its text, and says that the file dialog may be open
+- **AND** when the check sees no dialog, or could not look at the whole window, no line gives the text of one, and stderr says that the file dialog may be open; the look at all windows of `blocking-dialog-probe` follows, and a dialog in another window has its line too
+- **AND** when the command had named another dialog before the click, which was closed, the line is written all the same
 
 #### Scenario: Clipboard preserved during upload
 
