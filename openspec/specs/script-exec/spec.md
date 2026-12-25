@@ -69,6 +69,13 @@ Unknown keys SHALL be rejected with error code `invalidStepSchema`. This is stri
 - **WHEN** the script is read
 - **THEN** each is refused with a message that names the key, and nothing runs
 
+
+<!-- @trace
+source: script-exec-command
+updated: 2026-04-25
+code:
+-->
+
 ---
 ### Requirement: Variable capture and substitution
 
@@ -257,6 +264,13 @@ Each step SHALL have an `onError` mode of either `"abort"` (default) or `"contin
 | ----- | ----- | ----- |
 | not given | ok, ok, error | 3 |
 | `continue` | ok, ok, error, ok, ok | 5 |
+
+
+<!-- @trace
+source: script-exec-command
+updated: 2026-04-25
+code:
+-->
 
 ---
 ### Requirement: Shared target resolution
