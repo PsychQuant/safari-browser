@@ -2889,6 +2889,8 @@ enum SafariBridge {
             let length = ResultSlot.parseLength(lenStr)
             if length != nil { resultIsThere() }   // also 0: an empty result, or one of code that threw
             guard let totalLen = length, totalLen > 0 else {
+                // #569: the script always answers something. A caller with a slot of its own looks at that itself.
+                if ownsSlot, lenStr.isEmpty { throw PageAnswer.silentWhenRead }
                 // #272: a slot of this call's own whose length is unset is either there with nothing stored (the
                 // expression threw: an empty result, as before) or gone (the page was replaced between the store
                 // and this read, or the slot was reclaimed after a stall). Only this branch reads the progress, one

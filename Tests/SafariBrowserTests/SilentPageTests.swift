@@ -11,7 +11,7 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
         function Event(type) { this.type = type; }
         var MouseEvent = Event, KeyboardEvent = Event, WheelEvent = Event, DragEvent = Event, DataTransfer = Event;
         var field = {
-            get value() { return text; }, set value(v) { text = String(v); }, get textContent() { return text; }, get innerHTML() { return text; },
+            get value() { return text; }, set value(v) { text = String(v); }, get textContent() { return text; }, get innerHTML() { return text; }, get innerText() { return text; },
             checked: false, disabled: false, style: {}, scrollTop: 0, scrollLeft: 0, tagName: 'INPUT',
             click: function() { ran++; this.checked = !this.checked; }, focus: function() { ran++; }, scrollIntoView: function() { ran++; },
             dispatchEvent: function() { ran++; return true; }, scrollBy: function(x, y) { ran++; this.scrollTop += y; },
@@ -49,7 +49,7 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
     private static let reading: [(args: [String], prints: String, whenEmpty: String)] = [
         (["is", "visible", "#x"], "true", "true"), (["is", "exists", "#x"], "true", "true"), (["is", "enabled", "#x"], "true", "true"), (["is", "checked", "#x"], "false", "false"),
         (["get", "count", "#x"], "1.0", "1.0"), (["get", "box", "#x"], #"{"x":1,"y":2,"width":3,"height":4}"#, #"{"x":1,"y":2,"width":3,"height":4}"#),
-        (["get", "text", "#x"], "abc", ""), (["get", "html", "#x"], "abc", ""), (["get", "value", "#x"], "abc", ""), (["get", "attr", "#x", "title"], "abc", ""),
+        (["get", "text"], "abc", ""), (["get", "text", "#x"], "abc", ""), (["get", "html", "#x"], "abc", ""), (["get", "value", "#x"], "abc", ""), (["get", "attr", "#x", "title"], "abc", ""),
         (["storage", "local", "get", "k"], "abc", ""), (["storage", "session", "get", "k"], "abc", ""),
         (["cookies", "get", "k"], "abc", ""), (["cookies", "get"], "k=abc", ""), (["cookies", "get", "--json"], #"{"k":"abc"}"#, "{}"),
         (["console"], "abc", ""), (["errors"], "abc", ""),
@@ -57,7 +57,8 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
     private static let silent = "the page gave no answer, as one that is still loading does"
 
     /// Runs a command whole: what it prints, and its error. `loading`: the page runs nothing, and Safari answers nothing.
-    private func run(_ args: [String], on page: FakePage, loading: Bool = false) async throws -> (prints: String, error: (any Error)?) {
+    private func run(_ args: [String], on page: FakePage, loading: Bool = false, trims: Bool = true, at place: [String] = ["--window-id", "101", "--tab-in-window", "53"],
+                     elsewhere: @escaping @Sendable (String) throws -> String? = { _ in nil }) async throws -> (prints: String, error: (any Error)?) {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         FileManager.default.createFile(atPath: file.path, contents: nil); defer { try? FileManager.default.removeItem(at: file) }
         let handle = try FileHandle(forWritingTo: file); fflush(stdout)
@@ -67,14 +68,15 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
         var failure: (any Error)?
         do {
             try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
-                    var command = try XCTUnwrap(try SafariBrowser.parseAsRoot(args + ["--window-id", "101", "--tab-in-window", "53"]) as? AsyncParsableCommand)
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ try elsewhere($0) ?? page.respond($0) }) {
+                    var command = try XCTUnwrap(try SafariBrowser.parseAsRoot(args + place) as? AsyncParsableCommand)
                     try await command.run()
                 }
             }
         } catch { failure = error }
         fflush(stdout); dup2(saved, STDOUT_FILENO)
-        return (try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .newlines), failure)
+        let printed = try String(contentsOf: file, encoding: .utf8)
+        return (trims ? printed.trimmingCharacters(in: .newlines) : printed, failure)
     }
 
     private func says(_ error: (any Error)?) -> String { error.map { ($0 as? LocalizedError)?.errorDescription ?? "\($0)" } ?? "no error" }
@@ -96,9 +98,11 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
     func testASelectorThatThePageRefusesIsAnError() async throws {
         let all = Self.acting + Self.reading.map(\.args)
         for args in all where args.contains("#x") {
-            let failed = try await run(args.map { $0 == "#x" ? "a[" : $0 }, on: makePage())
+            let page = makePage(), failed = try await run(args.map { $0 == "#x" ? "a[" : $0 }, on: page)
             XCTAssertTrue(says(failed.error).contains("JavaScript error: SyntaxError: 'a[' is not a valid selector."), "\(args): \(says(failed.error))")
             XCTAssertEqual(failed.prints, "", "\(args)")
+            // `get count` leaves a mark for the question whether the page is hidden, which takes it away (#467).
+            XCTAssertTrue(page.keys(withPrefix: "__sbr_").isEmpty, "\(args): something stays in the page")
         }
         // One that is valid and finds nothing is what it was.
         for args in Self.acting where args.contains("#x") {
@@ -131,6 +135,54 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// What it throws when a value is read is the error too: a cookie that no command can decode, for one.
+    // spectra-scenario: page-info / An empty value is told from no answer / what the page throws
+    func testWhatThePageThrowsWhenItIsReadIsTheError() async throws {
+        let page = makePage(); _ = page.evaluate("text = '100%'")
+        for args in [["cookies", "get", "k"], ["cookies", "get", "--json"]] {
+            let failed = try await run(args, on: page)
+            XCTAssertTrue(says(failed.error).contains("JavaScript error: URIError"), "\(args): \(says(failed.error))"); XCTAssertEqual(failed.prints, "", "\(args)")
+        }
+    }
+
+    // spectra-scenario: page-info / An empty value is told from no answer / a snapshot
+    func testASnapshotOfAPageThatSaysNothingIsAnError() async throws {
+        for args in [["snapshot"], ["snapshot", "--page"]] {
+            let silent = try await run(args, on: makePage(), loading: true)
+            XCTAssertTrue(says(silent.error).contains(Self.silent), "\(args): \(says(silent.error))"); XCTAssertEqual(silent.prints, "", "\(args)")
+        }
+    }
+
+    /// An accent that has no letter in front joins the mark of the answer, and a daemon cuts off the space at both ends.
+    // spectra-scenario: page-info / An empty value is told from no answer / what a value begins with
+    func testWhatAValueBeginsWithIsPrintedAsItIs() async throws {
+        for transport in [FakePage.Transport.stateless, .daemon] {
+            for value in ["  abc", "\\u0301abc", "\\uFE0Fabc", "=abc", "!abc", "\\nabc"] {
+                for args in [["get", "value", "#x"], ["get", "attr", "#x", "title"], ["storage", "local", "get", "k"], ["cookies", "get", "k"]] {
+                    let page = makePage(); page.transport = transport; _ = page.evaluate("text = '\(value)'")
+                    let read = try await run(args, on: page, trims: false), is_ = try XCTUnwrap(page.evaluate("text"))
+                    XCTAssertNil(read.error, "\(args) \(value): \(says(read.error))")
+                    XCTAssertEqual(Array(read.prints.unicodeScalars), Array((is_ + "\n").unicodeScalars), "\(transport) \(args) \(value)")
+                }
+            }
+        }
+    }
+
+    /// A value that is asked about again is read in the window of the profile, and in no other one.
+    // spectra-scenario: page-info / An empty value is told from no answer / a large value of another profile
+    func testAValueOfAProfileIsAskedAboutAgainInItsOwnWindow() async throws {
+        for args in [["cookies", "get", "k"], ["get", "value", "#x"], ["storage", "local", "get", "k"], ["console"]] {
+            let page = makePage(), safari = JSCommandRoundTripTests.FakeSafari(); page.maxAnswerUnits = 300_000
+            safari.profiles = ["A", "B", "A", "A", "A"]
+            _ = page.evaluate("text = '='.repeat(300001); __sbConsole = [text]")
+            let read = try await run(args, on: page, at: ["--profile", "B"]) { $0.contains("do JavaScript") ? nil : try safari.respond($0) }
+            XCTAssertNil(read.error, "\(args): \(says(read.error))"); XCTAssertEqual(read.prints.count, 300_001, "\(args)")
+            let asked = page.sent.filter { $0.contains("do JavaScript") }
+            XCTAssertGreaterThan(asked.count, 3, "\(args)")
+            for script in asked { XCTAssertTrue(script.contains("window id 102"), "\(args): \(script.suffix(200))") }
+        }
+    }
+
     /// Safari answers nothing for a value that is too large as well. Such a one is read in parts now.
     // spectra-scenario: page-info / An empty value is told from no answer / a large value
     func testAValueThatIsTooLargeForOneAnswerIsReadInParts() async throws {
@@ -146,7 +198,7 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
     /// The steps that a daemon runs itself use the same functions, so a script stops there.
     // spectra-scenario: element-interaction / The page says nothing / a step of a script
     func testAStepFailsToo() async throws {
-        for (cmd, args) in [("click", ["#x"]), ("fill", ["#x", "a"]), ("type", ["#x", "a"]), ("press", ["a"]), ("storage local set", ["k", "v"]), ("storage session clear", []), ("storage local get", ["k"])] {
+        for (cmd, args) in [("click", ["#x"]), ("fill", ["#x", "a"]), ("type", ["#x", "a"]), ("press", ["a"]), ("storage local set", ["k", "v"]), ("storage session clear", []), ("storage local get", ["k"]), ("get text", [])] {
             let page = makePage(); page.forced = { _ in "" }
             do {
                 _ = try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {

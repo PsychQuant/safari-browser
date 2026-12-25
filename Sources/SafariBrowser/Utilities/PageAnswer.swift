@@ -11,11 +11,16 @@ enum PageAnswer {
         "(function(){ try { var v = (\(code)); return typeof v === 'string' ? '=' + v : v; } catch (e) { return '!' + e; } })()"
     }
 
-    /// What the code answered, or nil when the page said nothing. What it threw is the error of the command.
+    /// What the code answered, or nil when the page said nothing. What it threw is the error of the command. By scalars: a
+    /// value can begin with one that joins the mark, such as an accent, and the two are one `Character` then.
     static func read(_ reply: String) throws -> String? {
-        if reply.hasPrefix("=") { return String(reply.dropFirst()) }
-        if reply.hasPrefix("!") { throw SafariBrowserError.appleScriptFailed("JavaScript error: \(reply.dropFirst())") }
-        return reply.isEmpty ? nil : reply
+        let rest = String(reply.unicodeScalars.dropFirst())
+        switch reply.unicodeScalars.first {
+        case nil: return nil
+        case "=": return rest
+        case "!": throw SafariBrowserError.appleScriptFailed("JavaScript error: " + rest)
+        default: return reply
+        }
     }
 
     static let silentAfterAnAction = SafariBrowserError.appleScriptFailed(

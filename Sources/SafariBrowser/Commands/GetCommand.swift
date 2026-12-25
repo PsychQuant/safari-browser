@@ -259,11 +259,14 @@ struct GetCount: AsyncParsableCommand {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .reads)
         PageVisibilityWatch.current?.asksApartOnly()
-        let result = try await SafariBridge.answer(
-            to: "(function(){ try { return document.querySelectorAll('\(selector.escapedForJS)').length; } finally { \(PageVisibilityWatch.leaveMark) } })()",
-            target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
-        )
-        print(result)
+        do {
+            print(try await SafariBridge.answer(
+                to: "(function(){ try { return document.querySelectorAll('\(selector.escapedForJS)').length; } finally { \(PageVisibilityWatch.leaveMark) } })()",
+                target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()))
+        } catch {
+            await PageVisibilityWatch.askApart()   // the page has the mark after a selector that is not valid too
+            throw error
+        }
         await PageVisibilityWatch.askApart()
     }
 }
