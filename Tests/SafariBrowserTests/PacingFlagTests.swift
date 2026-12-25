@@ -68,9 +68,13 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
             (["--pacing", "off", "--pacing-min-ms", "5"], ["history", "--limit", "0"], "--pacing-min-ms needs --pacing cauchy"),
             (["--pacing", "cauchy"], ["mcp"], "SAFARI_BROWSER_PACING=cauchy safari-browser mcp"),
             (["--pacing", "off"], ["mcp"], "SAFARI_BROWSER_PACING=off safari-browser mcp"),
+            (["--pacing", "cauchy", "--pacing-min-ms", "500", "--pacing-median-ms=800", "--pacing-max-ms", "1000"], ["mcp"],
+             "variables: SAFARI_BROWSER_PACING=cauchy SAFARI_BROWSER_PACING_MAX_MS=1000 SAFARI_BROWSER_PACING_MEDIAN_MS=800 SAFARI_BROWSER_PACING_MIN_MS=500 safari-browser mcp"),
             (["--pacing", "fast"], ["--help"], "--pacing must be cauchy or off"),
             (["--pacing", "cauchy", "--pacing-max-ms", "3600001"], ["history", "--limit", "0"], "SAFARI_BROWSER_PACING_MAX_MS (--pacing-max-ms) must not exceed"),
-            (["--pacing", "cauchy", "--pacing-max-ms", "2500"], ["history", "--limit", "0"], "< SAFARI_BROWSER_PACING_MAX_MS, got 2000.0 < 3000.0 < 2500.0. --pacing-min-ms, --pacing-max-ms"),
+            (["--pacing", "cauchy", "--pacing-max-ms", "2500"], ["history", "--limit", "0"], "< SAFARI_BROWSER_PACING_MAX_MS, got 2000.0 < 3000.0 < 2500.0. The numbers are in SAFARI_BROWSER_PACING_MIN_MS, _MAX_MS, _MEDIAN_MS and _SCALE_MS; with --pacing cauchy, --pacing-min-ms, --pacing-max-ms"),
+            // This error of the sampler names none of the numbers itself.
+            (["--pacing", "cauchy", "--pacing-min-ms", "1", "--pacing-median-ms", "1.0000001", "--pacing-max-ms", "1.0000002"], ["history", "--limit", "0"], "The numbers are in SAFARI_BROWSER_PACING_MIN_MS"),
             (["--pacing-mn-ms", "5"], ["history", "--limit", "0"], "'--pacing-mn-ms' is not a pacing flag. They are --pacing cauchy|off, --pacing-min-ms, --pacing-max-ms, --pacing-median-ms and --pacing-scale-ms"),
             (["--pacing cauchy"], ["history", "--limit", "0"], "'--pacing cauchy' is not a pacing flag"),
             ([], ["history", "--limit", "0", "--pacing", "cauchy"], "--pacing goes before the command"),
@@ -88,7 +92,7 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         let help = await run(["--pacing", "cauchy"], ["--help"])
         XCTAssertEqual(help.code, 0)
         let words = help.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        XCTAssertTrue(words.contains("--pacing cauchy before the command waits a random while after it, and --pacing off does not wait."), help.text)
+        XCTAssertTrue(words.contains("--pacing cauchy before the command waits a random while after it, and --pacing off does not wait. exec waits after each step; wait, mcp and the daemon commands get no wait."), help.text)
     }
 
     private struct Recorder: StepDispatcher {
@@ -132,7 +136,9 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: command-pacing / A flag for one run / a number that a paced step cannot use
     func testANumberThatAPacedStepCannotUseStopsBeforeTheFirstStep() async throws {
         let good = ["MIN": "150", "MEDIAN": "160", "MAX": "170"].reduce(into: [:]) { $0["SAFARI_BROWSER_PACING_\($1.key)_MS"] = $1.value }
-        for (pacing, flags, reached) in [("cauchy", [:], false), ("off", [:], true), ("cauchy", good, true)] {
+        // The `"cauchy"` of a step wins over an `off` of the run, in the check as in the step.
+        for (pacing, flags, variable, reached) in [("cauchy", [:], nil, false), ("off", [:], nil, true), ("cauchy", good, nil, true),
+                                                   ("cauchy", ["SAFARI_BROWSER_PACING": "off"], nil, false), ("cauchy", [:], "off", false)] {
             let recorder = Recorder()
             let source = #"[{"cmd":"get url"},{"cmd":"get url","pacing":"\#(pacing)"}]"#
             let output = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO)
@@ -141,7 +147,8 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
             do {
                 try await CommandPacing.$variables.withValue(flags) {
                     try await ExecCommand.parse([]).execute(source: source, pacingEnabled: false, daemonOptedIn: false, viaDaemon: { _, _ in nil },
-                                                            environment: ["SAFARI_BROWSER_PACING_MIN_MS": "x"], stepDispatcher: recorder)
+                                                            environment: ["SAFARI_BROWSER_PACING_MIN_MS": "x"].merging(variable.map { ["SAFARI_BROWSER_PACING": $0] } ?? [:], uniquingKeysWith: { $1 }),
+                                                            stepDispatcher: recorder)
                 }
             } catch { failure = error }
             _ = output.stop()
@@ -176,6 +183,7 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         for bad in ["\"fast\"", "true", "null"] {
             XCTAssertThrowsError(try ScriptInterpreter.parseScript(source: #"[{"cmd":"get url","pacing":\#(bad)}]"#, maxSteps: 9), bad) {
                 XCTAssertEqual(($0 as? ScriptParseError)?.code, "invalidStepSchema", bad)
+                XCTAssertTrue(($0 as? ScriptParseError)?.message.contains("'pacing' must be 'cauchy' or 'off'") == true, "the value is wrong, not the key: \($0)")
             }
         }
     }

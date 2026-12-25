@@ -1544,7 +1544,8 @@ actions are ordinary paced operations.
 With pacing enabled, for the run or for one of its steps, `exec` chooses its existing subprocess-per-step path
 before sending any batch RPC. Each child still has ordinary daemon routing,
 but this mode pays per-step process/connection overhead instead of using the
-single `exec.runScript` optimization. `off` restores the original batch path.
+single `exec.runScript` optimization. With `off` for the run and no step with `"cauchy"`, the
+original batch path is used.
 No transmitted batch is retried to change its pacing mode.
 
 MCP hosts inherit pacing from their launch environment; restart a host to

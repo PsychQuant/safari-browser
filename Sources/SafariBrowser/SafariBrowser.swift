@@ -7,7 +7,7 @@ struct SafariBrowser: AsyncParsableCommand {
         commandName: "safari-browser",
         abstract: "macOS native browser automation via Safari + AppleScript",
         discussion: """
-        --pacing cauchy before the command waits a random while after it, and --pacing off does not wait. Both are for this run only:
+        --pacing cauchy before the command waits a random while after it, and --pacing off does not wait. exec waits after each step; wait, mcp and the daemon commands get no wait. Both are for this run only:
           safari-browser --pacing cauchy click "#next"
         With --pacing-min-ms, --pacing-max-ms, --pacing-median-ms and --pacing-scale-ms the wait is another one.
         The variable SAFARI_BROWSER_PACING does the same for every run; the flag wins over it.

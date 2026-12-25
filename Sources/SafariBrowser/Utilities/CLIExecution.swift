@@ -52,7 +52,9 @@ enum CLIExecution {
                     try validate(command, mode: mode)
                     // The server starts commands of its own long after this run; it would lose the flag without a word.
                     if command is MCPCommand, !given.variables.isEmpty {
-                        throw ValidationError("--pacing is for one command. For the commands that the MCP server runs, start it with the variable: SAFARI_BROWSER_PACING=\(given.variables[CommandPacing.key] ?? "cauchy") safari-browser mcp")
+                        let variables = given.variables.merging([CommandPacing.key: "cauchy"], uniquingKeysWith: { flag, _ in flag })
+                            .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+                        throw ValidationError("--pacing is for one command. For the commands that the MCP server runs, start it with the variables: \(variables) safari-browser mcp")
                     }
                     // Long-lived hosts own no command-wide timing collector.
                     if command is DaemonServeCommand || command is MCPCommand

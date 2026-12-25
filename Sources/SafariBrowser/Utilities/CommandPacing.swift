@@ -91,7 +91,7 @@ struct CommandPacing {
             let range = try WaitCommand.JitterNanosecondRange(min: minimum, max: maximum)
             enabled = (distribution, range)
         } catch {
-            throw ValidationError("Invalid SAFARI_BROWSER_PACING settings: \(Self.environmentTerms(String(describing: error))). \(Self.numberFlags) set the same numbers for one run.")
+            throw ValidationError("Invalid SAFARI_BROWSER_PACING settings: \(Self.environmentTerms(String(describing: error))). The numbers are in \(Self.key)_MIN_MS, _MAX_MS, _MEDIAN_MS and _SCALE_MS; with --pacing cauchy, \(Self.numberFlags) set them for one run.")
         }
     }
 
