@@ -65,6 +65,7 @@ The host SHALL launch its supervisor as a new process-group leader and the actua
 | Left of the group 150 ms after the TERM | The supervisor ends | How it ended |
 | --- | --- | --- |
 | the supervisor | with status 7, 0.4 s after the TERM | status 7 |
+| the supervisor | not by itself | the KILL, 1 s after the TERM |
 | the supervisor and a process that it started | not by itself | the KILL |
 | a program that was not started as a supervisor | with status 7, 0.4 s after the TERM | the KILL |
 
