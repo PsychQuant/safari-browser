@@ -556,8 +556,9 @@ final class PDFCacheTests: XCTestCase {
         let empty = try makeCache([(key: "BBBB2222BBBB", url: "https://example.org/b.pdf", body: Self.makePDF(pages: 1), partition: WebKitCacheReaderTests.partitionOne)], named: "without")
         for (index, url) in ["https://example.org/a.pdf?sig=SECRET", "https://example.org/x;jsessionid=SECRET/a.pdf?sig=SECRET", "https://user:SECRET@example.org/a.pdf", "https://example.org/a.pdf?sig=SECRET#page=2"].enumerated() {
             let shown = PDFCacheURL.redact(url).display
-            XCTAssertEqual(shown, ["https://example.org/a.pdf", "https://example.org/x/a.pdf", "https://example.org/a.pdf", "https://example.org/a.pdf"][index])
-            let paths = try makeCache([(key: "AAAA1111AAAA", url: url, body: Self.makePDF(pages: 1), partition: WebKitCacheReaderTests.partitionOne)], named: "with-\(index)")
+            XCTAssertEqual(shown, ["https://example.org/a.pdf", "https://example.org/x;…/a.pdf", "https://…@example.org/a.pdf", "https://example.org/a.pdf"][index])
+            // What the cache has is the address that was asked for, and a fragment is not a part of that.
+            let paths = try makeCache([(key: "AAAA1111AAAA", url: PDFCacheURL.removingFragment(url), body: Self.makePDF(pages: 1), partition: WebKitCacheReaderTests.partitionOne)], named: "with-\(index)")
             let to = try outDir().appendingPathComponent("copy-\(index).pdf").path
             let retrieved = try PDFCacheService.retrieve(form: .tab, tabURL: url, paths: paths, destination: to, force: false)
             let json = String(decoding: try PDFCacheFormat.retrievedJSON(retrieved), as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")

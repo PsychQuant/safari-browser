@@ -190,7 +190,8 @@ chmod +x "$DIR/bin/swift"
 for BETWEEN in 'mv -f "$DIR/scripts/new" "$DIR/scripts/strict-build.sh"' 'rm -rf "$DIR/.build"'; do
   rm -f "$DIR/go"; cp "$DIR/scripts/strict-build.sh" "$DIR/scripts/new"
   GO="$DIR/go" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/first" 2>&1 & FIRST=$!
-  until grep -q "swift build" "$DIR/first" 2>/dev/null; do sleep 0.1; done # it says so when it has the lock
+  # It says so when it has the lock. One that ends without it is a failure below, and not a test that never ends.
+  until grep -q "swift build" "$DIR/first" 2>/dev/null || ! kill -0 "$FIRST" 2>/dev/null; do sleep 0.1; done
   eval "$BETWEEN"
   GO="$DIR/go" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1 & SECOND=$!
   WAITED=no; for _ in $(seq 100); do grep -q "waiting for another run" "$DIR/log" 2>/dev/null && { WAITED=yes; break; }; sleep 0.1; done
