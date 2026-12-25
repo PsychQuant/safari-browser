@@ -243,7 +243,7 @@ While a JavaScript dialog is open in one Safari window, `do JavaScript` in the p
 
 ##### Example: a page window that calls itself a dialog
 
-- **GIVEN** window 202, which reports itself as a dialog and has a part that cannot be read, and a toolbar that is read in only one of the two looks, also when the part that cannot be read comes first and uses the time for judging the window
+- **GIVEN** window 202, which reports itself as a dialog and has a part that cannot be read, and a toolbar or a tab bar that is read in only one of the two looks, also when the part that cannot be read comes first and uses the time for judging the window
 - **WHEN** the windows are looked at
 - **THEN** window 202 is not named, and not every window counts as read
 - **AND** when a sheet in it was read in one of the looks, it is named
