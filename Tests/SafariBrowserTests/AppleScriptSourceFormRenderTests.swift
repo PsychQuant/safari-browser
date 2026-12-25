@@ -83,6 +83,7 @@ final class AppleScriptSourceFormRenderTests: XCTestCase {
 
     /// osascript splits a string at each `"` and `\` and cuts each part at its first unpaired
     /// surrogate (measured against 3,000 random strings; design.md). The table is the spec's example.
+    // spectra-scenario: window-enumeration / an unpaired surrogate / unpaired surrogates
     func testUnpairedSurrogatesAreCutPerRunAsOsascriptDoes() throws {
         let cases: [([UInt16], String)] = [
             ([0x41, 0xD83D, 0x42], #""A""#),

@@ -312,6 +312,7 @@ struct WaitCommand: AsyncParsableCommand {
             case _ where !within.isEmpty:
                 throw SafariBrowserError.windowCannotBeFollowed(target: "the front window" + within)
             default:
+                target.noteUnreadWindow(initial)
                 return Watched(original: initial, target: initial, profile: nil, matcher: nil, tab: nil)
             }
         case .resolvedTab(let windowID, let tab, _, _):

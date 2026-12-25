@@ -118,7 +118,7 @@ enum CommandDispatch {
                         let errorText = PerformanceTrace.isEnabled(ProcessInfo.processInfo.environment)
                             ? PerformanceTrace.removingOwnSummaryLines(from: stderrText, processID: process.processIdentifier)
                             : stderrText
-                        let combined = errorText.isEmpty ? stdoutText : errorText
+                        let combined = errorText.isEmpty ? stdoutText : withoutLeadingNotes(errorText)
                         throw SafariBrowserError.appleScriptFailed(
                             combined.trimmingCharacters(in: .whitespacesAndNewlines))
                     }
@@ -128,6 +128,18 @@ enum CommandDispatch {
                 }
             }
         }
+    }
+
+    /// What the message of a failed step is made of: not what the command said on the way to its error (#377, #379),
+    /// the lines that this program itself begins with `note: ` or `[daemon fallback: `. Only at the front, because
+    /// behind the first line of an error the text can be that of a page. They stay on stderr.
+    static func withoutLeadingNotes(_ text: String) -> String {
+        var rest = text[...]
+        while rest.hasPrefix("note: ") || rest.hasPrefix("[daemon fallback: ") {
+            guard let end = rest.firstIndex(of: "\n") else { return text }
+            rest = rest[rest.index(after: end)...]
+        }
+        return rest.allSatisfy(\.isWhitespace) ? text : String(rest)
     }
 
     private final class PipeData: @unchecked Sendable {

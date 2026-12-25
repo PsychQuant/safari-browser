@@ -240,11 +240,9 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertEqual(fake.scripts.count, 1, "one read for the whole run:\n\(fake.transcript)")
     }
 
-    /// `exec`'s own read failed. Step by step, `exec` says so once, through its `note` seam, and every step gets
-    /// `--window N` to read again at its own start. When the daemon takes the whole script, `exec` says nothing:
-    /// the daemon makes the one more attempt and speaks for itself, so a note that the daemon's read would make
-    /// untrue is never printed, and nothing is said twice.
-    func testExecWritesItsFallbackNoteOnlyWhenItRunsStepByStep() async throws {
+    /// `exec`'s own read failed. It says nothing: every step gets `--window N` to read again at its own start, and the
+    /// daemon makes one more attempt, so a note from here could be untrue by then (#377 item 3).
+    func testExecLeavesTheNoteToWhoeverReadsTheIdAgain() async throws {
         let source = ##"[{"cmd":"get url"}]"##
         let silent = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
 
@@ -258,7 +256,7 @@ final class WindowPinCommandTests: XCTestCase {
                 viaDaemon: { _, _ in XCTFail("not sent"); return nil },
                 note: { localNotes.append($0) }, environment: [:], stepDispatcher: recorder)
         }
-        XCTAssertEqual(localNotes, [TargetOptions.pinFallbackNote(window: 2)])
+        XCTAssertEqual(localNotes, [])
         XCTAssertEqual(recorder.shared, [["--window", "2"]])
         XCTAssertEqual(local.diagnostics, [], "through the seam, not the request context")
 
@@ -277,7 +275,7 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertEqual(remote.diagnostics, [])
 
         // The daemon was tried and declined (no socket, an older daemon): the script runs step by step after
-        // all, and the note held back for the daemon is written then, once.
+        // all, and each of them speaks for itself.
         let declined = PinFakeSafari()
         declined.anchorError = silent
         let declinedRecorder = Recorder()
@@ -288,7 +286,7 @@ final class WindowPinCommandTests: XCTestCase {
                 viaDaemon: { _, _ in nil },
                 note: { declinedNotes.append($0) }, environment: [:], stepDispatcher: declinedRecorder)
         }
-        XCTAssertEqual(declinedNotes, [TargetOptions.pinFallbackNote(window: 2)])
+        XCTAssertEqual(declinedNotes, [])
         XCTAssertEqual(declinedRecorder.shared, [["--window", "2"]])
     }
 

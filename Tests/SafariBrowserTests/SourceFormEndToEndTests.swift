@@ -167,9 +167,9 @@ final class SourceFormEndToEndTests: XCTestCase {
         XCTAssertEqual(warnings.lines.count, 1, "\(warnings.lines)")
         let line = warnings.lines.first ?? ""
         XCTAssertTrue(line.hasPrefix("[daemon fallback: "), line)
-        XCTAssertTrue(line.contains("predates") && line.contains("safari-browser daemon stop"), line)
+        XCTAssertTrue(line.contains("predates") && line.contains("\(ProgramName.running) daemon stop"), line)
         // Nothing starts a daemon on its own after `daemon stop` (#355 verify round 4).
-        XCTAssertTrue(line.contains("safari-browser daemon start"), line)
+        XCTAssertTrue(line.contains("\(ProgramName.running) daemon start"), line)
     }
 
     /// A daemon that announced the capability is asked; an empty answer from it is not rerun
@@ -221,8 +221,8 @@ final class SourceFormEndToEndTests: XCTestCase {
                 XCTAssertNil(result, "nil hands the script to the per-step path")
                 XCTAssertEqual(daemon.count("exec.runScript"), 0)
                 XCTAssertEqual(notes.lines.count, 1, "\(notes.lines)")
-                XCTAssertTrue((notes.lines.first ?? "").contains("safari-browser daemon stop"), "\(notes.lines)")
-                XCTAssertTrue((notes.lines.first ?? "").contains("safari-browser daemon start"), "\(notes.lines)")
+                XCTAssertTrue((notes.lines.first ?? "").contains("\(ProgramName.running) daemon stop"), "\(notes.lines)")
+                XCTAssertTrue((notes.lines.first ?? "").contains("\(ProgramName.running) daemon start"), "\(notes.lines)")
             }
         }
     }
@@ -247,7 +247,7 @@ final class SourceFormEndToEndTests: XCTestCase {
             XCTAssertEqual(notes.lines.count, 1 - sent, "\(notes.lines)")
             if sent == 0 {
                 XCTAssertNil(result, "nil hands the script to the per-step path")
-                for command in ["safari-browser daemon stop", "safari-browser daemon start"] { XCTAssertTrue((notes.lines.first ?? "").contains(command), "\(notes.lines)") }
+                for command in ["\(ProgramName.running) daemon stop", "\(ProgramName.running) daemon start"] { XCTAssertTrue((notes.lines.first ?? "").contains(command), "\(notes.lines)") }
             } else {
                 XCTAssertEqual(result, "[]")
             }

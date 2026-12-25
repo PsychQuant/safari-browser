@@ -501,6 +501,16 @@ struct TargetOptions: ParsableArguments {
             + "mid-command can take its place.\n"
     }
 
+    /// The same line for `js` and `wait`, which do not pin: they read the id of the window with its current tab, and
+    /// `resolved` is still a position when that gave none (#377).
+    func noteUnreadWindow(_ resolved: SafariBridge.TargetDocument) {
+        guard let window else { return }
+        switch resolved {
+        case .windowIndex, .windowTab: Self.emitPinNote(Self.pinFallbackNote(window: window), to: nil)
+        default: return
+        }
+    }
+
     private static func emitPinNote(_ line: String, to note: ((String) -> Void)?) {
         if let note { note(line) }
         else if let context = DaemonRequestContext.current { context.emit(line) }
