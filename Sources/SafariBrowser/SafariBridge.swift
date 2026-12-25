@@ -1032,11 +1032,22 @@ enum SafariBridge {
             """
     }
 
+    /// `open` without `--foreground` found the page (#494): a tab of a window that is not in front becomes the current
+    /// one there, and the window stays where it is. In the front window nothing is switched. What it did is one line.
+    static func useExistingTab(_ match: TabMatch) async throws -> String {
+        if match.isCurrent { return "note: the page is open already, in the current tab of window \(match.window).\n" }
+        guard match.window != 1 else {
+            return "note: the page is open already, in tab \(match.tabInWindow) of the front window. The window was not switched to it; --foreground does that, and an agent should ask the person first.\n"
+        }
+        try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
+        return "note: the page is open already, in window \(match.window). Its tab is the current one there now, and the window was not raised; --foreground does that, and an agent should ask the person first.\n"
+    }
+
     /// Focus an existing tab by executing the action that
     /// `findExactMatchingTab` chose from the spatial-interference
     /// gradient (Layers 1–4):
-    /// - `.noop`: return immediately.
-    /// - `.sameWindowTabSwitch`: switch to the tab, by the window's id when there is one.
+    /// - `.noop`: the tab is shown already; bring Safari forward, which another app can cover.
+    /// - `.sameWindowTabSwitch`: switch to the tab, by the window's id when there is one, and bring Safari forward.
     /// - `.sameSpaceRaise`: switch to the tab, then raise its window (raising
     ///   renumbers the windows); emits a stderr warning via `warnWriter`.
     /// - `.crossSpaceTabSwitch`: switch to the tab where it is, unless it is the
@@ -1046,10 +1057,13 @@ enum SafariBridge {
     ///   gives: the front window, or the front one of the profile when
     ///   `--profile` was given; emits a stderr note.
     ///
+    /// Answers which tab it was, when its window has an id.
+    ///
     /// The `url` parameter is used only by the `.crossSpaceNewTab`
     /// branch to open a new tab with the requested URL. For the other
     /// three branches it can be the empty string but callers typically
     /// pass the match URL for consistency.
+    @discardableResult
     static func focusExistingTab(
         _ match: TabMatch,
         action: FocusAction,
@@ -1057,12 +1071,10 @@ enum SafariBridge {
         profile: String? = nil,
         newTabWindow: () async throws -> NewTabWindow = { .front },
         warnWriter: ((String) -> Void)? = nil
-    ) async throws {
+    ) async throws -> TabPlace? {
         switch action {
-        case .noop:
-            return
-        case .sameWindowTabSwitch:
-            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
+        case .noop, .sameWindowTabSwitch:
+            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: true))
         case .sameSpaceRaise:
             try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: true))
             warnWriter?("warning: open --focus-existing raised window \(match.window) to front (the matching tab lives in a background window).\n")
@@ -1073,8 +1085,9 @@ enum SafariBridge {
             warnWriter?("note: open --focus-existing found the page in window \(match.window), in a different macOS Space — its tab is the current one there, and the window was not raised.\n")
         case .crossSpaceNewTab:
             warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in \(profile == nil ? "the current Space" : "the front window of the profile").\n")
-            try await openURLInNewTab(url, window: newTabWindow())
+            return try await openURLInNewTab(url, window: newTabWindow(), foreground: true)
         }
+        return match.windowID.map { .init(window: $0, tab: match.tabInWindow) }
     }
 
     /// How many tabs the front window has, for a command without a target that found no page: `0` without a window,
@@ -1086,9 +1099,10 @@ enum SafariBridge {
         end tell
         """
 
-    /// The error that says what is missing in front; nil when a tab is there or Safari does not say (#484).
-    private static func noTabInFront() async throws -> SafariBrowserError? {
-        let answer = try? await runAppleScript(frontTabCountScript, timeout: 2)
+    /// The error that says what is missing in front; nil when a tab is there or Safari does not say (#484). Asked for a
+    /// message, so it is not owed to the page, also when a clean-up fails.
+    static func noTabInFront() async throws -> SafariBrowserError? {
+        let answer = try? await DaemonRequestContext.$isCleaningUp.withValue(false) { try await runAppleScript(frontTabCountScript, timeout: 2) }
         try Task.checkCancellation()
         switch answer?.trimmingCharacters(in: .whitespacesAndNewlines) {
         case "0": return .noTabInFront(windowIsOpen: false)
@@ -1159,17 +1173,20 @@ enum SafariBridge {
                             pattern: targetDescription(target),
                             availableDocuments: [windowIDMissNote(pinnedFrom: nil, tabs: true)])
                     }
-                    throw try await pinnedWindowMiss(windowID: windowID, tab: tab, pinnedFrom: pinnedFrom, profile: profile)
+                    throw try await DaemonRequestContext.$isCleaningUp.withValue(false) {
+                        try await pinnedWindowMiss(windowID: windowID, tab: tab, pinnedFrom: pinnedFrom, profile: profile)
+                    }
                 }
                 // #362: an enumeration that failed says so. An empty list here
                 // would read as "nothing is open", a claim nobody checked.
                 // #373: the windows are kept beside their tabs (`listAllDocuments` is this
                 // enumeration, flattened), to tell a profile with no window from one whose
                 // windows have no tabs.
+                // #496: when a clean-up finds its tab gone, the list is for the message and not owed to the page.
                 let windows: [WindowInfo]
                 do {
-                    windows = try await listAllWindows()
-                } catch is CancellationError {
+                    windows = try await DaemonRequestContext.$isCleaningUp.withValue(false) { try await listAllWindows() }
+                } catch is CancellationError where !DaemonRequestContext.isCleaningUp {
                     throw CancellationError()
                 } catch let failure {
                     throw SafariBrowserError.documentNotFound(
@@ -1310,6 +1327,7 @@ enum SafariBridge {
         _ url: String,
         target: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
+        foreground: Bool = false,
         warnWriter: ((String) -> Void)? = nil
     ) async throws {
         // #360: the front window is read once, so that the window looked at for a dialog is the one navigated.
@@ -1341,6 +1359,8 @@ enum SafariBridge {
         // listed, matching the read-only getter behavior.
         let mark = "__sbLeftPDF_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let navigate = navigationScript(url: url, docRef: docRef, mark: mark)
+        // #494: last, and only when asked for.
+        let show = foreground ? showScript(docRef) : ""
         let answer: String
         if windowID != nil {
             // The reference is read first: `get` on a missing object raises
@@ -1353,19 +1373,20 @@ enum SafariBridge {
                 tell application "Safari"
                     get name of \(docRef)
                 \(navigate)
-                    activate
+                \(show)
                     return _left
                 end tell
                 """, target: target)
         } else {
             answer = try await runTargetedAppleScript("""
                 tell application "Safari"
-                    activate
                     if (count of windows) = 0 then
                         make new document with properties {URL:"\(url.escapedForAppleScript)"}
+                        \(foreground ? "activate" : "")
                         return ""
                     else
                 \(navigate)
+                \(show)
                         return _left
                     end if
                 end tell
@@ -1380,6 +1401,17 @@ enum SafariBridge {
         } else if answer.hasPrefix(unmarkedPDFMark) {
             emitDiagnosticLine(uncheckedPDFNote("the PDF could not be marked"), warnWriter: warnWriter)
         }
+    }
+
+    /// Makes the tab of a reference the current one of its window and brings the window and Safari to the front: what
+    /// `--foreground` asks for (#494). A window named by its position is raised last, because raising renumbers them.
+    static func showScript(_ docRef: String) -> String {
+        let (tab, window) = tabAndWindow(docRef)
+        return """
+                    \(tab.map { "set current tab of \(window) to tab \($0) of \(window)" } ?? "")
+                    set index of \(window) to 1
+                    activate
+            """
     }
 
     private static let leftPDFMark = "SBPDF:"
@@ -1518,103 +1550,146 @@ enum SafariBridge {
             : uncheckedPDFNote("it gave no answer when the \(seconds) s ended"), warnWriter: warnWriter)
     }
 
+    /// Where a tab is: the id of its window and its position there.
+    struct TabPlace: Equatable, Sendable {
+        let window: Int
+        let tab: Int
+
+        /// The flags that name it, as `open` and `tab new` print them.
+        var flags: String { "--window-id \(window) --tab-in-window \(tab)" }
+
+        /// `<window id>,<position>`, as the scripts below answer.
+        init?(answer: String) {
+            let parts = answer.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ",").compactMap { Int($0) }
+            guard parts.count == 2, parts[0] > 0, parts[1] > 0 else { return nil }
+            (window, tab) = (parts[0], parts[1])
+        }
+
+        init(window: Int, tab: Int) { (self.window, self.tab) = (window, tab) }
+    }
+
     /// Open `url` in a new tab of the window `window` names. Only window-level
     /// targeting makes sense here; document-level flags are rejected by
     /// `OpenCommand.validate()` before reaching this function.
-    static func openURLInNewTab(_ url: String, window: NewTabWindow = .front) async throws {
-        try await runNewTabScript(openURLInNewTabScript(url, window: window), window: window)
+    ///
+    /// #494, #350: the tab is made behind the current one and Safari stays where it is, unless `foreground` says
+    /// otherwise. The answer is where the tab is; nil when Safari did not say it.
+    @discardableResult
+    static func openURLInNewTab(_ url: String, window: NewTabWindow = .front, foreground: Bool = false) async throws -> TabPlace? {
+        TabPlace(answer: try await runNewTabScript(openURLInNewTabScript(url, window: window, foreground: foreground), window: window))
     }
 
     /// `.id` goes through the targeted runner, so a window that closed after
     /// the caller checked it is a targeting miss rather than a raw error.
-    private static func runNewTabScript(_ script: String, window: NewTabWindow) async throws {
-        if case .id(let id, _) = window {
-            _ = try await runTargetedAppleScript(script, target: .windowID(id))
-        } else {
-            try await runAppleScript(script)
+    @discardableResult
+    private static func runNewTabScript(_ script: String, window: NewTabWindow) async throws -> String {
+        if case .id(let id) = window {
+            return try await runTargetedAppleScript(script, target: .windowID(id))
         }
+        return try await runAppleScript(script)
     }
 
     /// Which window `openURLInNewTab` creates the tab in (#351, #352).
     enum NewTabWindow: Equatable {
         /// The front window: the default `open` path, which names no window.
         case front
-        /// A window number (z-order position). The script reads its id **before** `activate`: activating Safari can
-        /// bring another window forward, and a `window N` looked up afterwards then names that other window (#351,
-        /// three misses on a real Safari with several windows while Safari was not frontmost).
+        /// A window number (z-order position). The script reads its id first and uses only that: another window can
+        /// come forward while it runs (#351).
         case index(Int)
-        /// A stable window id: `--window-id W` (`activate: false`, maintainer 2026-11-05: Safari is not brought
-        /// forward, the new tab is still made current) or the id the `--profile` enumeration read (`activate: true`,
-        /// the behaviour `open --new-tab --profile` already had).
-        case id(Int, activate: Bool = true)
+        /// A stable window id: `--window-id W`, or the id the `--profile` enumeration read.
+        case id(Int)
+
+        var reference: String {
+            switch self {
+            case .front: "front window"
+            case .index(let n): "window \(n)"
+            case .id(let w): "window id \(w)"
+            }
+        }
     }
 
-    /// The AppleScript `openURLInNewTab` runs (#351). The tab is always created in a window named by its id, except
-    /// for `.front`. With no window open, a new document is made, as before (only for `.front` and `.index`: an id that
-    /// no longer exists is an error, not a new window of whichever profile Safari picks).
-    static func openURLInNewTabScript(_ url: String, window: NewTabWindow) -> String {
-        newTabScript(properties: " with properties {URL:\"\(url.escapedForAppleScript)\"}", window: window)
+    /// The AppleScript `openURLInNewTab` runs (#351). The tab is always created in a window named by its id. With no
+    /// window open, a new document is made, as before (only for `.front` and `.index`: an id that no longer exists is an
+    /// error, not a new window of whichever profile Safari picks).
+    static func openURLInNewTabScript(_ url: String, window: NewTabWindow, foreground: Bool = false) -> String {
+        newTabScript(properties: " with properties {URL:\"\(url.escapedForAppleScript)\"}", window: window, foreground: foreground)
     }
 
     /// `tab new` (#352): the same script without a URL.
-    static func openNewTabScript(window: NewTabWindow) -> String {
-        newTabScript(properties: "", window: window)
+    static func openNewTabScript(window: NewTabWindow, foreground: Bool = false) -> String {
+        newTabScript(properties: "", window: window, foreground: foreground)
     }
 
     /// `properties` is either empty or ` with properties {URL:"<escaped>"}`; both the new tab and the new document
     /// (no window open) get it.
-    private static func newTabScript(properties: String, window: NewTabWindow) -> String {
-        let createTab = """
-                        set newTab to make new tab\(properties)
-                        set current tab to newTab
-            """
-        switch window {
-        case .front:
-            return """
-                tell application "Safari"
-                    activate
+    private static func newTabScript(properties: String, window: NewTabWindow, foreground: Bool) -> String {
+        let id: String, start: String
+        if case .id(let w) = window {
+            (id, start) = ("\(w)", "")
+        } else {
+            id = "_w"
+            start = """
                     if (count of windows) = 0 then
                         make new document\(properties)
-                    else
-                        tell front window
-                \(createTab)
-                        end tell
+                        \(foreground ? "activate" : "")
+                        return ((id of front window) as text) & ",1"
                     end if
-                end tell
-                """
-        case .index(let n):
-            return """
-                tell application "Safari"
-                    if (count of windows) = 0 then
-                        activate
-                        make new document\(properties)
-                    else
-                        set _w to id of window \(n)
-                        activate
-                        tell window id _w
-                \(createTab)
-                        end tell
-                    end if
-                end tell
-                """
-        case .id(let w, let activate):
-            return """
-                tell application "Safari"
-                \(activate ? "    activate\n" : "")    tell window id \(w)
-                \(createTab)
-                    end tell
-                end tell
+                    set _w to id of \(window.reference)
+                    if _w is missing value then error "Safari gives this window no id, so no tab was opened in it. Name another window with --window-id."
                 """
         }
+        return """
+            tell application "Safari"
+            \(start)
+                tell window id \(id)
+                    set newTab to make new tab\(properties)
+                    set _n to count of tabs
+                    try
+                        set _n to index of newTab
+                    end try
+                    \(foreground ? "set current tab to newTab" : "")
+                end tell
+                \(foreground ? "set index of window id \(id) to 1\n    activate" : "")
+                return (\(id) as text) & "," & (_n as text)
+            end tell
+            """
     }
 
-    static func openURLInNewWindow(_ url: String) async throws {
-        try await runAppleScript("""
-            tell application "Safari"
-                activate
-                make new document with properties {URL:"\(url.escapedForAppleScript)"}
-            end tell
-            """)
+    /// `open --new-window`. The window is made and, unless `foreground`, the one that was in front goes back there
+    /// (#494). The new window is the one whose id was not there before.
+    @discardableResult
+    static func openURLInNewWindow(
+        _ url: String, foreground: Bool = false, warn: (String) -> Void = { TargetOptions.stderrWarnWriter($0) }
+    ) async throws -> TabPlace? {
+        var answer = try await runAppleScript(openURLInNewWindowScript(url, foreground: foreground)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if answer.hasSuffix(",left") {
+            answer.removeLast(5)
+            warn("note: Safari gave no id for the window that was in front, so it could not be put back there: the new window is in front of it.\n")
+        }
+        return TabPlace(answer: answer)
+    }
+
+    static func openURLInNewWindowScript(_ url: String, foreground: Bool) -> String {
+        """
+        tell application "Safari"
+            set _before to id of every window
+            set _front to 0
+            set _left to ""
+            if (count of windows) > 0 then set _front to id of front window
+            if _front is missing value then
+                set _front to 0
+                set _left to "\(foreground ? "" : ",left")"
+            end if
+            make new document with properties {URL:"\(url.escapedForAppleScript)"}
+            set _new to 0
+            repeat with _w in (id of every window)
+                set _id to contents of _w
+                if _id is not missing value and _before does not contain _id then set _new to _id
+            end repeat
+            \(foreground ? "activate" : "if _front is not 0 then set index of window id _front to 1")
+            return (_new as text) & ",1" & _left
+        end tell
+        """
     }
 
     /// Close the current tab of the target window (#23). `nil` preserves
@@ -1632,7 +1707,7 @@ enum SafariBridge {
     /// `listAllWindowsScript` (ZeroTabWindowGuardTests). `windowRef` is a
     /// literal AppleScript reference built from an Int or the constant
     /// "front window" — never user text, so it cannot carry injection.
-    static func closeCurrentTabScript(windowRef: String) -> String {
+    static func closeTabScript(_ tab: Int? = nil, windowRef: String) -> String {
         """
         tell application "Safari"
             if (count of windows) = 0 then
@@ -1641,13 +1716,17 @@ enum SafariBridge {
             if (count of tabs of \(windowRef)) = 0 then
                 error "\(windowRef) has no tabs — nothing to close"
             end if
-            close current tab of \(windowRef)
+            set _place to (id of \(windowRef) as text) & "," & \(tab.map(String.init) ?? "(index of current tab of \(windowRef))")
+            close \(tab.map { "tab \($0)" } ?? "current tab") of \(windowRef)
+            return _place
         end tell
         """
     }
 
     /// `profile` is the `--profile` the window was resolved within, so a miss lists that profile's tabs (#362).
-    static func closeCurrentTab(window: Int? = nil, profile: String? = nil) async throws {
+    /// Without a `tab` the current one is closed. Answers where the closed tab was.
+    @discardableResult
+    static func closeTab(_ tab: Int? = nil, window: Int? = nil, profile: String? = nil) async throws -> TabPlace? {
         let windowRef = window.map { "window \($0)" } ?? "front window"
         // #93: guard the tab count first. `close current tab of window N` on a
         // 0-tab window raises -1728, which runTargetedAppleScript translates to
@@ -1655,12 +1734,11 @@ enum SafariBridge {
         // exist when it plainly does. That false negative is the exact failure
         // #86 set out to remove from the existence probe; it survived here.
         // Without `--window` the same call surfaces the raw -1728 instead.
-        let script = closeCurrentTabScript(windowRef: windowRef)
+        let script = closeTabScript(tab, windowRef: windowRef)
         if let window {
-            _ = try await runTargetedAppleScript(script, target: .windowIndex(window), profile: profile)
-        } else {
-            try await runAppleScript(script)
+            return TabPlace(answer: try await runTargetedAppleScript(script, target: .windowIndex(window), profile: profile))
         }
+        return TabPlace(answer: try await runAppleScript(script))
     }
 
     // MARK: - DOM element bounds (#30)
@@ -2444,6 +2522,13 @@ enum SafariBridge {
                                       profile: profile, captureURL: captureURL)
     }
 
+    /// The same place, whatever address it shows now (#496). For what may run in any page without harm, such as the
+    /// removal of a slot with a name of its own: nothing is looked up first.
+    static func placeOnly(_ target: TargetDocument) -> TargetDocument {
+        guard case .resolvedTab(let window, let tab, _, let profile) = target else { return target }
+        return .resolvedTab(windowID: window, tabInWindow: tab, rematch: nil, profile: profile)
+    }
+
     /// As above for a command that reads more than once: `target` becomes the tab the code ran in, so that the next
     /// read goes there too, and a tab that had to be looked up again is named once, not by every read (#233).
     static func doJavaScript(
@@ -3044,32 +3129,46 @@ enum SafariBridge {
         try BlockingDialogGate.shared.throwIfBlocked(key)
     }
 
-    /// Set the target document's title via injected JavaScript
-    /// (`document.title = ...`). Used by `tab-ownership-marker` to wrap /
-    /// unwrap the title with a zero-width marker pair. Returns the title
-    /// that was written so callers can compare against later reads to
-    /// detect title-race per Requirement: Best-effort title-restore on
-    /// race.
-    @discardableResult
-    static func setTabTitle(
-        _ newTitle: String,
-        target: TargetDocument = .frontWindow,
-        firstMatch: Bool = false,
-        warnWriter: ((String) -> Void)? = nil,
-        profile: String? = nil
-    ) async throws -> String {
-        // Use JS path because `set name of <docRef>` in AppleScript is
-        // unreliable across Safari versions and gets immediately
-        // overwritten when the page's own <title> updates. Setting
-        // `document.title` is the canonical web-standard mechanism.
-        _ = try await doJavaScript(
-            "document.title = \(newTitle.jsStringLiteral)",
-            target: target,
-            firstMatch: firstMatch,
-            warnWriter: warnWriter,
-            profile: profile
-        )
-        return newTitle
+    /// JavaScript with `marked(t)`: whether a title has the marker pair, as `MarkerConstants.hasMarker` says it.
+    private static func inPageWithMarker(_ body: String) -> String {
+        "(function(){ var b = \(MarkerConstants.prefix.jsStringLiteral), a = \(MarkerConstants.suffix.jsStringLiteral); "
+            + "function marked(t){ return t.length >= b.length + a.length && t.slice(0, b.length) === b && t.slice(-a.length) === a; } "
+            + body + " })()"
+    }
+
+    /// A tab that `--mark-tab` marked, as it is found again (#476).
+    private struct MarkedTab {
+        /// What was left in the page for this command alone: both titles. Only the page that was marked has it, so
+        /// neither the place, nor the address, nor a title that is the same tells which tab it is.
+        let slot = ResultSlot.make()
+        var target: SafariBridge.TargetDocument
+        /// The address it showed when it was marked.
+        var url: String?
+    }
+
+    /// Puts the marker pair around the title, unless it is there, in one step in the page (#476): a title that was read
+    /// first could be written to another tab than the one it was read from. With `remember`, the page keeps both titles
+    /// for `takeOffTitleMarker`: a title that went through `osascript` comes back with its accents taken apart.
+    private static func putTitleMarker(
+        on target: TargetDocument, remember: Bool, firstMatch: Bool, warnWriter: ((String) -> Void)?, profile: String?
+    ) async throws -> MarkedTab {
+        var marked = MarkedTab(target: target)
+        let keep = remember ? "\(marked.slot.reference) = { u: \(ResultSlot.stampExpression), was: t, now: m }; " : ""
+        let reply = try await doJavaScript(
+            inPageWithMarker("var t = document.title, m = marked(t) ? t : b + t + a; \(keep)if (m !== t) document.title = m; return '';"),
+            following: &marked.target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile, captureURL: true)
+        marked.url = JSWrapper.splitCapturedURL(reply).url
+        // The tab that is the current one of its window now, by its number: the operation can make another one current.
+        // Which window that is was settled above. Only a place to look at first, so a number that cannot be read is no error.
+        var place: (windowID: Int, tab: Int)?
+        switch marked.target {
+        case .windowID(let windowID, let tab?, _): place = (windowID, tab)
+        case .windowID(let windowID, nil, _) where remember: place = await readWindowAnchor(windowID: windowID).map { ($0.windowID, $0.currentTabIndex) }
+        case .frontWindow where remember && profile == nil: place = await readWindowAnchor(index: 1).map { ($0.windowID, $0.currentTabIndex) }
+        default: break
+        }
+        if let place { marked.target = .resolvedTab(windowID: place.windowID, tabInWindow: place.tab, rematch: nil, profile: profile) }
+        return marked
     }
 
     /// Takes the marker pair off the title, when it has one, in one step in the page (#233): a title that was read
@@ -3077,20 +3176,13 @@ enum SafariBridge {
     static func removeTitleMarker(
         target: TargetDocument, firstMatch: Bool, warnWriter: ((String) -> Void)?, profile: String?
     ) async throws {
-        let (before, after) = (MarkerConstants.prefix.jsStringLiteral, MarkerConstants.suffix.jsStringLiteral)
         _ = try await doJavaScript(
-            "(function(){ var b = \(before), a = \(after), t = document.title; "
-                + "if (t.length >= b.length + a.length && t.slice(0, b.length) === b && t.slice(-a.length) === a) "
-                + "document.title = t.slice(b.length, t.length - a.length); return ''; })()",
+            inPageWithMarker("var t = document.title; if (marked(t)) document.title = t.slice(b.length, t.length - a.length); return '';"),
             target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
     }
 
-    /// Read `document.title` via JS so the value is symmetric with
-    /// `setTabTitle`. The user-facing `getCurrentTitle` returns Safari's
-    /// window title (which prepends the macOS username), so it's NOT
-    /// suitable for marker round-trip equality checks. This helper is
-    /// the read-side counterpart used by `markTabIfRequested` /
-    /// `tab is-marked` / unwrap-cleanup so wrap/unwrap match exactly.
+    /// Read `document.title` via JS, for `tab is-marked`. The user-facing `getCurrentTitle` returns Safari's window
+    /// title (which prepends the macOS username), so it is NOT suitable to look for the marker.
     ///
     /// #329: the title comes back framed (`documentTitleScript`), because the
     /// daemon trims whitespace from both ends of every answer and Foundation's
@@ -3153,102 +3245,77 @@ enum SafariBridge {
         case .persist:
             // A cancelled request does not wrap a title for a caller that has gone.
             try Task.checkCancellation()
-            // Read via document.title (NOT window title) so the value
-            // round-trips symmetrically with setTabTitle. Safari's
-            // window title prepends the macOS username, which would
-            // break marker equality on next read.
-            let original = try await getDocumentTitle(
-                target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            )
-            let wrapped = MarkerConstants.wrap(title: original)
-            try await setTabTitle(
-                wrapped, target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            )
+            _ = try await putTitleMarker(on: target, remember: false, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             return try await operation()
 
         case .ephemeral:
             // As for `.persist`; the restore below still runs when the operation is cancelled.
             try Task.checkCancellation()
-            let original = try await getDocumentTitle(
-                target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            )
-            let wrapped = MarkerConstants.wrap(title: original)
-            try await setTabTitle(
-                wrapped, target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            )
+            let marked = try await putTitleMarker(on: target, remember: true, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             do {
                 let result = try await operation()
-                try await DaemonRequestContext.cleaningUp {
-                    try await unwrapEphemeral(
-                        expectedWrapped: wrapped, original: original,
-                        target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-                    )
-                }
+                await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked, profile: profile) }
                 return result
             } catch {
                 // Cleanup runs even when the operation throws — preserve
                 // the original error after best-effort restore.
-                try? await DaemonRequestContext.cleaningUp {
-                    try await unwrapEphemeral(
-                        expectedWrapped: wrapped, original: original,
-                        target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-                    )
-                }
+                await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked, profile: profile) }
                 throw error
             }
         }
     }
 
-    /// Cleanup helper for ephemeral markers. Reads the current title and
-    /// only restores when it matches the expected wrapped value — this
-    /// is the title-race guard from Requirement: Best-effort title-restore
-    /// on race. On divergence, emits one stderr warning and no-ops.
-    private static func unwrapEphemeral(
-        expectedWrapped: String,
-        original: String,
-        target: TargetDocument,
-        firstMatch: Bool,
-        warnWriter: ((String) -> Void)?,
-        profile: String? = nil
-    ) async throws {
-        // Read via document.title (NOT window title) so this round-trips
-        // symmetrically with setTabTitle / wrap. Safari prepends the
-        // macOS username to window titles, breaking marker equality.
-        let currentTitle = try await getDocumentTitle(
-            target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-        )
-        if currentTitle == expectedWrapped {
-            try await setTabTitle(
-                original, target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            )
-            return
+    /// Puts the title back in the tab that was marked, if it is still the marked one: the look at the page, the check and
+    /// the write are one step in the page. The tab is looked for at its place, and when that shows another page, among the
+    /// tabs of its window that have the address it had or that the pattern matches: it can have moved (#476). No other
+    /// title is touched, and nothing is forced: otherwise one line says so. A page that does not answer is not asked
+    /// again. It never fails, since the operation is over and its outcome is that of the command.
+    private static func takeOffTitleMarker(_ marked: MarkedTab, profile: String?) async {
+        let slot = marked.slot.reference
+        let code = "(function(){ var s = \(slot); if (!s) return 'ELSEWHERE'; delete \(slot); "
+            + "if (document.title !== s.now) return 'CHANGED'; if (s.now !== s.was) document.title = s.was; return 'RESTORED'; })()"
+        /// Whether the search is over, and with what.
+        func take(_ target: TargetDocument) async -> Bool? {
+            do {
+                let answer = try await doJavaScript(code, target: target, profile: profile)
+                return answer == "RESTORED" ? true : answer == "CHANGED" ? false : nil
+            } catch {
+                // A place that is not there, or a page whose address changed meanwhile: it can be elsewhere.
+                return (error as? SafariBrowserError).map(isTargetDangleError) == true ? nil : false
+            }
         }
-        // Title raced — page navigated or JS rewrote it. Best-effort:
-        // emit one warning and skip restore. Do not retry.
-        let msg = "[mark-tab: title changed during operation; original not restored]\n"
-        FileHandle.standardError.write(Data(msg.utf8))
+        func search() async -> Bool {
+            guard case .resolvedTab(let windowID, let place, let matcher, let within) = marked.target else { return await take(marked.target) == true }
+            if let done = await take(.resolvedTab(windowID: windowID, tabInWindow: place, rematch: nil, profile: within)) { return done }
+            for (index, url) in ((try? await tabURLs(windowID: windowID)) ?? []).enumerated()
+            where index + 1 != place && (url == marked.url || matcher?.matches(url) == true) {
+                if let done = await take(.resolvedTab(windowID: windowID, tabInWindow: index + 1, rematch: nil, profile: within)) { return done }
+            }
+            return false
+        }
+        if await !search() { emitDiagnosticLine("[mark-tab: title changed during operation; original not restored]", warnWriter: nil) }
     }
 
-    /// Read the HTML source of the target document. Document-scoped for modal bypass (#21).
+    /// Read the HTML source of the target document. Document-scoped for modal bypass (#21). A tab resolved from a URL
+    /// pattern is checked in the same script and looked up once more, as for its text (#476).
     static func getCurrentSource(
-        target: TargetDocument = .frontWindow,
+        target initialTarget: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
     ) async throws -> String {
-        let docRef = try await resolveToAppleScript(
-            target,
-            firstMatch: firstMatch,
-            warnWriter: warnWriter,
-            profile: profile
-        )
-        return try await readProperty("source", of: docRef, checking: nil) {
-            try await runTargetedAppleScript($0, target: target, profile: profile)
+        var target = initialTarget
+        return try await withTabRetry(following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { target, script in
+            try await checkRegexTarget(target, docRef: script.reference, dialogKey: script.key,
+                                       diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)
+            return try await readProperty("source", of: script.reference, checking: target) {
+                try await runTargetedAppleScript($0, target: target, profile: profile)
+            }
         }
     }
 
     /// Reads `text` or `source`; for a command that reads the page also whether it is drawn (#321).
-    private static func readProperty(_ name: String, of ref: String, checking target: TargetDocument?,
+    private static func readProperty(_ name: String, of ref: String, checking target: TargetDocument,
                                      run: (String) async throws -> String) async throws -> String {
         guard let watch = PageVisibilityWatch.current, watch.asks else {
             return try await run(propertyReadScript(name, docRef: ref, checking: target, visibility: false))
@@ -3257,8 +3324,8 @@ enum SafariBridge {
     }
 
     /// The AppleScript that reads a property of a tab (pure). A tab resolved from a URL pattern is checked
-    /// in the same script, as `jsDispatchScript` does (#233): `text of` reads whatever page the tab
-    /// shows by then. `source` is not checked (nil; #476). The check and the read are two Apple events, not one atomic step. With `visibility`, the state of
+    /// in the same script, as `jsDispatchScript` does (#233, #476): `text of` reads whatever page the tab
+    /// shows by then. The check and the read are two Apple events, not one atomic step. With `visibility`, the state of
     /// the page follows what was read.
     static func propertyReadScript(_ name: String, docRef: String, checking target: TargetDocument?, visibility: Bool) -> String {
         var check = ""
@@ -4442,25 +4509,21 @@ enum SafariBridge {
     /// means the front window.
     /// #352: the window as `open --new-tab` names it — `.id` by stable id
     /// (the caller has checked it exists), `.index` by position, `.front`.
-    static func switchToTab(_ index: Int, in window: NewTabWindow) async throws {
-        let windowRef: String
-        switch window {
-        case .front: windowRef = "front window"
-        case .index(let n): windowRef = "window \(n)"
-        case .id(let w, _): windowRef = "window id \(w)"
-        }
+    /// #494: `foreground` raises the window and Safari too. Without an `index` the current tab stays.
+    static func switchToTab(_ index: Int?, in window: NewTabWindow, foreground: Bool = false) async throws {
+        let windowRef = window.reference
         try await runNewTabScript("""
             tell application "Safari"
-                set current tab of \(windowRef) to tab \(index) of \(windowRef)
+            \(foreground ? showScript(index.map { "tab \($0) of \(windowRef)" } ?? "document of \(windowRef)")
+                : index.map { "    set current tab of \(windowRef) to tab \($0) of \(windowRef)" } ?? "")
             end tell
             """, window: window)
     }
 
-    /// `tab new` (#352): one script, the same window handling as
-    /// `openURLInNewTab` (an id is never looked up again; `.index` reads the
-    /// id before `activate`; `.id(_, activate: false)` does not activate).
-    static func openNewTab(in window: NewTabWindow) async throws {
-        try await runNewTabScript(openNewTabScript(window: window), window: window)
+    /// `tab new` (#352): one script, the same window handling as `openURLInNewTab`. Behind the current tab, and
+    /// Safari stays where it is, unless `foreground` (#494).
+    static func openNewTab(in window: NewTabWindow, foreground: Bool = false) async throws -> TabPlace? {
+        TabPlace(answer: try await runNewTabScript(openNewTabScript(window: window, foreground: foreground), window: window))
     }
 
     // MARK: - Screenshot

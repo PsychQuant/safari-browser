@@ -55,7 +55,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         try Data(repeating: 7, count: 5).write(to: file)
         let command = try UploadCommand.parse(["--js", selector, file.path] + (frame.map { ["--frame", $0] } ?? []))
         try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
-            try await command.run(accessibilityProbe: { XCTFail("--js asks for no permission"); return false })
+            try await command.run()
         }
     }
 
@@ -205,7 +205,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         let page = page(), err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
         do {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
-                try await UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker"]).run(accessibilityProbe: { false })
+                try await UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker"]).run()
             }
         } catch { _ = err.stop(); throw error }
         let said = err.stop()
@@ -249,14 +249,16 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(UploadFrame.read(upTo: 100, from: piece), Data((7..<10).map { UInt8($0) }))
     }
 
+    // spectra-scenario: file-upload / A field in a same-origin frame / a file above 5 MB
     /// 5 to 10 MB is slow and more is refused, and `--native` is no way out inside a frame.
     func testTheAdviceAboutABigFileFitsTheFrame() throws {
         let inFrame = try UploadCommand.parse(["input", "/no/such/file", "--js", "--frame", "iframe"])
-        let inPage = try UploadCommand.parse(["input", "/no/such/file", "--js"])
-        XCTAssertNil(try inFrame.jsSizeNotice(size: 5 * 1_048_576))
+        let inPage = try UploadCommand.parse(["input", "/no/such/file"])
+        for command in [inFrame, inPage] { XCTAssertNil(try command.jsSizeNotice(size: 5 * 1_048_576)) }
         let slow = try XCTUnwrap(inFrame.jsSizeNotice(size: 6 * 1_048_576))
         XCTAssertTrue(slow.contains("6.0 MB") && !slow.contains("--native"), slow)
-        XCTAssertTrue(try XCTUnwrap(inPage.jsSizeNotice(size: 6 * 1_048_576)).hasSuffix("Consider --native.\n"))
+        // Nor is a file dialog advised where the file still goes through JavaScript: it takes the person's screen (#494).
+        XCTAssertEqual(try inPage.jsSizeNotice(size: 6 * 1_048_576), slow)
         XCTAssertThrowsError(try inFrame.jsSizeNotice(size: 11 * 1_048_576)) {
             XCTAssertTrue("\($0)".contains("--native cannot reach a field inside a frame") && !"\($0)".contains("safari-browser upload --native"), "\($0)")
         }
@@ -279,7 +281,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
                 let command = try UploadCommand.parse(["--js", frame.isEmpty ? "#top" : "input[type=file]", path] + frame)
                 do {
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
-                        try await command.run(accessibilityProbe: { false })
+                        try await command.run()
                     }
                     XCTFail("\(path) was sent")
                 } catch {
@@ -298,6 +300,86 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         _ = page.evaluate("var win = frame.contentWindow, d = fields['input[type=file]'][0].dispatchEvent; fields['input[type=file]'][0].dispatchEvent = function(e) { win.Event = undefined; var r = d.apply(this, [e]); this.dispatchEvent = function() { return true; }; Function.prototype.call = function() { return true; }; return r; }")
         try await upload("input[type=file]", frame: "iframe.picker", page: page)
         XCTAssertEqual(page.evaluate("log.length"), "2")
+    }
+
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / a field in a frame
+    func testOnlyTheRemovalOfTheChunksIsOwedToThePage() async throws {
+        let page = page(), frame = UploadFrame(selector: "input[type=file]", frame: "iframe.picker", fileName: "a", mimeType: "t/a")
+        var marked: [String] = [], unmarked = 0
+        do {
+            try await frame.upload("AAAABBBB", chunkSize: 4) {
+                if DaemonRequestContext.isCleaningUp { marked.append($0) } else { unmarked += 1 }
+                if $0.contains("'BBBB'") { throw SafariBrowserError.appleScriptFailed("lost") }
+                return page.evaluate($0) ?? ""
+            }
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+        XCTAssertEqual(marked, [frame.removeScript])
+        XCTAssertEqual(unmarked, 3, "the slot and the two chunks")
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+    }
+
+    /// The command itself: the removal goes to the tab the chunks went to, without a lookup.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / a field in a frame of a tab named by its address
+    func testTheRemovalInAFrameNeedsNoLookup() async throws {
+        final class Sent: @unchecked Sendable { private let lock = NSLock(); private var all: [String] = []
+            var scripts: [String] { lock.withLock { all } }; func add(_ s: String) { lock.withLock { all.append(s) } } }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("a.pdf"), page = page(), sent = Sent()
+        try Data(repeating: 7, count: 5).write(to: file)
+        let windows = FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://other.example/", "https://forms.example/a"], currentTab: 1)])
+        do {
+            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    sent.add(script)
+                    if script.contains("set windowCount to count of windows") { return windows }
+                    guard script.contains("do JavaScript") else { return "https://forms.example/a" }
+                    let answer = try page.respond(script)
+                    if script.contains(".parts.push(") { throw SafariBrowserError.appleScriptFailed("lost") }
+                    return answer
+                }) { try await UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker", "--url", "forms.example"]).run() }
+            }
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+        let failed = try XCTUnwrap(sent.scripts.lastIndex { $0.contains(".parts.push(") }), after = Array(sent.scripts[(failed + 1)...])
+        XCTAssertEqual(after.count, 1, "\(after)")
+        XCTAssertTrue(after.last?.contains("in tab 2 of window id 7") == true, "\(after)")
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+    }
+
+    /// The slot was made and its answer was lost: no script has said where the tab is, so the removal looks it up.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / the first script was lost
+    func testTheRemovalAfterAFirstScriptThatWasLostLooksTheTabUp() async throws {
+        final class Sent: @unchecked Sendable { private let lock = NSLock(); private var all: [(String, Bool)] = []
+            var scripts: [(String, Bool)] { lock.withLock { all } }
+            func add(_ s: String) { lock.withLock { all.append((s, DaemonRequestContext.isCleaningUp)) } } }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("a.pdf"), page = page(), sent = Sent()
+        try Data(repeating: 7, count: 5).write(to: file)
+        let windows = FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://other.example/", "https://forms.example/a"], currentTab: 1)])
+        do {
+            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    let first = !sent.scripts.contains { $0.0.contains("do JavaScript") }
+                    sent.add(script)
+                    if script.contains("set windowCount to count of windows") { return windows }
+                    guard script.contains("do JavaScript") else { return "https://forms.example/a" }
+                    let answer = try page.respond(script)
+                    if first { throw SafariBrowserError.appleScriptFailed("lost") }
+                    return answer
+                }) { try await UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker", "--url", "forms.example"]).run() }
+            }
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+        let owed = sent.scripts.filter(\.1).map(\.0)
+        XCTAssertEqual(owed.count, 2, "the lookup and the removal: \(owed)")
+        XCTAssertTrue(owed.first?.contains("set windowCount to count of windows") == true, "\(owed)")
+        XCTAssertTrue(owed.last?.contains("tab 2 of window id 7") == true, "\(owed)")
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
     }
 
     func testChunksThatDoNotAllArriveAndAFailingCallLeaveNothingBehind() async throws {
@@ -377,7 +459,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data([1, 2, 3]).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        try await UploadCommand.parse(["--js", frame == nil ? "#top" : "input[type=file]", file.path] + (frame.map { ["--frame", $0] } ?? [])).run(accessibilityProbe: { false })
+        try await UploadCommand.parse(["--js", frame == nil ? "#top" : "input[type=file]", file.path] + (frame.map { ["--frame", $0] } ?? [])).run()
     }
 
     /// A file that grew after its size was checked is refused, not cut; one that just fits is read whole.
@@ -401,7 +483,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
         let page = page()
         try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
-            try await UploadCommand.parse(["--js", "#top", link.path]).run(accessibilityProbe: { false })
+            try await UploadCommand.parse(["--js", "#top", link.path]).run()
         }
         XCTAssertEqual(page.evaluate("log.join(' ')"), "change:top/link.pdf/5/application/pdf")
     }
@@ -437,7 +519,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try UploadCommand.parse(["--js", "input", big.path])) { XCTAssertTrue("\($0)".contains("capped at 10 MB"), "\($0)") }
         for frame in [["--frame", "iframe.picker"], []] {
             do {
-                try await UploadCommand.parse(["--js", "input", big.path + "/"] + frame).run(accessibilityProbe: { false })
+                try await UploadCommand.parse(["--js", "input", big.path + "/"] + frame).run()
                 XCTFail("sent")
             } catch SafariBrowserError.fileNotFound(let path) { XCTAssertEqual(path, big.path + "/") }
         }
@@ -453,7 +535,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         try Data(count: 300_000).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let command = try UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker", "--window-id", "4711"])
-        try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) { try await command.run(accessibilityProbe: { false }) }
+        try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) { try await command.run() }
         XCTAssertEqual(sent.scripts.count, 4)   // the look-up, two chunks, the file
         for script in sent.scripts { XCTAssertTrue(script.contains("window id 4711"), String(script.suffix(200))) }
     }

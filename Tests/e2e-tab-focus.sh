@@ -64,8 +64,8 @@ cleanup  # defensive pre-clean (belt & braces; nonce should make this a no-op)
 # Open a fresh window with tab A, then add tab B in the SAME window.
 # Run-unique nonces → exact-match focus-existing won't collapse them, so we
 # genuinely get two separate tabs.
-"$SB" open "$URL_A" --new-window >/dev/null 2>&1; sleep 1.5
-"$SB" open "$URL_B" --new-tab     >/dev/null 2>&1; sleep 1.5
+"$SB" open "$URL_A" --new-window --foreground >/dev/null 2>&1; sleep 1.5
+"$SB" open "$URL_B" --new-tab --foreground >/dev/null 2>&1; sleep 1.5
 
 # After opening B with --new-tab, B should be the current tab.
 CUR=$("$SB" get url 2>/dev/null || true)

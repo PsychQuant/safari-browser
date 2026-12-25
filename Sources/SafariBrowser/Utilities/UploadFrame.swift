@@ -164,7 +164,9 @@ struct UploadFrame {
             }
             try check(try await evaluate(giveScript(length: base64.utf8.count)))
         } catch {
-            if ResultSlot.removalIsWorthTrying(after: error) { _ = try? await evaluate(removeScript) }
+            if ResultSlot.removalIsWorthTrying(after: error) {
+                _ = try? await DaemonRequestContext.cleaningUp { try await evaluate(removeScript) }
+            }
             throw error
         }
     }

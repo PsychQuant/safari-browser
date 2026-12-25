@@ -83,7 +83,7 @@ final class WindowIDRound4Tests: XCTestCase, @unchecked Sendable {
     func testOpenWithAProfileAndATabChecksTheTargetAndActivatesLast() async throws {
         for args in [["--url", "work.example/1", "--profile", "Work"], ["--window", "1", "--tab-in-window", "1", "--profile", "Work"]] {
             let fake = Fake()
-            try await run(OpenCommand.self, ["https://n.example/"] + args, on: fake)
+            try await run(OpenCommand.self, ["https://n.example/", "--foreground"] + args, on: fake)
             let script = try XCTUnwrap(fake.scripts.first { $0.contains("window.location.href") }, transcript(fake))
             XCTAssertFalse(script.contains("make new document"), "\(args):\n\(script)")
             let check = try XCTUnwrap(script.range(of: "get name of "), script)
@@ -97,7 +97,7 @@ final class WindowIDRound4Tests: XCTestCase, @unchecked Sendable {
     /// With `--profile` the flags have collapsed to `.resolvedTab`; the navigation is the same script.
     func testOpenWithAWindowIDATabAndAProfileNeverMakesANewWindowAndActivatesLast() async throws {
         let fake = Fake()
-        try await run(OpenCommand.self, ["https://n.example/", "--window-id", "202", "--tab-in-window", "1", "--profile", "Work"], on: fake)
+        try await run(OpenCommand.self, ["https://n.example/", "--window-id", "202", "--tab-in-window", "1", "--profile", "Work", "--foreground"], on: fake)
         let script = try XCTUnwrap(fake.scripts.first { $0.contains("window.location.href") }, transcript(fake))
         XCTAssertFalse(script.contains("make new document"), script)
         let navigate = try XCTUnwrap(script.range(of: "do JavaScript"), script)

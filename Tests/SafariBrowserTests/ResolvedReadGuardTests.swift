@@ -512,7 +512,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                     guard script.contains("do JavaScript") else { return answer }
                     sent.count += 1
                     return try page.respond(script)
-                }) { try? await UploadCommand.parse(["--js", "input", file.path, "--url", "w1.example", "--first-match"]).run(accessibilityProbe: { false }) }
+                }) { try? await UploadCommand.parse(["--js", "input", file.path, "--url", "w1.example", "--first-match"]).run() }
             }
         }
         XCTAssertGreaterThan(sent.count, 3)

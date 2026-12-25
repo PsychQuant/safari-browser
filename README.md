@@ -436,26 +436,26 @@ Full Disk Access after each rebuild if you use the four local-data commands.
 ## Quick Start
 
 ```bash
-# Navigate
-safari-browser open "https://example.com"
+# Open the page. It stays behind the tab you are looking at, and the flags that name it are printed
+TAB=($(safari-browser open "https://example.com"))   # --window-id 4711 --tab-in-window 3
 
 # Discover interactive elements
-safari-browser snapshot
+safari-browser snapshot "${TAB[@]}"
 # @e1  input[type="email"]  #login-email  placeholder="Email"
 # @e2  input[type="password"]  placeholder="Password"
 # @e3  button  "Sign In"
 
 # Interact using @refs or CSS selectors
-safari-browser fill @e1 "user@example.com"
-safari-browser fill @e2 "secret"
-safari-browser click @e3
+safari-browser fill @e1 "user@example.com" "${TAB[@]}"
+safari-browser fill @e2 "secret" "${TAB[@]}"
+safari-browser click @e3 "${TAB[@]}"
 
 # Wait for navigation
-safari-browser wait --for-url "dashboard"
+safari-browser wait --for-url "dashboard" "${TAB[@]}"
 
 # Extract data
-safari-browser get text "h1"
-TOKEN=$(safari-browser js "localStorage.getItem('token')")
+safari-browser get text "h1" "${TAB[@]}"
+TOKEN=$(safari-browser js "localStorage.getItem('token')" "${TAB[@]}")
 ```
 
 ## Commands (46)
@@ -463,16 +463,42 @@ TOKEN=$(safari-browser js "localStorage.getItem('token')")
 ### Navigation
 
 ```bash
-safari-browser open <url> [--new-tab] [--new-window]
+safari-browser open <url> [--new-tab] [--new-window] [--foreground]
 safari-browser back / forward / reload / close
 ```
 
-`open <url>` focuses the tab that already shows the page, or opens a new tab.
-A page that is open only in another macOS Space is left there, and gets a new tab
-in the front window. When it is that very window which has the page, its tab is
-made the current one there instead, and the window is not raised. Where the
-Space of a window cannot be read, as on macOS 27.4, every window counts as
-being in this Space, so its window is raised (#473).
+**What you are looking at stays** (#494). `open <url>` uses the tab that already
+shows the page, or opens a new tab, and neither brings Safari or a window to the
+front nor puts another tab in place of the one the front window shows:
+
+- a new tab is made behind the current one, and a new window behind the front one;
+- a page that another window has in a tab behind becomes the current tab of that
+  window, which stays where it is; in the front window nothing is switched.
+
+`open` and `tab new` print the flags that name the tab, `--window-id <id>
+--tab-in-window <n>`, as the one line on stdout. `open` prints nothing there when
+a flag of yours named the tab it goes to: use that flag again. With `--replace-tab` it prints nothing either: that is the
+tab in front. Give them to the commands that
+follow, as in the Quick Start, or name the tab with `--url`. A command that names no tab still acts on the
+tab in front, which is then not the page that was opened. So for 30 minutes after
+that, a command that would change a page (`click`, `fill`, `js`, `reload`, `close`,
+`upload` and the like) and names no tab fails and says which flags to add, unless the tab in front is the one that
+was opened last, and one
+that only reads says on stderr which tab it reads. An `open` that went to a tab that you named with a flag starts no such 30 minutes. `--window 1` means the tab in
+front all the same. The note that this needs is a file in your temporary folder with window
+ids, tab numbers and times, and nothing about the pages.
+
+The tab number is a position: when a tab to its left is closed or moved, it names
+another tab. For a run in which that can happen, name the tab with `--url`.
+
+`--foreground` shows the page: its tab becomes the current one, its window is
+raised, and Safari comes to the front. An agent should ask the person first. With
+it, a page that is open only in another macOS Space is left there, and gets a new
+tab in the front window; when it is that very window which has the page, its tab
+is made the current one there instead, and the window is not raised. Where the
+Space of a window cannot be read, as on macOS 27.4, every window counts as being
+in this Space, so its window is raised (#473).
+
 With `--profile P` it does the same within P's windows; the page P shows now is
 left alone. `--replace-tab`, or a flag that names a tab or a window, puts the
 page in that tab instead. That fails when the window is known to have a dialog
@@ -648,12 +674,12 @@ safari-browser screenshot [path]       # window screenshot (default: screenshot.
 safari-browser screenshot --full path  # full page
 safari-browser pdf --allow-hid [path]  # export as PDF; refuses an existing destination
 safari-browser pdf --allow-hid --overwrite page.pdf  # explicitly allow replacement
-safari-browser upload <sel> <file>     # native file dialog (default, fast, large files OK)
-safari-browser upload --js <sel> <file>  # JS DataTransfer injection (no permissions, slow for large files)
+safari-browser upload <sel> <file>     # through JavaScript (default; up to 10 MB, needs no permission)
+safari-browser upload --native <sel> <file>  # native file dialog, any size; brings Safari to the front and takes the keyboard
 safari-browser upload --js "input[type=file]" file.pdf --frame "iframe[src*=picker]"  # a field inside a same-origin frame
 ```
 
-`upload` uses native file dialog by default when Accessibility permission is granted (fast, any file size). Without permission, it falls back to JS DataTransfer automatically. Use `--js` to force JS mode.
+`upload` puts the file into the page through JavaScript, whatever permissions it has, so it takes neither the front nor the keyboard (#494). That way ends at 10 MB. `--native` (or `--allow-hid`) uses Safari's file dialog for a file of any size: it needs the Accessibility permission, brings Safari to the front and takes the keyboard, so an agent should ask the person first. `--js` is still accepted and names the default; together with `--native` or `--allow-hid` it is an error.
 
 `--frame <css>` (only with `--js`) looks the file input up inside a frame of the page, for a picker that keeps its field in an iframe. The frame must be of the page's own origin, and each selector must match exactly one element; anything else is an error that names what was found, before the file is sent. One level only: a frame inside a frame is not reached. The file is made by the frame's own constructors, and `input` and `change` are sent; a page that takes the file and empties the field is not a failure. A line on stderr says which file was given to the field; look at the page to see what it did with it. The 10 MB limit of `--js` holds.
 
@@ -674,10 +700,11 @@ Which commands synthesise keyboard/mouse events, which reach Safari another way,
 ```bash
 safari-browser tabs [--json]           # list all tabs (front window)
 safari-browser tabs --window 2         # list tabs of window 2
-safari-browser tab <n>                 # switch to tab
-safari-browser tab new                 # new tab
+safari-browser tab <n>                 # switch to tab; Safari and the window stay where they are
+safari-browser tab new                 # new tab behind the current one; prints the flags that name it
 safari-browser tab new --window 2      # new tab in window 2
-safari-browser tab new --window-id <id> # new tab in that window, without activating Safari (#352)
+safari-browser tab new --window-id <id> # new tab in that window (#352)
+safari-browser tab new --foreground    # and show it: ask the person first
 ```
 
 ### Blocking Dialogs
@@ -691,6 +718,7 @@ suspended the tab, and what to try before following the error's Console.app hint
 their original error. Unknown/stale observations produce no background claim.
 
 Recheck the target, run `safari-browser tab focus` with the same target flags
+(it changes the tab that the window shows, so an agent asks the person first)
 and inspect `safari-browser dialog list`. These steps are not performed
 automatically, and a timed-out action must not be replayed merely because the
 target was in the background. Normal non-empty results add no activity query.
@@ -756,11 +784,12 @@ session that is not locked; without them it is `unknown`. The steps of `exec` th
 daemon runs itself give no warning.
 
 For a long run on a site that needs drawing, give it a window of its own that
-stays uncovered (`open --new-window`; with profiles `open --new-window --profile P --allow-hid`,
-since Safari picks the profile otherwise), and keep the display awake with
+stays uncovered (`open --new-window --foreground`, which brings it to the front; with profiles
+`open --new-window --profile P --allow-hid`, since Safari picks the profile otherwise), and keep the display awake with
 `caffeinate -u -t <seconds>`; `caffeinate -d` keeps it from going to sleep but
 does not wake it. Waking a display changes what the person at the Mac sees, so a
-script asks first; safari-browser does neither by itself. While a page is hidden,
+script asks first; safari-browser does neither by itself. A page that `open` made in
+the background (#494) is hidden as well. While a page is hidden,
 wait and try again rather than count its items as failed.
 
 ### Dialogs in listings
@@ -1137,7 +1166,7 @@ numbers.
 
 **To keep targeting the same window while others move** use `--window-id`
 (#352). `--window N` counts windows from the front when a command starts, so a
-window raised between two commands (by you, or by Safari being activated)
+window raised between two commands (by you, or by a command with `--foreground`)
 changes what N names. Within one command it does not, in most commands (#354):
 a command that reads or acts on a tab reads the id of the window that is N when
 it starts and addresses that id from then on, failing with
@@ -1156,13 +1185,12 @@ themselves); `tab <N> --window N` without `--profile` (one Apple event that
 names the window by position); `open --new-window`, `documents` and
 `wait <ms>` (no existing tab); `pdf-cache get`; a command given no targeting
 flag (the front window, #287); and `close`, `screenshot`, `pdf` and `upload`
-on its native path (#353). `upload` is pinned on its JavaScript path.
+on its native path (#353). `upload` is pinned on its JavaScript path, the default.
 `--window-id` takes Safari's own window id, which does not change while the
 window is open: read it from `documents --json` (`window_id`). A missing id, or
 a window outside `--profile`, fails with `No Safari document matches`; it never
 falls back to the front window. `close`, `screenshot`, `pdf`, and `upload` on
-its native paths (`--native`, `--allow-hid`, or the default when Accessibility
-is granted) find the window by its id but still act on it by its position
+its native path (`--native` or `--allow-hid`) find the window by its id but still act on it by its position
 (#353).
 
 **Identity-anchored `--url` / `--document` resolution (#79)**: a `--url` or
@@ -1232,10 +1260,10 @@ sub-step with no `--profile` inherits the parent's profile silently (one warning
 at the parent only).
 
 Without any flag, commands default to `document 1` — equivalent to
-`current tab of front window` in single-window usage, so existing scripts
-keep working unchanged. Read-only queries (`get url`, `get title`,
-`get source`, `js`, etc.) use document-scoped access so they still return
-even when the front window has a modal file dialog sheet open (the
+`current tab of front window` in single-window usage. After `open` that is not the
+page that was opened, so for 30 minutes a command that would change the page in front, `js` among them, stops and says so, unless that page is the one that was opened last (#494). Read-only
+queries (`get url`, `get title`, `get source`, etc.) say on stderr which tab they read, and use document-scoped access, so
+they still return even when the front window has a modal file dialog sheet open (the
 classic `#21` hang).
 
 ```bash
@@ -1342,7 +1370,7 @@ safari-browser screenshot --window 2 out.png # captures window 2
 safari-browser pdf --window 2 --allow-hid out.pdf
 ```
 
-`pdf`, `upload --native`, and `close` briefly **raise the resolved
+`pdf` and `upload --native` briefly **raise the resolved
 window to the front** before their respective System Events keystroke
 operations. Keystrokes inherently target the front window, so the raise
 is part of the operation, not just identification. When the resolver
@@ -1350,14 +1378,14 @@ identifies a background tab within that window, these commands also
 briefly switch to that tab (`set current tab of window N to tab T`)
 before dispatching — documented as a passively interfering side effect
 transitively authorized by `--native` / `--allow-hid` in the
-non-interference spec.
+non-interference spec. `close` does neither: it closes the tab where it is (#494).
 
 `screenshot` deliberately does **not** tab-switch — it observes without
 interfering. A target that resolves to a background tab is refused: the
 capture would show the window's current tab, another page. Users who need
 DOM-level content of a background tab should
 switch tabs first, or use document-scoped commands (`snapshot --url`,
-`get text --url`, `get source --url`) that read via JavaScript without
+`get text --url`, `get source --url`) that read the page without
 touching window focus.
 
 `screenshot` (R7) uses the **AXUIElement private SPI**
@@ -1395,8 +1423,8 @@ safari-browser screenshot --window 2 background.png
 
 If you don't want to grant Accessibility, use document-scoped commands
 that don't need a CG window ID: `snapshot --url <pattern>`, `get text
---url <pattern>`, `get source --url <pattern>`, etc. — these read DOM
-content via JavaScript without crossing the window-ID boundary.
+--url <pattern>`, `get source --url <pattern>`, etc. — these read the
+page itself without crossing the window-ID boundary.
 
 `screenshot` without a targeting flag (`--window`, `--window-id`, `--url`
 and its variants, `--document`, `--tab`, `--profile`), `--element` or
@@ -1694,13 +1722,23 @@ Marker is hardcoded zero-width characters (no caller-supplied content — securi
 | Element discovery | CDP accessibility tree | JS DOM scan (snapshot) |
 | Parallel sessions | Isolated instances | Shared Safari (multi-tab) |
 
+## Migrating to pages that open in the background (#494)
+
+| Before | Now | Migration |
+|---|---|---|
+| `open <url>` and `tab new` made the new tab the current one and brought Safari to the front. | They make it behind the current tab, and print `--window-id <id> --tab-in-window <n>`. | `TAB=($(safari-browser open "<url>"))`, then `"${TAB[@]}"` on every command for that page, or `--url`. |
+| `open <url>`, then `click`, `fill`, `js` … without a target acted on the new page. | Those that change a page fail and name the flags, `open --replace-tab` and `wait --js` included; those that read say which tab they read. | As above. For the tab in front: `--window 1`. |
+| A script read nothing from the stdout of `open`. | It has one line, the flags. | `>/dev/null` where the line is in the way. |
+| The page had to be seen, by a person or for a screenshot of the window. | It is a hidden page behind another tab. | `--foreground`, after the person agreed. |
+| `upload` took the file dialog when Accessibility was granted. | It goes through JavaScript, up to 10 MB. | `--native` for a larger file, after the person agreed. |
+
 ## Migrating from v2.4 to v2.5 (tab-targeting-v2)
 
 Four breaking changes. Each has a simple opt-out for scripts that cannot migrate immediately.
 
 | Old behavior (v2.4) | New behavior (v2.5) | Migration |
 |---|---|---|
-| `open <url>` navigates the front window's current tab via JavaScript, regardless of whether that URL is already open elsewhere. | `open <url>` focuses the existing tab if any tab's URL exactly matches; otherwise opens a new tab. Cross-window focus uses the spatial interaction gradient (`open --focus-existing` behavior). | Need the navigate-front-tab semantics? Use `safari-browser open --replace-tab <url>`. |
+| `open <url>` navigates the front window's current tab via JavaScript, regardless of whether that URL is already open elsewhere. | `open <url>` focuses the existing tab if any tab's URL exactly matches; otherwise opens a new tab. Cross-window focus uses the spatial interaction gradient; since #494 only with `--foreground`. | Need the navigate-front-tab semantics? Use `safari-browser open --replace-tab <url>`. |
 | `js --url plaud "..."` with two matching tabs silently picks the first. | `js --url plaud "..."` with two matching tabs exits with `ambiguousWindowMatch` listing every candidate. | Need silent first-match? Add `--first-match` (emits a stderr warning enumerating all matches and the chosen one). Or target a specific tab: `--window M --tab-in-window N`. |
 | `--tab N` aliases `--document N` (global document index). | `--tab N` still works but emits a stderr deprecation warning. Will be removed in v3.0. | Rename to `--document N` for identical semantics, or rewrite as `--window M --tab-in-window N` to address a specific tab within a window. |
 | `safari-browser documents` prints one line per Safari window (each window's front tab). | Prints one line per tab across all windows. Format: `[global] <current-marker> w<window>.t<tab>  <url> — <title>`. `--json` adds `window` / `tab_in_window` / `is_current` fields. | Shell parsers counting document lines as "number of windows" must switch to grouping by the `w{N}` prefix or use `--json`. The `--document N` semantic is unchanged — it still targets the Nth tab in enumeration order. |
