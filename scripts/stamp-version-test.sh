@@ -155,6 +155,18 @@ os.execv(sys.argv[1],sys.argv[1:])' "$SCRIPT" "$FILE" -- sleep 30 ) &
   pkill -P "$PID" 2>/dev/null || true
 done
 
+# A signal can come when the stamp has just been written and its temporary file is still there.
+R="$TMPROOT/midwrite"; new_repo "$R"; mkdir -p "$R/tmp" "$TMPROOT/slowcp"
+printf '#!/bin/bash\n/bin/cp "$@"; CODE=$?\ncase "$2" in Sources/*) touch "%s"; sleep 1;; esac\nexit $CODE\n' "$TMPROOT/written" > "$TMPROOT/slowcp/cp"
+chmod 755 "$TMPROOT/slowcp/cp"
+( cd "$R" && PATH="$TMPROOT/slowcp:$PATH" TMPDIR="$R/tmp" exec "$SCRIPT" "$FILE" -- true ) &
+PID=$!
+N=0; while [ $N -lt 400 ] && [ ! -f "$TMPROOT/written" ]; do sleep 0.05; N=$((N + 1)); done
+kill -TERM "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+assert_eq "TERM while the stamp is being written exits 143" "143" "$?"
+placeholder_back "$R" && ok "and the placeholder is back" || fail "and the placeholder is back"
+assert_eq "and no temporary file is left" "0" "$(ls "$R/tmp" | wc -l | tr -d ' ')"
+
 # 10. a source archive unpacked inside ANOTHER repository must not borrow that repository's tag
 R="$TMPROOT/outer"; new_repo "$R"
 mkdir -p "$R/vendor/pkg/$(dirname "$FILE")"; printf '%s\n' "$PLACEHOLDER" > "$R/vendor/pkg/$FILE"
@@ -180,12 +192,14 @@ case "$ERR" in *"original is kept at"*) ok "restore failure names the kept backu
 # placeholder back. Without that, the second described the tree while the first one's stamp
 # was in it (so `-dirty`), backed that stamp up as the original and "restored" it at the end.
 R="$TMPROOT/overlap"; new_repo "$R"; M="$TMPROOT/overlap-marks"; mkdir -p "$M"
+(cd "$R" && "$SCRIPT" "$FILE" -- true)   # a run before them, whose pid the lock file has then
 ( cd "$R" && exec "$SCRIPT" "$FILE" -- sh -c "touch '$M/a-started'; while [ ! -f '$M/a-go' ]; do sleep 0.05; done" ) &
 PID_A=$!
 N=0; while [ $N -lt 100 ] && [ ! -f "$M/a-started" ]; do sleep 0.05; N=$((N + 1)); done
 ( cd "$R" && exec "$SCRIPT" "$FILE" -- sh -c "cat '$FILE' > '$M/b-saw'" ) 2>"$M/b-stderr" &
 PID_B=$!
 sleep 1
+assert_eq "the lock file names the run that has the lock, and only that one" "$PID_A" "$(cat "$R/.build/stamp-version.lockfile")"
 [ ! -f "$M/b-saw" ] && ok "a second run in the same tree waits for the first" || fail "a second run in the same tree waits for the first" "$(cat "$M/b-saw")"
 case "$(cat "$M/b-stderr")" in *"waiting for"*"$PID_A"*) ok "the waiting run says what it waits for" ;; *) fail "the waiting run says what it waits for" "$(cat "$M/b-stderr")" ;; esac
 touch "$M/a-go"
@@ -197,7 +211,7 @@ assert_eq "both overlapping runs succeed" "0 0" "$CODE_A $CODE_B"
 assert_eq "the second run stamps the clean version, not the first one's stamp as -dirty" 'enum BuildVersion { static let value = "v1.2.3" }' "$(cat "$M/b-saw" 2>/dev/null)"
 placeholder_back "$R" && ok "placeholder restored after two overlapping runs" || fail "placeholder restored after two overlapping runs" "$(cat "$R/$FILE")"
 assert_eq "the tree is clean after two overlapping runs" "" "$(cd "$R" && git status --porcelain)"
-(cd "$R" && "$SCRIPT" "$FILE" -- true) 2>&1 | grep -q waiting && fail "the lock is released" || ok "the lock is released"
+OUT="$(cd "$R" && ends_soon "$SCRIPT" "$FILE" -- true 2>&1)"; assert_eq "the lock is released" "0 " "$? $OUT"
 
 # 14. a run killed with SIGKILL leaves its stamp behind (nothing can trap KILL).
 # The next run in that tree must not keep the stamp alive (#281): the system has released the
@@ -210,9 +224,10 @@ printf '%s\n%s\n' "$COMMENT" "$PLACEHOLDER" > "$R/$FILE"
 (cd "$R" && git commit -q -am comment && git tag -f v1.2.3 >/dev/null)
 COMMITTED="$(cat "$R/$FILE")"
 STAMPED="$(printf '%s\n%s' "$COMMENT" 'enum BuildVersion { static let value = "v1.2.3" }')"
-( cd "$R" && TMPDIR="$R/tmp" exec "$SCRIPT" "$FILE" -- sleep 30 ) &
+( cd "$R" && TMPDIR="$R/tmp" exec "$SCRIPT" "$FILE" -- sh -c 'touch "$1"; exec sleep 60' _ "$TMPROOT/killed-started" ) &
 PID=$!
-N=0; while [ $N -lt 50 ] && [ "$(cat "$R/$FILE")" = "$COMMITTED" ]; do sleep 0.1; N=$((N + 1)); done
+# The stamp is there before the command is, so the command says itself that it runs.
+N=0; while [ $N -lt 400 ] && [ ! -f "$TMPROOT/killed-started" ]; do sleep 0.05; N=$((N + 1)); done
 CHILDREN="$(pgrep -P "$PID" 2>/dev/null)"
 kill -KILL "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
 # Its command (the sleep) still runs, as a compiler would: it must not have the lock.
@@ -273,6 +288,21 @@ OUT="$(cd "$R" && ends_soon "$SCRIPT" "$FILE" -- cat "$FILE" 2>"$TMPROOT/daemon-
 assert_eq "the next run does not wait for it" "0 " "$CODE $(grep waiting "$TMPROOT/daemon-stderr")"
 kill $(cat "$TMPROOT/daemons") 2>/dev/null
 
+# A run can be killed while git works. What is left then is git, and the shell that reads its answer.
+R="$TMPROOT/ingit"; new_repo "$R"; mkdir -p "$TMPROOT/slowbin"
+printf '#!/bin/bash\ntouch "%s"\nsleep 40\n' "$TMPROOT/in-git" > "$TMPROOT/slowbin/git"
+chmod 755 "$TMPROOT/slowbin/git"
+( cd "$R" && PATH="$TMPROOT/slowbin:$PATH" exec "$SCRIPT" "$FILE" -- true ) 2>/dev/null &
+PID=$!
+N=0; while [ $N -lt 400 ] && [ ! -f "$TMPROOT/in-git" ]; do sleep 0.05; N=$((N + 1)); done
+LEFT_RUNNING="$(pgrep -P "$PID" 2>/dev/null)"
+kill -KILL "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+[ -n "$LEFT_RUNNING" ] && kill -0 $LEFT_RUNNING 2>/dev/null && ok "what a run killed in git had started is still there" || fail "what a run killed in git had started is still there"
+OUT="$(cd "$R" && ends_soon "$SCRIPT" "$FILE" -- cat "$FILE" 2>&1)"
+assert_eq "the run after one that was killed in git does not wait" 'enum BuildVersion { static let value = "v1.2.3" }' "$OUT"
+pkill -P "$(echo $LEFT_RUNNING | tr ' ' ',')" 2>/dev/null; kill $LEFT_RUNNING 2>/dev/null
+
+# spectra-scenario: build-and-install / No lock can be taken
 # 20. a place where no lock can be taken is an error, and not a run that waits for ever
 # (a pipe has no locks; a file system without them answers the same)
 R="$TMPROOT/nolock"; new_repo "$R"; mkdir -p "$R/.build"; ln -s /dev/fd/8 "$R/.build/stamp-version.lockfile"
@@ -282,6 +312,9 @@ exec 8>&-
 assert_eq "a lock that cannot be taken ends the run" "2" "$CODE"
 assert_match "it says so" "cannot lock .build/stamp-version.lockfile" "$ERR"
 placeholder_back "$R" && ok "and the file was not stamped" || fail "and the file was not stamped" "$(cat "$R/$FILE")"
+rm "$R/.build/stamp-version.lockfile"; mkdir "$R/.build/stamp-version.lockfile"
+OUT="$(cd "$R" && ends_soon "$SCRIPT" "$FILE" -- echo ran 2>&1)"; CODE=$?
+assert_eq "a lock file that cannot be opened ends the run, and its command is not run" "2 stamp-version: cannot open the lock .build/stamp-version.lockfile" "$CODE $OUT"
 
 # 16. no case left a backup behind. Cases 6, 9, 12 and 14 use a TMPDIR of their own and check it
 # themselves (12 keeps its backup on purpose); every other case used the suite's TMPDIR.

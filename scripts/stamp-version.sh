@@ -32,7 +32,8 @@
 #     with a lock directory two runs could do that at once, and both stamped. The file holds
 #     the owner's pid, for the message only, and stays.
 #     The lock ends only when nobody has its descriptor any more. So what can go on running after
-#     this script does not get it: the command, and git, which with core.fsmonitor leaves a daemon.
+#     this script does not get it: the command, and git, which with core.fsmonitor leaves a daemon. The
+#     shell of each `$(…)` with git closes it first; `git … 9>&-` in there would leave it to that shell.
 #   - A stamp found in the file while holding the lock was left by such a killed run: no
 #     other run can be stamping. It is reset to the placeholder before the tree is described,
 #     so it neither makes this run `-dirty` nor gets backed up as the original.
@@ -56,13 +57,11 @@ value_of() { sed -n 's/.*static let value = "\([^"]*\)".*/\1/p' "$1" | head -1; 
 # Writes $1 as the value of $2, keeping every other line. $1 is `unknown` or a version that
 # passed the whitelist below, so it holds no character that sed would read in a replacement.
 set_value() {
-  local tmp
-  tmp="$(mktemp "${TMPDIR:-/tmp}/stamp-version.XXXXXX")" || return 1
-  if sed "s/\(static let value = \"\)[^\"]*\"/\1$1\"/" "$2" > "$tmp" && cp "$tmp" "$2"; then
-    rm -f "$tmp"
-  else
-    rm -f "$tmp"; return 1
-  fi
+  local done=1
+  WORK="$(mktemp "${TMPDIR:-/tmp}/stamp-version.XXXXXX")" || return 1
+  sed "s/\(static let value = \"\)[^\"]*\"/\1$1\"/" "$2" > "$WORK" && cp "$WORK" "$2" && done=0
+  rm -f "$WORK"; WORK=""
+  return "$done"
 }
 
 LOCK=".build/stamp-version.lockfile"
@@ -75,15 +74,16 @@ try_lock() {
     truncate($f, 0); syswrite($f, getppid() . "\n");'
 }
 release_lock() { exec 9>&-; }
-# In a shell of its own: with `command git "$@" 9>&-` bash 3.2 keeps a copy of the descriptor that git gets.
-git() { (exec 9>&-; exec git "$@"); }
 
 # --- take turns with other runs in this tree ------------------------------------------
 # The traps are set first, so that a signal while waiting, or while the lock is held,
 # releases the lock.
 BACKUP=""
+WORK=""   # a temporary file of the moment; a signal can come before the line that removes it
 CHILD=""
 restore() {
+  [ -n "$WORK" ] && rm -f "$WORK"
+  WORK=""
   if [ -n "$BACKUP" ] && [ -f "$BACKUP" ]; then
     # Keep the backup when the copy back fails: it is the only copy of the original.
     if cp "$BACKUP" "$FILE"; then
@@ -132,10 +132,10 @@ fi
 # directories, so a source archive unpacked inside some other repository would
 # otherwise be stamped with that repository's tag, a value that looks real.
 VERSION="unknown"
-TOP="$(git rev-parse --show-toplevel 2>/dev/null)" && TOP="$(cd "$TOP" 2>/dev/null && pwd -P)"
+TOP="$(exec 9>&-; git rev-parse --show-toplevel 2>/dev/null)" && TOP="$(cd "$TOP" 2>/dev/null && pwd -P)"
 HERE="$(pwd -P)"
 if [ -n "${TOP:-}" ] && [ "$TOP" = "$HERE" ] \
-   && DESCRIBED="$(git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null)" && [ -n "$DESCRIBED" ]; then
+   && DESCRIBED="$(exec 9>&-; git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null)" && [ -n "$DESCRIBED" ]; then
   # LC_ALL=C: bracket ranges follow the locale's collation order in bash 3.2, and
   # under en_US.UTF-8 a range like A-Z lets non-ASCII letters through.
   case "$(LC_ALL=C; printf '%s' "$DESCRIBED" | LC_ALL=C tr -d 'A-Za-z0-9._+-')" in
@@ -144,9 +144,9 @@ if [ -n "${TOP:-}" ] && [ "$TOP" = "$HERE" ] \
   esac
 fi
 
-NEW_BACKUP="$(mktemp "${TMPDIR:-/tmp}/stamp-version.XXXXXX")" || exit 2
-cp "$FILE" "$NEW_BACKUP" || { rm -f "$NEW_BACKUP"; exit 2; }
-BACKUP="$NEW_BACKUP"
+WORK="$(mktemp "${TMPDIR:-/tmp}/stamp-version.XXXXXX")" || exit 2
+cp "$FILE" "$WORK" || exit 2
+BACKUP="$WORK" WORK=""
 
 if grep -q 'static let value = "[^"]*"' "$FILE"; then
   set_value "$VERSION" "$FILE" || exit 2
