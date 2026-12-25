@@ -69,6 +69,7 @@ struct JSCommand: AsyncParsableCommand {
             warnWriter: warnWriter,
             profile: within
         )
+        target.noteUnreadWindow(documentTarget)
         // #482: a window that Safari gives no id for is a number of Safari's own by now. The reads of the address would
         // count it within the profile once more.
         let profile: String?
