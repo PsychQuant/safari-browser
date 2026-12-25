@@ -222,8 +222,8 @@ enum DaemonDispatch {
                 // dispatcher so no step tries again: a `--window N` that arrives unpinned (the client's pin could
                 // not read the id) gets its one more attempt, and an id that arrives pinned under `--profile` is
                 // checked against it (the arguments are text from the client, not proof). The wrap, every step
-                // and the unwrap then address the same thing: the id, or the position if it could not be read
-                // here either. Without a marker the first step that needs the target does this.
+                // and the unwrap then address the same id. If it could not be read here either, nothing is
+                // marked, and the steps go to the position (#545). Without a marker the first step that needs the target does this.
                 let marked = markTabMode != .off
 
                 // Section 7 of tab-ownership-marker v2: wrap the ENTIRE script

@@ -3265,8 +3265,12 @@ enum SafariBridge {
             return await readWindowAnchor(windowID: windowID).map {
                 .anchoredCurrentTab(windowID: windowID, tabInWindow: $0.currentTabIndex, profile: profile)
             } ?? named
-        case .frontWindow, .urlMatch, .documentIndex:
+        case .frontWindow:
             return try await resolveToAnchoredTarget(named, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+        case .urlMatch, .documentIndex:
+            // The list alone says which tab it is. When it has no id, one that is asked for afterwards can be that of
+            // another window, and nothing would hold the address to the flag any more.
+            return try await resolveToConcreteTarget(named, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
         }
     }
 
@@ -3280,7 +3284,7 @@ enum SafariBridge {
     static func doJavaScript(_ body: String, in marked: MarkedTab) async throws -> String {
         guard let place = marked.place else {
             throw SafariBrowserError.appleScriptFailed(
-                "Safari did not say which window or tab this is, so it was not marked and nothing was done: another tab could be in its place at the next step. Run the command again, or without --mark-tab and --mark-tab-persist")
+                "Safari did not say which window or tab this is, so it was not marked and nothing was done: another tab could be in its place at the next step. Run the command again, or without the marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB)")
         }
         guard marked.isMarked else {
             throw SafariBrowserError.appleScriptFailed(

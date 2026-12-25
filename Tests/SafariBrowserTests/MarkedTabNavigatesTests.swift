@@ -38,6 +38,8 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
         var afterTheList: (([FakePage]) -> Void)?
         /// Safari gives no window an id, and the profile has another window behind window 2, which is this one.
         var hidesTheIDs = false
+        /// The list has no ids, and Safari says one when it is asked for the window afterwards.
+        var saysTheIDWhenAsked = false
         /// The page of this tab does not answer from this script on.
         var silent: (tab: Int, from: Int)?
         /// The tabs that were sent the code which puts the title back.
@@ -62,7 +64,7 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                     return FakeEnumeration.sourceForm([.titledTabs(id: nil, profile: "Home", urls: ["https://home.example/"]), .titledTabs(id: nil, profile: profile, urls: self.pages.map(\.url)),
                                                        .titledTabs(id: nil, profile: profile, urls: ["https://behind.example/"])])
                 }
-                if script.contains("id of window") { return "missing value" }
+                if script.contains("id of window") { return saysTheIDWhenAsked ? "7\u{1D}1" : "missing value" }
                 guard script.contains("window 2") else { lock.withLock { strayed.append(script) }; return "" }
                 guard self.pages.indices.contains(current - 1) else { throw SafariBrowserError.appleScriptFailed("execution error: Can’t get window 2. Invalid index. (-1719)") }
                 let page = self.pages[current - 1]
@@ -398,6 +400,13 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                 let plain = world(profile, listed: listed), clicked = await run(all.filter { $0 != mode }, in: plain)
                 XCTAssertNil(clicked, what); XCTAssertEqual(plain.clicked(), ["1"], what)
             }
+        }
+        // An id that is said only afterwards can be that of another window: it is not taken.
+        for args in [["--url", "a.example"], ["--document", "2"]] {
+            let one = world(nil, listed: true); one.saysTheIDWhenAsked = true
+            let error = await run(["click", "a", "--mark-tab"] + args, in: one)
+            XCTAssertTrue(error?.localizedDescription.contains("Safari did not say which window") == true, "\(args): \(String(describing: error))")
+            XCTAssertEqual(one.clicked(), ["0"], "\(args)"); XCTAssertEqual(one.titles(), ["One"], "\(args)")
         }
         // What is not there has the error that it has without a marker.
         let none = world(nil); none.emptyInFront = true
