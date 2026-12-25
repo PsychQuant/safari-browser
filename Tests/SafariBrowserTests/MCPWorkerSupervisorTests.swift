@@ -199,7 +199,7 @@ final class MCPWorkerSupervisorTests: XCTestCase {
         time.sleep(60 if sys.argv[1] in ('with a member', 'alone and stuck') else .4)
         os._exit(7)
         """
-        for (kind, ends, limit) in [("alone", Int32(7) << 8, 0.9), ("alone and stuck", SIGKILL, 1.7), ("with a member", SIGKILL, 0.9), ("no supervisor", SIGKILL, 0.9)] {
+        for (kind, ends, limit) in [("alone", Int32(7) << 8, 0.9), ("alone and stuck", SIGKILL, 1.7), ("with a member", SIGKILL, 0.4), ("no supervisor", SIGKILL, 0.4)] {
             var tries: [(status: Int32, seconds: TimeInterval)] = []
             repeat {
                 var ready: [Int32] = [-1, -1]
