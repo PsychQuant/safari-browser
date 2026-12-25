@@ -74,8 +74,7 @@ When `--mark-tab` is opted in (without `--mark-tab-persist`), the system SHALL a
 
 - **WHEN** `--mark-tab` is invoked
 - **AND** the operation throws (e.g., `elementNotFound`)
-- **THEN** the marker SHALL still be removed before the CLI exits, when the marked tab shows the page that was marked and is found as Requirement: The marker stays with one tab says, which is not so when it was moved to another window
-- **AND** otherwise one line SHALL say that the title was not restored, and no other title is touched
+- **THEN** cleanup SHALL still run before the CLI exits. When it takes the marker off, and when it leaves the title and writes one line instead, is what Requirement: The marker stays with one tab and Requirement: Best-effort title-restore on race say, as after an operation that went well
 - **AND** the original error SHALL still be surfaced to the caller
 
 ##### Example: the marked tab is gone
