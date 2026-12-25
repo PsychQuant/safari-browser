@@ -76,6 +76,7 @@ final class CommandPacingBoundaryTests: XCTestCase, @unchecked Sendable {
         XCTAssertLessThan(elapsed, 3, "Small configured waits must remain bounded")
     }
 
+    // spectra-scenario: command-pacing / Help remains available
     func testHelpRemainsAvailableWithInvalidPolicy() async {
         let result = await run(["SAFARI_BROWSER_PACING": "owned-invalid-value"], arguments: ["history", "--help"])
         XCTAssertEqual(result.0, 0)
@@ -155,6 +156,7 @@ final class CommandPacingBoundaryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(OwnedSyncCommand.recorder.snapshot, [true, false])
     }
 
+    // spectra-scenario: command-pacing / A container adds no wait / containers without steps
     func testExplicitWaitAndEmptyBatchHaveNoAdditionalSleep() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
