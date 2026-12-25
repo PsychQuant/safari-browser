@@ -153,6 +153,117 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
     }
 
+    /// The removal may wait in the daemon for longer than this command does. It is marked as owed to the page, so that
+    /// the daemon runs it all the same; nothing else of the upload is.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / the removal waits in the daemon
+    func testOnlyTheRemovalOfTheBufferIsOwedToThePage() async throws {
+        final class Marks: @unchecked Sendable { private let lock = NSLock(); private var all: [(String, Bool)] = []
+            var value: [(String, Bool)] { lock.withLock { all } }
+            func add(_ script: String) { lock.withLock { all.append((script, DaemonRequestContext.isCleaningUp)) } } }
+        // Then once more, with the last window closed by the time of the removal.
+        for closed in [false, true] {
+            let page = makePage(), file = try file("one.txt", "A", 300_000), marks = Marks()
+            let command = try UploadCommand.parse(["--js", "#a", file.path])
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            do {
+                try await DaemonRequestContext.$current.withValue(context) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        let failed = marks.value.contains { Self.isChunk($0.0) }
+                        marks.add(script)
+                        if closed, failed {
+                            if script == SafariBridge.frontTabCountScript { return "0" }
+                            throw SafariBrowserError.appleScriptFailed("Can’t get window 1. (-1719)")
+                        }
+                        let answer = try page.respond(script)
+                        if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
+                        return answer
+                    }) { try await command.run() }
+                }
+                XCTFail("reported success")
+            } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+            XCTAssertEqual(page.keys(withPrefix: "__sb").isEmpty, !closed)
+            let failed = try XCTUnwrap(marks.value.lastIndex { Self.isChunk($0.0) })
+            XCTAssertEqual(marks.value[...failed].filter { $0.1 }.map(\.0), [], "the upload itself is not owed to the page")
+            // Without a target the front window is asked for once, which belongs to the removal.
+            let after = marks.value[(failed + 1)...]
+            XCTAssertEqual(after.map(\.1), closed ? [true, true, false] : [true, true], "\(after)")
+            XCTAssertEqual(after.first?.0, "tell application \"Safari\" to get id of window 1")
+            XCTAssertTrue(after.dropFirst().first?.0.contains("delete window.__sbr_") == true, "\(after)")
+            if closed { XCTAssertEqual(after.last?.0, SafariBridge.frontTabCountScript, "asked for the message") }
+        }
+    }
+
+    /// A lookup before the removal can wait in the daemon for longer than this command does; the removal would then never
+    /// be sent. It goes to the tab the upload ran in, whichever way that was named.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / a tab named by its address
+    func testTheRemovalNeedsNoLookup() async throws {
+        let file = try file("one.txt", "A", 300_000)
+        let windows = FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://other.example/", "https://w1.example/form"], currentTab: 2)])
+        for target in [["--url", "w1.example"], ["--url", "w1.example", "--first-match"], ["--url-exact", "https://w1.example/form"], ["--url-endswith", "/form"],
+                       ["--url-regex", "w1.*form"], ["--url-regex", "w1.*form", "--profile", "Work"], ["--document", "2"], ["--window-id", "7"], ["--window-id", "7", "--tab-in-window", "2"]] {
+            let page = makePage()
+            page.url = "https://w1.example/form"
+            final class Sent: @unchecked Sendable { private let lock = NSLock(); private var all: [String] = []
+                var scripts: [String] { lock.withLock { all } }; func add(_ s: String) { lock.withLock { all.append(s) } } }
+            let sent = Sent(), command = try UploadCommand.parse(["--js", "#a", file.path] + target)
+            do {
+                try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        sent.add(script)
+                        if script.contains("set windowCount to count of windows") { return windows }
+                        guard script.contains("do JavaScript") else { return script.contains("id of") ? "7" : "https://w1.example/form" }
+                        let answer = try page.respond(script)
+                        if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
+                        return answer
+                    }) { try await command.run() }
+                }
+                XCTFail("reported success")
+            } catch { XCTAssertTrue("\(error)".contains("lost"), "\(target): \(error)") }
+            let after = sent.scripts.lastIndex(where: Self.isChunk).map { Array(sent.scripts[($0 + 1)...]) } ?? []
+            XCTAssertEqual(after.count, 1, "\(target): \(after)")
+            XCTAssertTrue(after.last?.contains("delete window.__sbr_") == true, "\(target)")
+            let place = target == ["--window-id", "7"] ? "in document of window id 7" : "in tab 2 of window id 7"
+            XCTAssertTrue(after.last?.contains(place) == true, "\(target): \(after)")
+            XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "\(target)")
+        }
+    }
+
+    /// The tab moved to position 1 after the first script: the scripts after it found it there, and so does the removal.
+    /// Then it closed: the removal finds nothing, and what is asked for the message is not owed to the page.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / the tab moved, or closed
+    func testTheRemovalGoesToTheLastPlaceAndOnlyItIsOwed() async throws {
+        final class Sent: @unchecked Sendable { private let lock = NSLock(); private var all: [(String, Bool)] = []
+            var scripts: [(String, Bool)] { lock.withLock { all } }
+            func add(_ s: String) { lock.withLock { all.append((s, DaemonRequestContext.isCleaningUp)) } } }
+        let file = try file("one.txt", "A", 300_000), form = "https://w1.example/form", other = "https://other.example/"
+        for (target, closes) in [(["--url", "w1.example"], false), (["--url", "w1.example"], true), (["--window-id", "7", "--tab-in-window", "2", "--pinned-from-window", "1"], true)] {
+            let page = makePage(), sent = Sent(), command = try UploadCommand.parse(["--js", "#a", file.path] + target)
+            page.url = form
+            do {
+                try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        let ran = sent.scripts.filter { $0.0.contains("do JavaScript") }.count, failed = sent.scripts.contains { Self.isChunk($0.0) }
+                        sent.add(script)
+                        if script.contains("set windowCount to count of windows") {
+                            return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: closes && failed ? [other] : ran == 0 ? [other, form] : [form, other])])
+                        }
+                        guard script.contains("do JavaScript") else { return script.contains("id of") ? "7" : form }
+                        if closes && failed { throw SafariBrowserError.appleScriptFailed("Can’t get tab. (-1728)") }
+                        if target == ["--url", "w1.example"], ran > 0, script.contains("tab 2 of window id 7") { throw SafariBrowserError.appleScriptFailed("SB_TARGET_CHANGED") }
+                        let answer = try page.respond(script)
+                        if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
+                        return answer
+                    }) { try await command.run() }
+                }
+                XCTFail("reported success")
+            } catch { XCTAssertTrue("\(error)".contains("lost"), "\(target): \(error)") }
+            let owed = sent.scripts.filter(\.1).map(\.0)
+            XCTAssertEqual(owed.count, 1, "\(target) \(closes): \(owed)")
+            XCTAssertTrue(owed.allSatisfy { $0.contains("delete window.__sbr_") && $0.contains(target[0] == "--url" ? "tab 1 of window id 7" : "tab 2 of window id 7") }, "\(target): \(owed)")
+            XCTAssertEqual(page.keys(withPrefix: "__sb").isEmpty, !closes)
+        }
+    }
+
     /// Three chunks of the same length: the first one runs twice and the second one is lost.
     // spectra-scenario: file-upload / A part of the file did not reach the page / The second chunk is lost and the first one runs twice
     func testAChunkThatRunsTwiceDoesNotStandInForAMissingOne() async throws {

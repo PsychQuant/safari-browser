@@ -126,6 +126,9 @@ struct ScriptInterpreter {
                     message: err.errorDescription ?? "\(err)"
                 ))
                 if step.onError == .abort { break }
+            } catch let err as BackgroundTabNotNamed {
+                results.append(.error(step: index, code: "tabNotNamed", message: err.message))
+                if step.onError == .abort { break }
             } catch is CancellationError {
                 // Not a step error: it must not be recorded as `internalError` and, under
                 // `onError: continue`, followed by the next step.

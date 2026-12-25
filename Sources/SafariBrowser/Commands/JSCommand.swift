@@ -94,6 +94,7 @@ struct JSCommand: AsyncParsableCommand {
         // `.windowTab` cost one full enumeration per step (six round-trips).
         // #255: the default path now needs one `do JavaScript` after the
         // anchor; `--large` / `--output` still issue several.
+        try await BackgroundTabs.check(target, for: .changes)
         let (initialTarget, firstMatch, _) = target.resolveWithFirstMatch()
         let warnWriter = Self.write
         let within = target.resolveProfile()

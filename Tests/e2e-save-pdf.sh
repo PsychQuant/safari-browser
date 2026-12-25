@@ -331,7 +331,7 @@ if [[ "$WANT_PROFILE" != "-" && -n "$KNOWN_WINDOWS" ]]; then
     fi
 fi
 OPENED=1
-"$SB" open --new-window "$base/nostore.pdf" >/dev/null 2>&1 || { fail "open --new-window failed"; exit 1; }
+"$SB" open --foreground --new-window "$base/nostore.pdf" >/dev/null 2>&1 || { fail "open --new-window failed"; exit 1; }
 sleep 1
 WINDOW="$(fixture_window)"
 [[ -n "$WINDOW" ]] || { fail "the fixture window did not open"; exit 1; }

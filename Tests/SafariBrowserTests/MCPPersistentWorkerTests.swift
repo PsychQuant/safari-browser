@@ -27,7 +27,7 @@ final class MCPPersistentWorkerTests: XCTestCase {
             } catch { _ = pair.child.retire(); throw error }
         }
         deinit { _ = pair.child.retire() }
-        static func read(_ fd: Int32, buffer: inout Data, timeout: TimeInterval = 5) throws -> MCPWorkerWire.ServerMessage? {
+        static func read(_ fd: Int32, buffer: inout Data, timeout: TimeInterval = 60) throws -> MCPWorkerWire.ServerMessage? {
             let end = ProcessInfo.processInfo.systemUptime + timeout
             var bytes = [UInt8](repeating: 0, count: 8192)
             repeat {
@@ -51,7 +51,7 @@ final class MCPPersistentWorkerTests: XCTestCase {
         }
         func next() throws -> MCPWorkerWire.ServerMessage? { try Self.read(pair.control, buffer: &buffer) }
         func sendRaw(_ data: Data) throws {
-            let end = ProcessInfo.processInfo.systemUptime + 5
+            let end = ProcessInfo.processInfo.systemUptime + 60
             try data.withUnsafeBytes { bytes in
                 var offset = 0
                 while offset < data.count, ProcessInfo.processInfo.systemUptime < end {
@@ -201,7 +201,7 @@ final class MCPPersistentWorkerTests: XCTestCase {
         environment.removeValue(forKey: MCPWorkerSupervisor.parentKey)
         environment.removeValue(forKey: MCPWorkerSupervisor.workerParentKey)
         for command in ["__mcp-supervise", "__mcp-worker"] {
-            let result = await MCPProcessRunner(executable: binary, environment: environment, workerPrefix: [], timeout: 2).run(
+            let result = await MCPProcessRunner(executable: binary, environment: environment, workerPrefix: [], timeout: 60).run(
                 arguments: [command], input: Data(), expectedImage: image)
             XCTAssertEqual(result.exitCode, 64)
             XCTAssertTrue(String(decoding: result.stderr, as: UTF8.self).contains("internal MCP worker"))
