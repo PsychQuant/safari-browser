@@ -37,10 +37,11 @@ The system SHALL provide a Makefile with a `build` target that runs `swift build
 - **GIVEN** a build in progress
 - **WHEN** the build receives an interrupt or termination signal
 - **THEN** `Sources/SafariBrowser/BuildVersion.swift` has its tracked placeholder content again
+- **AND** the stamping run leaves none of its temporary files behind, also when the signal comes while it writes the stamp; only when the original cannot be put back does its copy stay, and the run says where (#281)
 
 #### Scenario: Two builds at once in one tree take turns
 
-- **GIVEN** a stamping run (`make build`) in progress in a working tree
+- **GIVEN** a stamping run (`make build`) in progress in a working tree, whose `.build` is not removed meanwhile
 - **WHEN** a second stamping run starts in the same tree
 - **THEN** the second run waits, saying which process it waits for, until the first has put the placeholder back, through a lock on the file `.build/stamp-version.lockfile`, which the system releases when its owner ends, however it ends, because neither the command nor git, which can leave a process behind, gets it (#281)
 - **AND** the second run stamps the version of the tree without the first run's stamp, so not `-dirty` because of it
@@ -48,7 +49,7 @@ The system SHALL provide a Makefile with a `build` target that runs `swift build
 
 #### Scenario: No lock can be taken
 
-- **WHEN** the lock file cannot be opened, or a lock cannot be taken on it for another reason than that another run has it (a file system without such locks, no `perl`)
+- **WHEN** the lock file cannot be opened, or a lock cannot be taken on it for another reason than that another run has it (a file system without such locks, no `perl`, or one that fails)
 - **THEN** the stamping run says so and exits non-zero, does not change `Sources/SafariBrowser/BuildVersion.swift`, and does not run the build
 
 #### Scenario: A stamp left by a killed build does not outlive the next build
