@@ -302,6 +302,86 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.evaluate("log.length"), "2")
     }
 
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / a field in a frame
+    func testOnlyTheRemovalOfTheChunksIsOwedToThePage() async throws {
+        let page = page(), frame = UploadFrame(selector: "input[type=file]", frame: "iframe.picker", fileName: "a", mimeType: "t/a")
+        var marked: [String] = [], unmarked = 0
+        do {
+            try await frame.upload("AAAABBBB", chunkSize: 4) {
+                if DaemonRequestContext.isCleaningUp { marked.append($0) } else { unmarked += 1 }
+                if $0.contains("'BBBB'") { throw SafariBrowserError.appleScriptFailed("lost") }
+                return page.evaluate($0) ?? ""
+            }
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+        XCTAssertEqual(marked, [frame.removeScript])
+        XCTAssertEqual(unmarked, 3, "the slot and the two chunks")
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+    }
+
+    /// The command itself: the removal goes to the tab the chunks went to, without a lookup.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / a field in a frame of a tab named by its address
+    func testTheRemovalInAFrameNeedsNoLookup() async throws {
+        final class Sent: @unchecked Sendable { private let lock = NSLock(); private var all: [String] = []
+            var scripts: [String] { lock.withLock { all } }; func add(_ s: String) { lock.withLock { all.append(s) } } }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("a.pdf"), page = page(), sent = Sent()
+        try Data(repeating: 7, count: 5).write(to: file)
+        let windows = FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://other.example/", "https://forms.example/a"], currentTab: 1)])
+        do {
+            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    sent.add(script)
+                    if script.contains("set windowCount to count of windows") { return windows }
+                    guard script.contains("do JavaScript") else { return "https://forms.example/a" }
+                    let answer = try page.respond(script)
+                    if script.contains(".parts.push(") { throw SafariBrowserError.appleScriptFailed("lost") }
+                    return answer
+                }) { try await UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker", "--url", "forms.example"]).run() }
+            }
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+        let failed = try XCTUnwrap(sent.scripts.lastIndex { $0.contains(".parts.push(") }), after = Array(sent.scripts[(failed + 1)...])
+        XCTAssertEqual(after.count, 1, "\(after)")
+        XCTAssertTrue(after.last?.contains("in tab 2 of window id 7") == true, "\(after)")
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+    }
+
+    /// The slot was made and its answer was lost: no script has said where the tab is, so the removal looks it up.
+    // spectra-scenario: file-upload / The upload fails after a part of the file reached the page / the first script was lost
+    func testTheRemovalAfterAFirstScriptThatWasLostLooksTheTabUp() async throws {
+        final class Sent: @unchecked Sendable { private let lock = NSLock(); private var all: [(String, Bool)] = []
+            var scripts: [(String, Bool)] { lock.withLock { all } }
+            func add(_ s: String) { lock.withLock { all.append((s, DaemonRequestContext.isCleaningUp)) } } }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("a.pdf"), page = page(), sent = Sent()
+        try Data(repeating: 7, count: 5).write(to: file)
+        let windows = FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://other.example/", "https://forms.example/a"], currentTab: 1)])
+        do {
+            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    let first = !sent.scripts.contains { $0.0.contains("do JavaScript") }
+                    sent.add(script)
+                    if script.contains("set windowCount to count of windows") { return windows }
+                    guard script.contains("do JavaScript") else { return "https://forms.example/a" }
+                    let answer = try page.respond(script)
+                    if first { throw SafariBrowserError.appleScriptFailed("lost") }
+                    return answer
+                }) { try await UploadCommand.parse(["--js", "input[type=file]", file.path, "--frame", "iframe.picker", "--url", "forms.example"]).run() }
+            }
+            XCTFail("reported success")
+        } catch { XCTAssertTrue("\(error)".contains("lost"), "\(error)") }
+        let owed = sent.scripts.filter(\.1).map(\.0)
+        XCTAssertEqual(owed.count, 2, "the lookup and the removal: \(owed)")
+        XCTAssertTrue(owed.first?.contains("set windowCount to count of windows") == true, "\(owed)")
+        XCTAssertTrue(owed.last?.contains("tab 2 of window id 7") == true, "\(owed)")
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
+    }
+
     func testChunksThatDoNotAllArriveAndAFailingCallLeaveNothingBehind() async throws {
         let page = page()
         let frame = UploadFrame(selector: "input[type=file]", frame: "iframe.picker", fileName: "a", mimeType: "t/a")

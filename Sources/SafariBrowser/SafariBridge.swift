@@ -1099,9 +1099,10 @@ enum SafariBridge {
         end tell
         """
 
-    /// The error that says what is missing in front; nil when a tab is there or Safari does not say (#484).
+    /// The error that says what is missing in front; nil when a tab is there or Safari does not say (#484). Asked for a
+    /// message, so it is not owed to the page, also when a clean-up fails.
     static func noTabInFront() async throws -> SafariBrowserError? {
-        let answer = try? await runAppleScript(frontTabCountScript, timeout: 2)
+        let answer = try? await DaemonRequestContext.$isCleaningUp.withValue(false) { try await runAppleScript(frontTabCountScript, timeout: 2) }
         try Task.checkCancellation()
         switch answer?.trimmingCharacters(in: .whitespacesAndNewlines) {
         case "0": return .noTabInFront(windowIsOpen: false)
@@ -1172,17 +1173,20 @@ enum SafariBridge {
                             pattern: targetDescription(target),
                             availableDocuments: [windowIDMissNote(pinnedFrom: nil, tabs: true)])
                     }
-                    throw try await pinnedWindowMiss(windowID: windowID, tab: tab, pinnedFrom: pinnedFrom, profile: profile)
+                    throw try await DaemonRequestContext.$isCleaningUp.withValue(false) {
+                        try await pinnedWindowMiss(windowID: windowID, tab: tab, pinnedFrom: pinnedFrom, profile: profile)
+                    }
                 }
                 // #362: an enumeration that failed says so. An empty list here
                 // would read as "nothing is open", a claim nobody checked.
                 // #373: the windows are kept beside their tabs (`listAllDocuments` is this
                 // enumeration, flattened), to tell a profile with no window from one whose
                 // windows have no tabs.
+                // #496: when a clean-up finds its tab gone, the list is for the message and not owed to the page.
                 let windows: [WindowInfo]
                 do {
-                    windows = try await listAllWindows()
-                } catch is CancellationError {
+                    windows = try await DaemonRequestContext.$isCleaningUp.withValue(false) { try await listAllWindows() }
+                } catch is CancellationError where !DaemonRequestContext.isCleaningUp {
                     throw CancellationError()
                 } catch let failure {
                     throw SafariBrowserError.documentNotFound(
@@ -2516,6 +2520,13 @@ enum SafariBridge {
         var target = initialTarget
         return try await doJavaScript(code, following: &target, firstMatch: firstMatch, warnWriter: warnWriter,
                                       profile: profile, captureURL: captureURL)
+    }
+
+    /// The same place, whatever address it shows now (#496). For what may run in any page without harm, such as the
+    /// removal of a slot with a name of its own: nothing is looked up first.
+    static func placeOnly(_ target: TargetDocument) -> TargetDocument {
+        guard case .resolvedTab(let window, let tab, _, let profile) = target else { return target }
+        return .resolvedTab(windowID: window, tabInWindow: tab, rematch: nil, profile: profile)
     }
 
     /// As above for a command that reads more than once: `target` becomes the tab the code ran in, so that the next
