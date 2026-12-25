@@ -12,9 +12,9 @@ The system SHALL put the file into the page through JavaScript (DataTransfer) by
 
 The native file dialog path SHALL:
 1. Use clipboard paste (`Cmd+V`) instead of `keystroke` for path input
-2. Save and restore the user's clipboard content before and after the paste
+2. Save the user's clipboard content before the paste, and put it back as soon as the panel for the path has closed, before the file is confirmed, or when a step before that fails. What was put back SHALL NOT be written a second time, because something new can be in the clipboard by then. When the script is stopped while the path is in the clipboard, stderr SHALL say that what was in it is lost (#549)
 3. Use `repeat until exists` polling instead of fixed `delay` for all dialog state transitions
-4. Use `AXDefault` button attribute to click the confirm button (locale-independent), with `keystroke return` as fallback
+4. Click the one button of the dialog that is named Open, Upload or Save, or as macOS writes these in Chinese. When there is none, more than one, or it is disabled, the command SHALL fail, and SHALL NOT send a Return in its place
 
 When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout, except when the click ran out of the time limit of its program and the check that follows sees a dialog in that window: what blocks the page is known then, for example an alert that the page opens in the click, and the error names it, as for every command. With a daemon the error stays, because it says that the click may have been carried out (`blocking-dialog-probe`); a line of its own names the dialog that is seen, and what follows is said too, since that check can take the file dialog for one of the page. In every case but that exception stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
 
@@ -93,6 +93,20 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 
 - **WHEN** user has text "important data" in clipboard and runs `upload --native`
 - **THEN** after upload completes, the clipboard contains "important data" (restored)
+
+##### Example: when it is put back
+
+| What happens | In the clipboard when the file is confirmed | At the end |
+| ------------ | ------------------------------------------- | ---------- |
+| all goes well | what was there | what was there |
+| the person copies something, and then the button is missing | what was there | what the person copied |
+| Safari is not in front when the keys would be sent | not reached | what was there; it was never written |
+
+##### Example: when the time is over
+
+- **GIVEN** a panel for the path that does not close
+- **WHEN** `--timeout` ends the script
+- **THEN** the error is the timeout, and stderr says that the path was in the clipboard and that what was there before is lost
 
 #### Scenario: JS upload detects navigation
 
