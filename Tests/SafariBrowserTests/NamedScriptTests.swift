@@ -386,6 +386,22 @@ final class NamedScriptTests: XCTestCase {
         }
     }
 
+    /// The result array of a run in which the third step fails. The exit status of `exec` is not part of this (#558).
+    // spectra-scenario: script-exec / default abort on first error
+    // spectra-scenario: script-exec / continue on failure
+    func testAStepThatFailsEndsTheRunOrIsFollowedByTheNext() async throws {
+        for (onError, statuses) in [("", [StepResult.Status.ok, .ok, .error]), (#", "onError": "continue""#, [.ok, .ok, .error, .ok, .ok])] {
+            let steps = Steps()
+            steps.fails = ["click"]
+            let get = #"{"cmd": "get url"}"#, click = ##"{"cmd": "click", "args": ["#save"]\##(onError)}"##
+            let list = try ScriptInterpreter.parseScript(source: "[\([get, get, click, get, get].joined(separator: ","))]", maxSteps: 5)
+            let results = try await ScriptInterpreter(dispatcher: steps).runSteps(list, target: TargetOptions.parse([]))
+            XCTAssertEqual(results.map(\.status), statuses, onError)
+            XCTAssertEqual(results.map(\.step), Array(statuses.indices), onError)
+            XCTAssertEqual(steps.calls.count, statuses.count, "what the array has was run, and nothing else: \(onError)")
+        }
+    }
+
     // spectra-scenario: script-exec / A step with a check / the tab of the step
     func testACheckAsksInTheTabOfItsStep() async throws {
         func tabs(_ step: String, target: [String] = ["--url", "x"]) async throws -> [[String]] {
