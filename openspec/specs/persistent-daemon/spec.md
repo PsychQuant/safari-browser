@@ -1021,11 +1021,11 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 #### Scenario: What is owed to the page still runs
 
 - **WHEN** the client leaves while a script runs under a tab marker
-- **THEN** an ephemeral marker is taken off the title, and a persistent one is not put on for a client that left before
+- **THEN** the cleanup of an ephemeral marker runs as it does for a client that stayed (see "A title that is put back after the client left"), and a persistent one is not put on for a client that left before
 
 ##### Example: a marked title
 
-- **GIVEN** a page titled `Title`
+- **GIVEN** a page titled `Title`, which does not change its title itself
 - **WHEN** the client leaves during a run with the ephemeral marker, and leaves before a run with the persistent one
 - **THEN** the title is `Title` after both, and it was marked during the first
 
