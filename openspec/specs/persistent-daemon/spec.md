@@ -419,6 +419,13 @@ The daemon SHALL rely on filesystem permissions as its sole authentication mecha
 - **WHEN** an operator attempts to bind on `@safari-browser-default` (Linux abstract namespace) via `--socket-path`
 - **THEN** the daemon rejects the path; only filesystem-backed paths are permitted, because abstract sockets bypass the filesystem permission model that this spec relies on
 
+
+<!-- @trace
+source: persistent-daemon
+updated: 2026-04-25
+code:
+-->
+
 ---
 ### Requirement: Daemon log redaction
 

@@ -73,6 +73,13 @@ Unknown keys SHALL be rejected with error code `invalidStepSchema`. This is stri
 - **THEN** parsing SHALL fail with `{"error":{"code":"invalidStepSchema","message":"unknown key 'command' in step 0"}}`
 - **AND** no steps SHALL execute
 
+
+<!-- @trace
+source: script-exec-command
+updated: 2026-04-25
+code:
+-->
+
 ---
 ### Requirement: Variable capture and substitution
 
