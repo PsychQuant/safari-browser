@@ -62,7 +62,7 @@ code:
 ---
 ### Requirement: Ephemeral marker default
 
-When `--mark-tab` is opted in (without `--mark-tab-persist`), the system SHALL apply the marker to the target tab's title before the operation begins and SHALL remove the marker after the operation completes (success, failure, or partial failure). In both modes the target SHALL be settled on one tab before anything is written: the tab that the URL flag names, the tab with the given number, or the current tab of its window, by the id of that window and the number of the tab (#534, #555). With `--profile` that window is one of the profile. The current tab of a window SHALL be marked only while it is the current one, which is checked just before the mark; when it is not any more, or has gone, the command SHALL fail with an error that names the target it was given, and nothing is marked. What comes to the front after that changes nothing: neither for the mark, nor for the click, nor for the title that is put back, and the tabs of no other window are read for them. Only when that id, or which tab is the current one, could not be read is the marked tab simply the current tab of the window that the command names: the one in front, the one with the given id, or the one at the given position (a `--window <n>` whose id could not be read when the command started is not asked for its id again, since the steps name the position too; document-targeting). The title is then put back when the page there is still the one that was marked. When the error says that no tab is in front any more, Safari is not asked again in that case (document-targeting, "No tab in front"), and the line of Requirement: Best-effort title-restore on race is written. The two flags SHALL be mutually exclusive: `--mark-tab` selects ephemeral mode (the default opt-in), `--mark-tab-persist` selects persist mode. In persist mode, the marker SHALL remain on the title after the invocation exits and SHALL be removed only by an explicit `safari-browser tab unmark` invocation or by Safari closing the tab.
+When `--mark-tab` is opted in (without `--mark-tab-persist`), the system SHALL apply the marker to the target tab's title before the operation begins and SHALL remove the marker after the operation completes (success, failure, or partial failure). In both modes the target SHALL be settled on one tab before anything is written: the tab that the URL flag names, the tab with the given number, or the current tab of its window, by the id of that window and the number of the tab (#534, #555). With `--profile` that window is one of the profile. The current tab of a window SHALL be marked only while it is the current one, which is checked just before the mark; when it is not any more, or has gone, the command SHALL fail with an error that names the target it was given, and nothing is marked. What comes to the front after that changes nothing: neither for the mark, nor for the click, nor for the title that is put back, and the tabs of no other window are read for them. When Safari does not say that id, or which tab is the current one, nothing SHALL be marked: at the next step another tab could be at that position. That is so for a command without a target, for `--window <n>` whose id could not be read when the command started (document-targeting), and for every other target when the windows are listed without an id. `click` SHALL then fail with an error that says so, and nothing is clicked; the steps of `exec` run all the same, and one line says that the title was not marked. A target that is not there has the error that it has without a marker. The two flags SHALL be mutually exclusive: `--mark-tab` selects ephemeral mode (the default opt-in), `--mark-tab-persist` selects persist mode. In persist mode, the marker SHALL remain on the title after the invocation exits and SHALL be removed only by an explicit `safari-browser tab unmark` invocation or by Safari closing the tab.
 
 #### Scenario: ephemeral mode wraps then restores
 
@@ -88,13 +88,6 @@ When `--mark-tab` is opted in (without `--mark-tab-persist`), the system SHALL a
 - **GIVEN** `click a --mark-tab` without a target, and a window without a tab that comes to the front once it was read which tab is in front
 - **WHEN** the command goes on
 - **THEN** the tab that was in front is marked and clicked, and has its title back
-
-##### Example: the window has no id
-
-- **GIVEN** `click a --mark-tab` without a target, the id of the front window cannot be read, and the tab goes away after it was marked
-- **WHEN** the click finds no tab in front
-- **THEN** no script is sent after that is known, and one line says that the title was not restored
-- **AND** when another tab is in front instead, it is not clicked and keeps its title, the command fails, and the line is written
 
 #### Scenario: persist mode survives invocation boundary
 
@@ -220,7 +213,7 @@ code:
 ---
 ### Requirement: The marker stays with one tab
 
-The title SHALL be read and marked in one step in the page, so that what is written comes from the page it is written to, and a title that has the marker already is left as it is. In ephemeral mode the page SHALL keep, under a name that no other command has, the title it had and the marked one; no title SHALL be sent to be compared or written, because `osascript` takes composed characters apart. The marker SHALL be taken off the tab it was put on, which is the one whose page has that name: neither its place, nor its address, nor an equal title tells it. It is looked for at the place where it was marked, whatever address that shows, and then among the tabs of the same window that show the address it had when it was marked or one that the URL flag matches, because it can have moved. A tab that no URL flag named is the one that was the current tab of its window, or had the given number, when it was marked, also when another one is the current tab afterwards, and also with `--profile` alone (#534). The title SHALL be written only when it is exactly the marked one, in the same step as that check, and the name SHALL be taken away in that step too. A page that does not answer SHALL NOT be asked again. No other tab SHALL get a title or a marker. A tab that moved to another window, or that moved and shows an address that is neither of these, is not found: it keeps the marker, and the line says so. The same holds when the id of the window, or the number of its current tab, could not be read before the mark, for a command without a target, for `--window <n>`, for `--window-id <id>` and for `--profile` alone, and another tab or window is in front afterwards: only the tab that is at that place then is asked.
+The title SHALL be read and marked in one step in the page, so that what is written comes from the page it is written to, and a title that has the marker already is left as it is. In ephemeral mode the page SHALL keep, under a name that no other command has, the title it had and the marked one; no title SHALL be sent to be compared or written, because `osascript` takes composed characters apart. The marker SHALL be taken off the tab it was put on, which is the one whose page has that name: neither its place, nor its address, nor an equal title tells it. It is looked for at the place where it was marked, whatever address that shows, and then among the tabs of the same window that show the address it had when it was marked or one that the URL flag matches, because it can have moved. A tab that no URL flag named is the one that was the current tab of its window, or had the given number, when it was marked, also when another one is the current tab afterwards, and also with `--profile` alone (#534). The title SHALL be written only when it is exactly the marked one, in the same step as that check, and the name SHALL be taken away in that step too. A page that does not answer SHALL NOT be asked again. No other tab SHALL get a title or a marker. A tab that moved to another window, or that moved and shows an address that is neither of these, is not found: it keeps the marker, and the line says so.
 
 #### Scenario: The tab leaves the pattern while it is marked
 
@@ -272,7 +265,7 @@ The title SHALL be read and marked in one step in the page, so that what is writ
 ---
 ### Requirement: The click goes to the marked tab
 
-With `--mark-tab` or `--mark-tab-persist`, `click` SHALL click in the tab that was marked, or nowhere (#545). The page SHALL be known by what the mark left in it, which is checked in the same step in the page as the click. The tab is looked for at the place where it was marked, and then among the tabs of the same window that the URL flag matches or, when none was given, that show the address it had when it was marked. With a URL flag its address SHALL still match, as without a marker. When it is not found, has left the pattern, or shows another page, also one with the same address, the command SHALL fail with the error of a target that changed, and nothing is clicked. A tab whose id or number could not be read before the mark is not looked for: when it has gone, the error is the one that the target has without a marker. When a profile was given, that error would list the tabs of every profile (see `document-targeting`), so the error of a target that changed takes its place.
+With `--mark-tab` or `--mark-tab-persist`, `click` SHALL click in the tab that was marked, or nowhere (#545). The page SHALL be known by what the mark left in it, which is checked in the same step in the page as the click. The tab is looked for at the place where it was marked, and then among the tabs of the same window that the URL flag matches or, when none was given, that show the address it had when it was marked. With a URL flag its address SHALL still match, as without a marker. When it is not found, has left the pattern, or shows another page, also one with the same address, the command SHALL fail with the error of a target that changed, and nothing is clicked. A tab whose window Safari gives no id for is not marked (Requirement: Ephemeral marker default), and so not clicked.
 
 An answer of nothing SHALL NOT count as a click: a tab that is still loading runs no script. When the tab gives no answer to the mark itself, nothing is marked, and the command SHALL fail with an error that says so. The search goes on after such a tab, and when the marked one is not found, the error SHALL say that a tab gave no answer and that it is not known whether the element was clicked. What the page throws, for a selector that is not valid for one, SHALL be the error of the command.
 
@@ -295,6 +288,7 @@ A window with the tabs `X` at `x.example`, `One` at `a.example/1`, the current o
 | `One` changes its address to `a.example/other` | the URL | `One` |
 | `Two` becomes the current tab | `--window-id 7`, or none | `One` |
 | `One` leaves the pattern | the URL | nothing, and the command fails |
+| `X` closes, and `One` changes its address to `a.example/other` | the number | nothing, and the command fails; `One` keeps the marker |
 | `One` closes | any with a window or a URL | nothing, and the command fails |
 | `One` loads its page anew | the URL | nothing, and the command fails; the error says that the page may have been loaded anew |
 
@@ -322,10 +316,9 @@ A window with the tabs `X` at `x.example`, `One` at `a.example/1`, the current o
 - **WHEN** `One` leaves the pattern after the tabs were looked up and before the mark
 - **THEN** `Two` is marked and clicked, and the title of `One` is untouched
 
-##### Example: a profile, and windows without an id
+##### Example: a window without an id
 
-- **GIVEN** a window of the profile `Home` in front of two windows of `Work`, and Safari gives none of them an id
-- **WHEN** `click a --mark-tab --profile Work` runs
-- **THEN** the window of `Work` that is in front of the other is marked and clicked, and no other window is sent anything, with `--url` or `--window 1` too
-- **AND** when its tab closes before the mark or after it, the error is that of a target that changed, names no tab of another profile, and the tabs are not listed once more for it
-- **AND** when `--url` or `--url-regex` was given and the tab leaves the pattern after the mark, nothing is clicked
+- **GIVEN** Safari does not say the id of the window
+- **WHEN** `click a` runs with `--mark-tab` or `--mark-tab-persist`, without a target or with `--window 1`, `--profile Work`, `--url a.example` or `--document 2`
+- **THEN** no title is changed, nothing is clicked, and the error says that Safari did not say which window or tab this is
+- **AND** the steps of `exec` with a marker run all the same, and one line says that the title was not marked
