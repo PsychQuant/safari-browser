@@ -230,7 +230,8 @@ struct UploadCommand: AsyncParsableCommand {
     /// workaround and restoring AI-agent autonomy in multi-window
     /// Safari sessions.
     private func runNativeWithResolver(expandedPath: String) async throws {
-        try await SafariBridge.requireTabInFront(named: target.hasExplicitTarget || target.resolveProfile() != nil)
+        let named = target.hasExplicitTarget || target.resolveProfile() != nil
+        try await SafariBridge.requireTabInFront(named: named)
         let scoped = try await target.resolveProfileScoped()
         let resolved = try await SafariBridge.resolveNativeTarget(from: scoped, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
 
@@ -254,7 +255,8 @@ struct UploadCommand: AsyncParsableCommand {
                 selector: selector,
                 path: expandedPath,
                 timeout: timeout,
-                window: resolved.windowIndex
+                window: resolved.windowIndex,
+                named: named
             )
         } catch {
             // #67: the native file dialog can enter a stale state after a
@@ -293,6 +295,10 @@ struct UploadCommand: AsyncParsableCommand {
 
     // MARK: - Native file dialog
 
+    /// The page of `window`. Window 1 of a command without a target is the front one: its error lists no other window's
+    /// tabs (#515). `.forWindow` enforces `--window N` → `.windowIndex(N)`, never `.documentIndex(N)` (#23 verify R1→R2).
+    static func page(window: Int?, named: Bool) -> SafariBridge.TargetDocument { named ? .forWindow(window) : .frontWindow }
+
     /// Click file input to open dialog, then navigate via a single combined osascript.
     /// Merges activate + wait + keystroke navigation into one osascript invocation
     /// to prevent focus-stealing race conditions between separate calls (fixes #15).
@@ -300,15 +306,13 @@ struct UploadCommand: AsyncParsableCommand {
     /// `window` selects which Safari window the keystrokes target. `nil`
     /// preserves the legacy front-window behavior; an explicit index
     /// raises `window N` to the front before activating Safari (#23).
-    private func uploadViaNativeDialog(selector: String, path: String, timeout: Double, window: Int? = nil) async throws {
+    private func uploadViaNativeDialog(selector: String, path: String, timeout: Double, window: Int? = nil, named: Bool) async throws {
         // #23 verify R1: preflight the window so a bad `--window 99`
         // surfaces `documentNotFound` with the available-docs listing
         // before we touch System Events. The subsequent doJavaScript call
         // on `.windowIndex(window)` would already error, but we want the
         // error BEFORE we warn the user about keyboard takeover below.
-        if let window {
-            _ = try await SafariBridge.getCurrentURL(target: .windowIndex(window))
-        }
+        if window != nil { _ = try await SafariBridge.getCurrentURL(target: Self.page(window: window, named: named)) }
 
         // #20: probe System Events before sending any keystrokes. A silent hang
         // inside the combined osascript is the single worst failure mode of this
@@ -319,9 +323,7 @@ struct UploadCommand: AsyncParsableCommand {
         // implementations. The wiring is the only part a test cannot reach.
         try await UploadCommand.runNativeUploadEffects(
             UploadCommand.nativeUploadEffects(selector: selector, path: path, window: window),
-            // `.forWindow` enforces `--window N` → `.windowIndex(N)`, never
-            // `.documentIndex(N)` (#23 verify R1→R2).
-            jsTarget: SafariBridge.TargetDocument.forWindow(window),
+            jsTarget: Self.page(window: window, named: named),
             warn: Self.warnOnStderr,
             runJS: { js, target in try await SafariBridge.doJavaScript(js, target: target) },
             // Subprocess-level timeout (#19) bounds the whole invocation in case

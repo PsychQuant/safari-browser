@@ -223,6 +223,132 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         }
     }
 
+    /// The front window says nothing about a target that was named: the two go on to look for it.
+    // spectra-scenario: document-targeting / No tab in front / a target that is named
+    func testPdfAndTheUploadDialogDoNotLookInFrontForANamedTarget() async throws {
+        for command in ["pdf", "upload"] {
+            for target in [["--url", "nowhere"], ["--url", "nowhere", "--profile", "Work"], ["--profile", "Play"]] {
+                let (sent, thrown) = try await dialogCommand(command, target) { script in
+                    if script == SafariBridge.frontTabCountScript { return "1 0" }
+                    if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://w.example/"])]) }
+                    throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)")
+                }
+                XCTAssertFalse(sent.isEmpty, command)
+                XCTAssertFalse(sent.contains(SafariBridge.frontTabCountScript), "\(command) \(target)")
+                guard case SafariBrowserError.documentNotFound? = thrown as? SafariBrowserError else { XCTFail("\(command): \(String(describing: thrown))"); continue }
+            }
+        }
+    }
+
+    /// No answer to the question, and then no page: the error is the one of the page in front, without anybody's tabs.
+    // spectra-scenario: document-targeting / No tab in front / the file dialog without an answer
+    func testTheUploadDialogListsNoTabsWhenTheQuestionHasNoAnswer() async throws {
+        let (sent, thrown) = try await dialogCommand("upload", []) { script in
+            if script == SafariBridge.frontTabCountScript { throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2) }
+            if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://w.example/"])]) }
+            throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)")
+        }
+        XCTAssertTrue(thrown?.localizedDescription.contains("(-1728)") == true, String(describing: thrown))
+        XCTAssertFalse(sent.contains(SafariBridge.listAllWindowsScript))
+    }
+
+    /// The page that is asked for before the dialog, and the one that the click is for. A window that was named is looked
+    /// at itself, and not the one in front.
+    // spectra-scenario: document-targeting / No tab in front / which page the file dialog is for
+    func testTheUploadDialogIsForThePageInFrontOnlyWithoutATarget() async throws {
+        guard case .frontWindow = UploadCommand.page(window: 1, named: false) else { return XCTFail("the front window") }
+        guard case .windowIndex(1) = UploadCommand.page(window: 1, named: true) else { return XCTFail("window 1") }
+        guard case .frontWindow = UploadCommand.page(window: nil, named: true) else { return XCTFail("no window known") }
+        // Window 1 has a page, window 99 is not there: it stops before it says that it takes the keyboard.
+        let (sent, thrown) = try await dialogCommand("upload", ["--window", "99"]) { script in
+            if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://w.example/"])]) }
+            if script.contains("window 99") || script.contains("System Events") { throw SafariBrowserError.appleScriptFailed("execution error: x (-1719)") }
+            return "https://w.example/"
+        }
+        guard case SafariBrowserError.documentNotFound? = thrown as? SafariBrowserError else { return XCTFail(String(describing: thrown)) }
+        XCTAssertFalse(sent.contains { $0.contains("System Events") || $0.contains("do JavaScript") }, "\(sent)")
+        // The page goes away between the look and the click, and the question about it has no answer.
+        for (target, lists) in [([], false), (["--window", "1"], true)] {
+            let (sent, thrown) = try await dialogCommand("upload", target) { script in
+                if script == SafariBridge.frontTabCountScript { throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2) }
+                if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://w.example/"])]) }
+                if script.contains("do JavaScript") { throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)") }
+                return script.contains("get id of window") ? "7" : "https://w.example/"
+            }
+            let clicks = sent.indices.filter { sent[$0].contains(".click()") }
+            XCTAssertEqual(clicks.count, 1, "\(target): \(sent)")
+            XCTAssertEqual(thrown?.localizedDescription.contains("(-1728)"), !lists, "\(target): \(String(describing: thrown))")
+            // What comes after the click can list the windows only for a target that was named.
+            XCTAssertEqual(sent[(clicks.first ?? 0)...].contains(SafariBridge.listAllWindowsScript), lists, "\(target)")
+        }
+    }
+
+    /// The window has an id, so its page is asked for by that. The question has 2 seconds.
+    // spectra-scenario: document-targeting / No tab in front / a window that has an id
+    func testAWindowWithAnIDAndWithoutATabIsAskedAboutWithinTwoSeconds() async throws {
+        let sent = Sent()
+        do {
+            _ = try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    sent.add(script)
+                    if script == SafariBridge.frontTabCountScript {
+                        XCTAssertEqual(SafariBridge.scriptTimeLimit, 2)
+                        return "1 0"
+                    }
+                    if script.contains("get id of window 1") { return "71" }
+                    throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)")
+                }) { try await SafariBridge.getCurrentURL(target: .frontWindow) }
+            }
+            XCTFail("there is no page")
+        } catch {
+            guard case SafariBrowserError.noTabInFront(windowIsOpen: true) = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertTrue(sent.all.contains { $0.contains("window id 71") }, "\(sent.all)")
+        XCTAssertTrue(sent.all.contains(SafariBridge.frontTabCountScript))
+    }
+
+    /// Runs one of the two that drive a dialog. Neither gets to the dialog: every answer for a page is an error.
+    private func dialogCommand(_ command: String, _ target: [String], answer: @escaping @Sendable (String) throws -> String) async throws -> (sent: [String], thrown: Error?) {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("no-tab-\(UUID().uuidString).txt")
+        try Data("x".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let sent = Sent()
+        do {
+            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in sent.add(script); return try answer(script) }) {
+                    try await SafariBridge.$systemEventsAnswer.withValue({}) {
+                        if command == "pdf" { try await PdfCommand.parse(["--allow-hid", "x.pdf"] + target).exportNative(to: file.path, deadline: .init(timeout: 5)) }
+                        else { try await UploadCommand.parse(["--native", "input", file.path] + target).run() }
+                    }
+                }
+            }
+            return (sent.all, nil)
+        } catch { return (sent.all, error) }
+    }
+
+    /// The same when the window of the marked tab could not be named: it was the one in front, and that is not asked again.
+    // spectra-scenario: tab-ownership-marker / ephemeral cleanup runs even on operation failure / the window has no id
+    func testATabThatGoesAwayUnderItsMarkIsAskedAboutOnce() async throws {
+        let sent = Sent()
+        var thrown: Error?
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        do {
+            try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    sent.add(script)
+                    if script == SafariBridge.frontTabCountScript { return "1 0" }
+                    let gone = sent.all.contains { $0.contains(".click(") }
+                    if !gone, script.contains("do JavaScript"), script.contains("document.title") { return "SBT:Page\u{1E}" }
+                    throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)")
+                }) { try await ClickCommand.parse(["a", "--mark-tab"]).run() }
+            }
+        } catch { thrown = error }
+        XCTAssertTrue(thrown?.localizedDescription.contains("front window has no tab") == true, String(describing: thrown))
+        XCTAssertEqual(sent.all.filter { $0 == SafariBridge.frontTabCountScript }.count, 1)
+        XCTAssertEqual(sent.all.last, SafariBridge.frontTabCountScript, "nothing is asked once it is known: \(sent.all.suffix(3))")
+        XCTAssertEqual(context.diagnostics.filter { $0.contains("mark-tab") }, ["[mark-tab: title changed during operation; original not restored]\n"])
+    }
+
     /// `open --replace-tab` sets the page of a window without a tab; what Safari answers to a `set` of nothing is -10006.
     /// With `--profile` the window is one of that profile, and the front one says nothing about it.
     func testASetThatFindsNoPageIsExplainedAndAProfileIsNot() async throws {

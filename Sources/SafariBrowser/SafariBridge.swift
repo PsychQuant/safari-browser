@@ -1174,7 +1174,7 @@ enum SafariBridge {
                 // `JSCommand.anchoredFailure` to discard the listing.
                 throw error
             }
-            if case .appleScriptFailed(let msg) = error, isObjectNotFound(msg) {
+            if case .appleScriptFailed(let msg) = error, isObjectNotFound(msg), listsTabsOnMiss {
                 // #352: a window id names one window, so no other window's tabs
                 // are listed (or read) when it is not there.
                 if case .windowID(let windowID, let tab, let pinnedFrom) = target {
@@ -1369,6 +1369,8 @@ enum SafariBridge {
         // listed, matching the read-only getter behavior.
         let mark = "__sbLeftPDF_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let navigate = navigationScript(url: url, docRef: docRef, mark: mark)
+        // The clock of the page is that of this machine. A tenth of a second covers its rounding.
+        let since = Int(Date().timeIntervalSince1970 * 1000) - 100
         // A timeout stays one, whatever dialog is found then (#489): the navigation may have been sent.
         // #494: last, and only when asked for.
         let show = foreground ? showScript(docRef) : ""
@@ -1408,7 +1410,7 @@ enum SafariBridge {
             guard let reference = left.reference else {
                 return emitDiagnosticLine(uncheckedPDFNote("which tab it is could not be read"), warnWriter: warnWriter)
             }
-            await reportPDFThatStayed(left.address, mark: mark, docRef: reference, warnWriter: warnWriter)
+            await reportPDFThatStayed(left.address, mark: mark, since: since, docRef: reference, warnWriter: warnWriter)
         } else if answer.hasPrefix(unmarkedPDFMark) {
             emitDiagnosticLine(uncheckedPDFNote("the PDF could not be marked"), warnWriter: warnWriter)
         }
@@ -1507,6 +1509,11 @@ enum SafariBridge {
     /// Test seam.
     @TaskLocal static var pdfReadBack = PDFReadBack()
 
+    /// JavaScript: whether this document began to load at `since` or later.
+    private static func loadedSince(_ since: Int) -> String {
+        "(function(){ try { return typeof performance.timeOrigin === 'number' && performance.timeOrigin >= \(since); } catch (e) { return false; } })()"
+    }
+
     private static func uncheckedPDFNote(_ why: String) -> String {
         """
         Note: whether the new page replaced the PDF in the tab could not be checked: \(why). \
@@ -1515,11 +1522,12 @@ enum SafariBridge {
     }
 
     /// #322: a tab that showed a PDF was seen to get the new address while its document stayed the PDF, so that
-    /// everything after `open` ran on the PDF. A document without the mark ends the wait, whatever its address. A
-    /// document that is still the PDF is only reported, not a failure: a server that takes longer than the wait looks
-    /// the same. The navigation is done, so nothing here fails the command: a cancelled wait just ends.
+    /// everything after `open` ran on the PDF. A document without the mark ends the wait, whatever its address. It is the
+    /// new page when it began to load after `since`, the time of the navigation in milliseconds; a page that did not, or
+    /// does not say, can be another tab that came to the place because the tab moved (#464). A document
+    /// that is still the PDF is only reported, not a failure: a server that takes longer than the wait looks the same. The navigation is done, so nothing here fails the command: a cancelled wait just ends.
     private static func reportPDFThatStayed(
-        _ old: String, mark: String, docRef: String, warnWriter: ((String) -> Void)?
+        _ old: String, mark: String, since: Int, docRef: String, warnWriter: ((String) -> Void)?
     ) async {
         let wait = pdfReadBack
         let deadline = wait.now() + wait.budget
@@ -1537,11 +1545,15 @@ enum SafariBridge {
             let end = max(deadline, began) + 1
             do {
                 let answer = try await wait.read(
-                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.\(mark) === 1 ? (\(last ? "delete window.\(mark), " : "")'old') : 'new')\" in \(docRef)",
+                    "tell application \"Safari\" to do JavaScript \"'\(locationMark)' + (window.\(mark) === 1 ? (\(last ? "delete window.\(mark), " : "")'old') : \(loadedSince(since)) ? 'new' : 'other')\" in \(docRef)",
                     end - began)
                 let answered = wait.now()
                 guard answered <= end else { stayed = false; break }
                 if answer == locationMark + "new" { return }
+                if answer == locationMark + "other" {
+                    return emitDiagnosticLine(uncheckedPDFNote(
+                        "the page at the place of the tab is not known to have loaded after the navigation, so the tab may have moved"), warnWriter: warnWriter)
+                }
                 stayed = answer == locationMark + "old"
                 if answered > deadline { break } // it was under way when the wait ended
             } catch is CancellationError {
@@ -3272,6 +3284,13 @@ enum SafariBridge {
                 let result = try await operation()
                 await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked, profile: profile) }
                 return result
+            } catch SafariBrowserError.noTabInFront(let windowIsOpen) {
+                // Another window can have come to the front, so the tab is looked for in the window where it was marked.
+                // Without the id of that window it was the one in front, and that is not asked again (#515).
+                if case .resolvedTab = marked.target {
+                    await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked, profile: profile) }
+                } else { sayTitleWasNotRestored() }
+                throw SafariBrowserError.noTabInFront(windowIsOpen: windowIsOpen)
             } catch {
                 // Cleanup runs even when the operation throws — preserve
                 // the original error after best-effort restore.
@@ -3309,8 +3328,16 @@ enum SafariBridge {
             }
             return false
         }
-        if await !search() { emitDiagnosticLine("[mark-tab: title changed during operation; original not restored]", warnWriter: nil) }
+        // A miss is no error here, so nobody reads a list of the tabs that are open (#515).
+        if await !$listsTabsOnMiss.withValue(false, operation: search) { sayTitleWasNotRestored() }
     }
+
+    private static func sayTitleWasNotRestored() {
+        emitDiagnosticLine("[mark-tab: title changed during operation; original not restored]", warnWriter: nil)
+    }
+
+    /// Whether a target that is not found becomes the error that lists the open tabs, for which all windows are read.
+    @TaskLocal private static var listsTabsOnMiss = true
 
     /// Read the HTML source of the target document. Document-scoped for modal bypass (#21). A tab resolved from a URL
     /// pattern is checked in the same script and looked up once more, as for its text (#476).
@@ -5511,6 +5538,7 @@ enum SafariBridge {
     /// callers get one actionable error type regardless of the underlying
     /// failure mode.
     static func probeSystemEvents(timeout: TimeInterval = 2.0) async throws {
+        if let systemEventsAnswer { return try await systemEventsAnswer() }
         // The canonical liveness check: ask System Events for its own name.
         // If System Events is up, this returns instantly with "System Events".
         try await probeSystemEvents(
@@ -5518,6 +5546,9 @@ enum SafariBridge {
             timeout: timeout
         )
     }
+
+    /// Answers for System Events in a test of what comes after the look at it.
+    @TaskLocal static var systemEventsAnswer: (@Sendable () async throws -> Void)?
 
     /// Internal seam for tests: run an arbitrary AppleScript under the probe's
     /// error-wrapping semantics so tests can exercise timeout, failure, and
@@ -5785,13 +5816,19 @@ enum SafariBridge {
 
     // MARK: - AppleScript Runner
 
+    /// The limit that the caller of `runAppleScript` set, for a runner that is asked in place of `osascript`. The one of
+    /// the daemon's `exec` applies none.
+    @TaskLocal static var scriptTimeLimit: TimeInterval?
+
     @discardableResult
     static func runAppleScript(
         _ script: String,
         timeout: TimeInterval = SafariBridge.defaultProcessTimeout
     ) async throws -> String {
         if let runner = DaemonRequestContext.appleScriptRunner {
-            return try await PerformanceTrace.spanAsync(.appleScriptInProcess) { try await runner(script) }
+            return try await PerformanceTrace.spanAsync(.appleScriptInProcess) {
+                try await $scriptTimeLimit.withValue(timeout) { try await runner(script) }
+            }
         }
         // Task 7.1 routing: if daemon mode is opted in AND the daemon is
         // reachable, send the AppleScript source through the
@@ -5834,8 +5871,8 @@ enum SafariBridge {
     /// classification is unchanged.
     ///
     /// The daemon is asked only if its handshake announces `DaemonProtocol.Capability.sourceForm`.
-    /// A daemon from before #355 can pass the version check (unstamped builds all report one
-    /// version, #320) but does not announce it; the client finds that out before sending, and the
+    /// A daemon from before #355 can pass the version check (it does not name its binary, #320,
+    /// and unstamped builds of that time all report one version) but does not announce it; the client finds that out before sending, and the
     /// router prints one `[daemon fallback: …]` line naming `safari-browser daemon stop` and runs
     /// the script on the stateless path. Nothing is ever rerun after it was sent: a daemon that
     /// announced the capability and still answers with an empty text gets that answer decoded,

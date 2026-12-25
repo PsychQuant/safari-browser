@@ -507,7 +507,7 @@ open, because another page can take the dialog away: answer it first, or use
 
 When `open` navigates a tab that shows a PDF, it looks for 5 seconds (the last answer may take one more) whether the tab
 really runs another document, and warns on stderr if it still runs the PDF: Safari can give the tab its new address and keep the old
-document, and then `js` answers for the PDF. Going to another tab or window meanwhile changes nothing: it is the tab that was navigated that is looked at. It is known by its number, though, so when a tab to its left is closed, or it is moved, during those seconds, another tab is looked at and the warning can be missing. The exit status does not change; `open --new-tab` avoids the case.
+document, and then `js` answers for the PDF. Going to another tab or window meanwhile changes nothing: it is the tab that was navigated that is looked at. It is known by its number, though, so when a tab to its left is closed, or it is moved, during those seconds, another tab is looked at. When its page loaded before the navigation, a note says that it could not be checked; when it loaded after it, nothing is said. The exit status does not change; `open --new-tab` avoids the case.
 A PDF tab that runs no JavaScript at that moment is not checked, and neither is a jump to another place in the same
 PDF (`#page=2`), unless the page cannot say that the address is one.
 
@@ -1618,12 +1618,13 @@ transmission, and the complete response; `exec` has an explicit 60-second deadli
 Partial bytes do not restart the clock. A connection failure, incompatible handshake,
 or unknown method before execution falls back with `[daemon fallback: <reason>]`.
 A daemon of another build is an incompatible handshake (#304): the CLI sends nothing and
-runs stateless. Restart the daemon with `daemon stop` and `daemon start`. From a CLI that
+runs stateless. Since #320 the two compare the binary itself, so a rebuild that changes the
+compiled code counts as another build even without a version stamp, and a build from a changed working tree can use the
+daemon that it started. A daemon from before #320 does not name its binary, and there the version stamp still decides:
+stop such a daemon once after the update. Restart the daemon with `daemon stop` and `daemon start`. From a CLI that
 includes #304, `daemon stop` and `daemon status` reach a daemon of any build whose handshake
 they can decode (an older CLI cannot stop a newer stamped daemon:
-use the newer binary, or wait for the idle timeout). A build installed with `make install`
-from a working tree with changes to tracked files is dirty and runs every command stateless
-except `daemon stop` and `daemon status`.
+use the newer binary, or wait for the idle timeout).
 Once any request bytes have been sent, a timeout, lost response, or invalid reply
 reports an **unknown execution outcome** and does not rerun the operation. The original
 operation can still finish in Safari; inspect its result before retrying. Handler
