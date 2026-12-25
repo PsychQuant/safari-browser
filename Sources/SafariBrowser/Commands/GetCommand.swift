@@ -200,7 +200,7 @@ struct GetValue: AsyncParsableCommand {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .reads)
         let result = try await SafariBridge.doJavaScript(
-            "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; return el.value || ''; })()",
+            "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; var v = el.value || ''; if (typeof v !== 'string') { \(PageVisibilityWatch.leaveMark) } return v; })()",
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
         if result == "\0NOT_FOUND" {
@@ -260,7 +260,7 @@ struct GetCount: AsyncParsableCommand {
         let target = try await self.target.pinWindowAtStart(for: .reads)
         PageVisibilityWatch.current?.asksApartOnly()
         let result = try await SafariBridge.doJavaScript(
-            "document.querySelectorAll('\(selector.escapedForJS)').length",
+            "(function(){ try { return document.querySelectorAll('\(selector.escapedForJS)').length; } finally { \(PageVisibilityWatch.leaveMark) } })()",
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
         print(result)
