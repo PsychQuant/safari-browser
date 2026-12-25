@@ -92,7 +92,7 @@ struct UploadFrame {
         if (els.length === 0) return 'NO_FIELD';
         if (els.length > 1) return 'FIELDS:' + els.length;
         var el = els[0];
-        if (!/^INPUT$/i.test(el.tagName) || el.type !== 'file') return 'NOT_FILE';
+        if (el.localName !== 'input' || el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || el.type !== 'file') return 'NOT_FILE';
         """
     }
 
@@ -185,7 +185,8 @@ struct UploadFrame {
     static func read(_ path: String, upTo limit: Int) throws -> Data {
         let file = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else { throw UploadFileRefused(description: "\(oneLine(path)) cannot be read: \(String(cString: strerror(errno)))") }
-        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        defer { close(file) }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: false)
         var info = stat()
         guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
             throw UploadFileRefused(description: "\(oneLine(path)) is not a regular file, and --js sends nothing else. Nothing was sent to the page.")
@@ -201,11 +202,20 @@ struct UploadFrame {
     }
 
     /// Text of a page or a file name for a line of output: control characters and line ends are written as `\u{…}`.
+    /// Backslashes directly before such a sequence, or before a `u{` of the text itself, are doubled, so that no two
+    /// texts print the same. Any other backslash stays as it is, the one in a CSS selector for example.
     static func oneLine(_ text: String) -> String {
-        text.unicodeScalars.map { scalar in
-            [.control, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
-                ? "\\u{\(String(scalar.value, radix: 16))}" : String(scalar)
-        }.joined()
+        let scalars = Array(text.unicodeScalars)
+        var line = "", backslashes = 0
+        for (index, scalar) in scalars.enumerated() {
+            guard scalar != "\\" else { backslashes += 1; continue }
+            let isWritten = [.control, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
+            let looksWritten = scalar == "u" && scalars[(index + 1)...].first == "{"
+            line += String(repeating: "\\", count: isWritten || looksWritten ? 2 * backslashes : backslashes)
+            backslashes = 0
+            line += isWritten ? "\\u{\(String(scalar.value, radix: 16))}" : String(scalar)
+        }
+        return line + String(repeating: "\\", count: backslashes)
     }
 
     /// Turns a script's answer into the error it names; `OK` is no error.

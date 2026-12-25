@@ -21,12 +21,12 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
           return w;
         }
         function field(type) {
-          return { tagName: 'INPUT', type: type, files: [], dispatchEvent: function(e) {
+          return { tagName: 'INPUT', localName: 'input', namespaceURI: 'http://www.w3.org/1999/xhtml', type: type, files: [], dispatchEvent: function(e) {
             log.push(e.type + (e.bubbles ? ':' : '(does not bubble):') + (this.files[0] ? this.files[0].realm + '/' + this.files[0].name + '/' + this.files[0].size + '/' + this.files[0].type : 'empty'));
             if (e.type === 'change') this.files = [];
           } };
         }
-        var fields = { 'input[type=file]': [field('file')], '.two': [field('file'), field('file')], '.text': [field('text')], '.none': [] };
+        var fields = { 'input[type=file]': [field('file')], '.two': [field('file'), field('file')], '.text': [field('text')], '.none': [], '.xml': [Object.assign(field('file'), { namespaceURI: 'urn:x' })], '.other': [Object.assign(field('file'), { localName: 'x:input' })] };
         function find(table) { return function(s) { if (!(s in table)) throw new SyntaxError('bad selector'); return table[s]; }; }
         var inner = { querySelectorAll: find(fields) };
         var frame = { tagName: 'IFRAME', contentDocument: inner, contentWindow: realm('frame') };
@@ -103,6 +103,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             (".none", UploadFrameFailure.fieldNotFound(".none", frame: "iframe.picker")),
             (".two", .severalFields(".two", 2, frame: "iframe.picker")),
             (".text", .notAFileField(".text", frame: "iframe.picker")),
+            (".xml", .notAFileField(".xml", frame: "iframe.picker")), (".other", .notAFileField(".other", frame: "iframe.picker")),
             ("[", .badSelector("[")),
         ] {
             let page = page()
@@ -189,6 +190,12 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
 
     func testWhatIsPrintedStaysOneLineAndKeepsNamesApart() {
         XCTAssertEqual(UploadFrame.oneLine("a\nb\u{1B}[31m\u{2028}報告 é.pdf"), "a\\u{a}b\\u{1b}[31m\\u{2028}報告 é.pdf")
+        // spectra-scenario: file-upload / A line that names a file or a selector / a line break and its written form
+        // Two names never print the same, and a selector with an escape in it prints as it was typed.
+        XCTAssertEqual(UploadFrame.oneLine(#"a\u{a}b"#), #"a\\u{a}b"#)
+        XCTAssertEqual(UploadFrame.oneLine(#"#a\:b, \\d"#), #"#a\:b, \\d"#)
+        let names = ["\n", #"\u{a}"#, "\\\n", #"\\u{a}"#, #"\\\u{a}"#, "\\\\\n", "\n\n", #"\u{a}"# + "\n", "u{a}"]
+        XCTAssertEqual(Set(names.map(UploadFrame.oneLine)).count, names.count, "\(names.map(UploadFrame.oneLine))")
     }
 
     func testAnErrorWritesControlCharactersOut() async throws {
@@ -265,6 +272,66 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try inPage.jsSizeNotice(size: 11 * 1_048_576)) { XCTAssertTrue("\($0)".contains("safari-browser upload --native"), "\($0)") }
     }
 
+    /// The size is that of the file that is read. A link can be pointed at another one after it was checked.
+    // spectra-scenario: file-upload / A file above 5 MB behind a link that changes / the note
+    func testTheNoteAboutAFileAbove5MBIsAboutTheFileThatIsRead() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let small = folder.appendingPathComponent("small"), large = folder.appendingPathComponent("large"), link = folder.appendingPathComponent("link")
+        try Data(count: 5).write(to: small); try Data(count: 6 * 1_048_576).write(to: large)
+        for (first, second, notes) in [(small, large, 1), (large, large, 1), (large, small, 0), (small, small, 0)] {
+            // The last one has no --js: the command takes the same way by itself (#494).
+            // It checks the size when it starts, so the link is changed after that, when Safari is asked for the window.
+            for options in [["--js", "--frame", "#gone"], ["--js"], ["--window", "1"]] {
+                try? FileManager.default.removeItem(at: link)
+                try FileManager.default.createSymbolicLink(at: link, withDestinationURL: first)
+                let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
+                let page = page()
+                page.forced = { _ in FileHandle.standardError.write(Data("<script>".utf8)); return "" }   // nothing the command can go on with
+                var asked = 0
+                func change() throws {
+                    try FileManager.default.removeItem(at: link)
+                    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: second)
+                }
+                page.beforeRun = { script in
+                    asked += 1
+                    guard asked == 1, !options.contains("--js") else { return }
+                    XCTAssertFalse(script.contains("do JavaScript"), script)
+                    do { try change() } catch { XCTFail("\(error)") }
+                }
+                do {
+                    let command = try UploadCommand.parse(["#top", link.path] + options)
+                    if options.contains("--js") { try change() }
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) { try await command.run() }
+                    XCTFail("nothing answered")
+                } catch {}
+                let said = err.stop()
+                XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), second.path, "the link was changed: \(options)")
+                XCTAssertEqual(said.components(separatedBy: "File is 6.0 MB").count - 1, notes, "\(first.lastPathComponent), then \(second.lastPathComponent), \(options): \(said)")
+                XCTAssertTrue(said.contains("<script>"), said)
+                XCTAssertFalse(said.drop { $0 != "<" }.contains("File is"), "the note comes before anything is sent: \(said)")
+            }
+        }
+    }
+
+    // spectra-scenario: file-upload / A file above 5 MB behind a link that changes / closed when it was read
+    func testTheFileIsClosedWhenItWasRead() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("closed-\(UUID().uuidString)")
+        try Data(count: 5).write(to: file); defer { try? FileManager.default.removeItem(at: file) }
+        func isOpen() -> Bool {
+            (0..<Int32(getdtablesize())).contains { fd in
+                var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+                return fcntl(fd, F_GETPATH, &path) == 0 && String(cString: path).hasSuffix(file.lastPathComponent)
+            }
+        }
+        try autoreleasepool {
+            XCTAssertEqual(try UploadFrame.read(file.path, upTo: 9).count, 5)
+            XCTAssertFalse(isOpen())
+            let open = try FileHandle(forReadingFrom: file); XCTAssertTrue(isOpen(), "the check sees an open file"); try open.close()
+        }
+    }
+
     // spectra-scenario: file-upload / A file that --js does not send / a pipe
     /// Not a file with bytes of its own: the field keeps what it has, with and without a frame.
     func testAPipeAFolderAndAFileThatCannotBeReadAreRefused() async throws {
@@ -274,7 +341,12 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         let pipe = folder.appendingPathComponent("pipe"), secret = folder.appendingPathComponent("secret")
         XCTAssertEqual(mkfifo(pipe.path, 0o600), 0) // nobody writes to it: opening it the usual way waits for ever
         XCTAssertTrue(FileManager.default.createFile(atPath: secret.path, contents: Data([1]), attributes: [.posixPermissions: 0]))
-        for (path, says) in [(pipe.path, "is not a regular file"), (folder.path, "is not a regular file"), ("/dev/null", "is not a regular file"),
+        // The name of the folder is written as `--frame` writes names, with and without a frame.
+        // spectra-scenario: file-upload / A file that --js does not send / the name in the error
+        let named = folder.appendingPathComponent("a\nb\\u{a}c"), closed = folder.appendingPathComponent("d\ne")
+        try FileManager.default.createDirectory(at: named, withIntermediateDirectories: true)
+        XCTAssertTrue(FileManager.default.createFile(atPath: closed.path, contents: Data([1]), attributes: [.posixPermissions: 0]))
+        for (path, says) in [(named.path, #"/a\u{a}b\\u{a}c is not a regular file"#), (closed.path, #"/d\u{a}e cannot be read"#), (pipe.path, "is not a regular file"), (folder.path, "is not a regular file"), ("/dev/null", "is not a regular file"),
                              (secret.path, "cannot be read: Permission denied")] {
             for frame in [["--frame", "iframe.picker"], []] {
                 let page = page()

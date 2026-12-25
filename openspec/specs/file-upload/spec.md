@@ -18,7 +18,7 @@ The native file dialog path SHALL:
 
 The `--js` flag names the default and SHALL be kept for scripts that give it. `--allow-hid` SHALL mean the same as `--native`. In the rest of this specification a `--js` upload is one through JavaScript, also when the flag was not given; only `--frame` asks for the flag itself.
 
-A `--js` upload SHALL send only a regular file, also when it is reached through a symbolic link, with and without `--frame`. A pipe, a device or a folder, and a file that cannot be read, SHALL be refused with an error that says which it is and exit status 1, as for a file that does not exist (one above the 10 MB limit is refused for its size first, as a usage error), without waiting for a pipe that nobody writes to, and nothing SHALL be sent to the page.
+A `--js` upload SHALL send only a regular file, also when it is reached through a symbolic link, with and without `--frame`. A pipe, a device or a folder, and a file that cannot be read, SHALL be refused with an error that says which it is and exit status 1, as for a file that does not exist (one above the 10 MB limit is refused for its size first, as a usage error), without waiting for a pipe that nobody writes to, and nothing SHALL be sent to the page. The path in such an error SHALL be written as the requirement "Upload into a file field inside a frame of the page" says for the lines of `--frame`, with and without `--frame`: a control character as `\u{…}`, and a `\u{` of the path itself with its backslashes doubled.
 
 When using the `--js` path without `--frame`, the system SHALL check `window.location.href` every 10 chunks (not every chunk) to detect page navigation, comparing only the portion before the `#` fragment. On navigation detection, the system SHALL try to remove the chunk buffer before aborting. The error SHALL show the old and new URLs redacted as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, and SHALL say so when the two look the same once redacted. With `--frame` the address is not compared: the field and its document, which the buffer holds, take the place of the check ("Upload into a file field inside a frame of the page"), and the error shows no URL.
 
@@ -34,6 +34,12 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **GIVEN** a pipe that nobody writes to, a folder, `/dev/null`, and a file without permission to read it
 - **WHEN** `safari-browser upload --js "input[type=file]" <path>` runs with each, with and without `--frame`
 - **THEN** the first three are refused as not a regular file, the last one with the reason of the system, and no script is run in the page
+
+##### Example: the name in the error
+
+- **GIVEN** a folder whose name is `a`, a line break, and `b\u{a}c`, and a file without permission to read it whose name is `d`, a line break, and `e`
+- **WHEN** `safari-browser upload --js "input[type=file]" <path>` runs with each, with and without `--frame`
+- **THEN** the errors have `a\u{a}b\\u{a}c` and `d\u{a}e`
 
 #### Scenario: Upload with --native
 
@@ -173,13 +179,13 @@ The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (e
 
 `upload --js` SHALL accept `--frame <css>`. The frame SHALL be looked up in the page itself, and the file input inside that frame's document; frames inside frames are not searched. `--frame` SHALL be refused as a usage error without `--js`, with `--native` or `--allow-hid`, with an `@eN` ref for the frame or the input, and with an empty selector.
 
-Before any part of the file is sent, and again before the field is given the file, the system SHALL stop with an error of its own for each of these: a selector that is not valid CSS; no frame, or more than one element, matching `--frame`; an element that is not a frame; a frame whose document the page may not read; no element, or more than one, matching the input's selector in the frame; an element that is not `<input type=file>`. The system SHALL NOT try another way into a frame it may not read, and SHALL NOT look in other frames.
+Before any part of the file is sent, and again before the field is given the file, the system SHALL stop with an error of its own for each of these: a selector that is not valid CSS; no frame, or more than one element, matching `--frame`; an element that is not a frame; a frame whose document the page may not read; no element, or more than one, matching the input's selector in the frame; an element that is not a file field of HTML, that is, `<input type=file>` in the HTML namespace. The system SHALL NOT try another way into a frame it may not read, and SHALL NOT look in other frames.
 
-The file SHALL be made with the constructors of the frame's own window, assigned to the field, and followed by an `input` and a `change` event that bubble. The transfer object SHALL hold exactly that file before it is assigned, and the frame and the field SHALL be looked up once more after the constructors ran, which are the page's own code; when either is not so, nothing is assigned. A field that does not hold exactly that file after the assignment SHALL be an error, and no event is sent. After the events the field SHALL NOT be read: a page can take the file and empty the field while it handles them. The errors that `--frame` brings write the control characters of a selector, or of what the page answers, out. On success one line on stderr, with control characters written out, SHALL name the file, its size, the field and the frame, from what was known before the events.
+The file SHALL be made with the constructors of the frame's own window, assigned to the field, and followed by an `input` and a `change` event that bubble. The transfer object SHALL hold exactly that file before it is assigned, and the frame and the field SHALL be looked up once more after the constructors ran, which are the page's own code; when either is not so, nothing is assigned. A field that does not hold exactly that file after the assignment SHALL be an error, and no event is sent. After the events the field SHALL NOT be read: a page can take the file and empty the field while it handles them. The errors that `--frame` brings write the control characters of a selector, or of what the page answers, out as `\u{…}`. On success one line on stderr, with control characters written out the same way, SHALL name the file, its size, the field and the frame, from what was known before the events. Two different texts SHALL NOT be written the same: backslashes directly before such a sequence, or before a `u{` that is in the text itself, are doubled, and any other backslash stays as it is.
 
 The transferred chunks SHALL be kept apart for each call, so that two uploads in one page do not mix, and the command SHALL ask the page to remove them on an error, except after a timeout, when the page is busy and would be waited for again; then, and when that call fails too, they stay until a later command that keeps something in the page removes them, or the page is left. The field SHALL get the file only in the document in which the checks were made and only if it is still the same element of the same document, and only if all chunks arrived; otherwise the command SHALL fail and no event is sent. A chunk that is missing SHALL be the reason that is given also when the field is gone; when the chunks are gone the error SHALL say that the data is no longer in the page and what may have happened. No later element of the same selector is given the file.
 
-The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit, and the warning above 5 MB, count the file behind a symbolic link, with and without `--frame`; both are checked before the file is read, and the limit once more after. A path that names no file, as the name of a file with a `/` after it does, SHALL be reported as `File not found`, whatever the size of the file without the `/`. Above the limit, the error with `--frame` SHALL NOT suggest `--native`, which cannot reach a field in a frame, and neither SHALL the warning above 5 MB, with or without `--frame`: the file still goes in through JavaScript, and the file dialog would take the person's screen. The operation is Non-interfering. Without `--frame`, the field lookup and the event sent SHALL stay as they are: the first matching element of the page, and `change`.
+The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit, and the warning above 5 MB, count the file behind a symbolic link, with and without `--frame`. The limit is checked before the file is read, and once more after; the warning is about the file that was read, is written once, and comes before anything is sent to the page. The file SHALL be closed when it was read, before anything is sent. A path that names no file, as the name of a file with a `/` after it does, SHALL be reported as `File not found`, whatever the size of the file without the `/`. Above the limit, the error with `--frame` SHALL NOT suggest `--native`, which cannot reach a field in a frame, and neither SHALL the warning above 5 MB, with or without `--frame`: the file still goes in through JavaScript, and the file dialog would take the person's screen. The operation is Non-interfering. Without `--frame`, the field lookup and the event sent SHALL stay as they are: the first matching element of the page, and `change`.
 
 #### Scenario: A field in a same-origin frame
 
@@ -215,6 +221,40 @@ The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit,
 - **WHEN** `safari-browser upload --js input big.bin/` runs
 - **THEN** the error is `File not found` for `big.bin/`; without the slash it is the 10 MB limit
 
+#### Scenario: A file above 5 MB behind a link that changes
+
+- **WHEN** the file of an `upload --js` is named by a symbolic link, and the link is changed after the size was checked
+- **THEN** the warning above 5 MB is about the file that is read, and the file is closed before anything is sent
+
+##### Example: the note
+
+| The link leads to, when checked | when read | The warning is written |
+| --- | --- | --- |
+| 5 bytes | 6 MB | once |
+| 6 MB | 6 MB | once |
+| 6 MB | 5 bytes | not at all |
+
+The same holds without `--js`, and the note is written before the first script runs in the page.
+
+##### Example: closed when it was read
+
+- **GIVEN** a file of 5 bytes
+- **WHEN** it was read for the upload
+- **THEN** the process has no open descriptor for it
+
+#### Scenario: A line that names a file or a selector
+
+- **WHEN** a text with a line break and a text with the characters `\u{a}` are written into the line that says what was given to the field, into an error that `--frame` brings, or into the error for a file that `--js` does not send
+- **THEN** the two lines differ, and neither has a line break in it
+
+##### Example: a line break and its written form
+
+| Text | Written |
+| --- | --- |
+| `a`, a line break, `b` | `a\u{a}b` |
+| `a\u{a}b` | `a\\u{a}b` |
+| `#a\:b` | `#a\:b` |
+
 #### Scenario: A frame that cannot be used
 
 - **WHEN** `--frame` does not name exactly one frame whose document the page can read
@@ -237,9 +277,9 @@ The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit,
 
 ##### Example: none, two, a text field
 
-- **GIVEN** a frame in which `.none` matches nothing, `.two` matches two file inputs, and `.text` matches a text field
+- **GIVEN** a frame in which `.none` matches nothing, `.two` matches two file inputs, `.text` matches a text field, and `.xml` matches an `input` of `type=file` that is not in the HTML namespace
 - **WHEN** each is used as the input's selector
-- **THEN** the errors say that no element matches, that 2 elements match, and that it is not a file field
+- **THEN** the errors say that no element matches, that 2 elements match, and for the last two that it is not a file field
 
 #### Scenario: Combinations that are refused
 
