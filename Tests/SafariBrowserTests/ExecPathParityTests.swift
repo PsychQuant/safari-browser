@@ -221,6 +221,37 @@ final class ExecPathParityTests: XCTestCase, @unchecked Sendable {
                        "the local interpreter ran the (empty) script and printed its results")
     }
 
+    /// The array is printed in any case; the exit code says whether each step went well, on both paths (#558).
+    // spectra-scenario: script-exec / default abort on first error
+    // spectra-scenario: script-exec / continue on failure
+    func testExecDoesNotEndWellWhenAStepFailed() async throws {
+        struct FailsAtTitle: StepDispatcher {
+            func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
+                if cmd == "get title" { throw SafariBrowserError.elementNotFound("#x") }
+                return #"{"status":"error"}"#   // what a page says is no failure of the step
+            }
+        }
+        func script(_ second: String) -> String { ##"[{"cmd":"get url"},{"cmd":"get url","if":"$never exists"},\##(second),{"cmd":"get url"},{"cmd":"get url"}]"## }
+        for (second, statuses, fails) in [(#"{"cmd":"get title"}"#, ["ok", "skipped", "error"], true),
+                                          (#"{"cmd":"get title","onError":"continue"}"#, ["ok", "skipped", "error", "ok", "ok"], true),
+                                          (#"{"cmd":"get url"}"#, ["ok", "skipped", "ok", "ok", "ok"], false)] {
+            let results = try await ScriptInterpreter(dispatcher: FailsAtTitle()).run(source: script(second), target: TargetOptions.parse([]))
+            for daemon in [true, false] {
+                var thrown: Error?
+                let out = try await printed {
+                    do {
+                        try await ExecCommand.parse([]).execute(source: script(second), pacingEnabled: false, daemonOptedIn: daemon,
+                                                                viaDaemon: { _, _ in StepResult.encodeArray(results) }, stepDispatcher: FailsAtTitle())
+                    } catch { thrown = error }
+                }
+                let rows = try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [[String: Any]]
+                XCTAssertEqual(rows?.map { $0["status"] as? String ?? "" }, statuses, "daemon \(daemon): \(out)")
+                XCTAssertEqual(thrown.map { CLIExecution.diagnostic(for: $0).exitCode } ?? 0, fails ? 1 : 0, "daemon \(daemon): \(second)")
+                XCTAssertEqual(thrown.map { CLIExecution.diagnostic(for: $0).bytes } ?? Data(), Data(), "the array has the reason")
+            }
+        }
+    }
+
     /// The tab-ownership marker is applied only when the daemon runs the whole script; a script that
     /// runs step by step and was asked to mark says so instead of leaving the flag silently dead.
     func testAMarkerThatCannotBeAppliedIsSaidSo() async throws {
