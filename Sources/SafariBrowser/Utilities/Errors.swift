@@ -93,13 +93,16 @@ enum SafariBrowserError: LocalizedError {
     /// which is why it is here and not a `ValidationError`: those exit 64 and
     /// print a usage block, telling a script its arguments were wrong when the
     /// world simply had no dialog in it.
-    case noBlockingDialog(windowID: Int? = nil)
+    case noBlockingDialog(scope: String? = nil)
+    /// #387: `--window-id`, `--window` or `--profile` of `dialog` selects no window. It lists none: the ones that are open
+    /// can be of another profile, and the hints of `documentNotFound` name options that `dialog` does not have.
+    case dialogScopeNotFound(String)
     case dialogInspectionIncomplete
     /// More than one window is showing a dialog. Fail-closed per the repo's
     /// multi-match rule: silently taking the first is the silent-wrong-target
     /// failure that rule exists to forbid, and here it would press a button on
     /// a dialog the user cannot see.
-    case ambiguousBlockingDialog(messages: [String], windowID: Int? = nil)
+    case ambiguousBlockingDialog(messages: [String], scope: String? = nil)
     /// The named button is not on the dialog.
     case dialogButtonNotFound(titled: String, available: [String])
     /// Two or more buttons carry the named title.
@@ -348,27 +351,33 @@ enum SafariBrowserError: LocalizedError {
 
         case .dialogInspectionIncomplete:
             return "Dialog inspection could not inspect its scope completely or establish a unique stable window identity within its budget. "
-                + "No button was authorized by this inspection. For an all-window failure, use `safari-browser dialog list --window-id <stable-id>` "
-                + "with the intended blocking_dialog.window_id from `safari-browser documents --json` (not a window index; null is not a usable ID). "
+                + "No button was authorized by this inspection. When all windows or those of a profile were looked at, use `safari-browser dialog list --window-id <stable-id>` "
+                + "with the intended blocking_dialog.window_id from `safari-browser documents --json` (not a window index; null is not a usable ID), and with the same `--profile` in both commands if one was given. "
                 + "If targeted inspection also fails, stop retrying and inspect Safari manually. "
                 + "Safari does not expose every dialog that is visible to other programs. "
                 + "Do not repeat the page action or guess a button."
-        case .noBlockingDialog(let windowID):
-            return DialogListCommand.noDialogMessage + (windowID.map { " in Safari window id \($0)" } ?? "") + ". " + DialogListCommand.undetectedDialogGuidance
+        case .dialogScopeNotFound(let scope):
+            return "No open Safari window is \(scope), so nothing was looked at for a dialog. "
+                + "`safari-browser documents` lists the open windows and the profile of each, with `--profile` only those of that profile, and with `--json` the `window_id` that `--window-id` takes. "
+                + "With `--profile`, `--window N` counts only the windows of that profile."
+        case .noBlockingDialog(let scope):
+            return DialogListCommand.noDialogMessage + (scope.map { " in \($0)" } ?? "") + ". " + DialogListCommand.undetectedDialogGuidance
 
-        case .ambiguousBlockingDialog(let messages, let windowID):
+        case .ambiguousBlockingDialog(let messages, let scope):
             return """
-                \(messages.count) native dialog candidates were found\(windowID.map { " in Safari window id \($0)" } ?? ""); refusing to guess which one you meant.
-                \(messages.enumerated().map { "  [\($0.offset + 1)] \(BlockingDialogWarning.messageText($0.element))" }.joined(separator: "\n"))
+                \(messages.count) native dialog candidates were found\(scope.map { " in \($0)" } ?? ""); refusing to guess which one you meant.
+                \(scope == nil
+                    ? "Their text is not shown: without a scope they can belong to windows of any profile. Look at some windows only with `--window-id`, `--window` or `--profile`."
+                    : messages.enumerated().map { "  [\($0.offset + 1)] \(BlockingDialogWarning.messageText($0.element))" }.joined(separator: "\n"))
                 Pressing a button on a dialog you are not looking at is the hazard this command
-                exists to avoid. Dismiss them from Safari\(windowID == nil ? ", or close the extra window first" : "").
+                exists to avoid. Dismiss them from Safari\(scope == nil ? ", or close the extra window first" : "").
                 """
 
         case .dialogButtonNotFound(let titled, let available):
             return """
                 no button titled \(TerminalText.quotedDialogField(titled)) on this dialog.
                 Present: \(BlockingDialogWarning.buttonsText(available))
-                Titles are localized — copy one from `safari-browser dialog list`, with the same `--window-id` if one was given.
+                Titles are localized — copy one from `safari-browser dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given.
                 """
 
         case .dialogButtonAmbiguous(let titled, let count):
@@ -383,7 +392,7 @@ enum SafariBrowserError: LocalizedError {
                                   : "the dialog changed between reading it and pressing") — nothing was clicked.
                 It now reads: \(BlockingDialogWarning.messageText(nowMessage))
                 Buttons: \(BlockingDialogWarning.buttonsText(nowButtons))
-                Re-run `dialog list`, with the same `--window-id` if one was given, and decide again — pressing a button on a dialog you have
+                Re-run `dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given, and decide again — pressing a button on a dialog you have
                 not read is the thing this command exists to avoid.
                 """
 
@@ -398,7 +407,7 @@ enum SafariBrowserError: LocalizedError {
                 the press was not confirmed (AXError \(axError)). It may or may not have been
                 delivered: this error also means "Safari has not answered yet", and a
                 non-responding Safari is exactly what a blocking dialog produces.
-                Run `safari-browser dialog list`, with the same `--window-id` if one was given, to see whether the dialog is still there
+                Run `safari-browser dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given, to see whether the dialog is still there
                 before deciding to try again — a second press could land on a different dialog.
                 """
         case .elementNotFound(let selector):

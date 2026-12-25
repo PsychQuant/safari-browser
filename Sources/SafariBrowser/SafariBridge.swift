@@ -354,7 +354,7 @@ enum SafariBridge {
         for target: BackgroundTabDiagnosticTarget?, after cause: BackgroundTabDiagnostics.Cause, warnWriter: ((String) -> Void)?
     ) async {
         guard let target,
-              let warning = BackgroundTabDiagnostics.warning(for: await BackgroundTabDiagnostics.inspect(target), after: cause) else { return }
+              let warning = BackgroundTabDiagnostics.warning(for: await BackgroundTabDiagnostics.inspect(target), after: cause, windowID: target.windowID) else { return }
         emitDiagnosticLine(warning, warnWriter: warnWriter)
     }
 
@@ -1362,7 +1362,7 @@ enum SafariBridge {
         let docRef = resolved.reference
         // #360: another page would take the dialog, and what someone was doing in it, away.
         if case .present(let dialog) = BlockingDialogGate.shared.state(for: resolved.key) {
-            throw NavigationUnderDialog(message: dialog.message)
+            throw NavigationUnderDialog(message: dialog.message, window: resolved.key)
         }
         // Route through runTargetedAppleScript so `--url typo open ...` also
         // gets the user-friendly documentNotFound error with available docs
@@ -2384,7 +2384,7 @@ enum SafariBridge {
             dataURL = try await readResultSlot(slot, length: dataURLLen, target: target)
         } catch {
             await removeResultSlot(slot, target: target, after: error)
-            // The error of a script that ran out of time holds the script, and the first one has the address (#229).
+            // This command words a timeout as a download that failed, with the address shortened (#229).
             if case SafariBrowserError.processTimedOut(_, let seconds) = error {
                 throw SafariBrowserError.downloadFailed(
                     url: RedactedURL(url), statusCode: nil, reason: "Safari did not answer within \(seconds) seconds")
@@ -3035,7 +3035,7 @@ enum SafariBridge {
     /// showed another address than `url`, the one it had in the list the caller just read: the answer is that of
     /// another page then.
     /// The address is read in the same AppleScript, just before the code runs. It comes back with the answer and is not
-    /// sent along, since a script can be seen in the list of processes and in the error of a timeout.
+    /// sent along, since a script can be seen in the list of processes.
     ///
     /// Unlike `doJavaScript(_:target:)` this never looks the pattern up again. `matcher` is checked in the script as
     /// well (a regular expression just before it, since AppleScript has none), and `isTargetDangleError` is true for
@@ -5019,13 +5019,13 @@ enum SafariBridge {
 
     /// Strict scan for the `dialog` command: refuses to collapse several
     /// dialogs into one, and reports missing permission as missing permission.
-    static func observeBlockingDialogs(windowID: Int? = nil, session: GUISession = .live) -> WindowDialogObservation {
+    static func observeBlockingDialogs(windowIDs: Set<Int>? = nil, session: GUISession = .live) -> WindowDialogObservation {
         switch session.state {
         case .locked: return .unavailable(reason: "locked")
         case .unavailable: return .unavailable(reason: "unavailable")
         case .available: break
         }
-        return GlobalDialogProbe.shared.observe(windowID: windowID)
+        return GlobalDialogProbe.shared.observe(windowIDs: windowIDs)
     }
 
     /// Press a dialog button via `AXPress`, but only after re-reading the dialog
@@ -5045,7 +5045,7 @@ enum SafariBridge {
     /// caller saw; every other answer presses nothing.
     static func pressDialogButton(
         expectedWindowID: Int? = nil,
-        windowID: Int? = nil,
+        windowIDs: Set<Int>? = nil,
         session: GUISession = .live,
         press: (((BlockingDialog) -> Int?) -> DialogPressOutcome)? = nil,
         deciding decide: (BlockingDialog) -> Int?
@@ -5057,7 +5057,7 @@ enum SafariBridge {
         }
         if let press { return press(decide) }
         return BoundedAXWorker.shared.withExclusive(fallback: .inspectionIncomplete) {
-            DialogPressBoundary.current.perform(expectedWindowID, windowID, session, decide)
+            DialogPressBoundary.current.perform(expectedWindowID, windowIDs, session, decide)
         }
     }
 
@@ -5484,7 +5484,6 @@ enum SafariBridge {
         // thread observing termination — in that case terminationStatus is 0
         // and we should treat the run as successful, not a timeout.
         if didTimeout.value && process.terminationStatus != 0 {
-            let cmdStr = ([executable] + arguments).joined(separator: " ")
             // #89: an osascript timeout against Safari is far more often a
             // blocking JS dialog than a genuine hang, and "Process timed out"
             // sends the reader looking at permissions, Spaces and Apple Events
@@ -5492,7 +5491,7 @@ enum SafariBridge {
             // wrong — the cost only lands on a run that already failed.
             // Use ceil so sub-second timeouts don't render as "0 seconds".
             throw SafariBrowserError.processTimedOut(
-                command: cmdStr,
+                command: executable, // not its arguments: a script has the address of a page in it (#518)
                 seconds: max(1, Int(timeout.rounded(.up)))
             )
         }

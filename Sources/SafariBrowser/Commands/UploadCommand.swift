@@ -250,15 +250,26 @@ struct UploadCommand: AsyncParsableCommand {
             tab: resolved.tabIndexInWindow
         )
 
+        try await uploadViaNativeDialog(
+            selector: selector,
+            path: expandedPath,
+            timeout: timeout,
+            window: resolved.windowIndex,
+            named: named
+        )
+    }
+
+    /// Says what to do about a file dialog that a failed step can have left open. `when` begins the line for a timeout.
+    private static func withDialogGuidance<T>(_ when: String, warn: (String) -> Void, _ step: () async throws -> T) async throws -> T {
         do {
-            try await uploadViaNativeDialog(
-                selector: selector,
-                path: expandedPath,
-                timeout: timeout,
-                window: resolved.windowIndex,
-                named: named
-            )
-        } catch {
+            return try await step()
+        } catch let error as DaemonClient.Error where error.isTimeout {
+            warn(when + dialogAfterTimeout)
+            throw error
+        } catch let error as SafariBrowserError {
+            // #518: the error of a timeout holds no script, so nothing of it matches below. What the dialog did is not
+            // known then, and the error stays the timeout.
+            if case .processTimedOut = error { warn(when + dialogAfterTimeout) }
             // #67: the native file dialog can enter a stale state after a
             // prior aborted attempt (focus race / expired user gesture) where
             // it's visible but no longer accepts keystrokes — the Cmd+Shift+G
@@ -270,6 +281,13 @@ struct UploadCommand: AsyncParsableCommand {
             throw error
         }
     }
+
+    static let dialogAfterTimeout = """
+         the file dialog of Safari may be open.
+        Before another try, look at Safari and close the dialog (press Esc), or finish it by hand: press Cmd+Shift+G in it
+        and paste the file's full path (starting with /).
+
+        """
 
     /// #67: detect the stale-file-dialog signature (the native dialog is
     /// visible but rejecting keystrokes, typically after a prior aborted
@@ -368,12 +386,16 @@ struct UploadCommand: AsyncParsableCommand {
                 warn(text)
 
             case .openDialogByClickingFileInput(let sel, let js):
-                if try await runJS(js, jsTarget) == "NOT_FOUND" {
+                // The click can have been carried out, although its answer did not come.
+                let answer = try await withDialogGuidance("Safari did not answer in time when the file field was clicked:", warn: warn) {
+                    try await runJS(js, jsTarget)
+                }
+                if answer == "NOT_FOUND" {
                     throw SafariBrowserError.elementNotFound(sel)
                 }
 
             case .runCombinedScript(let script):
-                try await runScript(script)
+                try await withDialogGuidance("The time ran out while the file dialog was being used:", warn: warn) { try await runScript(script) }
             }
         }
     }
