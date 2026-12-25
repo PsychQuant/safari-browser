@@ -152,10 +152,11 @@ final class DaemonConnection: @unchecked Sendable {
 
     /// Whether the client closed its end or its process ended (#242). The socket has no peer then. A client that only
     /// shut down its writing side can still read the reply and has a peer; an end of input could not tell the two
-    /// apart, and would have to be read past what the client has sent already.
+    /// apart, and would have to be read past what the client has sent already. A connection that the daemon gave up
+    /// counts as well: its request is cancelled a moment later, and nothing may start in between (#496).
     var clientIsGone: Bool {
         lock.withLock {
-            guard let fd else { return false }
+            guard let fd else { return true }
             var address = sockaddr_un()
             var length = socklen_t(MemoryLayout<sockaddr_un>.size)
             let answer = withUnsafeMutablePointer(to: &address) {
