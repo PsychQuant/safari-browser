@@ -24,6 +24,17 @@ enum DialogProbeReadError: Error { case unavailable, accessibilityDenied }
 final class BoundedDialogProbe: @unchecked Sendable {
     static let shared = BoundedDialogProbe(worker: .shared) { AXDialogProbeProvider() }
 
+    /// How many levels below the window are looked at. The page and its scroll bars are at level 6 of a plain window (Safari
+    /// 27.4: window, split group, tab group, group, group, scroll area, web area), so with a limit of 5 no window was ever
+    /// read whole (#187). The page is not entered. The same limit as `DialogTreeScanner` has.
+    static let maxDepth = 8
+    /// These levels are looked at before anything below them, wherever it is. A side bar with many rows is before the page
+    /// in the tree: read to its last level first, it would use up the nodes or the time, and a dialog at level 3 that a look
+    /// at five levels finds would be missed.
+    private static let firstLevels = 5
+    /// How many levels below a dialog its text and buttons are read from. Further down a save panel has the names of files.
+    private static let maxDetailDepth = 5
+
     private struct Budget: Sendable {
         let deadline: DispatchTime
 
@@ -40,7 +51,7 @@ final class BoundedDialogProbe: @unchecked Sendable {
 
     init<P: DialogProbeProvider>(
         waitBudget: TimeInterval = 0.095,
-        maxDepth: Int = 5,
+        maxDepth: Int = BoundedDialogProbe.maxDepth,
         maxNodes: Int = 128,
         worker: BoundedAXWorker = BoundedAXWorker(),
         provider: @escaping @Sendable () -> P
@@ -90,13 +101,14 @@ final class BoundedDialogProbe: @unchecked Sendable {
 
             // Each entry carries the role path above it, for the debug line only.
             var pending: [(P.Node, Int, [String])] = [(target, 0, [])]
+            // What is below the first levels, for when `pending` is done.
+            var deeper: [(P.Node, Int, [String])] = []
             var inspected = 0
             var incomplete = false
             // Follow the first window-content path before sibling tab strips.
             // Breadth first visits every tab button before a depth-3 dialog in
             // Safari's content group, exhausting the budget on busy windows.
-            while !pending.isEmpty && inspected < maxNodes {
-                let (node, depth, ancestors) = pending.removeLast()
+            while inspected < maxNodes, let (node, depth, ancestors) = pending.popLast() ?? deeper.popLast() {
                 inspected += 1
                 do {
                     let role = try provider.role(node, timeout: budget.remaining())
@@ -114,23 +126,25 @@ final class BoundedDialogProbe: @unchecked Sendable {
                     // a whole window as a dialog collects chrome text and buttons —
                     // one possible shape of #328, not a confirmed cause.
                     if depth > 0 && DialogCandidate.isDialog(role: role, subrole: subrole) {
-                        let found = details(of: node, provider: provider, budget: budget,
-                                            maxDepth: maxDepth, maxNodes: maxNodes)
+                        let found = details(of: node, provider: provider, budget: budget, maxNodes: maxNodes)
                         return .present(.init(message: found.message, buttons: found.buttons, path: path))
                     }
                     let children = try provider.children(node, timeout: budget.remaining())
                     if depth >= maxDepth {
                         incomplete = incomplete || !children.isEmpty
                     } else {
-                        let room = max(0, maxNodes - inspected - pending.count)
+                        let isDeeper = depth >= firstLevels
+                        // What is deeper takes no room from the first levels.
+                        let room = max(0, maxNodes - inspected - pending.count - (isDeeper ? deeper.count : 0))
                         if children.count > room { incomplete = true }
-                        pending.append(contentsOf: children.prefix(room).reversed().map { ($0, depth + 1, path) })
+                        let next = children.prefix(room).reversed().map { ($0, depth + 1, path) }
+                        if isDeeper { deeper += next } else { pending += next }
                     }
                 } catch {
                     incomplete = true
                 }
             }
-            return incomplete || !pending.isEmpty ? .unprobed : .clear
+            return incomplete || !pending.isEmpty || !deeper.isEmpty ? .unprobed : .clear
         } catch DialogProbeReadError.accessibilityDenied {
             return .accessibilityDenied
         } catch {
@@ -139,7 +153,7 @@ final class BoundedDialogProbe: @unchecked Sendable {
     }
 
     private static func details<P: DialogProbeProvider>(
-        of dialog: P.Node, provider: P, budget: Budget, maxDepth: Int, maxNodes: Int
+        of dialog: P.Node, provider: P, budget: Budget, maxNodes: Int
     ) -> SafariBridge.BlockingDialog {
         var pending: [(P.Node, Int)] = [(dialog, 0)]
         var next = 0
@@ -170,7 +184,7 @@ final class BoundedDialogProbe: @unchecked Sendable {
                     buttons.append(title)
                 }
             }
-            if depth < maxDepth,
+            if depth < maxDetailDepth,
                let children = try? provider.children(node, timeout: budget.remaining()) {
                 pending.append(contentsOf: children.prefix(max(0, maxNodes - pending.count))
                     .map { ($0, depth + 1) })
