@@ -3,6 +3,9 @@ import Darwin
 import XCTest
 @testable import SafariBrowser
 
+/// Where the environment of this process is: `environ` cannot be set from Swift.
+@_silgen_name("_NSGetEnviron") private func placeOfTheEnvironment() -> UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>>
+
 /// What a caller sets and asks of a child, with Foundation's `Process` and with the one of this program.
 private protocol StartsAProgram: AnyObject {
     var executableURL: URL? { get set }
@@ -25,7 +28,7 @@ final class MCPCommandProcessTests: XCTestCase {
     func testAChildIsStartedAsFoundationStartsIt() throws {
         // The message of a failure shows what was seen: of a variable only its name, because its value can be a credential.
         let probe = """
-        import hashlib, json, os, resource, signal, stat, sys
+        import fcntl, hashlib, json, os, resource, signal, stat, sys
         def kind(fd):
             try: s = os.fstat(fd)
             except OSError: return 'closed'
@@ -33,7 +36,7 @@ final class MCPCommandProcessTests: XCTestCase {
             return 'null' if stat.S_ISCHR(s.st_mode) and s.st_rdev == os.stat('/dev/null').st_rdev else 'file'
         seen = {'arguments': sys.argv[2:], 'folder': os.getcwd(), 'environment': sorted((n, hashlib.sha256(os.fsencode(v)).hexdigest()[:12]) for n, v in os.environ.items()), 'own group': os.getpgrp() == os.getpid(), 'session': os.getsid(0),
                 'umask': os.umask(0), 'nice': os.nice(0), 'blocked': sorted(int(s) for s in signal.pthread_sigmask(signal.SIG_BLOCK, [])),
-                'ignored': sorted(int(s) for s in signal.valid_signals() if signal.getsignal(s) == signal.SIG_IGN), 'streams': [kind(0), kind(1), kind(2)],
+                'ignored': sorted(int(s) for s in signal.valid_signals() if signal.getsignal(s) == signal.SIG_IGN), 'streams': [(kind(fd), fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE) for fd in range(3)],
                 'open': [fd for fd in range(3, 256) if kind(fd) != 'closed'], 'limits': [resource.getrlimit(r) for r in (resource.RLIMIT_NOFILE, resource.RLIMIT_CORE)]}
         open(sys.argv[1], 'w').write(json.dumps(seen, sort_keys=True))
         """
@@ -64,12 +67,19 @@ final class MCPCommandProcessTests: XCTestCase {
         }
         func shell(_ line: String) -> (StartsAProgram) -> Void { { $0.executableURL = URL(fileURLWithPath: "/bin/sh"); $0.arguments = ["-c", line] } }
         func streams(_ stream: @escaping () -> Any?) -> (StartsAProgram) -> Void { { $0.standardInput = stream(); $0.standardOutput = stream(); $0.standardError = stream() } }
+        func closed() -> FileHandle {
+            let descriptor = open("/dev/zero", O_RDWR), handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+            close(descriptor)
+            return handle
+        }
         let ways: [(String, start: Bool, ignoring: Bool, (StartsAProgram) -> Void)] = [
             ("as it is", true, false, { _ in }), ("signals that the parent ignores or blocks", true, true, { _ in }),
             ("no streams", true, false, streams { nil }), ("the null device", true, false, streams { FileHandle.nullDevice }), ("pipes", true, false, streams { Pipe() }),
             ("one pipe for both", true, false, { let pipe = Pipe(); $0.standardOutput = pipe; $0.standardError = pipe }),
             ("a file", true, false, { let handle = FileHandle(forUpdatingAtPath: text.path); $0.standardOutput = handle; $0.standardError = handle }),
-            ("an empty environment", true, false, { $0.environment = [:] }), ("an environment", true, false, { $0.environment = ["A": "b=c", "PATH": "/bin"] }),
+            ("a stream that is closed", true, false, { $0.standardInput = closed() }), ("three of them", true, false, streams(closed)),
+            ("an empty environment", true, false, { $0.environment = [:] }), ("a variable without a name", true, false, { $0.environment = ["": "x", "PATH": "/bin"] }),
+            ("one with = in its name", true, false, { $0.environment = ["A=B": "c", "PATH": "/bin"] }), ("an environment", true, false, { $0.environment = ["A": "b=c", "PATH": "/bin"] }),
             ("exit 3", true, false, shell("exit 3")), ("exit 255", true, false, shell("exit 255")), ("KILL", true, false, shell("kill -KILL $$")), ("TERM", true, false, shell("kill -TERM $$")),
             ("no such program", false, false, { $0.executableURL = folder.appendingPathComponent("none") }), ("a folder", false, false, { $0.executableURL = folder }),
             ("a file that is no program", false, false, { $0.executableURL = text }),
@@ -78,6 +88,42 @@ final class MCPCommandProcessTests: XCTestCase {
             let both = seen(ignoring: ignoring, set)
             XCTAssertEqual(both[1], both[0], what)
             XCTAssertEqual(both[0] != "not started", starts, "\(what): \(both[0])")
+        }
+    }
+
+    /// Without an environment of its own a program gets that of its parent, also what no dictionary of strings can hold.
+    // spectra-scenario: js-execution / A program is started as Foundation starts it / an environment that is no text
+    func testTheEnvironmentIsHandedOnByteForByte() throws {
+        let entries: [[UInt8]] = [Array("=without a name".utf8), Array("NO EQUALS SIGN".utf8), Array("TWICE=1".utf8), Array("TWICE=2".utf8), Array("BYTES=a".utf8) + [0xFF, 0x62], [0xFE, 0x3D, 0x31], Array("K=\u{e9}".utf8)]
+        let own = UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>.allocate(capacity: entries.count + 1)
+        for (index, entry) in entries.enumerated() { own[index] = (entry + [0]).withUnsafeBufferPointer { strdup(UnsafeRawPointer($0.baseAddress!).assumingMemoryBound(to: CChar.self)) } }
+        own[entries.count] = nil
+        defer { for index in entries.indices { free(own[index]) }; own.deallocate() }
+        let seen = try [Process() as StartsAProgram, MCPCommandProcess(useMCPIsolation: false)].map { child -> Data in
+            let out = Pipe()
+            child.executableURL = URL(fileURLWithPath: "/usr/bin/env"); child.arguments = []; child.standardOutput = out
+            let before = placeOfTheEnvironment().pointee
+            placeOfTheEnvironment().pointee = own
+            defer { placeOfTheEnvironment().pointee = before }
+            try child.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            child.waitUntilExit()
+            return data
+        }
+        XCTAssertEqual(seen[0], Data(entries.map { $0 + [0x0A] }.joined()))
+        XCTAssertEqual(seen[1], seen[0])
+    }
+
+    /// `Process` ends the whole program for a NUL; here it is an error, and nothing is started.
+    // spectra-scenario: js-execution / A program is started as Foundation starts it / a NUL in what it is given
+    func testANULInWhatAProgramIsGivenIsAnError() {
+        for isolated in [false, true] {
+            let argument = fixture("pass", isolated: isolated), name = fixture("pass", isolated: isolated), value = fixture("pass", isolated: isolated)
+            argument.arguments?.append("a\0b"); name.environment = ["A\0B": "1"]; value.environment = ["A": "1\02"]
+            for child in [argument, name, value] {
+                XCTAssertThrowsError(try child.run()) { XCTAssertEqual(($0 as NSError).code, Int(EINVAL)) }
+                XCTAssertEqual(child.processIdentifier, 0)
+            }
         }
     }
 

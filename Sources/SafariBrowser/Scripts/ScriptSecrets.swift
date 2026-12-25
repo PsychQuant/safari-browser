@@ -43,6 +43,15 @@ struct ScriptSecrets: Sendable {
         forms.reduce(text) { $0.replacingOccurrences(of: $1, with: Self.mark, options: .literal) }
     }
 
+    /// An address is shown up to its first `?` or `#`. When that is in a secret, the text without the secret has to have it
+    /// still, or what stands behind it would be shown.
+    func redactedInAddress(_ address: String) -> String {
+        forms.reduce(address) { text, form in
+            let end = form.unicodeScalars.first { $0 == "?" || $0 == "#" }.map { String($0) } ?? ""
+            return text.replacingOccurrences(of: form, with: Self.mark + end, options: .literal)
+        }
+    }
+
     func redacted(_ results: [StepResult]) -> [StepResult] {
         results.map { result in
             switch result.status {

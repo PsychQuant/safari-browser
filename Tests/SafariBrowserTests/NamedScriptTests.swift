@@ -304,6 +304,11 @@ final class NamedScriptTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("other/.safari-browser/scripts"), withDestinationURL: root.appendingPathComponent("gone"))
         XCTAssertThrowsError(try library(in: "other").list())
         XCTAssertThrowsError(try library(in: "other").find("form")) { XCTAssertTrue(message($0).contains("leads nowhere"), message($0)) }
+        // The folder is inside of such a link.
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("third/.git"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("third/.safari-browser"), withDestinationURL: root.appendingPathComponent("gone"))
+        XCTAssertThrowsError(try library(in: "third").list())
+        XCTAssertThrowsError(try library(in: "third").find("form")) { XCTAssertTrue(message($0).contains("leads nowhere"), message($0)) }
         try FileManager.default.createDirectory(at: project.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: project)
         XCTAssertThrowsError(try library().list()) { XCTAssertTrue(message($0).contains(".safari-browser/scripts"), message($0)) }
@@ -795,11 +800,19 @@ final class NamedScriptTests: XCTestCase {
         }
     }
 
+    /// An address is cut at its first `?` or `#` also when that is in the secret, or what stands behind it would be shown.
+    // spectra-scenario: script-library / Secrets / an address that ends inside of a secret
+    func testAnAddressEndsWhereItEndsAlsoInsideOfASecret() {
+        for (secret, path, shown) in [("pa#ss", "u/pa#ss&token=XYZ", "u/(secret)#…"), ("a?b#c", "u/a?b#c/XYZ", "u/(secret)?…"), ("pass", "u/pass?token=XYZ", "u/(secret)?…"), ("XYZ", "u/a#XYZ", "u/a#…")] {
+            XCTAssertEqual(URLText.$secretsOut.withValue(ScriptSecrets([secret]).redactedInAddress) { URLText.redactURL("https://a.example/" + path) }, "https://a.example/" + shown)
+        }
+    }
+
     // spectra-scenario: script-library / Secrets / a long value in the address of a page
     func testAnAddressIsShortenedAfterTheSecretIsTakenOut() async throws {
         let token = String(repeating: "Ab3-", count: 75), address = "https://a.example/verify/" + token
         XCTAssertTrue(JSCommand.navigationNote(for: address).contains("Ab3-"), "premise: it is longer than what is shown")
-        let note = URLText.$secretsOut.withValue(ScriptSecrets([token]).redacted) { JSCommand.navigationNote(for: address) }
+        let note = URLText.$secretsOut.withValue(ScriptSecrets([token]).redactedInAddress) { JSCommand.navigationNote(for: address) }
         XCTAssertTrue(note.contains("https://a.example/verify/(secret))") && !note.contains("Ab3-"), note)
         // The step itself: its code goes there, so no answer comes back, and the tab has the new address.
         try write("go", ##"{"params": {"t": {"secret": true}}, "steps": [{"cmd": "js", "args": ["location = '/verify/' + $t"]}, {"cmd": "get url"}]}"##, to: project)
@@ -838,6 +851,11 @@ final class NamedScriptTests: XCTestCase {
             _ = try await SafariBridge.$scriptTimeLimit.withValue(0.3) { try await SafariBridge.osascript(["-"], input: "delay 5") }
             XCTFail("it has to end")
         } catch is SafariBrowserError {}
+        // A program that ends without reading all of it (more than a pipe holds) does not end this one with a signal.
+        let before = signal(SIGPIPE, SIG_DFL)
+        defer { signal(SIGPIPE, before) }
+        _ = try await SafariBridge.runProcessWithTimeout("/usr/bin/true", [], timeout: 30, input: Data(count: 200_000))
+        try await Task.sleep(nanoseconds: 300_000_000)   // the writer is on a thread of its own
     }
 
     // MARK: The commands

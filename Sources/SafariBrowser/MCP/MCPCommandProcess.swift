@@ -56,38 +56,43 @@ final class MCPCommandProcess: @unchecked Sendable {
             throw failure(EINVAL, "Command streams must be Pipe, FileHandle or nil")
         }
 
-        let inherited = ProcessInfo.processInfo.environment
-        var childEnvironment = environment ?? inherited
+        // Without an environment of its own (nil) the child gets the one of its parent byte for byte: a dictionary of
+        // strings has no place for bytes that are no text, for an entry without a name, or for a name that is there twice.
+        var childEnvironment = environment
         var childArguments = arguments ?? []
         if useMCPIsolation {
+            let inherited = ProcessInfo.processInfo.environment
             // Call-site overrides must not silently drop the current worker context.
-            for key in [MCPWorkerContext.directKey, MCPWorkerContext.imageKey] {
-                if let value = inherited[key] { childEnvironment[key] = value }
+            for key in [MCPWorkerContext.directKey, MCPWorkerContext.imageKey] where childEnvironment != nil {
+                if let value = inherited[key] { childEnvironment?[key] = value }
             }
             childArguments = try MCPWorkerContext.subprocessArguments(
-                executable: executableURL, arguments: childArguments, environment: childEnvironment)
+                executable: executableURL, arguments: childArguments, environment: childEnvironment ?? inherited)
         }
         let argv = [executableURL.path] + childArguments
-        guard argv.allSatisfy({ !$0.utf8.contains(0) }), childEnvironment.allSatisfy({
-            !$0.key.isEmpty && !$0.key.contains("=") && !$0.key.utf8.contains(0) && !$0.value.utf8.contains(0)
-        }) else { throw failure(EINVAL, "Command arguments or environment contain invalid strings") }
+        let ownEnvironment = childEnvironment?.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value)" }
+        // What comes after a NUL would not arrive. `Process` ends the whole program for one.
+        guard (argv + (ownEnvironment ?? [])).allSatisfy({ !$0.utf8.contains(0) }) else {
+            throw failure(EINVAL, "Command arguments or environment contain invalid strings")
+        }
 
-        var descriptors: [Int32] = []
         var childPipeEnds: [FileHandle] = []
-        defer { for fd in descriptors { Darwin.close(fd) } }
-        for (index, stream) in streams.enumerated() {
-            let original: Int32
-            var ownedOriginal = false
+        // nil is the null device, which `Process` gives for a stream that is closed as well. All of them are looked at before
+        // a descriptor is made: a new one can get the number of a closed one.
+        let given: [Int32?] = streams.enumerated().map { index, stream in
             if let pipe = stream as? Pipe {
                 let end = index == 0 ? pipe.fileHandleForReading : pipe.fileHandleForWriting
-                original = end.fileDescriptor
                 childPipeEnds.append(end)
-            } else if let handle = stream as? FileHandle, handle !== FileHandle.nullDevice { // that one has no descriptor
-                original = handle.fileDescriptor
-            } else {
-                original = Darwin.open("/dev/null", index == 0 ? O_RDONLY : O_WRONLY)
-                ownedOriginal = true
+                return end.fileDescriptor
             }
+            guard let handle = stream as? FileHandle, handle !== FileHandle.nullDevice else { return nil } // that one has no descriptor
+            return fcntl(handle.fileDescriptor, F_GETFD) < 0 ? nil : handle.fileDescriptor
+        }
+        var descriptors: [Int32] = []
+        defer { for fd in descriptors { Darwin.close(fd) } }
+        for descriptor in given {
+            let ownedOriginal = descriptor == nil
+            let original = descriptor ?? Darwin.open("/dev/null", O_RDWR)
             guard original >= 0 else { throw failure(EBADF, "Command stream descriptor is invalid") }
             let duplicate = fcntl(original, F_DUPFD_CLOEXEC, 3)
             let savedError = errno
@@ -136,7 +141,7 @@ final class MCPCommandProcess: @unchecked Sendable {
         error = posix_spawnattr_setflags(&attributes, Int16(flags))
         guard error == 0 else { throw failure(error, "Command spawn flags could not be configured") }
         let argvPointers = argv.map { strdup($0) } + [nil]
-        let envPointers = childEnvironment.sorted(by: { $0.key < $1.key }).map { strdup("\($0.key)=\($0.value)") } + [nil]
+        let envPointers = (ownEnvironment ?? []).map { strdup($0) } + [nil]
         defer {
             for pointer in argvPointers { free(pointer) }
             for pointer in envPointers { free(pointer) }
@@ -147,7 +152,8 @@ final class MCPCommandProcess: @unchecked Sendable {
         var pid: pid_t = 0
         error = argvPointers.withUnsafeBufferPointer { argvBuffer in
             envPointers.withUnsafeBufferPointer { envBuffer in
-                posix_spawn(&pid, executableURL.path, &actions, &attributes, argvBuffer.baseAddress!, envBuffer.baseAddress!)
+                posix_spawn(&pid, executableURL.path, &actions, &attributes, argvBuffer.baseAddress!,
+                            ownEnvironment == nil ? UnsafePointer(environ) : envBuffer.baseAddress!)
             }
         }
         guard error == 0 else { throw failure(error, "Command launch failed: \(String(cString: strerror(error)))") }
