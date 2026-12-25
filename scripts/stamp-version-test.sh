@@ -24,7 +24,7 @@ export TMPDIR="$TMPROOT/tmp"
 mkdir -p "$TMPDIR"
 
 ok()   { PASS=$((PASS + 1)); echo "  ok   $1"; }
-fail() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && echo "       $2"; }
+fail() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; if [ -n "${2:-}" ]; then echo "       $2"; fi; }
 
 assert_eq() { # name expected actual
   if [ "$2" = "$3" ]; then ok "$1"; else fail "$1" "expected [$2] got [$3]"; fi
@@ -44,6 +44,10 @@ new_repo() { # dir
     git add -A && git commit -q -m one && git tag v1.2.3
     echo .build/ >> .git/info/exclude   # the lock file stays there; the real tree ignores .build too
   )
+}
+# Runs a command and ends it after 20 seconds, so that a run that waits for a lock for ever is a failure and no hang.
+ends_soon() {
+  perl -e 'my $p = fork; if (!$p) { exec @ARGV; exit 127 } $SIG{ALRM} = sub { kill 9, $p }; alarm 20; waitpid $p, 0; exit($? & 127 ? 124 : $? >> 8)' "$@"
 }
 placeholder_back() { # dir
   [ "$(cat "$1/$FILE")" = "$PLACEHOLDER" ]
@@ -211,11 +215,13 @@ PID=$!
 N=0; while [ $N -lt 50 ] && [ "$(cat "$R/$FILE")" = "$COMMITTED" ]; do sleep 0.1; N=$((N + 1)); done
 CHILDREN="$(pgrep -P "$PID" 2>/dev/null)"
 kill -KILL "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
-[ -n "$CHILDREN" ] && kill $CHILDREN 2>/dev/null
+# Its command (the sleep) still runs, as a compiler would: it must not have the lock.
+[ -n "$CHILDREN" ] && kill -0 $CHILDREN 2>/dev/null && ok "the command of the killed run is still there" || fail "the command of the killed run is still there"
 assert_eq "the stamp changes only the value line" "$STAMPED" "$(cat "$R/$FILE")"
 assert_eq "the lock file still names the killed run" "$PID" "$(cat "$R/.build/stamp-version.lockfile" 2>/dev/null)"
 rm -f "$R"/tmp/stamp-version.*   # the killed run's backup: nothing can clean up after SIGKILL
-OUT="$(cd "$R" && TMPDIR="$R/tmp" "$SCRIPT" "$FILE" -- cat "$FILE" 2>"$TMPROOT/killed-stderr")"; CODE=$?
+OUT="$(cd "$R" && TMPDIR="$R/tmp" ends_soon "$SCRIPT" "$FILE" -- cat "$FILE" 2>"$TMPROOT/killed-stderr")"; CODE=$?
+[ -n "$CHILDREN" ] && kill $CHILDREN 2>/dev/null
 assert_eq "the run after a killed one succeeds" "0" "$CODE"
 assert_eq "the run after a killed one stamps the clean version, not -dirty" "$STAMPED" "$OUT"
 case "$(cat "$TMPROOT/killed-stderr")" in *"left behind"*) ok "it says it found a stamp left behind" ;; *) fail "it says it found a stamp left behind" "$(cat "$TMPROOT/killed-stderr")" ;; esac
@@ -239,6 +245,7 @@ placeholder_back "$R" && ok "a leftover stamp is replaced by the placeholder" ||
 R="$TMPROOT/race"; new_repo "$R"; M="$TMPROOT/race-marks"; mkdir -p "$M"
 for ROUND in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   # what a killed run leaves: of this version, and of the one before it
+  printf 'enum BuildVersion { static let value = "v0.9.0-3-gabcdef1" }\n' > "$R/$FILE"
   mkdir -p "$R/.build/stamp-version.lock"; echo 999999 > "$R/.build/stamp-version.lock/pid"; echo 999999 > "$R/.build/stamp-version.lockfile"
   PIDS=""
   for RUN in 1 2 3 4; do
@@ -247,10 +254,34 @@ for ROUND in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   done
   for PID in $PIDS; do wait "$PID" || echo "$ROUND" >> "$M/failed"; done
 done
+assert_eq "one run of each round, the first, finds the stamp that was left" "15" "$(grep -c 'v0.9.0-3-gabcdef1.*left behind' "$M/stderr")"
 assert_eq "no two runs are inside at once after a killed one" "0" "$(cat "$M/overlaps" 2>/dev/null | wc -l | tr -d ' ')"
 assert_eq "every one of them runs its command" "" "$(cat "$M/failed" 2>/dev/null; grep cannot "$M/stderr" | sort | uniq -c)"
 assert_eq "every one of them sees the clean version" "60 enum BuildVersion { static let value = \"v1.2.3\" }" "$(sort "$M/saw" | uniq -c | sed 's/^ *//')"
 placeholder_back "$R" && ok "placeholder restored after all of them" || fail "placeholder restored after all of them" "$(cat "$R/$FILE")"
+
+# spectra-scenario: build-and-install / Two builds at once in one tree take turns
+# 19. git can leave a process behind: with core.fsmonitor it starts a daemon, which had the descriptor of the lock and
+# held it for as long as it ran. Every later run waited for a run that had ended.
+R="$TMPROOT/daemon"; new_repo "$R"; mkdir -p "$TMPROOT/fakebin"; REAL_GIT="$(command -v git)"
+printf '#!/bin/bash\nsleep 40 > /dev/null 2>&1 &\necho $! >> "%s"\nexec "%s" "$@"\n' "$TMPROOT/daemons" "$REAL_GIT" > "$TMPROOT/fakebin/git"
+chmod 755 "$TMPROOT/fakebin/git"
+OUT="$(cd "$R" && PATH="$TMPROOT/fakebin:$PATH" ends_soon "$SCRIPT" "$FILE" -- cat "$FILE" 2>/dev/null)"
+assert_eq "a run whose git leaves a process behind succeeds" 'enum BuildVersion { static let value = "v1.2.3" }' "$OUT"
+kill -0 $(cat "$TMPROOT/daemons") 2>/dev/null && ok "that process still runs" || fail "that process still runs"
+OUT="$(cd "$R" && ends_soon "$SCRIPT" "$FILE" -- cat "$FILE" 2>"$TMPROOT/daemon-stderr")"; CODE=$?
+assert_eq "the next run does not wait for it" "0 " "$CODE $(grep waiting "$TMPROOT/daemon-stderr")"
+kill $(cat "$TMPROOT/daemons") 2>/dev/null
+
+# 20. a place where no lock can be taken is an error, and not a run that waits for ever
+# (a pipe has no locks; a file system without them answers the same)
+R="$TMPROOT/nolock"; new_repo "$R"; mkdir -p "$R/.build"; ln -s /dev/fd/8 "$R/.build/stamp-version.lockfile"
+exec 8> >(cat > /dev/null)
+ERR="$(cd "$R" && ends_soon "$SCRIPT" "$FILE" -- true 2>&1 >/dev/null)"; CODE=$?
+exec 8>&-
+assert_eq "a lock that cannot be taken ends the run" "2" "$CODE"
+assert_match "it says so" "cannot lock .build/stamp-version.lockfile" "$ERR"
+placeholder_back "$R" && ok "and the file was not stamped" || fail "and the file was not stamped" "$(cat "$R/$FILE")"
 
 # 16. no case left a backup behind. Cases 6, 9, 12 and 14 use a TMPDIR of their own and check it
 # themselves (12 keeps its backup on purpose); every other case used the suite's TMPDIR.

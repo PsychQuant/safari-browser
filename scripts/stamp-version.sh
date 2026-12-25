@@ -31,6 +31,8 @@
 #     which no trap sees. So nobody has to find out that an owner is dead and remove its lock:
 #     with a lock directory two runs could do that at once, and both stamped. The file holds
 #     the owner's pid, for the message only, and stays.
+#     The lock ends only when nobody has its descriptor any more. So what can go on running after
+#     this script does not get it: the command, and git, which with core.fsmonitor leaves a daemon.
 #   - A stamp found in the file while holding the lock was left by such a killed run: no
 #     other run can be stamping. It is reset to the placeholder before the tree is described,
 #     so it neither makes this run `-dirty` nor gets backed up as the original.
@@ -65,9 +67,16 @@ set_value() {
 
 LOCK=".build/stamp-version.lockfile"
 # Descriptor 9 has the lock. Bash cannot take one itself; one that perl takes on an inherited descriptor belongs to the
-# open file and stays when perl ends. (`lockf` on a descriptor is not in every macOS.) Status 1: another run has it.
-try_lock() { perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)'; }
+# open file and stays when perl ends. (`lockf` on a descriptor is not in every macOS.) With the lock, the pid of this
+# script takes the place of what the file held. Status 1: another run has it; 3: no lock can be taken there at all.
+try_lock() {
+  perl -MFcntl=:flock -MErrno=EWOULDBLOCK -e 'open(my $f, ">&=", 9) or exit 2;
+    flock($f, LOCK_EX | LOCK_NB) or exit($! == EWOULDBLOCK ? 1 : 3);
+    truncate($f, 0); syswrite($f, getppid() . "\n");'
+}
 release_lock() { exec 9>&-; }
+# In a shell of its own: with `command git "$@" 9>&-` bash 3.2 keeps a copy of the descriptor that git gets.
+git() { (exec 9>&-; exec git "$@"); }
 
 # --- take turns with other runs in this tree ------------------------------------------
 # The traps are set first, so that a signal while waiting, or while the lock is held,
@@ -111,7 +120,6 @@ while :; do
   fi
   sleep 0.2
 done
-echo "$$" > "$LOCK"
 
 # Holding the lock, a stamp in the file can only have been left by a killed run.
 LEFT="$(value_of "$FILE")"
