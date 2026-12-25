@@ -33,6 +33,12 @@ struct JSCommand: AsyncParsableCommand {
         }
     }
 
+    /// Where the notes of a run go; stderr without it.
+    @TaskLocal static var note: (@Sendable (String) -> Void)?
+    private static func write(_ text: String) {
+        if let note { note(text) } else { FileHandle.standardError.write(Data(text.utf8)) }
+    }
+
     private func runCommand() async throws {
         let jsCode: String
         if let file {
@@ -45,6 +51,39 @@ struct JSCommand: AsyncParsableCommand {
             jsCode = code!
         }
 
+        // #82: the code navigated — reported, and there is no result. Printing nothing is right; writing
+        // nothing over a file the user named is too: `--output` used to truncate it to zero bytes and exit 0.
+        guard let result = try await outcome(of: jsCode) else {
+            if let output {
+                throw SafariBrowserError.appleScriptFailed(
+                    "The page navigated away while the code ran, so there is no result to write. \(output) was left as it was.")
+            }
+            return
+        }
+
+        if let output {
+            let path = (output as NSString).expandingTildeInPath
+            try result.write(toFile: path, atomically: true, encoding: .utf8)
+            FileHandle.standardError.write(Data("Written \(result.count) bytes to \(output)\n".utf8))
+        } else if !result.isEmpty {
+            print(result)
+        }
+    }
+
+    private func outcome(of jsCode: String) async throws -> String? {
+        try await BackgroundTabs.check(target, for: .changes)
+        let (named, firstMatch, _) = target.resolveWithFirstMatch()
+        return try await Self.value(of: jsCode, in: named, firstMatch: firstMatch, warnWriter: Self.write,
+                                    profile: target.resolveProfile(), inChunks: large || output != nil)
+    }
+
+    /// What the code gives, as `run` prints it; nil when the code took the page to another address. A `js` step that `exec`
+    /// runs in its own process comes here as well (#283): there is one way to run code, so the same code has one answer.
+    /// Its target was settled before, and against the profile. `given` is what the user gave.
+    static func value(
+        of jsCode: String, in initialTarget: SafariBridge.TargetDocument, given: (target: SafariBridge.TargetDocument, profile: String?)? = nil,
+        firstMatch: Bool, warnWriter: ((String) -> Void)?, profile within: String? = nil, inChunks: Bool = false
+    ) async throws -> String? {
         // Resolve once at the command boundary so (a) `--first-match`
         // multi-match fires its stderr warning at most once and (b)
         // downstream internal `doJavaScript` calls (store/read-length/
@@ -60,15 +99,19 @@ struct JSCommand: AsyncParsableCommand {
         // `.windowTab` cost one full enumeration per step (six round-trips).
         // #255: the default path now needs one `do JavaScript` after the
         // anchor; `--large` / `--output` still issue several.
-        try await BackgroundTabs.check(target, for: .changes)
-        let (initialTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
-        let within = target.resolveProfile()
-        let documentTarget = try await SafariBridge.resolveToAnchoredTarget(
-            initialTarget,
-            firstMatch: firstMatch,
-            warnWriter: warnWriter,
-            profile: within
-        )
+        let documentTarget: SafariBridge.TargetDocument
+        do {
+            documentTarget = try await SafariBridge.resolveToAnchoredTarget(
+                initialTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: within)
+        } catch let error as SafariBrowserError {
+            // The current tab of a window could not be read. The command goes on without it when the user gave a position
+            // or a profile, and stops when they gave the id (#283).
+            guard let given, case .documentNotFound = error, case .windowID(let id, nil, let pinnedFrom) = initialTarget else { throw error }
+            switch given.target {
+            case .frontWindow, .windowIndex: documentTarget = initialTarget
+            default: throw SafariBridge.currentTabNotRead(ofWindowID: id, pinnedFrom: pinnedFrom, profile: given.profile)
+            }
+        }
         // #482: a window that Safari gives no id for is a number of Safari's own by now. The reads of the address would
         // count it within the profile once more.
         let profile: String?
@@ -76,35 +119,19 @@ struct JSCommand: AsyncParsableCommand {
         case .windowIndex, .windowTab: profile = nil
         default: profile = within
         }
-        let outcome: String?
         do {
-            if large || output != nil {
-                outcome = try await runLargePath(jsCode, target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+            if inChunks {
+                return try await runLargePath(jsCode, target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             } else {
-                outcome = try await runNonLargePath(
+                return try await runNonLargePath(
                     jsCode, target: documentTarget, firstMatch: firstMatch,
                     warnWriter: warnWriter, profile: profile)
             }
         } catch let error as SafariBrowserError {
-            throw Self.anchoredFailure(error, original: initialTarget, anchored: documentTarget)
-        }
-
-        // #82: the code navigated — reported, and there is no result. Printing nothing is right; writing
-        // nothing over a file the user named is too: `--output` used to truncate it to zero bytes and exit 0.
-        guard let result = outcome else {
-            if let output {
-                throw SafariBrowserError.appleScriptFailed(
-                    "The page navigated away while the code ran, so there is no result to write. \(output) was left as it was.")
-            }
-            return
-        }
-
-        if let output {
-            let path = (output as NSString).expandingTildeInPath
-            try result.write(toFile: path, atomically: true, encoding: .utf8)
-            FileHandle.standardError.write(Data("Written \(result.count) bytes to \(output)\n".utf8))
-        } else if !result.isEmpty {
-            print(result)
+            // A window id that was read for `--window N` knows that N, and what the user gave may not any more.
+            var original = given?.target ?? initialTarget
+            if case .windowID(_, _, .some) = initialTarget { original = initialTarget }
+            throw Self.anchoredFailure(error, original: original, anchored: documentTarget)
         }
     }
 
@@ -147,7 +174,7 @@ struct JSCommand: AsyncParsableCommand {
             guard case .documentNotFound = error else { return error }
             switch original {
             case .windowTab(let w, let t):
-                return .anchoredTargetChanged(target: "window \(w) tab \(t) (window id \(windowID))")
+                return .anchoredTargetChanged(target: "window \(w) tab \(t) (window id \(windowID) at command start)")
             case .documentIndex(let n):
                 return .anchoredTargetChanged(target: "document \(n) (window id \(windowID) tab \(tab) at command start)")
             case .windowID(let w, let t?, let pinnedFrom):
@@ -178,7 +205,7 @@ struct JSCommand: AsyncParsableCommand {
     /// form compiles locally, the input is over the hint's size limit, or the hint cannot be
     /// computed, both are tried in turn (the old behaviour): a form Safari did parse but whose
     /// reply was lost, with the URL unchanged, can still run twice.
-    private func runNonLargePath(
+    private static func runNonLargePath(
         _ jsCode: String,
         target initialTarget: SafariBridge.TargetDocument,
         firstMatch: Bool,
@@ -290,7 +317,7 @@ struct JSCommand: AsyncParsableCommand {
     /// empty. An empty answer cannot tell "too long to hand back" from "the slot is gone", and a plain
     /// answer cannot be checked; chunks can, so every read is a chunk now (a result of 131073 to 262144
     /// units is one chunk, so one read, as before).
-    private func readStoredResult(
+    private static func readStoredResult(
         slot: ResultSlot,
         length: Int,
         target documentTarget: SafariBridge.TargetDocument,
@@ -435,7 +462,7 @@ struct JSCommand: AsyncParsableCommand {
     /// wrapper would have reported through are gone with the old document. Say
     /// so on stderr so stdout stays empty for scripts.
     static func reportNavigation(to url: String) {
-        FileHandle.standardError.write(Data(navigationNote(for: url).utf8))
+        write(navigationNote(for: url))
     }
 
     /// Pure message builder so the wording is testable without capturing stderr.
@@ -457,7 +484,7 @@ struct JSCommand: AsyncParsableCommand {
     /// owner: here, by the caller of this method.
     /// Pinned by the `--large ""` cases in Tests/e2e-csp.sh and by
     /// `ResultSlotCommandTests.testLargeEmptyResultIsEmptyNotAnError`.
-    private func runLargePath(
+    private static func runLargePath(
         _ jsCode: String,
         target initialTarget: SafariBridge.TargetDocument,
         firstMatch: Bool,
@@ -513,7 +540,7 @@ struct JSCommand: AsyncParsableCommand {
         }
     }
 
-    private func runLargePath(
+    private static func runLargePath(
         _ jsCode: String,
         slot: ResultSlot,
         before: TabBefore?,
@@ -591,7 +618,7 @@ struct JSCommand: AsyncParsableCommand {
     /// error:` form (matching the non-large path) with the CSP hint when
     /// the user code itself called eval()/new Function() on a strict-CSP
     /// page.
-    private func throwLargeRuntimeErrorIfAny(
+    private static func throwLargeRuntimeErrorIfAny(
         slot: ResultSlot,
         following target: inout SafariBridge.TargetDocument,
         firstMatch: Bool

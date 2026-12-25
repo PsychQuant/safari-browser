@@ -99,7 +99,7 @@ struct ExecCommand: AsyncParsableCommand {
         // never runs.
         if target.markTabResolved(env: environment) != .off,
            (try? ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)) != nil {
-            note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `safari-browser daemon stop` and then `safari-browser daemon start`), so no marker is applied around the run.\n")
+            note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process or has a `before` or an `after`, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `safari-browser daemon stop` and then `safari-browser daemon start`), so no marker is applied around the run.\n")
         }
         let interpreter = ScriptInterpreter(maxSteps: maxSteps, dispatcher: stepDispatcher)
         let results = try await interpreter.run(source: source, target: target)
@@ -110,7 +110,8 @@ struct ExecCommand: AsyncParsableCommand {
     /// that names no target flag of its own and is not `documents` (which lists every tab).
     static func usesExecLevelTarget(_ steps: [ScriptStep], marked: Bool) -> Bool {
         marked || steps.contains { step in
-            step.cmd != "documents" && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
+            // A check of a `documents` step looks at a tab, though the step does not (#493).
+            (step.cmd != "documents" || step.before != nil || step.after != nil) && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
         }
     }
 
@@ -136,6 +137,8 @@ struct ExecCommand: AsyncParsableCommand {
     /// script whose steps would partially fail, or quietly differ, in the daemon path.
     static func allStepsRunInProcess(_ steps: [ScriptStep]) -> Bool {
         for step in steps {
+            // An older daemon does not know the checks of a step, and none of them may be missed (#493).
+            if step.before != nil || step.after != nil { return false }
             // A step with an argument that begins with a variable has no shape until it runs
             // (`$code` may become `-1`), and a refusal at run time comes after earlier steps have
             // already run and cannot fall back — so such a step is not sent to the daemon (#220).

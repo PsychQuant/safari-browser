@@ -780,13 +780,7 @@ enum SafariBridge {
                 _ = try await resolveNativeTarget(
                     from: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
                 guard let anchor = await readWindowAnchor(windowID: windowID) else {
-                    // #354 verify F4: an id an `exec --window N` step received names that N.
-                    throw SafariBrowserError.documentNotFound(
-                        pattern: "\(windowIDDescription(windowID, tab: nil, pinnedFrom: pinnedFrom)) (profile: \"\(profile)\")",
-                        availableDocuments: [
-                            "(could not read the current tab of window id \(windowID): no tabs, or Safari did not answer; "
-                                + "run `safari-browser documents --json` for window ids)",
-                        ])
+                    throw currentTabNotRead(ofWindowID: windowID, pinnedFrom: pinnedFrom, profile: profile)
                 }
                 return .anchoredCurrentTab(windowID: windowID, tabInWindow: anchor.currentTabIndex,
                                            profile: profile)
@@ -839,16 +833,23 @@ enum SafariBridge {
                 return .resolvedTab(windowID: windowID, tabInWindow: tab, rematch: nil, profile: profile)
             }
             guard let anchor = await readWindowAnchor(windowID: windowID) else {
-                throw SafariBrowserError.documentNotFound(
-                    pattern: windowIDDescription(windowID, tab: nil, pinnedFrom: pinnedFrom),
-                    availableDocuments: [
-                        "(could not read the current tab of window id \(windowID): no such window, no tabs, "
-                            + "or Safari did not answer; run `safari-browser documents --json` for window ids)",
-                    ])
+                throw currentTabNotRead(ofWindowID: windowID, pinnedFrom: pinnedFrom, profile: nil)
             }
             return .anchoredCurrentTab(windowID: windowID, tabInWindow: anchor.currentTabIndex,
                                        profile: profile)
         }
+    }
+
+    /// The error for a window id whose current tab could not be read. With a profile the window was found among those of
+    /// the profile before. #354 verify F4: an id that an `exec --window N` step received names that N.
+    static func currentTabNotRead(ofWindowID windowID: Int, pinnedFrom: TargetDocument.PinnedFrom?, profile: String?) -> SafariBrowserError {
+        let name = windowIDDescription(windowID, tab: nil, pinnedFrom: pinnedFrom), found = !(profile ?? "").isEmpty
+        return .documentNotFound(
+            pattern: name + (found ? " (profile: \"\(profile!)\")" : ""),
+            availableDocuments: [
+                "(could not read the current tab of window id \(windowID): \(found ? "" : "no such window, ")no tabs, "
+                    + "or Safari did not answer; run `safari-browser documents --json` for window ids)",
+            ])
     }
 
     // MARK: - Focus-existing (Group 8: open default)
@@ -5415,11 +5416,12 @@ enum SafariBridge {
     /// On timeout: SIGTERM → 1s grace → SIGKILL → throws `.processTimedOut`.
     /// Prevents `process.waitUntilExit()` from hanging forever when the child
     /// (osascript, /bin/sh) is blocked on Safari / System Events (see #19).
-    private static func runProcessWithTimeout(
+    static func runProcessWithTimeout(
         _ executable: String,
         _ arguments: [String],
         timeout: TimeInterval,
-        stderrWriter: (@Sendable (String) -> Void)? = nil
+        stderrWriter: (@Sendable (String) -> Void)? = nil,
+        input: Data? = nil
     ) async throws -> String {
         // #19 F1 + R2-F1' + R2-F1'': reject any timeout that can't survive the
         // UInt64(timeout * 1e9) conversion or that rounds to 0 nanoseconds.
@@ -5441,8 +5443,16 @@ enum SafariBridge {
         let stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
+        // #493: a script that must not be in an argument. It is written on a thread of its own, because a child that
+        // does not read would stop the writer before the watchdog below exists.
+        let stdin = input.map { _ in Pipe() }
+        if let stdin { process.standardInput = stdin }
 
         try PerformanceTrace.span(.processSpawn) { try process.run() }
+        if let input, let writer = stdin?.fileHandleForWriting {
+            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+            DispatchQueue.global().async { try? writer.write(contentsOf: input); try? writer.close() }
+        }
 
         // Watchdog: terminate subprocess if timeout expires.
         // Killing the process causes its stdout/stderr pipes to close, which unblocks
@@ -5815,8 +5825,8 @@ enum SafariBridge {
 
     // MARK: - AppleScript Runner
 
-    /// The limit that the caller of `runAppleScript` set, for a runner that is asked in place of `osascript`. The one of
-    /// the daemon's `exec` applies none.
+    /// The limit that the caller of `runAppleScript` or `runAppleScriptSourceForm` set, for a runner that is asked in place
+    /// of the process. The one of the daemon's `exec` applies none.
     @TaskLocal static var scriptTimeLimit: TimeInterval?
 
     @discardableResult
@@ -5882,7 +5892,9 @@ enum SafariBridge {
         warnWriter: ((String) -> Void)? = nil
     ) async throws -> String {
         if let runner = DaemonRequestContext.appleScriptSourceFormRunner ?? DaemonRequestContext.appleScriptRunner {
-            return try await PerformanceTrace.spanAsync(.appleScriptInProcess) { try await runner(script) }
+            return try await PerformanceTrace.spanAsync(.appleScriptInProcess) {
+                try await $scriptTimeLimit.withValue(timeout) { try await runner(script) }
+            }
         }
         return try await runViaRouter(
             source: script,

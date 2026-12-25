@@ -84,7 +84,7 @@ enum CLIExecution {
         if exempt { return try await invoke(command, environment: environment, sleep: sleep) }
         let policy = try CommandPacing(environment: environment)
         try await CommandPacing.$currentEnabled.withValue(policy.isEnabled) {
-            if command is ExecCommand { try await invoke(command, environment: environment, sleep: sleep) }
+            if command is ExecCommand || command is ScriptCommand.Run { try await invoke(command, environment: environment, sleep: sleep) }
             else { try await policy.perform(sleep: sleep) { try await invoke(command, environment: environment, sleep: sleep) } }
         }
     }

@@ -54,7 +54,7 @@ be cut off.
 ## MCP stdio
 
 Run `safari-browser mcp` from an MCP client using the installed executable's
-absolute path. The server provides all 80 public CLI leaf commands,
+absolute path. The server provides all 84 public CLI leaf commands,
 including `help`, `setup` and daemon controls. Names follow the command path:
 `wait` becomes `safari.wait`, and `tab focus` becomes `safari.tab.focus`.
 Hidden commands and the MCP transport are excluded. The catalog and input
@@ -643,29 +643,22 @@ Two edge notes (#76 verify round):
   `js "function f(){}"` / `js "class A {}"` yield the source text instead of
   declaring anything.
 
-**The `exec` script `js` step and the CLI `js` command agree for the snippets
-below** — they move between the two unchanged (#80, measured). Beyond these cases
-the daemon path of `exec` is not promised to match the CLI: the error channel,
-results above 1MB and the CLI-only options (`--file`, `--large`, `--output`) are not
-covered, and known result differences are tracked in #220:
+**A `js` step of an `exec` script answers as the `js` command does** (#80,
+#283): the two run the code in the same way, so it moves between them unchanged,
+with its errors and with a large result. The options `--file`, `--large` and
+`--output` make a step run as a process of its own.
 
-| Snippet | CLI `js` | `exec` `js` step |
-|---|---|---|
-| `1 + 1` | `2` | `2` |
-| `document.title` | the title | the title |
-| `{}` | `[object Object]` | `[object Object]` |
-| `var a = 2; a + 3` | `undefined` | `undefined` |
-| `var a = 2; return a + 3` | `5` | `5` |
-
-They arrive there by different routes — the CLI wraps your code so it can
-carry results, errors and >1MB payloads across an AppleScript boundary that
-only returns strings, while an `exec` step hands the code to Safari's
-`do JavaScript` unwrapped — but Safari evaluates a script as a *function body*
-too, so both end up needing `return` for a multi-statement value.
+| Snippet | `js`, and a `js` step |
+|---|---|
+| `1 + 1` | `2` |
+| `document.title` | the title |
+| `{}` | `[object Object]` |
+| `var a = 2; a + 3` | `undefined` |
+| `var a = 2; return a + 3` | `5` |
 
 `#80` was filed expecting `exec` to keep completion-value semantics
-(`var a = 2; a + 3` → `5`). It does not, and the table above is the measured
-behavior on both surfaces.
+(`var a = 2; a + 3` → `5`). It does not: code of several statements needs a
+`return`.
 
 ### Screenshot, PDF & Upload
 
@@ -802,8 +795,8 @@ on a hidden page its error names that too. `documents --json` has `visibility`
 (`visible`, `hidden`, `unknown`) on every row, and with a targeting flag the text
 listing marks the rows `[hidden]`. The current tab of a window is asked only when the
 window is known to be free of a dialog, which takes the Accessibility permission and a
-session that is not locked; without them it is `unknown`. The steps of `exec` that a
-daemon runs itself give no warning.
+session that is not locked; without them it is `unknown`. Of the steps of
+`exec` that a daemon runs itself, only `js` gives the warning.
 
 For a long run on a site that needs drawing, give it a window of its own that
 stays uncovered (`open --new-window --foreground`, which brings it to the front; with profiles
@@ -1712,7 +1705,45 @@ restart each existing daemon namespace with `daemon stop` followed by `daemon st
 before relying on these settings: a daemon still running the older executable
 ignores the new options.
 
-Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its position is reused while the tab there shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`; no step with a `before` or an `after`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its position is reused while the tab there shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+
+A step can say what has to be true before it runs and after it ran, and the run ends when it is not (#493):
+
+```json
+{"cmd": "click", "args": ["#save"],
+ "before": {"js": "document.querySelector('#id').value", "equals": "123456"},
+ "after": {"js": "document.querySelector('.status').textContent", "equals": "Saved", "within": 10000}}
+```
+
+The CLI asks for `after` again and again until its time, in milliseconds, is over. A timer inside of the page would run slowly in a tab that nobody sees. The code runs with the target flags of the step, looked up again at each question, and what it gives has to be the same text byte for byte; only line breaks at the ends are not compared. A check that cannot be asked ends the run as well, also with `"onError": "continue"`. When the step itself fails and `onError` is `continue`, `after` is asked all the same, and the run goes on only when it holds: a click that timed out can have done its work, or not.
+
+### Scripts with a name (`script`)
+
+A script that you need a second time can have a name, a place and parameters (#493).
+
+```bash
+safari-browser script save change-date --script /tmp/steps.json --to project   # or --to global
+safari-browser script list                                                     # name, place, description, parameters
+safari-browser script show change-date
+safari-browser script run change-date --arg id=123456 --arg-env password=FORM_PASSWORD --url forms.example
+```
+
+| Place | Folder | For |
+|---|---|---|
+| project | `.safari-browser/scripts/` at the top of the repository | this project; looked at first |
+| global | `~/.config/safari-browser/scripts/` | every project of yours |
+| a plugin | `--dir "<plugin>/safari-scripts"` | the scripts that a plugin brings; with `--dir` only that folder is used |
+
+The file is what `exec` takes, or an object with a description and parameters around it:
+
+```json
+{"description": "Changes the date of a form",
+ "params": {"id": {"pattern": "[0-9]{6}", "description": "number of the form"},
+            "note": {"required": false}, "password": {"secret": true}},
+ "steps": [{"cmd": "fill", "args": ["#id", "$id"]}, {"cmd": "fill", "args": ["#pw", "$password"]}]}
+```
+
+Parameters are checked before anything touches the page, and a value is never code. A value that begins with `-` would be read as an option: write `{"cmd": "fill", "args": ["--", "#amount", "$amount"]}`; without the `--` such a run is refused before its first step. `--arg-env` takes a value from an environment variable and keeps it secret: it is in no argument of a process, the output has `(secret)` in its place, and no step of such a run goes through the daemon, which writes requests and results to its log. What a page makes of it, `%20` for a space for example, and a part of it, as in the message about a JavaScript dialog, in a `snapshot`, which shows the first 40 characters of a field, or in an address that a step shortened, are not recognised. Only the steps that `exec` can run in one process take a secret (`fill`, `type`, `js`, `press`, `click`, `storage`), so not `wait` or `snapshot`. Whoever can start `script run`, an MCP client too, can name any environment variable of its process. A `$name` belongs into `args`; in `cmd` the script is refused. Give `--arg-env` the name of the variable without a `$`; with it your shell would put the secret into the command line. The exit code is 1 when a step ended the run. A script does not press native dialogs.
 
 ### Tab ownership marker (opt-in)
 

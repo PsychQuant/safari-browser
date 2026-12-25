@@ -248,6 +248,7 @@ final class ExecPathParityTests: XCTestCase, @unchecked Sendable {
             let local = try await notes(args, daemonAnswer: nil)
             XCTAssertEqual(local.count, 1, "\(args): \(local)")
             XCTAssertTrue(local.first?.contains("no marker is applied around the run") == true, "\(local)")
+            XCTAssertTrue(local.first?.contains("has a `before` or an `after`") == true, "every reason that there is: \(local)")
             let notOptedIn = try await notes(args, daemon: false)
             XCTAssertEqual(notOptedIn.count, 1, "\(args) with the daemon off: \(notOptedIn)")
         }

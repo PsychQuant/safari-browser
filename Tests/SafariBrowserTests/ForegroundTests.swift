@@ -19,6 +19,8 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             }
             if fake.windows.isEmpty, script.contains("get URL of") { throw SafariBrowserError.appleScriptFailed("execution error: Can’t get document 1. (-1728)") }
             let reply = try fake.respond(script)
+            // A `js` step says that its code ran, as the command does (#283).
+            if script.contains("'SB1:OK:'") { return (script.contains("_u & (character id 29) & _r") ? "https://own.example/1\u{1D}" : "") + "SB1:OK:1:1\u{1E}" }
             if script == SafariBridge.frontTabCountScript {
                 guard fake.windows.isEmpty || shown != nil else { throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2) }
                 return fake.windows.first.map { "1 \($0.tabs.count)" } ?? "0"
