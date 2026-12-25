@@ -548,17 +548,23 @@ final class PDFCacheTests: XCTestCase {
         XCTAssertEqual(retrieved.origin, .networkCache(key: WebKitCacheReaderTests.fullKey("AAAA1111AAAA"), displayURL: "https://example.org/a.pdf"))
     }
 
-    /// What `get` prints on success — the row and the JSON — carries the redacted URL too.
-    func testWhatGetPrintsOnSuccessNeverCarriesTheQuery() throws {
-        let paths = try makeCache([(key: "AAAA1111AAAA", url: "https://example.org/a.pdf?sig=SECRET", body: Self.makePDF(pages: 1), partition: WebKitCacheReaderTests.partitionOne)])
-        let out = try outDir()
-        let retrieved = try PDFCacheService.retrieve(
-            form: .tab, tabURL: "https://example.org/a.pdf?sig=SECRET", paths: paths,
-            destination: out.appendingPathComponent("a.pdf").path, force: false)
-        XCTAssertFalse(PDFCacheFormat.retrievedRow(retrieved).contains("SECRET"))
-        let json = String(decoding: try PDFCacheFormat.retrievedJSON(retrieved), as: UTF8.self)
-        XCTAssertFalse(json.contains("SECRET"))
-        XCTAssertTrue(json.contains("https:\\/\\/example.org\\/a.pdf") || json.contains("https://example.org/a.pdf"), json)
+    /// What `get` prints on success — the row and the JSON — and its error for a tab without a record carry the redacted URL
+    /// too: no query, no path parameter and no password (#474).
+    // spectra-scenario: pdf-cache / an address holds a secret outside the query / a session id and a password
+    func testWhatGetPrintsNeverCarriesASecretOfTheAddress() throws {
+        for url in ["https://example.org/a.pdf?sig=SECRET", "https://example.org/x;jsessionid=SECRET/a.pdf?sig=SECRET", "https://user:SECRET@example.org/a.pdf"] {
+            let paths = try makeCache([(key: "AAAA1111AAAA", url: url, body: Self.makePDF(pages: 1), partition: WebKitCacheReaderTests.partitionOne)])
+            let to = try outDir().appendingPathComponent("a.pdf").path
+            let retrieved = try PDFCacheService.retrieve(form: .tab, tabURL: url, paths: paths, destination: to, force: false)
+            let json = String(decoding: try PDFCacheFormat.retrievedJSON(retrieved), as: UTF8.self)
+            let empty = try makeCache([(key: "BBBB2222BBBB", url: "https://example.org/b.pdf", body: Self.makePDF(pages: 1), partition: WebKitCacheReaderTests.partitionOne)])
+            var missed = ""
+            XCTAssertThrowsError(try PDFCacheService.retrieve(form: .tab, tabURL: url, paths: empty, destination: to + "2", force: false)) { missed = $0.localizedDescription }
+            for text in [PDFCacheFormat.retrievedRow(retrieved), json, missed] {
+                XCTAssertFalse(text.contains("SECRET"), text)
+                XCTAssertTrue(text.contains("example.org") && text.contains("a.pdf"), text)
+            }
+        }
     }
 
     func testRetrieveByKeyAndTheTabFormNeedsAURL() throws {

@@ -886,7 +886,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             var clicks = 0, el = { tagName: 'BUTTON', isConnected: true, offsetParent: {}, value: '', click: function() { clicks++; },
                 scrollIntoView: function() {}, dispatchEvent: function() {}, getBoundingClientRect: function() { return { left: 0, top: 0, width: 9, height: 9 }; } };
             var Event = function() {}, getComputedStyle = function() { return {}; };
-            el.children = []; el.textContent = 'x';
+            el.children = []; el.textContent = 'x'; el.getAttribute = function() { return 'x'; };
             var label = { textContent: 'x', getAttribute: function() { return null; }, querySelector: function() { return el; } };
             var document = { querySelector: function() { return el; }, querySelectorAll: function(s) { return s === 'label' ? [label] : [el]; }, elementFromPoint: function() { return null; } };
             \(found ? "window.__sbFound = el; window.__sbFoundBy = 'an-earlier-find';" : "")
@@ -936,6 +936,46 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             let got = try await inTwoPages(["find", locator, "x", "click"], leaves: 0, page, FakePage())
             XCTAssertNil(got.error, locator)
             XCTAssertEqual(page.evaluate("clicks"), "1", locator)
+        }
+    }
+
+    /// The value is compared with the attribute as it is. A quote in it ended the selector it was put into, and the error
+    /// said that the element was found and the page changed (#474).
+    // spectra-scenario: find-elements / A value with a quote / which element is clicked
+    func testAValueOfFindIsComparedAsItIs() async throws {
+        let names = ["say \"hi\"", "a\\b", "x]", "it's", "two\nlines", "plain", "a \"plain\" one"]
+        func page() -> FakePage {
+            let page = pageWithAnElement()
+            _ = page.evaluate("var hit = '', all = [" + names.map { "'\($0.escapedForJS)'" }.joined(separator: ",") + """
+                ].map(function(name) { var one = Object.create(el); one.getAttribute = function() { return name; }; one.click = function() { hit = name; }; return one; });
+                document.querySelectorAll = function() { return all; };
+                """)
+            return page
+        }
+        for name in names {
+            let role = page(), got = try await inTwoPages(["find", "role", name, "click"], leaves: 0, role, FakePage())
+            XCTAssertNil(got.error, name)
+            XCTAssertEqual(role.evaluate("hit"), name)
+        }
+        // A part of a placeholder is enough, the first one that has it is taken, and a role has to be the whole one.
+        for (args, hit) in [(["placeholder", "\"hi"], "say \"hi\""), (["placeholder", "plain"], "plain"), (["role", "\"hi"], nil), (["placeholder", ""], nil), (["role", ""], nil)] {
+            let one = page(), got = try await inTwoPages(["find"] + args + ["click"], leaves: 0, one, FakePage())
+            XCTAssertEqual(one.evaluate("hit"), hit ?? "", "\(args)")
+            guard hit == nil else { XCTAssertNil(got.error, "\(args)"); continue }
+            guard case SafariBrowserError.elementNotFound? = got.error else { XCTFail("\(args): \(String(describing: got.error))"); continue }
+        }
+    }
+
+    /// Code that fails in the page answers nothing, and that is not an element that was found.
+    // spectra-scenario: find-elements / The page does not answer the search / each way to look
+    func testAPageThatDoesNotAnswerTheSearchIsSaid() async throws {
+        for locator in ["text", "role", "label", "placeholder"] {
+            let page = pageWithAnElement()
+            _ = page.evaluate("document.querySelectorAll = function() { throw new Error('no'); }")
+            let got = try await inTwoPages(["find", locator, "x", "click"], leaves: 0, page, FakePage())
+            guard case SafariBrowserError.appleScriptFailed(let text)? = got.error else { XCTFail("\(locator): \(String(describing: got.error))"); continue }
+            XCTAssertTrue(text.contains("gave no answer to the search for \(locator)=x") && text.contains("nothing was done"), text)
+            XCTAssertEqual(page.evaluate("clicks"), "0", locator)
         }
     }
 

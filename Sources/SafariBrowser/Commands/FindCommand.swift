@@ -25,6 +25,19 @@ struct FindCommand: AsyncParsableCommand {
         // #233: the element is left in the page, and a later step may come to another tab, where nothing is left or
         // what an earlier `find` left. The steps take only the one that carries the mark of this command.
         let mark = UUID().uuidString
+        // The value is compared as it is, not put into a selector: a quote or a backslash in it means nothing there (#474).
+        func byAttribute(_ name: String, _ test: String) -> String {
+            """
+            (function(){
+                var els = document.querySelectorAll('[\(name)]'), value = '\(value.escapedForJS)';
+                for (var i = 0; i < els.length; i++) {
+                    var has = els[i].getAttribute('\(name)');
+                    if (\(test)) { window.__sbFound = els[i]; window.__sbFoundBy = '\(mark)'; return 'OK'; }
+                }
+                return 'NOT_FOUND';
+            })()
+            """
+        }
         let findJS: String = switch locator.lowercased() {
         case "text":
             """
@@ -39,13 +52,7 @@ struct FindCommand: AsyncParsableCommand {
             })()
             """
         case "role":
-            """
-            (function(){
-                var el = document.querySelector('[role="\(value.escapedForJS)"]');
-                if (!el) return 'NOT_FOUND';
-                window.__sbFound = el; window.__sbFoundBy = '\(mark)'; return 'OK';
-            })()
-            """
+            byAttribute("role", "has === value")
         case "label":
             """
             (function(){
@@ -62,13 +69,7 @@ struct FindCommand: AsyncParsableCommand {
             })()
             """
         case "placeholder":
-            """
-            (function(){
-                var el = document.querySelector('[placeholder*="\(value.escapedForJS)"]');
-                if (!el) return 'NOT_FOUND';
-                window.__sbFound = el; window.__sbFoundBy = '\(mark)'; return 'OK';
-            })()
-            """
+            byAttribute("placeholder", "value !== '' && has.indexOf(value) !== -1")
         default:
             throw ValidationError("Locator must be text, role, label, or placeholder")
         }
@@ -90,6 +91,10 @@ struct FindCommand: AsyncParsableCommand {
         )
         if findResult == "NOT_FOUND" {
             throw SafariBrowserError.elementNotFound("\(locator)=\(value)")
+        }
+        // Code that fails in the page answers nothing. Then it is not known whether there is such an element.
+        guard findResult == "OK" else {
+            throw SafariBrowserError.appleScriptFailed("the page gave no answer to the search for \(locator)=\(value), so nothing was done in it")
         }
 
         let element = "var el = window.__sbFoundBy === '\(mark)' ? window.__sbFound : null; if (!el || !el.isConnected) return 'GONE';"

@@ -32,6 +32,17 @@ package '' ''
 run
 check "code without warnings passes" [ "$RC" = 0 ]
 
+# the same warning in the same macro, at two places
+package '}
+@available(*, deprecated) public struct Old { public init() {} }
+@Observable public final class A { var x: Old? }
+@Observable public final class B { var x: Old? }
+func rest() {' ''
+perl -pi -e 's/^public func lib/import Observation\npublic func lib/' "$DIR/Sources/Lib/Lib.swift"
+run
+check "a warning in a macro is listed with each place where the macro is used" \
+  sh -c '[ "$(grep -A1 "^macro expansion .*Old. is deprecated" "$1" | grep -o "Lib.swift:[56]:[0-9]*: note" | cut -d: -f2 | sort -u | tr "\n" " ")" = "5 6 " ]' - "$DIR/log"
+
 package 'let inLibrary = 1' 'let inTests = 1'
 run
 check "warnings fail" [ "$RC" = 1 ]
@@ -99,8 +110,8 @@ rm -f "$DIR/Sources/Lib/stray.txt"
 
 # what a line says first decides what it is
 eval "$(sed -n '/^warnings() {/,/^}/p' "$DIR/scripts/strict-build.sh")"
-GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '/x.swift:1:2: error: a: warning: b' '/x.swift:1:2: note: see warning: c' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'error: see /x.swift:1:2: warning: not one' 'warning: six' '' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven' 'ld: note: warning: not one' | warnings)"
-WANT="$(printf '%s\n' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' '/x.swift:1:2: warning: two' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven')"
+GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '2 | say("x:3: warning: not one")' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:5:6: note: expanded code originates here' '3 | #m' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' '/x.swift:1:2: error: a: warning: b' '/x.swift:1:2: note: see warning: c' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'error: see /x.swift:1:2: warning: not one' 'warning: six' '' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven' 'ld: note: warning: not one' | warnings)"
+WANT="$(printf '%s\n' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' '/x.swift:1:2: warning: two' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:5:6: note: expanded code originates here' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven')"
 printf '%s\n' "$GOT" > "$DIR/log"
 check "warnings are told from errors, keep their lines and are listed once" [ "$GOT" = "$WANT" ]
 
@@ -121,6 +132,16 @@ for OPTION in pe ne; do
   PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
   check "output that perl -$OPTION could not read is not taken for no warnings" [ "$RC" = 2 ]
   check "and it is said ($OPTION)" grep -q "could not be read" "$DIR/log"
+done
+# ... and that of the second build: its first reader is the second -pe of the run, and the list is made of it
+printf '%s\n' '#!/bin/bash' 'case " $* " in *" -warnings-as-errors "*) exit 1 ;; esac; echo "warning: one"' > "$DIR/bin/swift"
+for OPTION in pe ne; do
+  printf '%s\n' '#!/bin/bash' "if [ \"\$1\" = -$OPTION ]; then echo >> \"\$COUNT\"; [ $OPTION = pe ] && [ \"\$(wc -l < \"\$COUNT\")\" -lt 2 ] || exit 1; fi" \
+    "exec \"$(PATH="${PATH#"$DIR/bin:"}" command -v perl)\" \"\$@\"" > "$DIR/bin/perl"
+  rm -f "$DIR/count"
+  COUNT="$DIR/count" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
+  check "output of the second build that perl -$OPTION could not read ends the run" [ "$RC" = 2 ]
+  check "after that build ($OPTION)" sh -c 'grep -q "building again" "$1" && grep -q "could not be read" "$1"' - "$DIR/log"
 done
 rm -r "$DIR/bin"
 package 'let inLibrary = 1' ''
@@ -156,9 +177,10 @@ check "a warning of the linker is seen after it" [ "$RC" = 1 ]
 check "and is listed" grep -q "ld: warning:.*no/such/directory" "$DIR/log"
 check "and the second build of a killed run is cleared away" [ ! -e "$DIR/.build/strict-listing.killed" ]
 
-# two runs at once
+# two runs at once, also when git replaces the script in between
 bash "$DIR/scripts/strict-build.sh" > "$DIR/first" 2>&1 & FIRST=$!
 sleep 1
+cp "$DIR/scripts/strict-build.sh" "$DIR/scripts/new" && mv -f "$DIR/scripts/new" "$DIR/scripts/strict-build.sh"
 run
 wait "$FIRST"; FIRST=$?
 check "one of two runs at once waits for the other" grep -q "waiting for another run" "$DIR/log" "$DIR/first"
