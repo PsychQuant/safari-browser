@@ -71,6 +71,26 @@ final class DaemonLogFileTests: XCTestCase {
         }
     }
 
+    /// A link at the place of the log: what it leads to can be a file that has nothing to do with the daemon.
+    // spectra-scenario: persistent-daemon / The log is for its owner alone / a link
+    func testWhatALinkLeadsToKeepsItsModeAndItsAccessList() throws {
+        let directory = try directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = directory.appendingPathComponent("target"), link = directory.appendingPathComponent("link")
+        try Data("old\n".utf8).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o664], ofItemAtPath: target.path)
+        _ = try run("/bin/chmod", ["+a", "everyone allow read", target.path])
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        try XCTUnwrap(DaemonLogFile(path: link.path)).write("new\n")
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "old\nnew\n")
+        XCTAssertEqual(try mode(of: target), 0o664)
+        XCTAssertTrue(try run("/bin/ls", ["-le", target.path]).contains("everyone allow read"))
+        // A link to a file that is not there yet makes it, for its owner alone.
+        try FileManager.default.removeItem(at: target)
+        try XCTUnwrap(DaemonLogFile(path: link.path)).write("first\n")
+        XCTAssertEqual(try mode(of: target), 0o600)
+    }
+
     private func run(_ program: String, _ arguments: [String]) throws -> String {
         let process = Process(), out = Pipe()
         process.executableURL = URL(fileURLWithPath: program); process.arguments = arguments; process.standardOutput = out

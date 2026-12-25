@@ -296,17 +296,20 @@ final class WindowPinCommandTests: XCTestCase {
     func testExecSaysThatEachStepLooksForTheWindowItself() async throws {
         let step = ##"{"cmd":"get url"}"##, own = ##"{"cmd":"get url","args":["--window-id","9"]}"##
         func wait(_ arguments: String) -> String { "[\(step)," + ##"{"cmd":"wait","args":[\##(arguments)]}]"## }
+        func whole(_ command: String) -> String { "[\(step)," + ##"{"cmd":"\##(command)"}]"## }
         for (source, daemon, said) in [("[\(step),\(step)]", false, true), ("[\(step),\(step)]", true, true), ("[\(step),\(own)]", false, false), ("[\(step)]", false, false),
                                        // To wait for a time, no window is looked up.
                                        (wait(##""1000""##), false, false), (wait(##""--jitter","cauchy""##), false, false),
-                                       (wait(##""--js","true""##), false, true), (wait(##""--js=true""##), false, true), (wait(##""--for-url=x""##), false, true)] {
+                                       (wait(##""--js","true""##), false, true), (wait(##""--js=true""##), false, true), (wait(##""--for-url=x""##), false, true),
+                                       (whole("wait 1000"), false, false), (whole("wait --js true"), false, true), (whole("documents"), false, false), (whole("documents --json"), false, false),
+                                       (whole("get url --window-id 9"), false, false), (whole("screenshot"), false, false), (whole("open https://a.example/"), false, false)] {
             let fake = PinFakeSafari(), recorder = Recorder()
             fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
             var notes: [String] = []
             try await fake.drive {
                 try await ExecCommand.parse(["--window", "2"]).execute(
                     source: source, pacingEnabled: false, daemonOptedIn: daemon, viaDaemon: { _, _ in nil },
-                    note: { notes.append($0) }, environment: [:], stepDispatcher: recorder)
+                    note: { notes.append($0); XCTAssertEqual(recorder.shared, [], "before the first step") }, environment: [:], stepDispatcher: recorder)
             }
             XCTAssertEqual(notes.count, said ? 1 : 0, "\(source): \(notes)")
             if said {

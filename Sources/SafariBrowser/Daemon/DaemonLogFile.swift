@@ -19,11 +19,15 @@ final class DaemonLogFile: @unchecked Sendable {
     /// keeps its mode, so what others could do with it is taken away as well (#564): the socket folder can be one that
     /// others may enter (`--allow-unsafe-socket-dir`), and the log can hold text of pages.
     static func open(_ path: String) -> Int32? {
-        let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode_t(0o600))
+        let flags = O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC
+        var fd = Darwin.open(path, flags | O_NOFOLLOW, mode_t(0o600))
+        // Somebody made a link at the place of the log. What it leads to is written to, and is not a file of the daemon.
+        let isLink = fd < 0 && errno == ELOOP
+        if isLink { fd = Darwin.open(path, flags, mode_t(0o600)) }
         guard fd >= 0 else { return nil }
         var info = stat()
         // A file of somebody else is left as it is: they can change it anyway. Nothing here is a reason to have no log.
-        if fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() {
+        if !isLink, fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() {
             _ = fchmod(fd, info.st_mode & 0o700)
             // A folder can hand down an access list that lets others read a file whatever its mode is.
             if let empty = acl_init(0) {

@@ -117,12 +117,15 @@ struct ExecCommand: AsyncParsableCommand {
         printResults(results)
     }
 
-    /// Of the steps with the exec-level target, a `wait` for a time alone asks Safari for nothing.
+    /// Of the steps with the exec-level target, `documents` lists every tab, a `wait` for a time alone asks Safari for
+    /// nothing, and a command that `exec` does not run fails before it starts. `cmd` can have arguments of the command.
     private static func looksUpTheWindow(_ step: ScriptStep) -> Bool {
-        let waitsForATime = step.cmd == "wait" && !step.args.contains { argument in
-            ["--js", "--for-url"].contains { argument == $0 || argument.hasPrefix($0 + "=") }
+        let words = step.cmd.split(separator: " ").map(String.init) + step.args
+        guard let command = words.first, CommandDispatch.phase1Commands.contains(command), command != "documents" else { return false }
+        let waitsForATime = command == "wait" && !words.contains { word in
+            ["--js", "--for-url"].contains { word == $0 || word.hasPrefix($0 + "=") }
         }
-        return !waitsForATime && usesExecLevelTarget([step], marked: false)
+        return !waitsForATime && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
     }
 
     /// #354: whether anything in the run reads the exec-level target — the marker around a daemon run, or a step
