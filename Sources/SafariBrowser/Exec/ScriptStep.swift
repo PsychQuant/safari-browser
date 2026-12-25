@@ -10,6 +10,9 @@ struct ScriptStep: Equatable {
     var varName: String?
     var ifExpression: String?
     var onError: OnErrorMode
+    /// #493: what has to be true before the step runs, and after it ran.
+    var before: StepCheck?
+    var after: StepCheck?
 
     enum OnErrorMode: String, Equatable {
         case abort
@@ -43,6 +46,8 @@ extension ScriptStep {
         ]
         if let varName = varName { dict["var"] = varName }
         if let ifExpression = ifExpression { dict["if"] = ifExpression }
+        if let before { dict["before"] = before.dictionary(isAfter: false) }
+        if let after { dict["after"] = after.dictionary(isAfter: true) }
         return dict
     }
 }
@@ -54,6 +59,7 @@ extension ScriptStep: Decodable {
         case varName = "var"
         case ifExpression = "if"
         case onError
+        case before, after
     }
 
     init(from decoder: Decoder) throws {
@@ -90,6 +96,8 @@ extension ScriptStep: Decodable {
 
         self.varName = raw["var"]?.stringValue
         self.ifExpression = raw["if"]?.stringValue
+        self.before = try raw["before"].map { try StepCheck($0, key: "before") }
+        self.after = try raw["after"].map { try StepCheck($0, key: "after") }
 
         if let onErrRaw = raw["onError"]?.stringValue {
             guard let mode = OnErrorMode(rawValue: onErrRaw) else {

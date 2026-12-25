@@ -56,6 +56,10 @@ safari.reload
 safari.save-image
 safari.save-pdf
 safari.screenshot
+safari.script.list
+safari.script.run
+safari.script.save
+safari.script.show
 safari.scroll
 safari.scrollintoview
 safari.select

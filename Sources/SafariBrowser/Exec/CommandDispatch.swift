@@ -1,3 +1,4 @@
+import ArgumentParser
 import Foundation
 
 /// Subprocess-based step dispatcher (v1 default). Spawns the same
@@ -75,6 +76,46 @@ enum CommandDispatch {
         }
     }
 
+    /// The target flags of a step with their values and `--first-match`, each as a word of its own, for another command
+    /// that is about the same tab (#493).
+    static func targetWords(cmd: String, args: [String]) -> [String] {
+        let words = Array((cmd.split(separator: " ").map(String.init) + args).prefix { $0 != "--" })
+        var found: [String] = [], index = 0
+        while index < words.count {
+            let word = words[index], parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            if word == "--first-match" {
+                found.append(word)
+            } else if TargetOptions.targetFlagNames.contains(parts[0]) {
+                if parts.count == 2 {
+                    found += parts[1].hasPrefix("-") ? [word] : parts
+                } else {
+                    found += words[index...].prefix(2)
+                    index += 1
+                }
+            }
+            index += 1
+        }
+        return found
+    }
+
+    /// Whether the words of a step begin with a command that a script can use, down to its subcommand (`storage local
+    /// get`). A word of `args` that is a reference is not known before the run (#493); `cmd` has none.
+    static func isCommand(cmd: String, args: [String]) -> Bool {
+        var words = (cmd.split(separator: " ").map(String.init) + args)[...]
+        guard let head = words.first, phase1Commands.contains(head) else { return false }
+        var command: any ParsableCommand.Type = SafariBrowser.self
+        while !command.configuration.subcommands.isEmpty {
+            guard let word = words.popFirst() else { return false }
+            if VariableStore.containsReference(word) { return true }
+            guard let next = command.configuration.subcommands.first(where: { $0._commandName == word }) else { return false }
+            command = next
+        }
+        return true
+    }
+
+    /// Whether the commands that are started here keep away from the daemon, which writes requests and results to its log.
+    @TaskLocal static var avoidsDaemon = false
+
     /// Executes the running `safari-browser` binary with the given
     /// arguments. Drains both pipes concurrently and relays stderr on either
     /// success or failure. Non-zero exit raises an error that
@@ -85,9 +126,11 @@ enum CommandDispatch {
             FileHandle.standardError.write(Data($0.utf8))
         }
     ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
+        let environment = avoidsDaemon ? ProcessInfo.processInfo.environment.merging([MCPWorkerContext.directKey: "1"]) { $1 } : nil
+        return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = MCPCommandProcess()
+                process.environment = environment
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
                 let stdoutPipe = Pipe()
@@ -137,12 +180,6 @@ enum CommandDispatch {
         var value: Data { lock.lock(); defer { lock.unlock() }; return data }
     }
 
-    private static func currentExecutablePath() -> String {
-        // ProcessInfo's arguments[0] is reliable when invoked via PATH
-        // resolution by the shell; fall back to /proc-style introspection
-        // on macOS via _NSGetExecutablePath if needed (kept simple here).
-        return CommandLine.arguments.first ?? "safari-browser"
-    }
 }
 
 /// Adapter that wraps the subprocess `CommandDispatch` enum as a

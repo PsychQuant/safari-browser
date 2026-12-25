@@ -1,0 +1,160 @@
+import Foundation
+
+/// The secret values of one run (#493), as they can appear in a text: as they are, as a step or a page gives them back,
+/// and each of these as a string of JavaScript or of JSON. A form that a page makes itself, such as `%20` for a space, is
+/// not known here.
+struct ScriptSecrets: Sendable {
+    static let mark = "(secret)"
+    private let forms: [String]
+
+    init(_ values: [String]) {
+        // The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with
+        // the JSON of a text that has JSON in it.
+        var forms = Set(values.flatMap(Self.asGivenBack))
+        for _ in 0..<2 { forms.formUnion(forms.flatMap { [Self.literal($0, []), Self.literal($0, .withoutEscapingSlashes)] }) }
+        // The longest first: one secret can be a part of another.
+        self.forms = forms.filter { !$0.isEmpty }.sorted { $0.utf16.count > $1.utf16.count }
+    }
+
+    /// The value of a step has no line breaks at its ends, and the message of one no spaces either. An input of a page takes
+    /// line breaks out, and a text area makes each of them `\n`. A variable that was read from a file often ends with one.
+    private static func asGivenBack(_ value: String) -> [String] {
+        let area = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        return [value, area].flatMap { [$0, $0.trimmingCharacters(in: .newlines), $0.trimmingCharacters(in: .whitespacesAndNewlines)] }
+            + [area.replacingOccurrences(of: "\n", with: "")]
+    }
+
+    private static func literal(_ value: String, _ options: JSONEncoder.OutputFormatting) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = options
+        return (try? encoder.encode(value)).map { String(String(decoding: $0, as: UTF8.self).dropFirst().dropLast()) } ?? value
+    }
+
+    var isEmpty: Bool { forms.isEmpty }
+
+    func isIn(_ text: String) -> Bool { forms.contains { text.range(of: $0, options: .literal) != nil } }
+
+    /// Writes what the process of a step wrote to its stderr.
+    func writer(to sink: @escaping @Sendable (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }) -> @Sendable (String) -> Void {
+        { sink(redacted($0)) }
+    }
+
+    func redacted(_ text: String) -> String {
+        forms.reduce(text) { $0.replacingOccurrences(of: $1, with: Self.mark, options: .literal) }
+    }
+
+    /// An address is shown up to its first `?` or `#`. When that is in a secret, the text without the secret has to have it
+    /// still, or what stands behind it would be shown.
+    func redactedInAddress(_ address: String) -> String {
+        forms.reduce(address) { text, form in
+            let end = form.unicodeScalars.first { $0 == "?" || $0 == "#" }.map { String($0) } ?? ""
+            return text.replacingOccurrences(of: form, with: Self.mark + end, options: .literal)
+        }
+    }
+
+    func redacted(_ results: [StepResult]) -> [StepResult] {
+        results.map { result in
+            switch result.status {
+            case .ok: return .ok(step: result.step, value: redacted(result.value ?? ""), varName: result.varName)
+            case .skipped: return result
+            case .error: return .error(step: result.step, code: result.errorCode ?? "", message: redacted(result.errorMessage ?? ""))
+            }
+        }
+    }
+}
+
+/// The two places where `script run` starts a process: the command of a step, and `osascript` for a step with a secret.
+struct ScriptProcesses: Sendable {
+    typealias Note = @Sendable (String) -> Void
+    var step: @Sendable (_ executable: String, _ arguments: [String], _ note: @escaping Note) async throws -> String = {
+        try await CommandDispatch.runSubprocess(executable: $0, arguments: $1, stderrWriter: $2)
+    }
+    var osascript: @Sendable (_ arguments: [String], _ input: String) async throws -> String = { try await SafariBridge.osascript($0, input: $1) }
+}
+
+/// Runs the steps that have a secret in their arguments in this process, and the others as `exec` does (#493). Every
+/// process shows its arguments to all others, so a secret must not become one: not of a child, not of `osascript`, which
+/// therefore gets such a script on its standard input. No step of a run with a secret goes to the daemon: it writes
+/// requests and results to its log, and the page can answer any step with the secret.
+/// The target of the whole script is not looked at: it is in the arguments of this process already.
+struct SecretStepDispatcher: StepDispatcher {
+    let secrets: ScriptSecrets
+    var processes = ScriptProcesses()
+    var note: ScriptProcesses.Note = { FileHandle.standardError.write(Data($0.utf8)) }
+    let environment: [String: String]
+
+    init(secrets: ScriptSecrets, processes: ScriptProcesses = ScriptProcesses(), note: ScriptProcesses.Note? = nil,
+         environment: [String: String] = ProcessInfo.processInfo.environment) {
+        self.secrets = secrets
+        self.processes = processes
+        self.environment = environment
+        if let note { self.note = note }
+    }
+
+    /// Why a step cannot take a secret, whatever the value is. Nil when it can: then it runs in this process.
+    static func obstacle(cmd: String, args: [String]) -> String? {
+        func runsHere(_ words: [String]) -> Bool {
+            let step = parts(cmd: words.first ?? "", args: Array(words.dropFirst()))
+            return InProcessStepDispatcher.runsInProcess(cmd: step.cmd, args: step.args, text: step.text)
+        }
+        let words = cmd.split(separator: " ").map(String.init) + args, others = words.filter { $0 != "--first-match" }
+        if runsHere(words) { return nil }
+        return others.count < words.count && runsHere(others)
+            ? "this step cannot take a secret with --first-match and no target flag of its own; leave --first-match out, or give the step a target flag beside it"
+            : "`\(cmd)` cannot take a secret, because it runs in a process of its own and its arguments are visible there"
+    }
+
+    /// A step as its command reads it. The words of `cmd` and of `args` are one command line: a subcommand can be in either
+    /// (`storage local` and `set`), and `--url=x` is `--url x`. What is behind the `--` is apart: no parser reads it here, so
+    /// it is text whatever it begins with.
+    private static func parts(cmd: String, args: [String]) -> (cmd: String, args: [String], text: [String]) {
+        let words = cmd.split(separator: " ").map(String.init) + args, end = words.firstIndex(of: "--") ?? words.endIndex
+        let front = words[..<end].flatMap { word -> [String] in
+            let pair = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            return pair.count == 2 && TargetOptions.targetFlagNames.contains(pair[0]) && !pair[1].hasPrefix("-") ? pair : [word]
+        }
+        let size = (1...3).last { InProcessStepDispatcher.supportedCommands.contains(front.prefix($0).joined(separator: " ")) } ?? 1
+        return (front.prefix(size).joined(separator: " "), Array(front.dropFirst(size)), Array(words[end...].dropFirst()))
+    }
+
+    func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
+        let write = secrets.writer(to: note)
+        guard ([cmd] + args).contains(where: secrets.isIn) else {
+            // Its page can still answer with a secret.
+            return try await CommandDispatch.$avoidsDaemon.withValue(!secrets.isEmpty) {
+                try await CommandDispatch.dispatch(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs) { try await processes.step($0, $1, write) }
+            }
+        }
+        if let why = Self.obstacle(cmd: cmd, args: args) { throw ScriptDispatchError.secretInAnArgument(why) }
+        let step = Self.parts(cmd: cmd, args: args)
+        // A new one for each step, as each has a process of its own otherwise: it looks for its tab and says what it finds.
+        let here = InProcessStepDispatcher(tellsOfSeveralMatches: true)
+        let context = DaemonRequestContext(environment: environment), osascript = processes.osascript
+        // What the step has to say comes when it is over, as from a process of its own.
+        defer { context.diagnostics.forEach(write) }
+        let value = try await CommandPacing(environment: environment).perform {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try await osascript(["-"], $0) }) {
+                try await DaemonRequestContext.$appleScriptSourceFormRunner.withValue({ try await osascript(["-s", "s", "-"], $0) }) {
+                    try await DaemonRequestContext.$current.withValue(context) {
+                        guard step.cmd == "js" else {
+                            return try await here.dispatch(cmd: step.cmd, args: step.args, text: step.text, sharedTargetArgs: sharedTargetArgs)
+                        }
+                        // The command itself: it says when the code threw or did not parse, which a bare `do JavaScript` swallows.
+                        let own = InProcessStepDispatcher.extractTargetArgs(step.args), code = (InProcessStepDispatcher.stripTargetFlags(step.args) + step.text)[0]
+                        let command = try JSCommand.parse((own.isEmpty ? sharedTargetArgs : own) + ["--", code])
+                        return try await JSCommand.$note.withValue({ context.emit($0) }) { try await command.value(of: code) } ?? ""
+                    }
+                }
+            }
+        }
+        return value.trimmingCharacters(in: .newlines)   // as from a process of its own
+    }
+}
+
+extension SafariBridge {
+    /// Runs a script that `osascript` reads from its standard input (`-`), so that nothing of it is in an argument of a
+    /// process or in the message of a timeout (#493). It ends when the caller of `runAppleScript` wants the script to end.
+    static func osascript(_ arguments: [String], input: String, timeout: TimeInterval? = nil) async throws -> String {
+        try await runProcessWithTimeout("/usr/bin/osascript", arguments, timeout: timeout ?? scriptTimeLimit ?? defaultProcessTimeout, input: Data(input.utf8))
+    }
+}
