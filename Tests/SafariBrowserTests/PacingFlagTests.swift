@@ -16,7 +16,7 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
     }
 
     // spectra-scenario: command-pacing / A flag for one run / the flag before the variable
-    func testTheFlagIsForOneRunAndWinsOverTheVariable() async {
+    func testTheFlagIsForOneRunAndWinsOverTheVariable() async throws {
         let paced = await run(short)
         XCTAssertTrue(paced.text.contains("--limit"), "the command ran: \(paced.text)")
         XCTAssertGreaterThanOrEqual(paced.seconds, 0.15)
@@ -33,6 +33,9 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(useless.text.contains("--pacing-min-ms needs --pacing cauchy"), useless.text)
         let number = await run(["--pacing-min-ms", "150", "--pacing-median-ms", "160", "--pacing-max-ms", "170"], ["history", "--limit", "0"], ["SAFARI_BROWSER_PACING": "cauchy"])
         XCTAssertGreaterThanOrEqual(number.seconds, 0.15, number.text)
+        // The time has no upper limit here, so that a busy machine does not fail it; that the flags count shows below.
+        let numbers = try CommandPacing.takeFlags(["--pacing-min-ms", "150", "--pacing-median-ms", "160", "--pacing-max-ms", "170", "history"], environment: ["SAFARI_BROWSER_PACING": "cauchy"])
+        XCTAssertEqual(numbers.variables, ["SAFARI_BROWSER_PACING_MIN_MS": "150", "SAFARI_BROWSER_PACING_MEDIAN_MS": "160", "SAFARI_BROWSER_PACING_MAX_MS": "170"])
     }
 
     // spectra-scenario: command-pacing / A flag for one run / the variable of each flag
@@ -66,8 +69,8 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
             (["--pacing", "cauchy"], ["mcp"], "SAFARI_BROWSER_PACING=cauchy safari-browser mcp"),
             (["--pacing", "off"], ["mcp"], "SAFARI_BROWSER_PACING=off safari-browser mcp"),
             (["--pacing", "fast"], ["--help"], "--pacing must be cauchy or off"),
-            (["--pacing", "cauchy", "--pacing-max-ms", "3600001"], ["history", "--limit", "0"], "--pacing-max-ms"),
-            (["--pacing", "cauchy", "--pacing-max-ms", "2500"], ["history", "--limit", "0"], "--pacing-max-ms"),
+            (["--pacing", "cauchy", "--pacing-max-ms", "3600001"], ["history", "--limit", "0"], "SAFARI_BROWSER_PACING_MAX_MS (--pacing-max-ms) must not exceed"),
+            (["--pacing", "cauchy", "--pacing-max-ms", "2500"], ["history", "--limit", "0"], "< SAFARI_BROWSER_PACING_MAX_MS, got 2000.0 < 3000.0 < 2500.0. --pacing-min-ms, --pacing-max-ms"),
             (["--pacing-mn-ms", "5"], ["history", "--limit", "0"], "'--pacing-mn-ms' is not a pacing flag. They are --pacing cauchy|off, --pacing-min-ms, --pacing-max-ms, --pacing-median-ms and --pacing-scale-ms"),
             (["--pacing cauchy"], ["history", "--limit", "0"], "'--pacing cauchy' is not a pacing flag"),
             ([], ["history", "--limit", "0", "--pacing", "cauchy"], "--pacing goes before the command"),
@@ -77,6 +80,11 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
             XCTAssertTrue(result.text.contains(expected), "\(flags) \(command): \(result.text)")
             XCTAssertEqual(result.text.contains("goes before the command"), flags.isEmpty, "\(flags) \(command): \(result.text)")
         }
+        let place = await run([], ["history", "--limit", "0", "--pacing", "cauchy"])
+        XCTAssertTrue(place.text.contains(#"a step of a script has "pacing": "cauchy""#), place.text)
+        let mcp = await run(["--pacing", "cauchy"], ["mcp", "--help"])
+        XCTAssertEqual(mcp.code, 0, "help starts no server")
+        XCTAssertTrue(mcp.text.contains("USAGE: safari-browser mcp"), mcp.text)
         let help = await run(["--pacing", "cauchy"], ["--help"])
         XCTAssertEqual(help.code, 0)
         let words = help.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -123,15 +131,18 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
 
     // spectra-scenario: command-pacing / A flag for one run / a number that a paced step cannot use
     func testANumberThatAPacedStepCannotUseStopsBeforeTheFirstStep() async throws {
-        for (pacing, reached) in [("cauchy", false), ("off", true)] {
+        let good = ["MIN": "150", "MEDIAN": "160", "MAX": "170"].reduce(into: [:]) { $0["SAFARI_BROWSER_PACING_\($1.key)_MS"] = $1.value }
+        for (pacing, flags, reached) in [("cauchy", [:], false), ("off", [:], true), ("cauchy", good, true)] {
             let recorder = Recorder()
             let source = #"[{"cmd":"get url"},{"cmd":"get url","pacing":"\#(pacing)"}]"#
             let output = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO)
             output.start()
             var failure: Error?
             do {
-                try await ExecCommand.parse([]).execute(source: source, pacingEnabled: false, daemonOptedIn: false, viaDaemon: { _, _ in nil },
-                                                        environment: ["SAFARI_BROWSER_PACING_MIN_MS": "x"], stepDispatcher: recorder)
+                try await CommandPacing.$variables.withValue(flags) {
+                    try await ExecCommand.parse([]).execute(source: source, pacingEnabled: false, daemonOptedIn: false, viaDaemon: { _, _ in nil },
+                                                            environment: ["SAFARI_BROWSER_PACING_MIN_MS": "x"], stepDispatcher: recorder)
+                }
             } catch { failure = error }
             _ = output.stop()
             XCTAssertEqual(recorder.seen.modes.count, reached ? 2 : 0, pacing)

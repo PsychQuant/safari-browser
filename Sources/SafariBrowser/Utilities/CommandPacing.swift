@@ -48,7 +48,7 @@ struct CommandPacing {
     /// already refused every other option that begins with `--pacing`, so this one stands behind it.
     static func placeHint(forErrorMessage message: String) -> String? {
         guard message.contains("Unknown option '--pacing") else { return nil }
-        return "Hint: --pacing goes before the command: safari-browser --pacing cauchy click \"#next\""
+        return "Hint: --pacing goes before the command: safari-browser --pacing cauchy click \"#next\"; a step of a script has \"pacing\": \"cauchy\" instead"
     }
 
     private let enabled: (distribution: TruncatedCauchy, range: WaitCommand.JitterNanosecondRange)?
@@ -91,7 +91,7 @@ struct CommandPacing {
             let range = try WaitCommand.JitterNanosecondRange(min: minimum, max: maximum)
             enabled = (distribution, range)
         } catch {
-            throw ValidationError("Invalid SAFARI_BROWSER_PACING settings: \(Self.environmentTerms(String(describing: error))) \(Self.numberFlags) set the same numbers for one run.")
+            throw ValidationError("Invalid SAFARI_BROWSER_PACING settings: \(Self.environmentTerms(String(describing: error))). \(Self.numberFlags) set the same numbers for one run.")
         }
     }
 
