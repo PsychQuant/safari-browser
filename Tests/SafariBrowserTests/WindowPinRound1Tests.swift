@@ -18,7 +18,10 @@ final class WindowPinRound1Tests: XCTestCase {
     func testACancelledPinThrowsInsteadOfFallingBack() async throws {
         let fake = PinFakeSafari()
         let options = try TargetOptions.parse(["--window", "2"])
-        let task = Task { try await fake.drive { try await options.pinWindowAtStart(for: .reads) } }
+        let task = Task {
+            while !Task.isCancelled { await Task.yield() }   // start only once cancelled (#478)
+            return try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
+        }
         task.cancel()
         do {
             let pinned = try await task.value
