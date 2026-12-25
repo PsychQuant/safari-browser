@@ -30,6 +30,12 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
         private(set) var sent: [String] = []
         /// The code that is sent goes through `osascript`, which takes composed characters apart.
         var decomposes = false
+        /// This page is still loading: it runs no script, and Safari answers nothing.
+        var loading: FakePage?
+        /// What happens once the windows were listed for the first time.
+        var afterTheList: (([FakePage]) -> Void)?
+        /// Safari gives no window an id, and the profile has another window behind window 2, which is this one.
+        var hidesTheIDs = false
         /// The page of this tab does not answer from this script on.
         var silent: (tab: Int, from: Int)?
         /// The tabs that were sent the code which puts the title back.
@@ -48,6 +54,16 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
 
         func respond(_ script: String) throws -> String {
             lock.withLock { sent.append(script) }
+            if hidesTheIDs {
+                if script == SafariBridge.listAllWindowsScript {
+                    return FakeEnumeration.sourceForm([.titledTabs(id: nil, profile: "Home", urls: ["https://home.example/"]), .titledTabs(id: nil, profile: profile, urls: self.pages.map(\.url)),
+                                                       .titledTabs(id: nil, profile: profile, urls: ["https://behind.example/"])])
+                }
+                if script.contains("id of window") { return "missing value" }
+                guard script.contains("window 2") else { lock.withLock { strayed.append(script) }; return "" }
+                defer { let n = lock.withLock { count += 1; return count }; after[n]?(self.pages) }
+                return try self.pages[current - 1].respond(script)
+            }
             if script == SafariBridge.frontTabCountScript { return emptyInFront ? "1 0" : "1 \(self.pages.count)" }
             if emptyInFront, script.contains("window 1") { throw SafariBrowserError.appleScriptFailed("execution error: (-1728)") }
             if hidesTheAnchor, script.contains("index of current tab of window id _id") { throw SafariBrowserError.appleScriptFailed("execution error: (-1728)") }
@@ -61,10 +77,12 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                 return "7\u{1D}\(current)"
             }
             let pages = self.pages
-            if script == SafariBridge.listAllWindowsScript { 
+            if script == SafariBridge.listAllWindowsScript {
+                defer { afterTheList?(pages); afterTheList = nil }
                 let mine = FakeEnumeration.Window.titledTabs(id: 7, profile: profile, urls: pages.map(\.url))
                 return FakeEnumeration.sourceForm(profile == nil ? [mine] : [.titledTabs(id: 9, profile: "Home", urls: ["https://home.example/"]), mine])
             }
+            if script == SafariBridge.tabURLsScript(windowID: 7), pages.isEmpty { throw SafariBrowserError.appleScriptFailed("execution error: (-1728)") }
             if script == SafariBridge.tabURLsScript(windowID: 7) { return "{" + pages.map { "\"\($0.url)\"" }.joined(separator: ", ") + "}" }
             if script == SafariBridge.windowAnchorScript(windowID: 7) || script == SafariBridge.windowAnchorScript(index: 1) { return "7\u{1D}\(current)" }
             let named = script.range(of: "tab [0-9]+ of (window id 7|_w)", options: .regularExpression).map { script[$0].split(separator: " ")[1] }
@@ -81,6 +99,7 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                 throw SafariBrowserError.appleScriptFailed("execution error: SB_TARGET_CHANGED (9001)")
             }
             if script.contains("'RESTORED'") { lock.withLock { asked.append(tab) } }
+            if loading === page, script.contains("do JavaScript") { return "" }
             if let silent, silent.tab == tab, lock.withLock({ count }) >= silent.from { throw SafariBrowserError.processTimedOut(command: "x", seconds: 30) }
             defer { let n = lock.withLock { count += 1; return count }; after[n]?(pages) }
             return script.contains("do JavaScript") ? try page.respond(decomposes ? script.decomposedStringWithCanonicalMapping : script) : script.contains("source of") ? "source of \(page.url)" : page.url
@@ -118,7 +137,8 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                 world.after[step] = { $0[0].url = self.away; _ = $0[0].evaluate("document.title = 'Away'") }
                 let error = await run(click + [mode], in: world)
                 if step == 1 {   // #545: it is not clicked in the other tab that matches
-                    guard case .targetTabChanged = error as? SafariBrowserError else { return XCTFail("\(mode): \(String(describing: error))") }
+                    guard case .anchoredTargetChanged(let named) = error as? SafariBrowserError else { return XCTFail("\(mode): \(String(describing: error))") }
+                    XCTAssertEqual(named, "the marked tab, which matched a.example")
                 } else { XCTAssertNil(error, "\(mode) \(step): the click went well, whatever became of the title") }
                 XCTAssertEqual(world.clicked(), [step == 1 ? "0" : "1", "0"], "\(mode) \(step)")
                 let titles = world.titles()
@@ -176,8 +196,7 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                 let went = clicked.contains("1")
                 if went { XCTAssertNil(error, what) } else {
                     switch error as? SafariBrowserError {
-                    case .targetTabChanged where target == byURL: break
-                    case .anchoredTargetChanged(let named) where target != byURL: XCTAssertTrue(named.contains("window id 7"), "\(what): \(named)")
+                    case .anchoredTargetChanged(let named): XCTAssertTrue(named.contains(target == byURL ? "the marked tab, which matched a.example" : "window id 7"), "\(what): \(named)")
                     default: XCTFail("\(what): \(String(describing: error))")
                     }
                 }
@@ -198,12 +217,88 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
             guard case .anchoredTargetChanged = error as? SafariBrowserError else { return XCTFail("\(what): \(String(describing: error))") }
             XCTAssertEqual(last.clicked(), ["0"], what)
             XCTAssertFalse(last.sent.contains(SafariBridge.listAllWindowsScript), what)
+            // The only tab closes, and its window with it.
+            let only = World([("https://a.example/1", "One")]); only.after[1] = { _ in only.close(1) }
+            let gone = await run(["click", "a", mode] + byWindow, in: only)
+            guard case .anchoredTargetChanged(let named) = gone as? SafariBrowserError else { return XCTFail("\(mode): \(String(describing: gone))") }
+            XCTAssertTrue(named.contains("window id 7"), named)
         }
         // The same address, and another document: nothing tells that this is the page that was marked.
         let reloaded = world(); reloaded.after[1] = { $0[0].replaceDocument(); _ = $0[0].evaluate("var clicked = 0; var document = { title: 'One', querySelector: function(){ return { click: function(){ clicked++; } }; } };") }
         let error = await run(click + ["--mark-tab"], in: reloaded)
-        guard case .targetTabChanged = error as? SafariBrowserError else { return XCTFail("\(String(describing: error))") }
+        guard case .anchoredTargetChanged = error as? SafariBrowserError else { return XCTFail("\(String(describing: error))") }
+        XCTAssertTrue(error?.localizedDescription.contains("loaded another page or its own anew") == true)
         XCTAssertEqual(reloaded.clicked(), ["0", "0"]); XCTAssertEqual(said.count, 1)
+    }
+
+    /// A tab that is still loading runs no script and answers nothing. That is no click, and the marked tab is looked for on.
+    // spectra-scenario: tab-ownership-marker / where the click goes / a tab that gives no answer
+    func testATabThatAnswersNothingWasNotClicked() async {
+        let urls = [("https://x.example/", "X"), ("https://a.example/1", "One"), ("https://a.example/2", "Two")]
+        for mode in ["--mark-tab", "--mark-tab-persist"] {
+            for target in [["--url", "a.example", "--first-match"], ["--window-id", "7", "--tab-in-window", "2"], ["--window-id", "7"], []] {
+                let world = World(urls), what = "\(mode) \(target)"; world.current = 2
+                world.after[1] = { world.loading = $0[1] }
+                let error = await run(["click", "a", mode] + target, in: world)
+                XCTAssertEqual(world.clicked(), ["0", "0", "0"], what)
+                XCTAssertTrue(error?.localizedDescription.contains("gave no answer") == true && error?.localizedDescription.contains("it is not known whether this was done") == true, "\(what): \(String(describing: error))")
+                // The tab before it closes, and one that is still loading comes to its place.
+                let moved = World(urls); moved.current = 2
+                moved.after[1] = { moved.loading = $0[2]; moved.close(1) }
+                let found = await run(["click", "a", mode] + target, in: moved)
+                XCTAssertNil(found, what); XCTAssertEqual(moved.clicked(), ["1", "0"], what)
+            }
+        }
+    }
+
+    /// What the page says about a selector that it does not take is the error, and not that the element was clicked.
+    // spectra-scenario: tab-ownership-marker / where the click goes / a selector that is not valid
+    func testASelectorThatThePageRefusesIsAnError() async {
+        for mode in ["--mark-tab", "--mark-tab-persist"] {
+            let world = world(); _ = world.pages[0].evaluate("document.querySelector = function() { throw new SyntaxError('not a valid selector'); }")
+            let error = await run(["click", "a[", "--url", "a.example", "--first-match", mode], in: world)
+            guard case .appleScriptFailed(let text) = error as? SafariBrowserError else { return XCTFail("\(mode): \(String(describing: error))") }
+            XCTAssertEqual(text, "JavaScript error: SyntaxError: not a valid selector")
+            XCTAssertEqual(world.clicked(), ["0", "0"]); XCTAssertEqual(said, [])
+            XCTAssertEqual(world.titles()[0], mode == "--mark-tab" ? "One" : "\u{200B}One\u{200B}")
+        }
+    }
+
+    /// The tab leaves the pattern before it is marked: another one that matches is taken, once more, and that one is
+    /// marked and clicked.
+    // spectra-scenario: tab-ownership-marker / where the click goes / the tab leaves the pattern before it is marked
+    func testATabThatLeavesThePatternBeforeTheMarkIsLookedUpOnceMore() async {
+        let world = world(); world.afterTheList = { $0[0].url = self.away }
+        let error = await run(click + ["--mark-tab"], in: world)
+        XCTAssertNil(error); XCTAssertEqual(world.clicked(), ["0", "1"]); XCTAssertEqual(world.titles(), ["One", "Two"]); XCTAssertEqual(said, [])
+        XCTAssertEqual(world.sent.filter { $0 == SafariBridge.listAllWindowsScript }.count, 2)
+    }
+
+    /// Without ids, the window of the profile is a number of Safari's own. It is not counted within the profile once more.
+    // spectra-scenario: tab-ownership-marker / where the click goes / a profile, and windows without an id
+    func testAWindowWithoutAnIdIsNotCountedWithinTheProfileTwice() async {
+        for (mode, title) in [("--mark-tab", "One"), ("--mark-tab-persist", "\u{200B}One\u{200B}")] {
+            for target in [[], ["--url", "a.example"]] {
+                let world = World([("https://a.example/1", "One")]); world.profile = "Work"; world.hidesTheIDs = true
+                let error = await run(["click", "a", mode, "--profile", "Work"] + target, in: world)
+                XCTAssertNil(error, "\(mode) \(target)"); XCTAssertEqual(world.clicked(), ["1"], "\(mode) \(target)"); XCTAssertEqual(world.titles(), [title]); XCTAssertEqual(said, [])
+                XCTAssertEqual(world.strayed, [], "\(mode) \(target)")
+            }
+        }
+    }
+
+    /// The mark of a script that the daemon runs is put on the tab that `--url` names, and taken off it.
+    // spectra-scenario: tab-ownership-marker / daemon-routed exec --mark-tab restores the title
+    func testAScriptThatTheDaemonRunsMarksTheTabOfTheURLFlag() async throws {
+        let world = World([("https://x.example/", "X"), ("https://a.example/1", " One ")]); world.pages.forEach { $0.transport = .daemon }
+        var during: [String?] = []
+        world.after[1] = { during = $0.map { $0.evaluate("document.title") } }
+        let envelope: [String: Any] = ["steps": [], "targetArgs": ["--url", "a.example"], "maxSteps": 100, "markTab": "ephemeral"]
+        let data = try JSONSerialization.data(withJSONObject: envelope), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        _ = try await DaemonRequestContext.$current.withValue(context) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try world.respond($0) }) { try await DaemonDispatch.Handlers.execRunScript(paramsData: data) }
+        }
+        XCTAssertEqual(during, ["X", "\u{200B} One \u{200B}"]); XCTAssertEqual(world.titles(), ["X", " One "]); XCTAssertEqual(context.diagnostics, [])
     }
 
     /// #531: the click closes its tab, the only one. It went well, and so did the steps of `exec --mark-tab`.
@@ -276,7 +371,12 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
             let world = world(); world.profile = "Work"; world.after[2] = { _ in world.current = 2 }
             let error = await run(["click", "a", mode, "--profile", "Work"], in: world)
             XCTAssertNil(error, mode); XCTAssertEqual(world.titles(), titles, mode); XCTAssertEqual(world.clicked(), ["1", "0"]); XCTAssertEqual(said, [])
-            XCTAssertEqual(world.strayed, [], mode)
+            XCTAssertEqual(world.strayed, [], mode); XCTAssertEqual(world.asked, mode == "--mark-tab" ? [1] : [], "the tab that is in front now is not asked")
+            // Its window is not the one in front, and the error does not say that it is.
+            let closes = self.world(); closes.profile = "Work"; closes.after[1] = { _ in closes.close(1) }
+            let lost = await run(["click", "a", mode, "--profile", "Work"], in: closes)
+            guard case .anchoredTargetChanged(let named) = lost as? SafariBrowserError else { return XCTFail("\(mode): \(String(describing: lost))") }
+            XCTAssertEqual(named, "the current tab of the front window of profile \"Work\" (window id 7 tab 1 at command start)")
             // A window that is named by its id has to be of the profile. In another one nothing is marked or clicked.
             let other = self.world(); other.profile = "Work"
             let refused = await run(["click", "a", mode, "--window-id", "7", "--profile", "Home"], in: other)

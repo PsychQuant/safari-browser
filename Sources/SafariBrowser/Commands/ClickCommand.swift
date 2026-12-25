@@ -21,7 +21,7 @@ struct ClickCommand: AsyncParsableCommand {
         let body = "var el = \(selector.resolveRefJS); if (!el) return 'NOT_FOUND'; el.click(); return 'OK';"
         let result: String
         if let marked {
-            result = try await SafariBridge.doJavaScript(body, in: marked, profile: profile)
+            result = try await SafariBridge.doJavaScript(body, in: marked)
         } else {
             result = try await SafariBridge.doJavaScript(
                 "(function(){ \(body) })()", target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)

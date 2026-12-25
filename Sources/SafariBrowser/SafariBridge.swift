@@ -3171,6 +3171,8 @@ enum SafariBridge {
         let slot = ResultSlot.make()
         /// What the command was given, and the one tab that was settled on before anything was written.
         fileprivate let named: SafariBridge.TargetDocument, settled: SafariBridge.TargetDocument
+        /// Nil when the tab is named by a number of Safari's own, which would be counted within the profile once more (#482).
+        fileprivate let profile: String?
         /// Where it is, once it was marked.
         fileprivate var target: SafariBridge.TargetDocument
         /// The address it showed when it was marked.
@@ -3180,7 +3182,7 @@ enum SafariBridge {
 
         /// The operation was to go to this tab, and it is not there any more, or shows another page.
         fileprivate var changed: SafariBrowserError {
-            if case .resolvedTab(_, _, let matcher?, _) = target { return .targetTabChanged(expected: matcher.description, actualURL: nil) }
+            if case .resolvedTab(_, _, let matcher?, _) = target { return .anchoredTargetChanged(target: "the marked tab, which matched \(matcher.description)") }
             let missing = SafariBrowserError.documentNotFound(pattern: "", availableDocuments: [])
             // A number that was given names one tab, as if it had been looked up.
             var place = settled
@@ -3201,12 +3203,18 @@ enum SafariBridge {
         on named: TargetDocument, remember: Bool, persists: Bool, firstMatch: Bool, warnWriter: ((String) -> Void)?, profile: String?
     ) async throws -> MarkedTab {
         let settled = try await tabToMark(named, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
-        var marked = MarkedTab(named: named, settled: settled, target: settled, persists: persists)
+        let within: String?
+        switch (named, settled) {
+        case (.windowIndex, _), (.windowTab, _): within = profile
+        case (_, .windowIndex), (_, .windowTab): within = nil
+        default: within = profile
+        }
+        var marked = MarkedTab(named: named, settled: settled, profile: within, target: settled, persists: persists)
         let keep = remember ? "\(marked.slot.reference) = { u: \(ResultSlot.stampExpression), was: t, now: m }; " : ""
         do {
             let reply = try await doJavaScript(
                 inPageWithMarker("var t = document.title, m = marked(t) ? t : b + t + a; \(keep)if (m !== t) document.title = m; return '';"),
-                following: &marked.target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile, captureURL: true)
+                following: &marked.target, firstMatch: firstMatch, warnWriter: warnWriter, profile: within, captureURL: true)
             marked.url = JSWrapper.splitCapturedURL(reply).url
         } catch let error as SafariBrowserError {
             throw JSCommand.anchoredFailure(error, original: named, anchored: settled)
@@ -3244,12 +3252,28 @@ enum SafariBridge {
     /// was left in the page is looked for in the same step. The tab is looked for at its place, and then among the tabs of
     /// its window that the URL flag matches or, without one, that have the address it had. One that has left the pattern
     /// is not taken.
-    static func doJavaScript(_ body: String, in marked: MarkedTab, profile: String?) async throws -> String {
-        let slot = marked.slot.reference
-        let code = "(function(){ if (!\(slot)) return 'ELSEWHERE'; \(marked.persists ? "delete \(slot); " : "")\(body) })()"
+    ///
+    /// The page says that it is the marked one, so an answer of nothing is no success: a tab that is still loading runs no
+    /// script. The search goes on after it.
+    static func doJavaScript(_ body: String, in marked: MarkedTab) async throws -> String {
+        let slot = marked.slot.reference, profile = marked.profile
+        let code = "(function(){ if (!\(slot)) return 'ELSEWHERE'; \(marked.persists ? "delete \(slot); " : "")"
+            + "try { return 'HERE' + (function(){ \(body) })(); } catch (e) { return 'FAILED' + e; } })()"
+        var isSilent = false
+        /// What `body` answered, or nil from a page that is not the marked one, or that says nothing.
+        func answer(in reply: String) throws -> String? {
+            if reply.hasPrefix("HERE") { return String(reply.dropFirst("HERE".count)) }
+            if reply.hasPrefix("FAILED") { throw SafariBrowserError.appleScriptFailed("JavaScript error: \(reply.dropFirst("FAILED".count))") }
+            if reply != "ELSEWHERE" { isSilent = true }
+            return nil
+        }
+        /// It was found nowhere.
+        func lost() -> SafariBrowserError {
+            guard isSilent else { return marked.changed }
+            return .appleScriptFailed("a tab that can be the marked one gave no answer, as one that is still loading does, so it is not known whether this was done in it. Look at the page before you run the command again")
+        }
         guard case .resolvedTab(let windowID, let place, let matcher, let within) = marked.target else {
-            let answer = try await doJavaScript(code, target: marked.target, profile: profile)
-            guard answer != "ELSEWHERE" else { throw marked.changed }
+            guard let answer = try answer(in: try await doJavaScript(code, target: marked.target, profile: profile)) else { throw lost() }
             return answer
         }
         func take(tab: Int) async throws -> String? {
@@ -3257,9 +3281,8 @@ enum SafariBridge {
             let script = try await resolveScriptTarget(target, profile: profile)
             try BlockingDialogGate.shared.throwIfBlocked(script.key)
             do {
-                let answer = try await dispatchJS(code, docRef: script.reference, target: target, dialogKey: script.key,
-                                                  diagnosticTarget: script.diagnosticTarget, warnWriter: nil, profile: profile)
-                return answer == "ELSEWHERE" ? nil : answer
+                return try answer(in: try await dispatchJS(code, docRef: script.reference, target: target, dialogKey: script.key,
+                                                           diagnosticTarget: script.diagnosticTarget, warnWriter: nil, profile: profile))
             } catch let error as SafariBrowserError where isTargetDangleError(error) { return nil }
         }
         // A place that shows nothing is no error yet, so nobody reads a list of the tabs that are open.
@@ -3270,7 +3293,7 @@ enum SafariBridge {
             for (index, url) in urls.enumerated() where index + 1 != place && (matcher?.matches(url) ?? (url == marked.url)) {
                 if let answer = try await take(tab: index + 1) { return answer }
             }
-            throw marked.changed
+            throw lost()
         }
     }
 
@@ -3349,7 +3372,7 @@ enum SafariBridge {
     }
 
     /// As `markTabIfRequested`, for an operation that goes to the tab that was marked, with
-    /// `doJavaScript(_:in:profile:)` (#545). It gets `nil` when none is.
+    /// `doJavaScript(_:in:)` (#545). It gets `nil` when none is.
     static func withMarkedTab<T>(
         target: TargetDocument, mode: TargetOptions.MarkTabMode, firstMatch: Bool, warnWriter: ((String) -> Void)?, profile: String?,
         operation: (MarkedTab?) async throws -> T
@@ -3378,19 +3401,15 @@ enum SafariBridge {
                 on: target, remember: true, persists: false, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             do {
                 let result = try await operation(marked)
-                await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked, profile: profile) }
+                await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked) }
                 return result
-            } catch SafariBrowserError.noTabInFront(let windowIsOpen) {
-                // Another window can have come to the front, so the tab is looked for in the window where it was marked.
-                // Without the id of that window it was the one in front, and that is not asked again (#515).
-                if case .resolvedTab = marked.target {
-                    await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked, profile: profile) }
-                } else { sayTitleWasNotRestored() }
-                throw SafariBrowserError.noTabInFront(windowIsOpen: windowIsOpen)
             } catch {
                 // Cleanup runs even when the operation throws — preserve
-                // the original error after best-effort restore.
-                await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked, profile: profile) }
+                // the original error after best-effort restore. For want of the id of its window the marked tab can be
+                // named as the one in front. When none is there any more, that is not asked again (#515).
+                if case SafariBrowserError.noTabInFront = error, case .frontWindow = marked.target { sayTitleWasNotRestored() } else {
+                    await DaemonRequestContext.cleaningUp { await takeOffTitleMarker(marked) }
+                }
                 throw error
             }
         }
@@ -3401,14 +3420,14 @@ enum SafariBridge {
     /// tabs of its window that have the address it had or that the pattern matches: it can have moved (#476). No other
     /// title is touched, and nothing is forced: otherwise one line says so. A page that does not answer is not asked
     /// again. It never fails, since the operation is over and its outcome is that of the command.
-    private static func takeOffTitleMarker(_ marked: MarkedTab, profile: String?) async {
+    private static func takeOffTitleMarker(_ marked: MarkedTab) async {
         let slot = marked.slot.reference
         let code = "(function(){ var s = \(slot); if (!s) return 'ELSEWHERE'; delete \(slot); "
             + "if (document.title !== s.now) return 'CHANGED'; if (s.now !== s.was) document.title = s.was; return 'RESTORED'; })()"
         /// Whether the search is over, and with what.
         func take(_ target: TargetDocument) async -> Bool? {
             do {
-                let answer = try await doJavaScript(code, target: target, profile: profile)
+                let answer = try await doJavaScript(code, target: target, profile: marked.profile)
                 return answer == "RESTORED" ? true : answer == "CHANGED" ? false : nil
             } catch {
                 // A place that is not there, or a page whose address changed meanwhile: it can be elsewhere.

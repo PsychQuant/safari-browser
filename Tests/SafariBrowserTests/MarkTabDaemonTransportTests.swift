@@ -83,8 +83,8 @@ final class MarkTabDaemonTransportTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    // spectra-scenario: tab-ownership-marker / daemon-routed exec --mark-tab restores the title
-    /// The shape of the report: `exec.runScript` in the daemon with `markTab: ephemeral`.
+    /// The shape of the report: `exec.runScript` in the daemon with `markTab: ephemeral`. With `--url` it is in
+    /// `MarkedTabNavigatesTests`.
     func testADaemonExecRunWithAnEphemeralMarkerRestoresTheTitle() async throws {
         let page = makePage(.daemon, title: original)
         let envelope: [String: Any] = ["steps": [], "targetArgs": [], "maxSteps": 100, "markTab": "ephemeral"]
