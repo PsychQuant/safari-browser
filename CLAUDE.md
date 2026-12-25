@@ -417,7 +417,7 @@ safari-browser tab unmark --url plaud
 
 標題不傳進傳出（#476）：`osascript` 會把參數裡的字元分解成 NFD，傳過去比對的 `Café` 對不上頁面裡的。包標題的那一步把原標題與包好的標題留在頁面的一個 `ResultSlot` 名稱下，拆的時候以那個名稱認出是哪一個分頁（先看原位置，再看同視窗裡網址相同或符合樣式的分頁），在同一步比對、寫回並收走名稱。沒有名稱的頁面不是那一個，不論位置、網址或標題像不像。
 
-先定下一個分頁再標記（`tabToMark`，#534 #545 #555）：視窗用 id、分頁用編號，視窗的目前分頁只有在標記當下仍是目前分頁時才標。`--window N` 在開頭讀不到 id 時留在位置上，不再讀一次；開頭已核對過 profile 的 id 也不再列舉。`click` 用 `SafariBridge.doJavaScript(_:in:profile:)` 點**那一個**分頁：在同一步檢查頁面裡的名稱，找不到就失敗、不點別的；`--mark-tab-persist` 時由點擊那一步收走名稱。`exec --mark-tab` 的步驟仍各自解析目標（`markTabIfRequested`）。
+先定下一個分頁再標記（`tabToMark`，#534 #545 #555）：視窗用 id、分頁用編號，視窗的目前分頁只有在標記當下仍是目前分頁時才標。`--window N` 在開頭讀不到 id 時留在位置上，不再讀一次；開頭已核對過 profile 的 id 也不再列舉。`click` 用 `SafariBridge.doJavaScript(_:in:)` 點**那一個**分頁：在同一步檢查頁面裡的名稱，找不到就失敗、不點別的；`--mark-tab-persist` 時由點擊那一步收走名稱。`exec --mark-tab` 的步驟仍各自解析目標（`markTabIfRequested`）。
 
 ### v1 scope
 

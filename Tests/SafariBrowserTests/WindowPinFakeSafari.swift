@@ -146,6 +146,9 @@ final class PinFakeSafari: @unchecked Sendable {
                 throw SafariBrowserError.appleScriptFailed("execution error: Can’t get tab \(tab). Invalid index. (-1719)")
             }
             if script.contains("URL of") { return window.tabs.first ?? "" }
+            // The page of a tab that `--mark-tab` marked says that it is that page, before what the step answers.
+            if script.contains("return 'HERE' + ") { return "HERE" + answer }
+            if script.contains("return 'RESTORED'") { return "RESTORED" }
             return answer
         }
         // A window named by its position: `document of window N`, `tab M of window N`.

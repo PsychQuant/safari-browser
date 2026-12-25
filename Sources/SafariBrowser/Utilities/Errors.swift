@@ -188,7 +188,7 @@ enum SafariBrowserError: LocalizedError {
             // following the position would run the rest of the protocol in
             // whatever tab slid into it. Steps already sent may have run.
             return """
-                The target tab changed mid-command: \(target). It closed, moved, stopped being its window's current tab, loaded another page or its own anew, or, when a URL pattern named it, went to a URL outside the pattern, while the command ran.
+                The target tab changed mid-command: \(target). It closed, moved, stopped being its window's current tab, or, when a URL pattern named it, went to a URL outside the pattern, while the command ran.
                 The command was not re-run in another tab; steps sent before the change may already have run in the original tab. Run `safari-browser documents` to re-discover targets, then retry.
                 """
         case .windowCannotBeFollowed(let target):
