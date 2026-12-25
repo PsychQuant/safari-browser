@@ -36,10 +36,10 @@ enum BackgroundTabDiagnostics {
         guard let target, let source = script(for: target) else { return .unknown }
         do {
             let output: String
+            try DaemonRequestContext.checkStillWanted()
             if let query {
                 output = try await query(source)
             } else {
-                try DaemonRequestContext.checkStillWanted()
                 // A busy daemon AppleScript executor must not queue this diagnostic.
                 // The process runner adds at most its existing 1s SIGKILL grace.
                 output = try await SafariBridge.runShell(
@@ -77,14 +77,15 @@ enum BackgroundTabDiagnostics {
             Warning: a script of the command ran out of time, and its target was a background tab when checked. Safari \
             may have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
             observation does not prove any of them. Before you follow a Console.app hint, recheck the target, \
-            run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. If the \
-            command failed, try it again only if it is safe to repeat: it may have taken effect.
+            run `safari-browser tab focus` with the same target flags (it changes the tab that the window shows, so an \
+            agent should ask the person first), then run `safari-browser dialog list`. If the command failed, try it again only if it is safe to repeat: it may have taken effect.
             """
         case .emptyText:
             return """
             Warning: the resolved target was in the background when checked. A pending dialog \
             may be hidden; this observation does not prove that a dialog exists. Recheck the \
-            target, run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`.
+            target, run `safari-browser tab focus` with the same target flags (it changes the tab that the window shows, \
+            so an agent should ask the person first), then run `safari-browser dialog list`.
             """
         }
     }

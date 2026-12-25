@@ -11,6 +11,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -81,7 +82,7 @@ def report_slowest(lines, count=10):
 
 
 # #453: a test that never returns must not hold the run for ever; it cannot end itself. The limit is on silence, not
-# on the whole run, and wide: a slow build, or output that XCTest holds back, is silent for minutes.
+# on the whole run, and wide: a slow build is silent for minutes.
 SILENCE_LIMIT = 1800
 LONGEST_LIMIT = 86400  # a wait far above this overflows, and the run would have no limit at all
 
@@ -162,21 +163,29 @@ def as_text(data):
 
 def follow(child, limit, line, look=lambda: None):
     """Hands each line of the run to `line` until `swift` and its output have ended. Returns None then, or why the run
-    has to be ended, with the start of a line that was not finished. `look` is called again and again meanwhile, and can
-    end this with an exception."""
+    has to be ended, with the start of a line that was not finished. `look` is called again and again meanwhile, and ends
+    this with an `OSError` when what the run writes cannot be passed on."""
     output = Output(child.stdout)
     output.start()
     swift_ended, rest = None, b''
+    lost, left = None, 0
     while True:
-        look()
+        if lost is None:
+            try:
+                look()
+            except OSError as error:
+                lost, left = error, output.pieces.qsize()  # what was read by now belongs to the output that is kept
+        if lost is not None:
+            if left == 0:
+                return f'what the run writes cannot be passed on ({lost}); the run is ended', as_text(rest)
+            left -= 1
         try:
             piece = output.pieces.get(timeout=min(limit / 4, PAUSE))
         except queue.Empty:
             piece = b''
             now = time.monotonic()
             if child.returncode is None and now - output.last_heard >= limit:
-                return (f'no output for {limit:g} s; the run is ended. XCTest may hold lines back, so the test '
-                        'that hangs can be a later one than the last lines name'), as_text(rest)
+                return f'no output for {limit:g} s; the run is ended', as_text(rest)
         if piece is None:
             break
         # No byte of a character of UTF-8 looks like a line end, so the bytes can be cut. A CR at the end may be half of
@@ -222,6 +231,46 @@ def end_processes(child):
     return listed
 
 
+# #343: `started` can come behind what a test wrote without a line end.
+STARTED_OR_ENDED = re.compile(r"Test Case '(.+?)' (started\.|(?:passed|failed|skipped) \()")
+# Swift Testing, as Swift 6.4.4 writes it: a symbol, `Test`, the function or the name in quotes. The run and the cases of
+# a test with arguments have lines of the same form; a test that is skipped has no `started`. A name can hold any words,
+# so what comes behind it is told by the end of the line.
+OF_SWIFT_TESTING = re.compile(
+    r'[^\x00-\x7f] +Test (?!run |case )(.+?)(?: with \d+ test cases?)? '
+    r'(started\.|(?:passed|failed) after [\d.]+ seconds(?: with \d+ [^"]*)?\.|was cancelled after [\d.]+ seconds(?:\.|: .*)?)$')
+
+
+def not_ended(lines):
+    """What the lines say about the test that hangs."""
+    running = {}
+    for line in lines:
+        for name, what in STARTED_OR_ENDED.findall(line) + OF_SWIFT_TESTING.findall(line.rstrip('\n')):
+            # Counted: two tests of Swift Testing can have one name, and run at the same time.
+            running[name] = running.get(name, 0) + (1 if what == 'started.' else -1)
+    running = [name for name, count in running.items() if count > 0]
+    if not running:
+        return 'No test was running.'
+    return 'These tests had started and not ended: ' + ', '.join(running) + '.'
+
+
+def keep(output):
+    """Writes the whole output to a file, for whoever ran this behind a filter, and says where it is."""
+    path = None
+    try:
+        descriptor, path = tempfile.mkstemp(prefix='run-unit-tests-', suffix='.log')
+        with open(descriptor, 'wb') as file:
+            file.write(output.encode('utf-8', 'surrogateescape'))
+        return f'The whole output is in {path}.'
+    except OSError as error:
+        if path is not None:
+            try:
+                os.unlink(path)  # a part of the output would be taken for all of it
+            except OSError:
+                pass
+        return f'The whole output could not be kept ({error}).'
+
+
 def end_run(child, why, lines, rest, passer):
     # First the processes, then the words: writing can fail or block.
     left = '' if end_processes(child) else ' The processes could not be listed, so some of them may still run.'
@@ -229,7 +278,7 @@ def end_run(child, why, lines, rest, passer):
     passer.lines.put(rest)
     passer.lines.put(None)
     passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
-    say(f'FAIL: {why}.{left} The last lines:\n{last.rstrip()}')
+    say(f"FAIL: {why}.{left} {not_ended([*lines, rest])}\n{keep(''.join(lines) + rest)}\nThe last lines:\n{last.rstrip()}")
     passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
     if passer.failure is not None:
         say(NOT_PASSED_ON.format(passer.failure))
@@ -294,10 +343,7 @@ def run(child, limit, passer):
                 pass
         passer.lines.put(line)
 
-    try:
-        stopped = follow(child, limit, heard, passer.look)
-    except OSError as error:
-        stopped = f'what the run writes cannot be passed on ({error}); the run is ended', ''
+    stopped = follow(child, limit, heard, passer.look)
     if stopped is not None:
         return end_run(child, stopped[0], lines, stopped[1], passer)
     passer.drain()
@@ -345,7 +391,9 @@ def main():
     # zero-test footer must not mask the XCTest summary.
     child = subprocess.Popen(
         ['swift', 'test', *sys.argv[1:]],
-        env=dict(os.environ, SKIP_E2E='1'),
+        # #343: into a pipe XCTest writes in blocks, and the last line that comes names a test of long ago; with this
+        # it writes each line at once (measured with Swift 6.4.4: a test hung after 60 quick ones is the last line).
+        env=dict(os.environ, SKIP_E2E='1', NSUnbufferedIO='YES'),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     passer = Passer(sys.stdout.fileno())

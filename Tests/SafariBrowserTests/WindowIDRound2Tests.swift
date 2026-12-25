@@ -34,14 +34,14 @@ final class WindowIDRound2Tests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(fake.scripts.contains { $0.contains("front window") }, transcript(fake))
     }
 
-    /// Like `open --new-tab --window-id`: no `activate`, the new tab is still made current.
+    /// Like `open --new-tab --window-id`: no `activate`, and the tab that is shown stays (#494).
     func testTabNewUsesTheWindowByIDWithoutActivating() async throws {
         let fake = Fake()
         try await run(TabSwitchCommand.self, ["new", "--window-id", "202"], on: fake)
         let sent = acting(fake)
         XCTAssertEqual(sent.count, 1, transcript(fake))
         XCTAssertTrue(sent[0].contains("tell window id 202"), transcript(fake))
-        XCTAssertTrue(sent[0].contains("set current tab to newTab"), transcript(fake))
+        XCTAssertFalse(sent[0].contains("set current tab"), transcript(fake))
         XCTAssertFalse(sent[0].contains("activate"), transcript(fake))
         XCTAssertFalse(fake.scripts.contains { $0.contains("front window") }, transcript(fake))
     }
