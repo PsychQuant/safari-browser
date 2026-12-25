@@ -5336,8 +5336,11 @@ enum SafariBridge {
     ///
     /// Under XCTest nothing runs unless the test says so. After a mistake in the program a script that reaches Safari would
     /// raise a window of the person who runs the tests, and press keys there (#544).
-    @TaskLocal static var fileDialogStandIn: (@Sendable (String) async throws -> String)? =
-        NSClassFromString("XCTestCase") == nil ? nil : { @Sendable _ in throw FileDialogInATest() }
+    @TaskLocal static var fileDialogStandIn = defaultFileDialogStandIn(inATest: NSClassFromString("XCTestCase") != nil)
+
+    static func defaultFileDialogStandIn(inATest: Bool) -> (@Sendable (String) async throws -> String)? {
+        inATest ? { @Sendable _ in throw FileDialogInATest() } : nil
+    }
 
     struct FileDialogInATest: LocalizedError {
         var errorDescription: String? { "The script of a file dialog was not run: this is a test that gave no stand-in for it." }

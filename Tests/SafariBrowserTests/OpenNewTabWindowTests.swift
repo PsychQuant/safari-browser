@@ -29,6 +29,16 @@ enum Spaces {
 final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     typealias Fake = WindowIDCommandTests.TwoProfileFake
 
+    /// The tests of this class say themselves which Space is looked at. Without that the Mac is asked. The person can change
+    /// the Space in between (#550), so an answer counts when the Mac says the same before and after it.
+    func testWithoutATestTheMacIsAskedForItsSpaces() {
+        for _ in 1...50 {
+            let before = WindowSpaces.shown(), asked = SafariBridge.shownSpaces()
+            if before == WindowSpaces.shown() { return XCTAssertEqual(asked, before) }
+        }
+        XCTFail("the Space changed fifty times")
+    }
+
     // MARK: 3.2 the script
 
     func testAWindowNumberIsTurnedIntoAnIdBeforeSafariIsActivated() throws {
@@ -404,6 +414,17 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
             try await open(["https://work.example/2", "--foreground"], on: fake)
         }
         XCTAssertEqual(asked.text, "2 202;")
+    }
+
+    /// When the Space in front cannot be read there is nothing to compare with: no window is asked, and the page counts as
+    /// one that is here.
+    func testWithoutTheSpaceInFrontNoWindowIsAskedForItsOwn() async throws {
+        let asked = ExecSubprocessOutputTests.Output(), fake = Fake()
+        try await Spaces.run({ asked.append("\($0) \($1 ?? 0);"); return 8 }) {
+            try await SafariBridge.$shownSpaces.withValue({ nil }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
+        }
+        XCTAssertEqual(asked.text, "")
+        XCTAssertTrue(fake.scripts.contains { $0.contains("set index") && $0.contains("activate") })
     }
 
     /// The page is open twice in one window, and the second of them is the tab that is shown.

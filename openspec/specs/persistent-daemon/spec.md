@@ -1021,11 +1021,11 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 #### Scenario: What is owed to the page still runs
 
 - **WHEN** the client leaves while a script runs under a tab marker
-- **THEN** an ephemeral marker is taken off the title, and a persistent one is not put on for a client that left before
+- **THEN** the cleanup of an ephemeral marker runs as it does for a client that stayed (see "A title that is put back after the client left"), and a persistent one is not put on for a client that left before
 
 ##### Example: a marked title
 
-- **GIVEN** a page titled `Title`
+- **GIVEN** a page titled `Title`, which does not change its title itself
 - **WHEN** the client leaves during a run with the ephemeral marker, and leaves before a run with the persistent one
 - **THEN** the title is `Title` after both, and it was marked during the first
 
@@ -1077,8 +1077,8 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 
 #### Scenario: A title that is put back after the client left
 
-- **WHEN** the client leaves while the daemon runs a script with `--mark-tab`, and the marked tab moved within its window and is found as the tab-ownership-marker specification says ("The marker stays with one tab")
-- **THEN** the title is put back in the page that was marked, and no other title is touched
+- **WHEN** the client leaves while the daemon runs a script with `--mark-tab`
+- **THEN** the cleanup of the marker runs as it does for a client that stayed: the tab-ownership-marker specification says when it puts the title back ("The marker stays with one tab", "Best-effort title-restore on race"), and no other title is touched
 
 ##### Example: the marked tab moved
 

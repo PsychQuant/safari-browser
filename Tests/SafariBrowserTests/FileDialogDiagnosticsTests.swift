@@ -81,6 +81,15 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         }
     }
 
+    /// In the program itself nothing takes the place of the script (#567).
+    func testOutsideOfATestTheScriptOfAFileDialogRuns() throws {
+        XCTAssertNil(SafariBridge.defaultFileDialogStandIn(inATest: false))
+        XCTAssertNotNil(SafariBridge.defaultFileDialogStandIn(inATest: true))
+        // What the program itself starts with cannot be seen from a test, where the class is there. So the line is read.
+        let source = try String(contentsOfFile: "Sources/SafariBrowser/SafariBridge.swift", encoding: .utf8)
+        XCTAssertEqual(source.components(separatedBy: "@TaskLocal static var fileDialogStandIn = defaultFileDialogStandIn(inATest: NSClassFromString(\"XCTestCase\") != nil)\n").count, 2)
+    }
+
     func testLargeStderrBeforeStdoutDoesNotBlockCompletion() async throws {
         let result = try await SafariBridge.runShell(
             "/usr/bin/awk", ["BEGIN { for (i = 0; i < 20000; i++) print \"confirmation diagnostic\" > \"/dev/stderr\"; print \"completed\" }"],
