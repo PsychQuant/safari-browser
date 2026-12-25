@@ -957,7 +957,7 @@ Every new request event SHALL use the writer captured when its work was admitted
 
 ---
 ### Requirement: Captured file log writers retain their owned append sink
-A Run SHALL release its own file-sink ownership during teardown without closing a sink still owned by captured request or diagnostic writers and without awaiting those writers. The final owner SHALL close the descriptor. File sinks SHALL append through O_APPEND and use close-on-exec descriptors, preserving existing contents across late old-run and new-run writes without reopening the current pathname for old events. The log SHALL be for its owner alone (#564), because it can hold text of pages and an address as it was given, and the folder can be one that others may enter (`--allow-unsafe-socket-dir`): `daemon start`, which makes the file before the daemon runs, and the daemon SHALL create it with mode 0600, and SHALL take from a regular file of the user that is there what its group and others may do with it. In both cases they SHALL take its access list away, which a folder can hand down and which counts whatever the mode is. What the owner may do, and what the file holds, SHALL stay. A log that belongs to another user, or whose mode or list cannot be changed, is used as it is. This ownership SHALL prevent deterministic teardown-induced loss of late records while retaining best-effort behavior for I/O errors and process termination; it SHALL NOT guarantee durable storage or peer receipt.
+A Run SHALL release its own file-sink ownership during teardown without closing a sink still owned by captured request or diagnostic writers and without awaiting those writers. The final owner SHALL close the descriptor. File sinks SHALL append through O_APPEND and use close-on-exec descriptors, preserving existing contents across late old-run and new-run writes without reopening the current pathname for old events. The log SHALL be for its owner alone (#564), because it can hold text of pages and an address as it was given, and the folder can be one that others may enter (`--allow-unsafe-socket-dir`): `daemon start`, which makes the file before the daemon runs, and the daemon SHALL create it with mode 0600, and SHALL take from a regular file of the user that is there what its group and others may do with it. In both cases they SHALL take its access list away, which a folder can hand down and which counts whatever the mode is. What the owner may do, and what the file holds, SHALL stay. A log that belongs to another user, or whose mode or list cannot be changed, is used as it is. When there is a link at the place of the log, what it leads to SHALL be written to, and its mode and its access list SHALL stay: it can be a file that has nothing to do with the daemon. This ownership SHALL prevent deterministic teardown-induced loss of late records while retaining best-effort behavior for I/O errors and process termination; it SHALL NOT guarantee durable storage or peer receipt.
 
 #### Scenario: Normal production file logger records the handoff
 - **WHEN** an in-process production Server using a writable owned log file completes daemon.shutdown and the process remains alive
@@ -998,6 +998,13 @@ A Run SHALL release its own file-sink ownership during teardown without closing 
 - **GIVEN** a folder with an access list that lets everyone read the files made in it, and a log that is there and has it
 - **WHEN** the log is opened, there or under a new name
 - **THEN** it has no access list
+
+##### Example: a link
+
+- **GIVEN** a link at the place of the log, to a file of the same user with mode 0664 and an access list
+- **WHEN** the log is opened and a line is written
+- **THEN** the line is in that file, and its mode and its access list are as they were
+- **AND** when the link leads to no file yet, the file that is made has mode 0600
 
 ---
 ### Requirement: Absolute request deadline
