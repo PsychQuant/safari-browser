@@ -9,8 +9,9 @@ struct ExecCommand: AsyncParsableCommand {
         Reads a JSON array of step objects from --script <path> or stdin and runs
         them serially with shared target resolution and variable capture.
 
-        Prints one JSON array with an entry for each step. The exit code is not 0
-        when a step failed, also when "onError": "continue" let the script go on.
+        Prints one JSON array with an entry for each step that was run or skipped.
+        A step that fails ends it, unless "onError": "continue" lets the script go
+        on. The exit code is not 0 when a step failed, in both cases.
 
         See the script-exec capability spec for the full schema.
         """

@@ -29,6 +29,12 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file))
     }
 
+    /// In the program itself nothing takes the place of the script (#567).
+    func testOutsideOfATestTheScriptOfAFileDialogRuns() {
+        XCTAssertNil(SafariBridge.defaultFileDialogStandIn(inATest: false))
+        XCTAssertNotNil(SafariBridge.defaultFileDialogStandIn(inATest: true))
+    }
+
     func testLargeStderrBeforeStdoutDoesNotBlockCompletion() async throws {
         let result = try await SafariBridge.runShell(
             "/usr/bin/awk", ["BEGIN { for (i = 0; i < 20000; i++) print \"confirmation diagnostic\" > \"/dev/stderr\"; print \"completed\" }"],
