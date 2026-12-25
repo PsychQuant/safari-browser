@@ -238,7 +238,8 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
 
     /// With the KILL of the product, and a worker that needs 0.1 s of its 0.15 s after the TERM: the supervisor has yet to
     /// write its status down then, and may take longer than what is left (#559). A busy machine can keep the worker from
-    /// ending in time, so one run of ten is enough here.
+    /// ending in time, so one run of ten is enough here. This finds a supervisor that is always too slow. That it may take
+    /// longer than the 0.15 s at all is `testASupervisorThatIsAloneMayFinish`: a fast one can be in time here without that.
     func testTheStatusOfAWorkerThatEndedInTimeGetsThrough() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

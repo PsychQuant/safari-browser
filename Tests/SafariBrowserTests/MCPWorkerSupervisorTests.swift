@@ -185,7 +185,8 @@ final class MCPWorkerSupervisorTests: XCTestCase {
     /// #559: a supervisor whose worker has ended has yet to write down how. It needs 0.4 s for that here, more than the
     /// 0.15 s that a worker gets, and ends with 7. A busy machine can make it later than the second that it has, so one of
     /// ten tries has to do; a KILL after 0.15 s ends every one of them. While a member of its group still runs, and for a
-    /// program that is no supervisor, nothing is waited for.
+    /// program that is no supervisor, nothing is waited for. One that does not end gets the KILL after that second, and never
+    /// before it: the 2 s that a call has for its cleanup are not over then.
     // spectra-scenario: mcp-persistent-worker / Actual CLI completes during TERM grace / the supervisor is alone
     func testASupervisorThatIsAloneMayFinish() throws {
         let script = """
@@ -195,10 +196,10 @@ final class MCPWorkerSupervisorTests: XCTestCase {
             time.sleep(60)
         os.write(3, b'ready')
         signal.sigwait([signal.SIGTERM])
-        time.sleep(60 if sys.argv[1] == 'with a member' else .4)
+        time.sleep(60 if sys.argv[1] in ('with a member', 'alone and stuck') else .4)
         os._exit(7)
         """
-        for (kind, ends) in [("alone", Int32(7) << 8), ("with a member", SIGKILL), ("no supervisor", SIGKILL)] {
+        for (kind, ends, limit) in [("alone", Int32(7) << 8, 0.9), ("alone and stuck", SIGKILL, 1.7), ("with a member", SIGKILL, 0.9), ("no supervisor", SIGKILL, 0.9)] {
             var tries: [(status: Int32, seconds: TimeInterval)] = []
             repeat {
                 var ready: [Int32] = [-1, -1]
@@ -212,9 +213,10 @@ final class MCPWorkerSupervisorTests: XCTestCase {
                 guard case .reaped(let status) = leader.retire(timeout: 10) else { return XCTFail("\(kind) is not ended: \(tries)") }
                 tries.append((status, ProcessInfo.processInfo.systemUptime - began))
                 XCTAssertTrue(MCPWorkerGroup.containsOnly(group: leader.pid, allowed: [], allowZombies: true), "all of the group is gone")
-            } while !(tries.last!.status == ends && tries.last!.seconds < 0.9) && tries.count < 10
+                if kind == "alone and stuck" { XCTAssertGreaterThanOrEqual(tries.last!.seconds, 1, "the second that it has") }
+            } while !(tries.last!.status == ends && tries.last!.seconds < limit) && tries.count < 10
             XCTAssertEqual(tries.last?.status, ends, "\(kind): \(tries)")
-            XCTAssertLessThan(tries.last?.seconds ?? 10, 0.9, "\(kind): \(tries)")
+            XCTAssertLessThan(tries.last?.seconds ?? 10, limit, "\(kind): \(tries)")
         }
     }
 

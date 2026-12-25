@@ -84,8 +84,9 @@ final class MCPChildReservation {
             let now = ProcessInfo.processInfo.systemUptime
             let target = group ? -pid : pid
             let waited = stopStarted.map { now - $0 } ?? 0
-            // What still runs 0.15 s after the TERM is killed. A supervisor that is alone by then has a worker that ended in
-            // time, and has yet to write that down: the KILL would lose the status. It gets 1 s in all (#559).
+            // What still runs 0.15 s after the TERM is killed. A supervisor that is alone by then mostly has a worker that
+            // ended in time, and has yet to write that down: the KILL would lose the status. It gets 1 s in all (#559). One
+            // that has not started its worker yet looks the same from here, and ends or is killed within the same second.
             if observation == .exited || waited >= 0.15 && !(endsLast && waited < 1 && groupIsQuiescent) {
                 // Fork/group-membership changes can finish after the first
                 // signal. Keep killing live members while this leader is reserved.
