@@ -37,6 +37,30 @@ The system SHALL scan the current page's DOM for interactive elements and assign
 - **WHEN** `snapshot` runs, with `--compact`, `--json`, `--page` and `--page --json`
 - **THEN** each lists the four fields, `hunter2` is in none, and those that print values have `plain` once and `value=(hidden)` once
 
+
+<!-- @trace
+source: snapshot-refs
+updated: 2026-03-28
+code:
+  - README.md
+  - Sources/SafariBrowser/Commands/GetCommand.swift
+  - Sources/SafariBrowser/Commands/ClickCommand.swift
+  - Sources/SafariBrowser/SafariBrowser.swift
+  - Sources/SafariBrowser/Commands/TypeCommand.swift
+  - Sources/SafariBrowser/Commands/FocusCommand.swift
+  - Sources/SafariBrowser/Commands/UploadCommand.swift
+  - Sources/SafariBrowser/Commands/SelectCommand.swift
+  - Sources/SafariBrowser/Commands/HighlightCommand.swift
+  - Sources/SafariBrowser/Commands/DblclickCommand.swift
+  - Sources/SafariBrowser/Commands/ScrollIntoViewCommand.swift
+  - Sources/SafariBrowser/Commands/IsCommand.swift
+  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
+  - Sources/SafariBrowser/SafariBridge.swift
+  - Sources/SafariBrowser/Commands/FillCommand.swift
+  - Sources/SafariBrowser/Commands/HoverCommand.swift
+  - Sources/SafariBrowser/Commands/CheckCommand.swift
+-->
+
 ---
 ### Requirement: Interactive-only filter
 
