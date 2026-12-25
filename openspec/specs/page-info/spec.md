@@ -103,9 +103,9 @@ code:
 ---
 ### Requirement: An empty value is told from no answer
 
-A command that prints a value from the page SHALL tell a value that is empty from a page that gave no answer (#569). For an empty value it prints what it prints for one, and ends with exit status 0. When the page gave no answer, the command SHALL fail with an error which says so, and print nothing. Safari answers nothing for a value that is too large for one answer as well. So an empty answer SHALL be asked about once more, by the length of the value, and a value that is not empty SHALL then be read in parts.
+A command that prints a value from the page SHALL tell a value that is empty from a page that gave no answer (#569). For an empty value it prints what it prints for one, and ends with exit status 0. When the page gave no answer, the command SHALL fail with an error which says so, and print nothing. Safari answers nothing for a value that is too large for one answer as well. So an empty answer SHALL be asked about once more, by the length of the value, and a value that is not empty SHALL then be read in parts. What the page throws when the value is read SHALL be the error of the command, as `JavaScript error: ` and what the page said, whether the selector is not valid or something else went wrong. The value SHALL be printed as it is, whatever it begins with, also when a daemon reads it.
 
-This holds for these commands, a closed list: `get text`, `get html`, `get value`, `get attr`, `get count`, `get box`, `is` with each of its subcommands, `storage local get`, `storage session get`, `cookies get`, `console` and `errors`.
+This holds for these commands, a closed list: `get text`, `get html`, `get value`, `get attr`, `get count`, `get box`, `is` with each of its subcommands, `storage local get`, `storage session get`, `cookies get`, `console` and `errors`. `get text` is one of them with and without a selector. `snapshot` SHALL fail too when the page says nothing.
 
 #### Scenario: An empty value is told from no answer
 
@@ -121,6 +121,29 @@ This holds for these commands, a closed list: `get text`, `get html`, `get value
 | runs no script yet | nothing, and the error says that the page gave no answer | not 0 |
 
 The same holds for each command of the list, with what it prints for an empty value.
+
+##### Example: what the page throws
+
+- **GIVEN** a cookie whose value is `100%`, which cannot be decoded
+- **WHEN** `cookies get k` or `cookies get --json` reads it
+- **THEN** the error is `JavaScript error: URIError` and what the page says, and nothing is printed
+
+##### Example: a snapshot
+
+- **WHEN** `snapshot` or `snapshot --page` runs on a tab that runs no script yet
+- **THEN** the error says that the page gave no answer, and nothing is printed
+
+##### Example: what a value begins with
+
+- **GIVEN** a value that begins with two spaces, with a line end, with `=`, with `!`, or with an accent that has no letter in front of it
+- **WHEN** `get value`, `get attr`, `storage local get` or `cookies get` reads it, with or without a daemon
+- **THEN** the value is printed as it is
+
+##### Example: a large value of another profile
+
+- **GIVEN** a value of 300001 characters, and `--profile` with the name of a profile whose window is not in front
+- **WHEN** `get value`, `storage local get`, `cookies get` or `console` reads it
+- **THEN** every question goes to the window of that profile
 
 ##### Example: a large value
 

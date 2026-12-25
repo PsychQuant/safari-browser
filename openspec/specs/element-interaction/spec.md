@@ -146,7 +146,7 @@ code:
 
 Safari answers nothing for code that throws and for a tab that runs no script, as one that is still loading. So an answer of nothing SHALL NOT count as a success (#569). A command that acts on the page through its code SHALL fail with an error which says that the page gave no answer and that it is not known whether the action was done, and SHALL NOT try again. What the code throws, for a selector that is not valid for one, SHALL be the error of the command, as `JavaScript error: ` and what the page said.
 
-This holds for these commands, a closed list: `click`, `dblclick`, `fill`, `type`, `select`, `check`, `uncheck`, `focus`, `hover`, `highlight`, `scrollintoview`, `drag`, `scroll`, `press`, `mouse` with each of its subcommands, `set media`, `storage local` and `storage session` with `set`, `remove` and `clear`, `cookies` with `set` and `clear`, and `console` and `errors` with `--start` and `--clear`. It holds for a step of `exec` with one of these commands too, whoever runs the step. It does not hold for `back`, `forward` and `reload`, which leave the page.
+This holds for these commands, a closed list: `click`, `dblclick`, `fill`, `type`, `select`, `check`, `uncheck`, `focus`, `hover`, `highlight`, `scrollintoview`, `drag`, `scroll`, `press`, `mouse` with each of its subcommands, `set media`, `storage local` and `storage session` with `set`, `remove` and `clear`, `cookies` with `set` and `clear`, and `console` and `errors` with `--start` and `--clear`. It holds for a step of `exec` with one of these commands too, whoever runs the step. It does not hold for `back`, `forward` and `reload`, which leave the page, and for `find`.
 
 A selector that is valid and matches nothing is the error about an element that was not found, as before.
 
@@ -164,7 +164,7 @@ A selector that is valid and matches nothing is the error about an element that 
 
 ##### Example: a selector that is not valid
 
-- **WHEN** `click "a["` runs, or another command that takes a selector, one that reads included
+- **WHEN** `click "a["` runs, or another command that takes a selector, of this list or of that in "An empty value is told from no answer" of `page-info`
 - **THEN** the error is `JavaScript error: SyntaxError: ` and what the page says about the selector, and nothing is printed
 
 ##### Example: what the page throws
