@@ -235,6 +235,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 }
                 if dialog {
                     let detail = details(node, isWindow: depth == 0, id: id, reads: reads, deadline: deadline, visited: &visited)
+                    if detail.browser { snapshot.browserWindowIDs.insert(id) }
                     for candidate in [detail.candidate] + detail.nested {
                         if snapshot.candidates.contains(where: { $0.element == candidate.element }) {
                             snapshot.isComplete = false
@@ -260,10 +261,10 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
 
     private func details(
         _ element: P.Node, isWindow: Bool, id: Int, reads: ReadOnce<P>, deadline: DispatchTime, visited: inout Set<P.Node>
-    ) -> (candidate: CapturedDialog<P.Node>, nested: [CapturedDialog<P.Node>], complete: Bool) {
+    ) -> (candidate: CapturedDialog<P.Node>, nested: [CapturedDialog<P.Node>], complete: Bool, browser: Bool) {
         var pending: [(P.Node, Int)] = [(element, 0)]
         var inspected = 0
-        var complete = true
+        var complete = true, browser = false
         var nested: [CapturedDialog<P.Node>] = []
         var messages: [String] = []
         var buttons: [(element: P.Node, title: String)] = []
@@ -284,12 +285,12 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 let role = try reads.role(node, timeout: remaining(deadline))
                 if role == "AXWebArea" { continue }
                 if isWindow, depth == 1, DialogCandidate.isChromeRole(role) {
-                    complete = false
+                    (complete, browser) = (false, true)
                     continue
                 }
                 let subrole = try reads.subrole(node, timeout: remaining(deadline))
                 if isWindow, depth == 1, role == DialogCandidate.tabBar.role, subrole == DialogCandidate.tabBar.subrole {
-                    complete = false
+                    (complete, browser) = (false, true)
                     continue
                 }
                 // A second native dialog inside the candidate is a separate
@@ -330,6 +331,6 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         let dialog = SafariBridge.BlockingDialog(
             message: messages.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
             buttons: buttons.map(\.title))
-        return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons), nested, complete)
+        return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons), nested, complete, browser)
     }
 }

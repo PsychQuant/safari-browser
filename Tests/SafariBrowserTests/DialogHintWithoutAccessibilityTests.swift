@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 @testable import SafariBrowser
 
@@ -339,9 +340,10 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
     }
 
     /// A window that reports itself as a dialog, with a toolbar that is read in only one of the two looks, a sheet that is
-    /// read only in the first, and a part that cannot be read at all, so that there is a second look.
+    /// read only in the first, and a part that cannot be read at all, so that there is a second look. That part can come
+    /// first and use all the time that it is given.
     private struct CallsItselfADialog: DialogProbeProvider {
-        let toolbarIn: Int, sheet: Bool, looks = Counter()
+        let toolbarIn: Int, sheet: Bool, slow: Bool, looks = Counter()
         func windows(timeout: Float) throws -> [Int] { [202] }
         func windowID(_ node: Int, timeout: Float) throws -> Int { looks.next(); return node }
         func role(_ node: Int, timeout: Float) throws -> String {
@@ -349,11 +351,12 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             case 202: return "AXWindow"
             case 1 where looks.count == toolbarIn: return "AXToolbar"
             case 2 where looks.count == 1: return "AXSheet"
+            case 3 where slow: Thread.sleep(forTimeInterval: Double(timeout)); throw DialogProbeReadError.unavailable
             default: throw DialogProbeReadError.unavailable
             }
         }
         func subrole(_ node: Int, timeout: Float) throws -> String? { node == 202 ? "AXDialog" : nil }
-        func children(_ node: Int, timeout: Float) throws -> [Int] { node == 202 ? (sheet ? [2, 1, 3] : [1, 3]) : [] }
+        func children(_ node: Int, timeout: Float) throws -> [Int] { node == 202 ? (slow ? [3] : []) + (sheet ? [2, 1, 3] : [1, 3]) : [] }
         func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { false }
         func text(_ node: Int, timeout: Float) throws -> String? { nil }
         func buttonTitle(_ node: Int, timeout: Float) throws -> String? { nil }
@@ -362,10 +365,11 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
     /// Its toolbar shows that it is a browser window, in whichever look it was read; only a sheet inside it is a dialog.
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / a page window that calls itself a dialog
     func testAPageWindowThatCallsItselfADialogIsNotNamed() {
-        for (toolbarIn, sheet, named) in [(1, false, []), (2, false, []), (1, true, [202]), (2, true, [202]), (0, false, [202])] {
-            let window = CallsItselfADialog(toolbarIn: toolbarIn, sheet: sheet)
+        for (toolbarIn, sheet, slow, named) in [(1, false, false, []), (2, false, false, []), (1, true, false, [202]), (2, true, false, [202]),
+                                                (0, false, false, [202]), (1, false, true, []), (1, true, true, [202])] {
+            let window = CallsItselfADialog(toolbarIn: toolbarIn, sheet: sheet, slow: slow)
             let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { window }.lookForDialogs()
-            XCTAssertEqual(seen.windowIDsWithDialog, named, "toolbar in look \(toolbarIn), sheet \(sheet)")
+            XCTAssertEqual(seen.windowIDsWithDialog, named, "toolbar in look \(toolbarIn), sheet \(sheet), slow \(slow)")
             XCTAssertTrue(seen.isIncomplete)
             XCTAssertEqual(window.looks.count, 2, "looked at twice")
         }
@@ -374,22 +378,32 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
     /// The look ends by itself, while the check that was made before it still holds the reader.
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / a reader that stays busy
     func testTheLookEndsWhileTheReaderStaysBusy() {
-        let worker = BoundedAXWorker(), done = DispatchSemaphore(value: 0)
-        _ = worker.run(budget: 0.01, fallback: 0) { _ in done.wait(); return 0 }
-        let desktop = Desktop(windows: [71], withDialog: [], stuck: nil), start = DispatchTime.now()
-        let ended = expectation(description: "the look ended")
-        DispatchQueue.global().async {
-            let seen = GlobalDialogProbe(worker: worker) { desktop }.lookForDialogs()
-            XCTAssertTrue(seen.isIncomplete)
-            XCTAssertFalse(worker.isQuiescent, "the check before it still runs")
-            XCTAssertGreaterThanOrEqual(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds, 700_000_000, "it is waited for")
-            ended.fulfill()
+        /// How many seconds it took.
+        func look() -> Double {
+            let worker = BoundedAXWorker(), done = DispatchSemaphore(value: 0)
+            defer { done.signal() }
+            _ = worker.run(budget: 0.01, fallback: 0) { _ in done.wait(); return 0 }
+            let desktop = Desktop(windows: [71], withDialog: [], stuck: nil), start = DispatchTime.now(), end = OSAllocatedUnfairLock(initialState: start)
+            let ended = expectation(description: "the look ended")
+            DispatchQueue.global().async {
+                let seen = GlobalDialogProbe(worker: worker) { desktop }.lookForDialogs()
+                end.withLock { $0 = DispatchTime.now() }
+                XCTAssertTrue(seen.isIncomplete)
+                XCTAssertFalse(worker.isQuiescent, "the check before it still runs")
+                ended.fulfill()
+            }
+            wait(for: [ended], timeout: 20)
+            return Double(end.withLock { $0.uptimeNanoseconds } - start.uptimeNanoseconds) / 1_000_000_000
         }
-        wait(for: [ended], timeout: 20)
-        done.signal()
+        // On a busy machine one of them can take longer than the 0.8 seconds for a reason of its own.
+        var took: [Double] = []
+        repeat { took.append(look()) } while took.last! > 2 && took.count < 4
+        XCTAssertGreaterThanOrEqual(took.min()!, 0.7, "it is waited for: \(took)")
+        XCTAssertLessThanOrEqual(took.min()!, 2, "\(took)")
     }
 
-    /// `get source` runs nothing in the page. Its check of the address, for a regular expression, is no other case (#553).
+    /// `get source` runs nothing in the page, so no other window is looked at, also not after its check of the address for a
+    /// regular expression (#553). The window of the tab is, as after any other step that times out.
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / when nothing is looked at
     func testGetSourceLooksAtNoWindow() async throws {
         let matcher = SafariBridge.UrlMatcher.regex(try NSRegularExpression(pattern: "a\\.example"))
@@ -402,6 +416,21 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             XCTAssertEqual(looks.count, expected, "\(reads): \(printed)")
             XCTAssertEqual(printed.contains("window id 202"), expected > 0, "\(reads): \(printed)")
         }
+        let source: @Sendable (SafariBridge.TargetDocument) async throws -> String = { _ in try await SafariBridge.getCurrentSource(target: .urlMatch(matcher)) }
+        let printed = await failedCall(probe: { _ in .accessibilityDenied }, windows: windows(withDialog: [202]), listed: listed, call: source)
+        XCTAssertTrue(printed.contains("may be blocking this tab"), printed)
+        let checks = Counter(), context = DaemonRequestContext(probe: { _ in
+            checks.next(); return checks.count == 1 ? .clear : .present(.init(message: "Sure?", buttons: ["OK"]))
+        }, environment: [:])
+        do {
+            _ = try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    guard script == SafariBridge.listAllWindowsScript else { throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30) }
+                    return FakeEnumeration.sourceForm(listed)
+                }) { try await source(.frontWindow) }
+            }
+            XCTFail("it timed out")
+        } catch { XCTAssertTrue("\(error)".contains("Sure?"), "\(error)") }
     }
 
     /// What the first look saw stays, when the second one sees less.

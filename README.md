@@ -720,7 +720,7 @@ their original error. Unknown/stale observations produce no background claim.
 A dialog in one Safari window can also keep the pages of all the others from
 answering. After a timeout of a command that runs JavaScript in a tab, reads its text or navigates it with `open`, or of a whole `exec` script that
 the daemon runs (not of `get source`, `get title` or a list of the tabs), and when Accessibility is granted and the probe is
-not switched off, and the screen is not locked, stderr names each window in which it saw a dialog, by its id only, and says when not every window could be read: `safari-browser dialog list --window-id <id>` shows what it says (#489).
+not switched off, and the screen is not locked and shows your own session, stderr names each window in which it saw a dialog, by its id only, and says when not every window could be read: `safari-browser dialog list --window-id <id>` shows what it says (#489).
 
 Recheck the target, run `safari-browser tab focus` with the same target flags
 (it changes the tab that the window shows, so an agent asks the person first)
@@ -883,7 +883,8 @@ prints the probe's cost and verdict. A dialog that opens during an operation
 cannot be predicted by the entry probe. Target-aware timeout paths recheck
 that window when both probe time and invocation allowance remain, and when it has no dialog, look at all
 windows once (#489). A dialog that is seen in the window of the target replaces the timeout as the error. The
-timeout stays, and a line names that dialog, when a daemon ran the command, for the navigation of `open`, and for the
+timeout stays, and a line names that dialog, when a daemon ran the command, for `js`, whose one check of that window was
+before the code ran, for the navigation of `open`, and for the
 click of `upload --native`, which opens a dialog itself. A dialog in another window never replaces the error. Safari only renders a dialog in a window's
 *active* tab: an alert pending in a background tab freezes that tab's JavaScript
 without any dialog to find — `tab focus` the tab first (#131). Without the Accessibility grant the probe cannot run, and it

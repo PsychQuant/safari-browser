@@ -100,7 +100,7 @@ final class UploadGuidanceTests: XCTestCase {
                     }
                 }
                 XCTFail("the error is passed on")
-            } catch { XCTAssertEqual(error.localizedDescription, failure.localizedDescription, "sees \(sees)") }
+            } catch { XCTAssertEqual("\(error)", "\(failure)", "sees \(sees)") }
             let line = context.diagnostics.filter { $0.contains("BLOCKING DIALOG") }
             XCTAssertEqual(line.count, sees ? 1 : 0, "\(context.diagnostics)")
             XCTAssertEqual(line.first?.contains("Which kind of file?"), sees ? true : nil, "\(context.diagnostics)")
