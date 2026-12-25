@@ -188,8 +188,8 @@ struct DocumentsCommand: AsyncParsableCommand {
         // Width is by Character count; CJK names occupy fewer display columns
         // than their count, so alignment is exact only for same-script names
         // (true display-width alignment is out of scope — see #56).
-        // #369: titles and profiles are page text (a default-profile window's
-        // name is its page title), escaped like the local-data rows, which
+        // #369: titles are page text, and a profile can be when the name of a
+        // window and its title do not fit (#364); both are escaped like the local-data rows, which
         // share this row's two-space columns and ` — ` separator, so a page
         // cannot print a line or a column that reads as a real row. `--json`
         // keeps them as Safari returned them.

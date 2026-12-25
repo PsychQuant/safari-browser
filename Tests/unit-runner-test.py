@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """#141: an exit-zero child without a completed suite is not a green run."""
+import contextlib
 import faulthandler
 import importlib.util
 import io
 import os
+import re
 from pathlib import Path
 import select
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -22,6 +25,10 @@ class UnitRunnerTests(unittest.TestCase):
         # A test that waits for ever would hold `make test`; all tries of the longest one take less than 8 minutes.
         faulthandler.dump_traceback_later(900,exit=True)
         self.addCleanup(faulthandler.cancel_dump_traceback_later)
+        # What a run that is ended keeps goes here, and not into the folder of whoever runs the tests.
+        folder=tempfile.mkdtemp(); self.addCleanup(shutil.rmtree,folder)
+        for patch in (unittest.mock.patch.dict(os.environ,TMPDIR=folder),unittest.mock.patch.object(tempfile,'tempdir',folder)):
+            patch.start(); self.addCleanup(patch.stop)
 
     def run_fake(self, output, code=0, tools=None, environment=None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -147,6 +154,11 @@ class UnitRunnerTests(unittest.TestCase):
 
     # #453: a test that never returns must not hold the run for ever. The limit includes the launch of the stand-ins, so a
     # run that was ended before they had started says nothing about the runner; a longer limit is tried then.
+    def temporary(self):
+        folder=tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree,folder)
+        return folder
+
     def run_silent(self, stand_in):
         """`stand_in(pids, seconds)` is the code of a `swift` that writes a process id to `pids` once it is set up, and
         whose output stays open for `seconds`, longer than the runner may take."""
@@ -156,7 +168,7 @@ class UnitRunnerTests(unittest.TestCase):
                 fake=Path(tmp)/'swift'
                 fake.write_text('#!/usr/bin/env python3\nimport os,signal,subprocess,sys,time\n'+stand_in(str(pids),seconds))
                 fake.chmod(0o755)
-                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit),TMPDIR=self.temporary())
                 started=time.monotonic()
                 result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True)
                 if pids.exists():
@@ -191,6 +203,73 @@ class UnitRunnerTests(unittest.TestCase):
         self.assertIn('Test Case testStuck started.\nHALF',result.stdout)
         self.assert_gone(pid)
 
+    # spectra-scenario: unit-tests / A test never returns / which test it was
+    def test_a_run_that_hangs_names_the_tests_that_did_not_end(self):
+        def case(name,rest): return f"Test Case '-[T.A {name}]' {rest}.\n"
+        # As Swift 6.4.4 writes them.
+        swift=('◇ Test run started.\n◇ Suite S started.\n◇ Test one() started.\n➜ Test off() skipped: "why"\n◇ Test two() started.\n'
+               '◇ Test each(_:) started.\n◇ Test case passing 1 argument n → 1 to each(_:) started.\n'
+               '✔ Test one() passed after 0.001 seconds.\n✘ Test two() recorded an issue at T.swift:7:24: Expectation failed: 1 == 2\n'
+               '✘ Test two() failed after 0.001 seconds with 1 issue.\n✔ Test each(_:) with 2 test cases passed after 0.001 seconds.\n')
+        done=''.join(case(f'test{end}','started')+case(f'test{end}',f'{end} (0.001 seconds)') for end in ('passed','failed','skipped'))
+        for written,said in (
+            (done+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
+            (done+'some output'+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
+            (case('testHung','started')+case('testTwo','started'),'These tests had started and not ended: -[T.A testHung], -[T.A testTwo].'),
+            (case('testAgain','started')+case('testAgain','passed (0.001 seconds)')+case('testAgain','started'),'These tests had started and not ended: -[T.A testAgain].'),
+            # The line is far behind the last ones that are shown.
+            (case('testHung','started')+'a line\n'*200,'These tests had started and not ended: -[T.A testHung].'),
+            (done+swift+'◇ Test hang() started.\n','These tests had started and not ended: hang().'),
+            (swift+'◇ Test "a "name" passed after" started.\n','These tests had started and not ended: "a "name" passed after".'),
+            ('◇ Test same() started.\n'*2+'✔ Test same() passed after 0.001 seconds.\n','These tests had started and not ended: same().'),
+            ('◇ Test each(_:) started.\n◇ Test case passing 1 argument n → 1 to each(_:) started.\n'
+             '✔ Test case passing 1 argument n → 1 to each(_:) passed after 0.001 seconds.\n','These tests had started and not ended: each(_:).'),
+            (swift+'◇ Test "request failed after 30 seconds is retried" started.\n','These tests had started and not ended: "request failed after 30 seconds is retried".'),
+            (swift+'◇ Test "a passed after 3 seconds with 2 b" started.\n✔ Test "a passed after 3 seconds with 2 b" passed after 0.001 seconds with 1 known issue.\n','No test was running.'),
+            (swift+'◇ Test c() started.\n➜ Test c() was cancelled after 0.001 seconds: "why"\n','No test was running.'),
+            (done+swift,'No test was running.'),
+            (done,'No test was running.'),
+            ('','No test was running.'),
+        ):
+            with self.subTest(written=written):
+                result,pid,_,_=self.run_silent(lambda pids,seconds:
+                    f'print({written!r},end="",flush=True)\nopen({pids!r}+".new","w").write(str(os.getpid()))\nos.rename({pids!r}+".new",{pids!r})\ntime.sleep({seconds})\n')
+                self.assertEqual(result.returncode,1)
+                self.assertIn(said,result.stderr)
+                self.assert_gone(pid)
+                # What a filter behind `make test` threw away is still there.
+                kept=self.output_kept(result.stderr)
+                self.assertEqual(kept.read_text(),written)
+                self.assertEqual(kept.stat().st_mode&0o777,0o600)
+
+    # spectra-scenario: unit-tests / A test never returns / the output cannot be kept
+    def test_an_output_that_cannot_be_kept_is_said(self):
+        full=OSError(28,'No space left on device')
+        class Full:
+            def __init__(self,descriptor,mode): self.file=open(descriptor,mode)
+            def __enter__(self): return self
+            def __exit__(self,*_): self.file.close()
+            def write(self,data): self.file.write(data[:2]); raise full
+        def no_file(runner): return unittest.mock.patch.object(runner.tempfile,'mkstemp',side_effect=full)
+        def no_room(runner): return unittest.mock.patch.object(runner,'open',Full,create=True)
+        for spoil in (no_file,no_room):
+            with self.subTest(spoil=spoil.__name__):
+                status,said=self.end(spoil=spoil)
+                self.assertEqual(status,-signal.SIGKILL)
+                self.assertIn('FAIL: no output for 0.1 s',said)
+                self.assertIn('The whole output could not be kept ([Errno 28] No space left on device).',said)
+                self.assertIn('The last lines:\none',said)
+                self.assertEqual(os.listdir(self.kept),[],'a part of the output is not left behind')
+
+    # spectra-scenario: unit-tests / A test never returns / each line is written at once
+    def test_the_tests_are_told_not_to_hold_their_lines_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake=Path(tmp)/'swift'
+            fake.write_text(f'#!/usr/bin/env python3\nimport os\nprint("told",os.environ.get("NSUnbufferedIO"))\nprint({COMPLETE!r})\n')
+            fake.chmod(0o755)
+            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']); env.pop('NSUnbufferedIO',None)
+            self.assertIn('told YES\n',subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True).stdout)
+
     # spectra-scenario: unit-tests / A test never returns / a process that left the tree holds the output
     def test_a_process_outside_the_tree_cannot_hold_the_run(self):
         # What it writes does not make it a part of the run.
@@ -210,20 +289,23 @@ class UnitRunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode,1)
         self.assertIn('still holds its output',result.stderr)
 
+    def output_kept(self, said): return Path(re.search(r'The whole output is in (\S+)\.\n',said)[1])
+
     def runner(self):
         spec=importlib.util.spec_from_file_location('run_unit_tests',RUNNER)
         runner=importlib.util.module_from_spec(spec); spec.loader.exec_module(runner)
         return runner
 
-    def end(self, tree=None, stderr=None):
+    def end(self, tree=None, stderr=None, spoil=lambda runner: contextlib.nullcontext()):
         """What the runner does with a `swift` that hangs, in this process: (its exit status, what was written)."""
-        runner=self.runner(); written=stderr or io.StringIO()
+        runner=self.runner(); written=stderr or io.StringIO(); self.kept=self.temporary()
         child=subprocess.Popen(['/bin/sleep','300'],stdout=subprocess.PIPE)
         passer=runner.Passer(os.open(os.devnull,os.O_WRONLY)); passer.start()
         try:
             why,rest=runner.follow(child,.1,lambda _:None)
             real=subprocess.run
             with unittest.mock.patch.object(runner.sys,'stderr',written), \
+                 unittest.mock.patch.object(runner.tempfile,'tempdir',self.kept), spoil(runner), \
                  unittest.mock.patch.object(runner.subprocess,'run',lambda command,**k: real(tree or command,**k)):
                 self.assertEqual(runner.end_run(child,why,['one\n'],rest,passer),1)
             return child.wait(timeout=60),None if stderr else written.getvalue()
@@ -288,7 +370,7 @@ class UnitRunnerTests(unittest.TestCase):
                 fake,done=Path(tmp)/'swift',Path(tmp)/'done'
                 fake.write_text(f'#!/usr/bin/env python3\nfor _ in range(3000): print("x"*70)\nprint({COMPLETE!r},flush=True)\nopen({str(done)!r},"w").close()\n')
                 fake.chmod(0o755)
-                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit),TMPDIR=tmp)
                 with open(Path(tmp)/'errors','w+') as errors:
                     child=subprocess.Popen(['python3',str(RUNNER)],env=env,text=True,stdout=subprocess.PIPE,stderr=errors)
                     until=time.monotonic()+limit+30
@@ -320,7 +402,7 @@ class UnitRunnerTests(unittest.TestCase):
                 fake,pids=Path(tmp)/'swift',Path(tmp)/'pids'
                 fake.write_text(f'#!/usr/bin/env python3\nimport os,time\nopen({str(pids)!r}+".new","w").write(str(os.getpid()))\nos.rename({str(pids)!r}+".new",{str(pids)!r})\nfor _ in range(3000): print("x"*70,flush=True)\ntime.sleep({3*limit+300})\n')
                 fake.chmod(0o755)
-                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit),TMPDIR=tmp)
                 child=subprocess.Popen(['python3',str(RUNNER)],env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
                 until=time.monotonic()+limit+60
                 while not pids.exists() and child.poll() is None and time.monotonic()<until: time.sleep(.05)
@@ -351,6 +433,7 @@ class UnitRunnerTests(unittest.TestCase):
                         self.assertEqual(runner.end_run(child,why,lines,rest,passer),1)
                     self.assertEqual(os.read(read,100),b'one\n'+written)
                     self.assertIn(last.rstrip(b'\r').decode('utf-8','surrogateescape'),said.getvalue())
+                    self.assertEqual(self.output_kept(said.getvalue()).read_bytes(),b'one\n'+written)
                 finally:
                     child.kill(); child.wait(); os.close(sink)
                     for thread in threading.enumerate():
@@ -410,7 +493,7 @@ class UnitRunnerTests(unittest.TestCase):
     def test_a_run_is_ended_when_its_reader_has_gone(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake,pids=Path(tmp)/'swift',Path(tmp)/'pids'
-            fake.write_text(f'#!/usr/bin/env python3\nimport os,time\nopen({str(pids)!r},"w").write(str(os.getpid()))\nprint("one line",flush=True)\ntime.sleep(180)\n')
+            fake.write_text(f'#!/usr/bin/env python3\nimport os,time\nopen({str(pids)!r},"w").write(str(os.getpid()))\nprint("one line\\nHALF",end="",flush=True)\ntime.sleep(180)\n')
             fake.chmod(0o755)
             child=subprocess.Popen(['python3',str(RUNNER)],env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             started=time.monotonic(); child.stdout.close(); said=child.stderr.read().decode(); child.stderr.close()
@@ -418,6 +501,7 @@ class UnitRunnerTests(unittest.TestCase):
             self.assertEqual(child.wait(60),1); self.assert_gone(int(pids.read_text()))
         self.assertIn('passed on',said)
         self.assertNotIn('no output for',said)
+        self.assertEqual(self.output_kept(said).read_text(),'one line\nHALF')
 
     # spectra-scenario: unit-tests / What is read / the reader has gone and the run hangs
     def test_a_hung_run_also_says_that_its_output_was_lost(self):
@@ -442,7 +526,7 @@ class UnitRunnerTests(unittest.TestCase):
                 fake=Path(tmp)/'swift'
                 fake.write_text(f'#!/usr/bin/env python3\nimport time\nfor _ in range(4):\n    print({piece!r},end="",flush=True); time.sleep({limit/2})\nprint("\\n"+{COMPLETE!r})\n')
                 fake.chmod(0o755)
-                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit))
+                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],UNIT_TEST_SILENCE_LIMIT=str(limit),TMPDIR=tmp)
                 result=subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True)
             if result.returncode==0: return
         self.fail(result.stderr)

@@ -12,7 +12,7 @@ The system SHALL provide a `documents` subcommand that prints every Safari tab a
 
 The subcommand's default text output SHALL include at minimum: a global 1-indexed document counter, the window index, the tab-in-window index, the URL, and the tab title. Machine-readable output via `--json` SHALL include the same fields as named properties.
 
-The text output SHALL print each tab title and each `[profile]` value (parsed from the window name, which in a default-profile window is the page title) escaped the way the local-data commands escape their text fields (`LocalDataOutput.sanitizeTextField`): C0 controls (TAB, LF and CR included), DEL, C1 controls (U+0085 included), U+2028, U+2029 and bidirectional controls are printed as escapes, as are `"`, `\`, the em dash U+2014, the arrow U+2190 and each space that follows a space, so that page text cannot start a new line or a new column (#369). `--json` SHALL keep titles and profiles as Safari returned them.
+The text output SHALL print each tab title and each `[profile]` value (taken from the window name, which holds the page title as well) escaped the way the local-data commands escape their text fields (`LocalDataOutput.sanitizeTextField`): C0 controls (TAB, LF and CR included), DEL, C1 controls (U+0085 included), U+2028, U+2029 and bidirectional controls are printed as escapes, as are `"`, `\`, the em dash U+2014, the arrow U+2190 and each space that follows a space, so that page text cannot start a new line or a new column (#369). `--json` SHALL keep titles and profiles as Safari returned them.
 
 This requirement supersedes any earlier behavior in which `documents` only enumerated one document per window (i.e., iterated Safari's `documents` collection). The canonical enumeration source SHALL be `tabs of windows`, consistent with the `human-emulation` principle that tab bar is ground truth.
 
@@ -50,19 +50,18 @@ This requirement supersedes any earlier behavior in which `documents` only enume
 - **THEN** that tab prints one line, ending in `— Real\n[9] * w1.t1 \u{20}https://evil.test \u{2014} Fake`, and no line for `https://evil.test`
 - **AND** `safari-browser documents --json` gives that tab's `title` with the line feed and the em dash unchanged
 
+##### Example: a title that looks like a profile
+
+- **GIVEN** a window of the default profile with a page titled `Work — Inbox`, and a window of the profile `Work` with a page titled `Inbox`
+- **WHEN** user runs `safari-browser documents`
+- **THEN** only the row of the second window has `[Work]`
+
 #### Scenario: Cross-command tab enumeration consistency
 
 - **WHEN** `safari-browser documents` reports N tabs
 - **AND** user then runs `safari-browser upload --native ... --url <substring>` with a pattern that should match K of those tabs
 - **THEN** the upload command's ambiguity error (when K > 1) SHALL list exactly those K tabs
 - **AND** SHALL NOT list any tab absent from the `documents` output nor omit any tab that `documents` showed as matching
-
-
-<!-- @trace
-source: tab-targeting-v2
-updated: 2026-04-18
-code:
--->
 
 ---
 ### Requirement: Machine-readable JSON output

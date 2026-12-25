@@ -1,0 +1,230 @@
+## MODIFIED Requirements
+
+### Requirement: Daemon-routed execution when available
+
+When command pacing is disabled and a daemon is detected per the standard daemon opt-in rules (see `persistent-daemon` capability), the `exec` command SHALL open one daemon connection, send a single `exec.runScript` request containing the full step array plus the exec-level target arguments, and receive the result array. When the daemon is unavailable, its handshake does not announce the `sourceForm` capability (requirement "Client requires a capability before sending a request that needs it" of `persistent-daemon`: a daemon that predates the structured window enumeration would run the steps with its old one), or a step cannot run in-process, the command SHALL execute through the subprocess path: every step runs as its own command, which resolves the exec-level target itself and rides the daemon when the daemon opt-in is active.
+
+A step can run in-process only when its command is in the in-process set and, once its target flags are removed, its arguments have one of the following shapes (a closed list of shapes; no other shape is run in-process on the ground that it resembles one): for `js`, exactly one argument, the code, which does not start with `-`; for `documents`, no argument or only `--json`; for `get url`, `get title`, `get text` and `get source`, no argument; for `click`, `storage local get`, `storage local remove`, `storage session get` and `storage session remove`, exactly one argument that does not start with `-`; for `press`, the same, and the key SHALL have a name, that is some character of it is not `+` (an empty key or one made only of `+` is reported by the CLI command's own error, so a child process runs it); for `fill`, `type`, `storage local set` and `storage session set`, exactly two arguments, neither starting with `-`; for `storage local clear` and `storage session clear`, no argument. `wait` and `snapshot` are never run in-process, whatever their arguments: a script that has one runs as one child process per step. A target flag needs a value that does not start with `-`: a child's parser reads `--url --first-match` as a flag with no value, while the in-process dispatcher would take `--first-match` for the value. A step with a step-level `--first-match` and no target flag of its own is not run in-process either, because the in-process dispatcher would drop it. The client SHALL send a script to the daemon only when every step can run in-process, judged on the arguments as written in the script: a step with an argument that begins with a variable reference (`$name`) has no shape until it runs (`$code` may become `-1`, `$flag` may become `--first-match`), so it is not sent to the daemon; a reference after the first character of an argument cannot change its shape and does not count, except in the key of a `press`, whose shape (whether it has a name) depends on every character: a `press` step with a reference anywhere in its key is not sent to the daemon either (`+$k` becomes nameless when `$k` is empty). The in-process dispatcher SHALL refuse a step whose command it supports but whose arguments are not one of these shapes — a `js` step with no code included — with `unsupportedArguments`, before it resolves anything; a step whose command is outside the in-process set keeps `unsupportedInExec`. A `js` step whose code starts with `-` is run by a child, where the CLI parser reads it as an option (`safari-browser js -1` fails as an unknown option; other text that is a real option is taken as that option); in-process it used to run. A `documents` step run by a child process SHALL be run with `--json`, so that it returns the same JSON rows (`[]` when there are none) as in-process. An in-process `get text` SHALL read the page's `innerText`, in chunks for a large page, when the native text is empty, as the CLI command does.
+
+The two paths are not guaranteed to produce the same results outside what this requirement specifies. The daemon path calls the bridge directly for the commands in the in-process set; `click`, `fill`, `type`, `press` and the `storage` subcommands do it through the same function or script builder as the CLI command (`perform`, `StorageScripts`), so what they send Safari to run is the same; the subprocess path runs the CLI command, which parses more arguments and adds behaviour of its own. **Known differences** (a record of what was found; this requirement makes no promise about anything else): (1) a failing step: the daemon path reports the typed code and message, a child's failure is reported as `appleScriptFailed` with the child's stderr, and a step the dispatcher refuses for its arguments is reported as `unsupportedArguments`; (2) the daemon path does not write the stderr warning that the subprocess path's commands write when they take the first of several matches under `--first-match`; (3) the tab-ownership marker (`--mark-tab`, `--mark-tab-persist`, or `SAFARI_BROWSER_MARK_TAB`) wraps the whole run on the daemon path, so a `get title` step reads the wrapped title, while a script that runs step by step has no marker around the run: the flags are not forwarded to a step's command, and the environment variable is inherited by each step's own process, so a step that marks the tab marks it for its own duration (`exec` says on stderr that no marker is applied around the run, when the script parses and a marker was asked for); (4) whitespace at the ends of a result: the daemon path trims leading and trailing whitespace and newlines from every AppleScript result, as does a child that rides the daemon; a child that does not ride the daemon loses leading and trailing newlines only (found by reading the code, not measured against Safari). One consequence is inside a value: the innerText fallback of an in-process `get text` reads a large page in 256 KB chunks that are each trimmed before they are joined, so whitespace at a chunk boundary is lost; and a page whose native text is only whitespace counts as empty in-process and not in a stateless `get text`; (5) the same for the interaction and storage steps (`click`, `fill`, `type`, `press`, `storage`): they share the CLI command's JavaScript but are one raw `doJavaScript` through the exec-level target, and the value of a `storage ... get` is trimmed of leading and trailing whitespace on the daemon path; (6) timing: the steps of a script run back to back inside one request, where a child process per step used to leave about 0.4 s between a `click` and the next step, so a step that needs the page to have rendered after the previous one can find its element missing; and the request has one 60 s limit, after which the client reports an unknown outcome and closes the connection; the daemon then lets the script that is running in Safari end and starts no further one except to put the page back as it was (requirement "A request whose client is gone is cancelled" of `persistent-daemon`), while a script whose steps are child processes has no such limit; (7) the reuse check of the exec-level target compares the URL at the resolved position, not the tab (#241), and with these steps that reaches commands that change the page; (8) `js` in-process passes the code to `do JavaScript` unwrapped, while the CLI wraps it with an error channel and a chunked read above 1 MB, so an uncaught error or a large result may differ (not measured against Safari; see the requirement on `js` step results below). What this requirement specifies about target resolution is: a URL-pattern target is resolved at the first step that needs it on the daemon path and reused after a check, while every other target form is resolved every step on both paths, and each subprocess step resolves the exec-level target in its own command. When the set of tabs the exec-level target matches changes mid-run, the paths can therefore differ in this way: when more than one tab matches a URL target at a later step and the resolved position (window and tab index) still shows a matching URL, the daemon path dispatches against that position, which can by then hold a different tab than the one first resolved (a `js` step included: it runs on whatever tab holds that position, and its in-script check compares only the URL), while a subprocess step reports what a fresh resolution reports (the ambiguous match, or for a command that honours `--first-match` the first match). A resolved position that stops matching is resolved afresh on both paths.
+
+#### Scenario: a step the in-process dispatcher would misread
+
+- **WHEN** a script has a step `get text` with the argument `#selector`, or `js` with `--file script.js`, or `get url` with a stray argument
+- **THEN** the client SHALL NOT send the script to the daemon; every step runs as its own command, where the selector, the option or the rejection of the stray argument is the CLI command's own
+
+#### Scenario: the interaction and storage steps run in-process
+
+- **WHEN** a script is made of `click`, `fill`, `type`, `press`, `storage` subcommands and the read steps, each with a runnable shape and none with an argument that begins with a `$variable`, command pacing is off, and the daemon is available
+- **THEN** the client SHALL send it to the daemon in one request
+- **AND** each such step SHALL send Safari the JavaScript the CLI command sends, return the value the CLI command prints (the stored value for `storage ... get`, an empty string for the others), and fail with `elementNotFound` for a missing element, as the CLI command does
+- **AND** the exec-level target SHALL be resolved and checked as for the read steps
+
+#### Scenario: a script with a `wait` or a `snapshot`
+
+- **WHEN** a script has a `wait` step or a `snapshot` step
+- **THEN** the client SHALL NOT send it to the daemon; every step runs as its own command
+
+#### Scenario: a step that begins with a variable
+
+- **WHEN** a script has `{"cmd":"js","args":["$n * 2"]}` after a step that binds `n` to `-4`, or `{"cmd":"get url","args":["--url","$target"]}`
+- **THEN** the client SHALL NOT send the script to the daemon, so the step is run by a child with the substituted arguments
+
+#### Scenario: a variable after the first character
+
+- **WHEN** a script has `{"cmd":"js","args":["document.title + '$u'"]}` and every other step can run in-process
+- **THEN** the script is eligible for the daemon, because a reference that does not begin the argument cannot change its shape
+
+#### Scenario: a target flag whose value is an option
+
+- **WHEN** a step has the arguments `--url --first-match`
+- **THEN** the client SHALL NOT send the script to the daemon
+
+#### Scenario: a marker that cannot be applied
+
+- **WHEN** `exec --mark-tab` runs a script that is not sent to the daemon
+- **THEN** a note on stderr SHALL say that no marker is applied around the run
+
+#### Scenario: a step-level first-match without a target flag
+
+- **WHEN** a step has `--first-match` and no target flag of its own
+- **THEN** it is not run in-process, so the child honours the flag
+
+#### Scenario: documents returns the same rows on both paths
+
+- **WHEN** a script has a `documents` step and Safari has no tabs
+- **THEN** the result is `[]` whether the step ran in-process or as a child
+
+#### Scenario: an empty native text falls back to innerText in-process
+
+- **WHEN** a `get text` step runs in-process and the page's native text is empty
+- **THEN** the step returns the page's `innerText`, as `safari-browser get text` does
+
+#### Scenario: daemon path shares one connection
+
+- **WHEN** command pacing is disabled, daemon mode is active and a 10-step script runs in which every step can run in-process
+- **THEN** only one socket connection SHALL be opened for the lifetime of the `exec` invocation
+- **AND** no per-step connection overhead SHALL appear in telemetry
+
+#### Scenario: daemon unavailable triggers the subprocess fallback
+
+- **WHEN** the daemon opt-in signals indicate a daemon mode but the socket is missing
+- **THEN** a `[daemon fallback: <reason>]` warning SHALL appear on stderr
+- **AND** the script SHALL execute through the subprocess path
+- **AND** each step's own command SHALL resolve the exec-level target
+
+#### Scenario: a second matching tab appears mid-run
+
+- **WHEN** an exec run with `--url plaud` has dispatched step 1 against the only matching tab, and a second tab starts matching `plaud` before step 2 while the first still matches
+- **THEN** the daemon path SHALL dispatch step 2 against the resolved position, without a further enumeration
+- **AND** a subprocess step SHALL resolve afresh and report the ambiguous match, or with `--first-match` on a command that honours it take the first match
+
+When command pacing is enabled, the client SHALL choose the existing subprocess-per-step interpreter before transmitting any batch request. Each eligible child command SHALL perform its own pacing and SHALL retain the existing per-command daemon routing. The client SHALL NOT send `exec.runScript` in this mode, SHALL NOT add an outer batch wait, and SHALL NOT select this path as a retry after a transmitted request. Disabled pacing SHALL preserve the existing batch optimization.
+
+#### Scenario: Pacing selects the step boundary before dispatch
+- **WHEN** command pacing is enabled and every script step would otherwise qualify for daemon batching
+- **THEN** the client SHALL send zero `exec.runScript` requests and execute through the subprocess step dispatcher
+- **AND** each eligible step SHALL complete its own pacing before the next step starts
+- **AND** ordinary daemon routing SHALL remain available to each child command
+
+#### Scenario: Explicit off restores batching
+- **WHEN** `SAFARI_BROWSER_PACING=off` and the script qualifies for the existing daemon batch route
+- **THEN** the client SHALL use the original single-request batch route without pacing waits
+
+#### Scenario: a daemon that does not announce the source form capability
+
+- **WHEN** pacing is off, every step can run in-process, and the daemon's handshake has no `capabilities` entry `"sourceForm"`
+- **THEN** no `exec.runScript` request is sent, and the steps run through the subprocess path
+- **AND** a `[daemon fallback: …]` line naming `safari-browser daemon stop` and `safari-browser daemon start` is printed for the withheld `exec.runScript`, one more for each step that enumerates windows (each step is its own command and checks the capability again), plus one when `exec --window N --profile P` resolves the window in the parent before routing (`pinWindowAtStart`)
+
+#### Scenario: The client reaches its limit
+
+- **WHEN** the client ends its wait for a script that runs in the daemon and closes the connection
+- **THEN** the steps that have not started by then do not run
+
+##### Example: two of three steps do not run
+
+- **GIVEN** a script of three steps in the daemon, and a client that closes its connection while the first step runs
+- **WHEN** the first step has ended
+- **THEN** the second and third step have not started, and the daemon answers the next client
+
+### Requirement: Shared target resolution
+
+The `exec` command SHALL accept the standard TargetOptions flags. Ten of them are *target flags*, a closed list: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window`, `--window-id`, `--tab-in-window`, `--document`, `--tab` and `--profile`. `--first-match` and `--mark-tab` are not target flags and do not replace the exec-level target. When a step's `args` include any target flag (`--profile` included, e.g., `["--window", "2"]`), that step SHALL resolve using only its own target flags, which replace the exec-level ones for that step on both paths, and that resolution SHALL NOT replace the exec-level one. The replacement is whole: an exec-level `--profile` does not restrict a step that names a target flag of its own. A step that carries `--first-match` and no target flag keeps the exec-level target and is not run in-process (see Requirement: Daemon-routed execution when available), so its own `--first-match` is honoured. A multi-match `--url` at `exec` level SHALL fail closed on an ambiguous match unless `--first-match` is supplied, as the ambiguous-window-match rules say for other commands (the warning those rules write to stderr is not written on the daemon path, #220); ambiguity and `--first-match` SHALL be decided at each resolution of the exec-level target.
+
+On the daemon path, the exec-level target SHALL be resolved when the first dispatched step needs it, not before the run (the tab-ownership marker, `--mark-tab`, is the one exception: it reads and rewrites the target's title before the first step and, in ephemeral mode, again when the run ends, and it resolves the target within `--profile` like everything else): a step skipped by `if:`, a `documents` step, and a step whose command cannot run in-process SHALL NOT trigger a resolution, and a step whose command cannot run in-process SHALL fail before any resolution. A successful resolution SHALL be reused by a later step only if the exec-level target is a URL pattern (`--url`, `--url-exact`, `--url-endswith`, or `--url-regex`, with or without `--profile`), and a check made immediately before that step, in one AppleScript, confirms that the resolved window and tab position still shows a URL the pattern accepts; that condition does not oblige reuse: a resolution that carries no window identity (an enumeration without window ids) is never reused and every step resolves afresh. This is a closed list; no other target form SHALL be reused on the grounds that it resembles one. The check establishes that the position currently shows a matching URL, not that it is still the tab that was first resolved (see Requirement: Daemon-routed execution when available). Every other exec-level target form — `--document N`, `--tab N`, `--window N`, `--window N --tab-in-window M`, `--window-id W`, `--window-id W --tab-in-window M`, `--profile` alone, and no target flag — SHALL be resolved afresh for every step. An exec-level `--window N` (with or without `--tab-in-window M`, with or without `--profile`) SHALL first be resolved to its window id once, after the script has been parsed and its step limit checked and before it is routed to either path (see document-targeting, "Window number resolved to its id at command start"), when some step names no target flag of its own and is not a `documents` step, or the tab-ownership marker is requested; every step on both paths SHALL then receive it as `--window-id W` (with the same `--tab-in-window M` and `--profile`), and resolving it afresh SHALL NOT count windows again. When the id cannot be read at that point (the cases document-targeting lists as keeping the position), the steps SHALL receive `--window N` unchanged. Under `--profile`, an enumeration that times out or fails at that point is not one of those cases: it SHALL be `exec`'s own error, no step SHALL run and no per-step result SHALL be printed; a cancellation SHALL stop the command the same way. On the daemon path, one more attempt SHALL be made for a `--window N` that arrived unchanged, and every later step of that request SHALL use what that attempt returned: when the request wraps the run in the tab-ownership marker, the attempt SHALL be made before the title is read, the wrap, every step and the unwrap SHALL address what it returned (the window id, or the position when the id could not be read again), and an attempt that raises an error SHALL fail the request as a whole, before any title is read; otherwise the first step that needs the exec-level target SHALL make it, and an attempt that raises an error (under `--profile`, an enumeration that times out or fails) SHALL be that step's error and SHALL NOT be recorded as the request's answer, so the next step that needs the exec-level target makes the attempt again. On the step-by-step path, each step is a command of its own that reads `--window N` again at its own start, pins for itself and writes its own note if it cannot; so after a failed read, two steps can pin to different windows if a window is raised between them (the between-two-commands limit, not fixed here). An exec-level `--window-id W` that arrives with the record of the `--window N` it was read from, under `--profile`, SHALL be checked against the profile by the daemon itself, once per request, at the same two points (before the marker reads the title, or at the first step that needs the target): the record is text from the client and SHALL NOT stand for that check (see document-targeting). Only a check that passes is recorded: one that fails or raises an error at a step is made again by the next step that needs the target. A request whose id belongs to another profile SHALL read nothing from that window. A step whose own target flags include `--window N` SHALL resolve it to its window id at the start of that step, on both paths, except a `documents` step, which reads no single target. If the check fails or raises any error while the request is not cancelled, the system SHALL discard the resolution and resolve afresh; when the request is cancelled, whatever error the check raised, the system SHALL propagate the cancellation without resolving. A failed resolution SHALL leave nothing to reuse.
+
+A cancelled request SHALL start no further step. The daemon cancels an in-flight request when it shuts down, when its listener fails, and when the client of that request is gone (the persistent-daemon requirement "A request whose client is gone is cancelled"). The interpreter SHALL check before each step, on both paths, whether the request was cancelled, and in the daemon also whether its client is still there. A step run in-process SHALL check before it starts and again after its target was resolved and before its command runs, whichever way it names its target (the shared one, target flags of its own, or a `documents` step that resolves nothing), so that a resolver which finishes after the cancellation is not followed by the command; the tab-ownership marker SHALL check before it wraps the title. A child process of the subprocess path that has already been started is not interrupted. A cancellation raised by a step SHALL end the run and SHALL NOT be recorded as a step error, and `onError: continue` SHALL NOT continue past it. A script that is already running in Safari is not interrupted by this requirement.
+
+Reuse is confined to one `exec.runScript` request: nothing resolved SHALL be carried across requests, and every reuse within a request is checked first. This is the scope in which the persistent-daemon rule against caching Safari state applies to exec. The reused resolution is held by the exec dispatcher, the caller of the resolver; the resolver itself keeps no state between calls, as the document-targeting requirement says.
+
+The subprocess path resolves the exec-level target inside every step's own command and reuses nothing; an exec-level `--window N` reaches those commands already resolved to `--window-id W`.
+
+#### Scenario: shared resolution across steps
+
+- **WHEN** `safari-browser exec --url plaud --script steps.json` runs a 3-step script on the daemon path
+- **AND** none of the steps include per-step target flags
+- **AND** the resolved tab keeps showing a URL that contains `plaud`
+- **THEN** target resolution SHALL run exactly once, at the first step
+- **AND** steps 2 and 3 SHALL each be preceded by one check of the resolved tab
+- **AND** all 3 steps SHALL dispatch against the same resolved window + tab pair
+
+#### Scenario: per-step override
+
+- **WHEN** the exec-level target is `--url plaud` but step 2's `args` include `["--window", "2"]`
+- **THEN** step 2 SHALL resolve window 2 and dispatch against that target
+- **AND** the first step that needs the exec-level target SHALL resolve it, and each later step that uses it SHALL be subject to the check before reuse
+
+#### Scenario: resolved position no longer matches
+
+- **WHEN** a daemon exec run has resolved `--url plaud` and, before the next step, the resolved position stops showing a URL that contains `plaud`: the tab navigates away, the tab closes and nothing that matches takes its place, or its window closes
+- **THEN** the next step SHALL resolve `--url plaud` afresh
+- **AND** SHALL report the not-found error of that resolution, or dispatch against the tab it finds
+
+#### Scenario: a tab that takes over a matching position is not detected
+
+- **WHEN** a daemon exec run has resolved `--url plaud` to the tab at one position, that tab closes, and the tab that moves into the position shows a URL that contains `plaud`
+- **THEN** the check SHALL pass and the next step SHALL dispatch against the tab now at the position, without a further enumeration
+- **AND** closing or moving a tab is not itself detected: only the URL shown at the position is checked
+
+#### Scenario: check fails with an unrecognised error
+
+- **WHEN** the check before reuse raises an AppleScript error whose message carries no numeric code
+- **THEN** the system SHALL treat the check as failed and resolve afresh rather than fail the step
+
+#### Scenario: a failed resolution is not reused
+
+- **WHEN** a daemon exec run resolved `--url target` to one tab, a later step found no matching tab, and before the step after that the tab matches again while a second tab also matches
+- **THEN** that step SHALL resolve afresh and report the ambiguous match
+- **AND** SHALL NOT dispatch against the tab resolved before the failure
+
+#### Scenario: a cancelled request runs nothing more
+
+- **WHEN** a daemon exec run of five steps, every one with `onError: continue`, is cancelled while its first step is resolving the exec-level target, and the steps after it are a `documents` step, a step with a `--url` of its own, a step with a `--document` of its own, and a step that uses the exec-level target
+- **THEN** the run SHALL end by propagating the cancellation, not with a result array in which a step failed
+- **AND** no step after the cancellation SHALL resolve a target or issue its command
+- **AND** a step whose own target was resolved by a resolver that finished after the cancellation SHALL NOT issue its command
+
+#### Scenario: a skipped or non-resolving step triggers no resolution
+
+- **WHEN** a daemon exec run has `--url plaud`, one step is skipped by `if:`, and another is a `documents` step
+- **THEN** neither step SHALL resolve the exec-level target, whether or not `plaud` is shown by any tab
+
+#### Scenario: `--first-match` is decided at each resolution
+
+- **WHEN** a daemon exec run has `--url plaud --first-match`, several tabs match, and 3 steps dispatch while the resolved tab keeps matching
+- **THEN** the first match in window and tab order SHALL be resolved once, at the first step
+- **AND** steps 2 and 3 SHALL reuse it after the check
+
+#### Scenario: position-based targets resolve every step
+
+- **WHEN** a daemon exec run's exec-level target is `--document 2`, `--window 1`, or `--profile Work` alone, and 3 steps dispatch
+- **THEN** the target SHALL be resolved for each of the 3 steps
+- **AND** no check before reuse SHALL be made
+
+#### Scenario: exec-level window number is resolved to its id once per run
+
+- **WHEN** `safari-browser exec --window 2` runs a 3-step script on either path
+- **AND** window 2 has id 4711 when the run starts
+- **THEN** the id of window 2 SHALL be read once, before the first step
+- **AND** every step SHALL target `window id 4711`, and no step SHALL name `window 2`
+- **AND** a window raised to position 2 between steps SHALL NOT receive any step
+
+#### Scenario: exec-level window number with a script that cannot run
+
+- **WHEN** `safari-browser exec --window 2` is given a script that is not valid JSON, or has more steps than `--max-steps`
+- **THEN** the command fails with the script's error and no AppleScript is sent
+
+#### Scenario: exec-level window number whose id cannot be read
+
+- **WHEN** `safari-browser exec --window 9` runs a script and Safari has fewer than 9 windows
+- **THEN** every step SHALL receive `--window 9` unchanged and fail with the document-not-found error it reports today
+
+#### Scenario: exec-level window number under a profile when the windows cannot be listed
+
+- **WHEN** `safari-browser exec --window 1 --profile Work` runs a script in which some step uses the exec-level target, and the enumeration that reads the id times out
+- **THEN** `exec` SHALL fail with that timeout after one enumeration
+- **AND** no step SHALL run, on either path, and no per-step result SHALL be printed
+
+#### Scenario: a daemon attempt that raises an error is not recorded
+
+- **WHEN** the daemon runs a three-step script without the tab-ownership marker whose target arrives as `--window 1 --profile Work`, and the enumeration of the first step's attempt times out while later enumerations answer
+- **THEN** the first step SHALL fail with that timeout
+- **AND** the second step SHALL make the attempt again, and the third step SHALL use the window id that attempt returned without another enumeration
+
+#### Scenario: The client of the request goes away
+
+- **WHEN** a script runs in the daemon and its client closes the connection while a step runs
+- **THEN** the script that is running in Safari ends as it would have, the step it belongs to sends no further script except one that puts the page back as it was, such as the removal of the slot that held its result, and no further step starts, also after a step with `onError: continue`
+
+##### Example: the client closes during the first of three steps
+
+- **GIVEN** a script of three steps in the daemon, the first with `onError: continue`
+- **WHEN** the client closes its connection while the first step runs
+- **THEN** only the first step has started when the run ends
+
+##### Example: a step of two scripts
+
+- **GIVEN** a step that sends two scripts, the first of which takes a second
+- **WHEN** the client closes its connection while the first one runs
+- **THEN** the first one ends with its result, and the second one is not sent

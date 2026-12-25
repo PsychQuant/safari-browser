@@ -45,9 +45,7 @@ extension SafariBridge {
         /// First-occurrence split: page titles legitimately contain
         /// em-dashes (e.g. `"Project — Q1"`), so anything after the
         /// first separator stays in the title part. Without a separator
-        /// (default profile or pre-multi-profile Safari) the result is
-        /// `(nil, name)` — `--profile` filter never matches such
-        /// windows, which is the correct behavior.
+        /// the result is `(nil, name)`, and no `--profile` matches.
         ///
         /// - Parameter name: The window's title as returned by
         ///   AppleScript `name of window`.
@@ -58,12 +56,35 @@ extension SafariBridge {
         static func parseProfile(
             fromWindowName name: String
         ) -> (profile: String?, title: String) {
-            guard let range = name.range(of: profileSeparator) else {
+            // Literal: with a combining mark behind it, the last space of the separator is no `Character` of its own.
+            guard let range = name.range(of: profileSeparator, options: .literal) else {
                 return (nil, name)
             }
             let profile = String(name[..<range.lowerBound])
             let title = String(name[range.upperBound...])
             return (profile, title)
+        }
+
+        /// The profile of a window by its name and the title of its current tab, which were read one after the other
+        /// (#364). Safari names a window `<profile> — <title>`; one of the default profile may have the title alone. So the title is
+        /// taken off the end, and a page cannot put a profile into the name. Compared by Unicode scalars: a `Character`
+        /// can join the end of the separator with the start of the title.
+        ///
+        /// Else the name is the title alone, Safari cut one of them, or the title changed in each of the three readings
+        /// that the script makes. A title with a separator in it could then be all of the name, so there is no profile;
+        /// for any other, and without a title, the first separator counts.
+        static func profile(ofWindowNamed name: String, currentTabTitle: String?) -> String? {
+            func found(_ profile: String?) -> String? { profile?.isEmpty == false ? profile : nil }
+            guard let title = currentTabTitle else { return found(parseProfile(fromWindowName: name).profile) }
+            let whole = Array(name.unicodeScalars), page = Array(title.unicodeScalars)
+            let end = Array(profileSeparator.unicodeScalars) + page
+            if whole.count >= end.count, Array(whole.suffix(end.count)) == end {
+                var profile = String.UnicodeScalarView()
+                profile.append(contentsOf: whole.dropLast(end.count))
+                return found(String(profile))
+            }
+            guard title.range(of: profileSeparator, options: .literal) == nil else { return nil }
+            return found(parseProfile(fromWindowName: name).profile)
         }
 
 

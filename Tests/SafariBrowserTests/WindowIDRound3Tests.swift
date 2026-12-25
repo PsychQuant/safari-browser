@@ -40,7 +40,7 @@ final class WindowIDRound3Tests: XCTestCase, @unchecked Sendable {
     /// A command that fails closed must not bring Safari forward first.
     func testOpenWithAWindowIDActivatesOnlyAfterNavigating() async throws {
         let fake = Fake()
-        try await run(OpenCommand.self, ["https://n.example/", "--window-id", "202"], on: fake)
+        try await run(OpenCommand.self, ["https://n.example/", "--window-id", "202", "--foreground"], on: fake)
         let script = try XCTUnwrap(fake.scripts.first { $0.contains("window.location.href") }, transcript(fake))
         let navigate = try XCTUnwrap(script.range(of: "do JavaScript"), script)
         let activate = try XCTUnwrap(script.range(of: "activate"), script)
