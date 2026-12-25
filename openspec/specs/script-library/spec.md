@@ -23,6 +23,7 @@ Scripts with a name: where they are kept, how one is saved, listed, shown and ru
 | global | a folder inside of the repository | none | global |
 | project and global | a folder outside of any repository | none | global |
 | global | any | `--dir` of another folder | none, an error |
+| neither | a folder inside of the repository | none | none, an error with the paths of both folders |
 | any | any | the name `../both` | none, an error |
 | project, as a link that leads nowhere, and global | a folder inside of the repository | none | none, an error that names the link |
 
@@ -200,12 +201,20 @@ A value that comes from `--arg-env` SHALL be a secret, and a parameter with `sec
 
 `script run <name>` SHALL run the steps as `exec` does without a daemon that runs whole scripts: one after the other, with the target options of `exec`, `--window N` read once at the start. It SHALL print the results as `exec` does and SHALL exit with 1 when a step ended the run: an error with `onError: "abort"`, or a check that failed. `--mark-tab` and `--mark-tab-persist` SHALL be usage errors, because no marker is put around such a run (#493). With `SAFARI_BROWSER_MARK_TAB` the run goes on and SHALL say so on stderr: the process of a step inherits the variable, so a `click` step marks its tab for its own duration.
 
+A step that runs as a process of its own, in `exec` too, SHALL be run by the program that is running, and not by what the name that started it leads to in the working directory.
+
 What each command of `script` was asked for SHALL be all that it writes to stdout, so that it can be stored from there; everything else that it says SHALL go to stderr.
 
 #### Scenario: Running a script
 
 - **WHEN** a run is over
 - **THEN** its exit code says whether it went to its end
+
+##### Example: the program is started by its name
+
+- **GIVEN** a shell that finds `safari-browser` through `PATH`, in a folder that has another program of that name
+- **WHEN** `script run` and `exec` run a script with the step `wait 1`
+- **THEN** the step is ok, and the other program was not started
 
 ##### Example: what is written where
 
@@ -224,3 +233,5 @@ What each command of `script` was asked for SHALL be all that it writes to stdou
 | an error, and the run went on | `continue` | 0 |
 | an error | `abort` | 1 |
 | `checkFailed` | `continue` | 1 |
+
+---
