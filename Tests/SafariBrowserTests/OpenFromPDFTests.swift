@@ -27,6 +27,17 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         var currentTab = 2
         /// Whether window 7 is the front one, `window 1`; and whether Safari tells the id of a window.
         var inFront = true, tellsIDs = true
+        /// A tab to the left closed, or the tab was moved: another page is at its place. And what a new page says of
+        /// the time it began to load.
+        var isElsewhere = false, loads = "{ timeOrigin: NAVIGATED }"
+        /// When the page got the new address, in milliseconds, and how long Safari takes to answer after that.
+        private(set) var navigated = 0
+        private var navigationTakes: TimeInterval = 0
+        func answersTheNavigation(after seconds: TimeInterval) { navigationTakes = seconds }
+        /// How long Safari takes to list its tabs, before the navigation.
+        var listTakes: TimeInterval = 0
+        /// The page of another tab loaded a second before the command began, not years before: the limit is close to it.
+        private let loadedBefore = "{ timeOrigin: \(Int(Date().timeIntervalSince1970 * 1000) - 1000) }"
         /// What the script reads as the numbers of the tab and the window, when it is not what Safari would tell.
         var numbers: String?
         private let at: String
@@ -43,8 +54,10 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             self.follows = follows; self.failing = failing
         }
 
-        private static func document(_ url: String, type: String) -> JSContext {
+        /// `loads` is what the page says of the time it began to load, in place of `performance`.
+        private static func document(_ url: String, type: String, loads: String = "{ timeOrigin: 5 }") -> JSContext {
             let context = JSContext()!
+            context.evaluateScript("var performance = \(loads);")
             context.evaluateScript("""
                 var window = this, document = { contentType: '\(type)' }, went = null, at = '\(url)';
                 var location = { get href() { return at; }, set href(u) { went = u; } };
@@ -70,6 +83,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
 
         func respond(_ script: String) throws -> String {
             if script.contains("set windowCount to count of windows") {
+                if listTakes > 0 { Thread.sleep(forTimeInterval: listTakes) }
                 return FakeEnumeration.sourceForm([.titledTabs(id: tellsIDs ? 7 : nil, profile: "Home", urls: ["https://conf.example/", at])])
             }
             if script.contains("to get id of window 1") {
@@ -91,6 +105,8 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
                     document.evaluateScript(mark.rawValue.replacingOccurrences(of: "MARK", with: marks.last!))
                 }
                 var answer = document.evaluateScript(js)!.toString()!
+                navigated = Int(Date().timeIntervalSince1970 * 1000)
+                if navigationTakes > 0 { Thread.sleep(forTimeInterval: navigationTakes) }
                 went = document.evaluateScript("went").flatMap { $0.isNull ? nil : $0.toString() }
                 if answer.hasPrefix("SBPDF:"), script.range(of: #"\(index of current tab of (window id 7|window 1)\) & \(character id 29\) & \(id of \1\)"#, options: .regularExpression) != nil {
                     answer += numbers ?? "\u{1D}\(currentTab)\u{1D}7"
@@ -100,12 +116,12 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             reads += 1
             clock += readTakes
             if failing.map({ reads <= $0 }) ?? true { throw SafariBrowserError.processTimedOut(command: "x", seconds: 1) }
-            if case .after(let n, let url) = follows, reads > n, went != nil { document = Self.document(url.absoluteString, type: "text/html") }
+            if case .after(let n, let url) = follows, reads > n, went != nil { document = Self.document(url.absoluteString, type: "text/html", loads: loads.replacingOccurrences(of: "NAVIGATED", with: String(navigated))) }
             // `window 1` is window 7 while that is in front; its tab 2 is the PDF, and every other tab is a web page.
             let window = reference.components(separatedBy: " of ").last!
             let here = window == "window id 7" || window == "window 1" && inFront
             let shown = !here ? 0 : reference.hasPrefix("document of ") ? currentTab : reference.hasPrefix("tab 2 of ") ? 2 : 0
-            return (shown == 2 ? document : Self.document("https://other.example/", type: "text/html")).evaluateScript(js)!.toString()
+            return (shown == 2 && !isElsewhere ? document : Self.document("https://other.example/", type: "text/html", loads: loadedBefore)).evaluateScript(js)!.toString()
         }
     }
 
@@ -169,6 +185,65 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: navigation / A tab that shows a PDF cannot be asked / another tab at its place
+    /// The page that is at the place now loaded before the navigation, so it is not what the navigation brought.
+    func testAnotherTabAtThePlaceIsNotTakenForTheNewPage() async throws {
+        let tab = Tab("https://conf.example/p.pdf")
+        let printed = try await open("https://conf.example/news", tab) { tab, seconds in
+            tab.advance(seconds)
+            if tab.clock > 0.3 { tab.isElsewhere = true }
+        }
+        XCTAssertEqual(printed, """
+            Note: whether the new page replaced the PDF in the tab could not be checked: the page at the place of the tab \
+            is not known to have loaded after the navigation, so the tab may have moved. Look at `location.href` with `js` before relying on it.\n
+            """)
+        XCTAssertEqual(tab.reads, 2, "it is not waited for")
+        // A page that does not say when it loaded is not taken for the new one either.
+        for loads in ["undefined", "{}", "{ timeOrigin: '9e15' }", "{ get timeOrigin() { throw 1 } }", "{ timeOrigin: NaN }"] {
+            let tab = Tab("https://conf.example/p.pdf", .after(reads: 1, URL(string: "https://conf.example/news")!)); tab.loads = loads
+            let printed = try await open("https://conf.example/news", tab)
+            XCTAssertTrue(printed.contains("is not known to have loaded after the navigation"), "\(loads): \(printed)")
+        }
+    }
+
+    /// The time it is compared with is that of before the navigation, not of after Safari's answer.
+    // spectra-scenario: navigation / A tab that shows a PDF goes to the page / the time that counts
+    func testThePageOfASlowNavigationIsStillTheNewOne() async throws {
+        let tab = Tab("https://conf.example/p.pdf", .after(reads: 1, URL(string: "https://conf.example/news")!))
+        tab.answersTheNavigation(after: 0.3)
+        // Safari is slow before the navigation as well: what loads in that time is not the new page.
+        tab.listTakes = 0.4
+        let before = Int(Date().timeIntervalSince1970 * 1000) + 400
+        let printed = try await open("https://conf.example/news", tab, target: .urlMatch(.contains("p.pdf")))
+        XCTAssertEqual(printed, "")
+        // A tenth of a second is taken off, and no more: the clock of a page can be a little behind.
+        let number = try XCTUnwrap(tab.sent.last?.range(of: "(?<=timeOrigin >= )[0-9]+", options: .regularExpression)), since = try XCTUnwrap(Int(tab.sent.last![number]))
+        XCTAssertGreaterThanOrEqual(since, before - 100)
+        XCTAssertLessThanOrEqual(since, tab.navigated - 100)
+    }
+
+    // spectra-scenario: navigation / A tab that shows a PDF keeps its document / the whole command
+    func testTheCommandWritesTheWarningOnStandardError() async throws {
+        let tab = Tab("https://conf.example/p.pdf")
+        let wait = SafariBridge.PDFReadBack(now: { tab.clock }, sleep: { tab.advance($0) })
+        let out = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO), err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
+        out.start(); err.start()
+        var failure: Error?
+        do {
+            try await SafariBridge.$pdfReadBack.withValue(wait) {
+                try await DaemonRequestContext.$current.withValue(nil) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ try tab.respond($0) }) {
+                        try await OpenCommand.parse(["https://conf.example/news", "--window-id", "7", "--tab-in-window", "2"]).run()
+                    }
+                }
+            }
+        } catch { failure = error }
+        let said = err.stop(), printed = out.stop()
+        XCTAssertNil(failure); XCTAssertEqual(printed, "")
+        XCTAssertEqual(said.components(separatedBy: "Warning: after 5 s the tab still runs the PDF it showed before (https://conf.example/p.pdf),").count, 2, said)
+        XCTAssertEqual(tab.went, "https://conf.example/news")
+    }
+
     // spectra-scenario: navigation / A tab that shows a PDF cannot be asked / its number cannot be read
     func testATabWithoutANumberIsNotGuessed() async throws {
         for numbers in ["", "\u{1D}2", "\u{1D}\u{1D}7", "\u{1D}0\u{1D}7", "\u{1D}2\u{1D}missing value"] {
@@ -176,6 +251,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             let printed = try await open("https://conf.example/news", tab, target: .frontWindow)
             XCTAssertTrue(printed.hasPrefix("Note: whether the new page replaced the PDF in the tab could not be checked: which tab it is could not be read."), printed)
             XCTAssertEqual(tab.reads, 0)
+            XCTAssertEqual(tab.markedProperties.count, 1, "nothing is sent that could take the mark away")
         }
     }
 
