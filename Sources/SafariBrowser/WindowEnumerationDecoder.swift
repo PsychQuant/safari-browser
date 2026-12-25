@@ -8,12 +8,8 @@ extension SafariBridge {
     /// `{w, winID, winName, currentIdx, urls, names}`, and the text arrives in AppleScript source form
     /// (`AppleScriptSourceForm`) on both the stateless and the daemon path. Page titles, window names
     /// and URLs are quoted strings in that text, so no character in them can add, remove or alter a
-    /// row; the rows and window ids below depend only on the list structure. The profile is the
-    /// exception: it is parsed from the window name, which carries the page title (#364). A
-    /// default-profile window's name is its page title, so a title such as `Work — x` gives that
-    /// window the profile `Work`; and in a named-profile window, a title that starts with a combining
-    /// mark merges with the space ending the ` — ` separator, so `parseProfile` does not find it there
-    /// and the window leaves its own profile.
+    /// row; the rows and window ids below depend only on the list structure. The profile is
+    /// what the window name has in front of the title of its current tab (`UrlMatcher.profile`, #364).
     ///
     /// A list the script cannot produce fails the command with `windowEnumerationCorrupt`
     /// (maintainer decision for #355: fail rather than drop rows). So does one state the script
@@ -121,7 +117,7 @@ extension SafariBridge {
             // before #355, and nothing positional reads it when `tabs` is empty.
             currentTabIndex: urls.isEmpty ? 1 : current,
             tabs: tabs,
-            profile: UrlMatcher.parseProfile(fromWindowName: windowName).profile,
+            profile: UrlMatcher.profile(ofWindowNamed: windowName, currentTabTitle: current > 0 ? titles[current - 1] : nil),
             windowID: windowID
         )
     }

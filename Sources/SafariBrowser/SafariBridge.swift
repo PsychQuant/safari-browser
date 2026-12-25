@@ -3391,12 +3391,10 @@ enum SafariBridge {
         let title: String
         let url: String
         let isCurrent: Bool
-        /// Active Safari profile name for this tab's window, parsed from
-        /// the window's title prefix `<profile> — <title>` (em-dash
-        /// U+2014). `nil` when:
-        /// - default profile has no prefix
-        /// - pre-Safari 17 (no multi-profile feature)
-        /// - window title transiently empty during page load
+        /// Active Safari profile name for this tab's window: what the name
+        /// of the window has in front of the title of its current tab
+        /// (`<profile> — <title>`, em-dash U+2014). `nil` when nothing is
+        /// in front of it (`UrlMatcher.profile`, #364).
         ///
         /// Per-window value (every tab in the same window shares the
         /// same profile);propagated by `flattenWindowsToDocuments` from
@@ -3491,11 +3489,10 @@ enum SafariBridge {
         /// never 1, so a resolver that compares a tab with this index always switches to the tab.
         let currentTabIndex: Int
         let tabs: [TabInWindow]
-        /// Active Safari profile name for this window, parsed from the
-        /// window's `name` AppleScript property which Safari 17+ formats
-        /// as `<profile> — <page-title>`. `nil` when the window name
-        /// has no profile separator (default profile, pre-multi-profile
-        /// Safari, or transient page-load state). Issue #47.
+        /// Active Safari profile name for this window: what its `name` has
+        /// in front of the title of the current tab, `<profile> — <title>`
+        /// in Safari 17+ (`UrlMatcher.profile`, #364). `nil` when nothing
+        /// is in front of it. Issue #47.
         let profile: String?
         /// Stable AppleScript `id` of the window (#79). Unlike
         /// `windowIndex` (a z-order position that dangles when the user
@@ -4107,9 +4104,9 @@ enum SafariBridge {
     /// forge rows, profiles and window ids. Now page text is only ever an
     /// AppleScript text value inside the list: the script never joins,
     /// replaces or reads its characters one by one, and its cost is linear in
-    /// the titles' length. The one test of page text is the comparison of the
-    /// two URL lists inside `considering case` (Verify R2), which compares whole
-    /// lists and builds nothing from them (#379). `listAllWindows` receives the list as AppleScript source form
+    /// the titles' length. Page text is only compared, whole, inside
+    /// `considering case`: the two URL lists (Verify R2) and the two names of a
+    /// window (#364). Nothing is built from it (#379). `listAllWindows` receives the list as AppleScript source form
     /// (`osascript -s s` on the stateless path; the daemon converts the
     /// descriptor to the same text) and `decodeWindowEnumeration` checks its
     /// shape. Measurements: openspec change `structured-window-enumeration`,
@@ -4172,82 +4169,126 @@ enum SafariBridge {
                     -- and guard as a window read by its id (#180, Verify R2).
                     -- A window raised between two of these reads can still
                     -- lend this record its name or tabs.
-                    set currentIdx to index of current tab of window w
-                    set winName to name of window w
-                    set urls to {}
-                    set names to {}
-                    set stable to false
-                    repeat 2 times
+                    -- #364: read again when something changed, as below.
+                    set got to missing value
+                    repeat with reading from 1 to 3
                         try
-                            set urls to URL of every tab of window w
-                            set names to name of every tab of window w
-                            set urls2 to URL of every tab of window w
-                            if (count of urls) is tabCount and (count of names) is tabCount then
-                                considering case
-                                    if urls = urls2 then set stable to true
-                                end considering
+                            set winName to name of window w
+                            set currentIdx to index of current tab of window w
+                            set urls to {}
+                            set names to {}
+                            set stable to false
+                            repeat 2 times
+                                try
+                                    set urls to URL of every tab of window w
+                                    set names to name of every tab of window w
+                                    set urls2 to URL of every tab of window w
+                                    if (count of urls) is tabCount and (count of names) is tabCount then
+                                        considering case
+                                            if urls = urls2 then set stable to true
+                                        end considering
+                                    end if
+                                end try
+                                if stable then exit repeat
+                            end repeat
+                            if not stable then
+                                set urls to {}
+                                set names to {}
+                                repeat with t from 1 to tabCount
+                                    set end of urls to (URL of tab t of window w)
+                                    set end of names to (name of tab t of window w)
+                                end repeat
                             end if
+                            set got to {winName, currentIdx, urls, names}
+                            set winName2 to name of window w
+                            set currentIdx2 to index of current tab of window w
+                            considering case
+                                if winName = winName2 and currentIdx = currentIdx2 then exit repeat
+                            end considering
+                            if reading is 3 then exit repeat
+                            set tabCount to count of tabs of window w
+                            if tabCount is 0 then exit repeat
+                        on error msg number code
+                            if got is missing value then error msg number code
+                            exit repeat
                         end try
-                        if stable then exit repeat
                     end repeat
-                    if not stable then
-                        set urls to {}
-                        set names to {}
-                        repeat with t from 1 to tabCount
-                            set end of urls to (URL of tab t of window w)
-                            set end of names to (name of tab t of window w)
-                        end repeat
-                    end if
+                    set {winName, currentIdx, urls, names} to got
                     set end of output to {w, winID, winName, currentIdx, urls, names}
                 else if tabCount > 0 then
-                    set currentIdx to index of current tab of window id winID
-                    -- Window-level title carries the profile prefix
-                    -- (e.g. "個人 — Plaud Web") on Safari 17+ multi-profile
-                    -- setups. Per-tab `name of tab` does NOT include the
-                    -- prefix, so we read the window name once per window.
-                    -- `missing value` is left for the decoder (→ "").
-                    set winName to name of window id winID
-                    -- #180: read every tab's URL / name with batched Apple
-                    -- events per window instead of two per tab (109 tabs:
-                    -- ~218 events → 3 per window in the common case, at most
-                    -- 6 before the per-tab fallback; 2.6–4.9 s → 0.4–1.0 s
-                    -- standalone, identical output). The per-tab loop survives only as the
-                    -- fallback: a whole-window read that raises (a tab
-                    -- mid-load / ghost tab) or comes back a different length
-                    -- than tabCount (a tab closed between the two reads)
-                    -- refills per tab — and then fails on the exact tab, as
-                    -- the enumeration did before #180.
-                    -- Verify R2: the URL list is read again after the names; a
-                    -- same-count change between the two reads (one tab closed
-                    -- and another opened, a tab dragged) would otherwise pair
-                    -- a URL with another tab's title. Two attempts, then the
-                    -- per-tab loop.
-                    set urls to {}
-                    set names to {}
-                    set stable to false
-                    repeat 2 times
+                    -- #364: the name holds the title of the current tab. The name
+                    -- and the number of that tab are read first, and again after
+                    -- the titles. When one of them changed, the page changed its
+                    -- title, another tab came to the front or the tabs were moved,
+                    -- and the title that is taken off the name could be another
+                    -- one. Three readings at most. Once one is complete, it stays
+                    -- when a later read fails: the window may be gone by then.
+                    set got to missing value
+                    repeat with reading from 1 to 3
                         try
-                            set urls to URL of every tab of window id winID
-                            set names to name of every tab of window id winID
-                            set urls2 to URL of every tab of window id winID
-                            if (count of urls) is tabCount and (count of names) is tabCount then
-                                considering case
-                                    if urls = urls2 then set stable to true
-                                end considering
+                            -- Window-level title carries the profile prefix
+                            -- (e.g. "個人 — Plaud Web") on Safari 17+ multi-profile
+                            -- setups. Per-tab `name of tab` does NOT include the
+                            -- prefix, so we read the window name once per window.
+                            -- `missing value` is left for the decoder (→ "").
+                            set winName to name of window id winID
+                            set currentIdx to index of current tab of window id winID
+                            -- #180: read every tab's URL / name with batched Apple
+                            -- events per window instead of two per tab (109 tabs:
+                            -- ~218 events → 3 per window in the common case, at most
+                            -- 6 before the per-tab fallback; 2.6–4.9 s → 0.4–1.0 s
+                            -- standalone, identical output). The per-tab loop survives only as the
+                            -- fallback: a whole-window read that raises (a tab
+                            -- mid-load / ghost tab) or comes back a different length
+                            -- than tabCount (a tab closed between the two reads)
+                            -- refills per tab — and then fails on the exact tab, as
+                            -- the enumeration did before #180.
+                            -- Verify R2: the URL list is read again after the names; a
+                            -- same-count change between the two reads (one tab closed
+                            -- and another opened, a tab dragged) would otherwise pair
+                            -- a URL with another tab's title. Two attempts, then the
+                            -- per-tab loop.
+                            set urls to {}
+                            set names to {}
+                            set stable to false
+                            repeat 2 times
+                                try
+                                    set urls to URL of every tab of window id winID
+                                    set names to name of every tab of window id winID
+                                    set urls2 to URL of every tab of window id winID
+                                    if (count of urls) is tabCount and (count of names) is tabCount then
+                                        considering case
+                                            if urls = urls2 then set stable to true
+                                        end considering
+                                    end if
+                                end try
+                                if stable then exit repeat
+                            end repeat
+                            if not stable then
+                                set urls to {}
+                                set names to {}
+                                repeat with t from 1 to tabCount
+                                    set end of urls to (URL of tab t of window id winID)
+                                    set end of names to (name of tab t of window id winID)
+                                end repeat
                             end if
+                            set got to {winName, currentIdx, urls, names}
+                            set winName2 to name of window id winID
+                            set currentIdx2 to index of current tab of window id winID
+                            considering case
+                                if winName = winName2 and currentIdx = currentIdx2 then exit repeat
+                            end considering
+                            if reading is 3 then exit repeat
+                            set tabCount to count of tabs of window id winID
+                            if tabCount is 0 then exit repeat
+                        on error msg number code
+                            if got is missing value then error msg number code
+                            exit repeat
                         end try
-                        if stable then exit repeat
                     end repeat
-                    if not stable then
-                        set urls to {}
-                        set names to {}
-                        repeat with t from 1 to tabCount
-                            set end of urls to (URL of tab t of window id winID)
-                            set end of names to (name of tab t of window id winID)
-                        end repeat
-                    end if
                     -- #355: the lists go into the record as they are; no
                     -- per-tab step touches a URL or a name.
+                    set {winName, currentIdx, urls, names} to got
                     set end of output to {w, winID, winName, currentIdx, urls, names}
                 else
                     -- Tab-less shell record (index 0, empty lists). A
