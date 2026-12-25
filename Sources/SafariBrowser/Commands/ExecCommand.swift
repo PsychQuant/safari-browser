@@ -98,7 +98,7 @@ struct ExecCommand: AsyncParsableCommand {
         }
 
         // What stays true when the attempt of a step succeeds: the steps do not share it (#563).
-        if readFailed, let n = target.window, steps.filter({ Self.usesExecLevelTarget([$0], marked: false) }).count > 1 {
+        if readFailed, let n = target.window, steps.filter(Self.looksUpTheWindow).count > 1 {
             note("note: the id of window \(n) could not be read before the first step (no such window or tab, or Safari did not answer in time), so each step that uses it looks up which window is number \(n) then. When another window comes to the front between two of them, they can act in different windows. `--window-id` names one window for all steps; `\(ProgramName.running) documents --json` shows the ids, as window_id.\n")
         }
 
@@ -115,6 +115,14 @@ struct ExecCommand: AsyncParsableCommand {
         let interpreter = ScriptInterpreter(maxSteps: maxSteps, dispatcher: stepDispatcher)
         let results = try await interpreter.run(source: source, target: target)
         printResults(results)
+    }
+
+    /// Of the steps with the exec-level target, a `wait` for a time alone asks Safari for nothing.
+    private static func looksUpTheWindow(_ step: ScriptStep) -> Bool {
+        let waitsForATime = step.cmd == "wait" && !step.args.contains { argument in
+            ["--js", "--for-url"].contains { argument == $0 || argument.hasPrefix($0 + "=") }
+        }
+        return !waitsForATime && usesExecLevelTarget([step], marked: false)
     }
 
     /// #354: whether anything in the run reads the exec-level target — the marker around a daemon run, or a step

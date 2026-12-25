@@ -295,7 +295,11 @@ final class WindowPinCommandTests: XCTestCase {
     // spectra-scenario: script-exec / exec cannot read the id of its window / two steps
     func testExecSaysThatEachStepLooksForTheWindowItself() async throws {
         let step = ##"{"cmd":"get url"}"##, own = ##"{"cmd":"get url","args":["--window-id","9"]}"##
-        for (source, daemon, said) in [("[\(step),\(step)]", false, true), ("[\(step),\(step)]", true, true), ("[\(step),\(own)]", false, false), ("[\(step)]", false, false)] {
+        func wait(_ arguments: String) -> String { "[\(step)," + ##"{"cmd":"wait","args":[\##(arguments)]}]"## }
+        for (source, daemon, said) in [("[\(step),\(step)]", false, true), ("[\(step),\(step)]", true, true), ("[\(step),\(own)]", false, false), ("[\(step)]", false, false),
+                                       // To wait for a time, no window is looked up.
+                                       (wait(##""1000""##), false, false), (wait(##""--jitter","cauchy""##), false, false),
+                                       (wait(##""--js","true""##), false, true), (wait(##""--js=true""##), false, true), (wait(##""--for-url=x""##), false, true)] {
             let fake = PinFakeSafari(), recorder = Recorder()
             fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
             var notes: [String] = []

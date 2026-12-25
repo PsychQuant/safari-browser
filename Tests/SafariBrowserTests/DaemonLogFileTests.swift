@@ -121,17 +121,24 @@ final class DaemonLogFileTests: XCTestCase {
             }
         }
         // A daemon that ends before it opens its log, because something else is at the place of its pid file.
-        let folder = URL(fileURLWithPath: "/tmp/sb564-\(UUID().uuidString.prefix(8))")
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try FileManager.default.createDirectory(at: URL(fileURLWithPath: DaemonClient.pidPath(dir: folder.path, name: "l")), withIntermediateDirectories: true)
-        let process = Process()
-        process.executableURL = program
-        process.arguments = ["daemon", "start", "--name", "l", "--socket-dir", folder.path, "--allow-unsafe-socket-dir"]
-        process.environment = ["SAFARI_BROWSER_DAEMON_IDLE_TIMEOUT": "20", "TMPDIR": NSTemporaryDirectory()]
-        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
-        try process.run(); process.waitUntilExit()
-        XCTAssertNotEqual(process.terminationStatus, 0, "no daemon")
-        XCTAssertEqual(try mode(of: URL(fileURLWithPath: DaemonClient.logPath(dir: folder.path, name: "l"))), 0o600)
+        for isThere in [false, true] {
+            let folder = URL(fileURLWithPath: "/tmp/sb564-\(UUID().uuidString.prefix(8))"), log = URL(fileURLWithPath: DaemonClient.logPath(dir: folder.path, name: "l"))
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try FileManager.default.createDirectory(at: URL(fileURLWithPath: DaemonClient.pidPath(dir: folder.path, name: "l")), withIntermediateDirectories: true)
+            if isThere {
+                try Data("old\n".utf8).write(to: log)
+                try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: log.path)
+            }
+            let process = Process()
+            process.executableURL = program
+            process.arguments = ["daemon", "start", "--name", "l", "--socket-dir", folder.path, "--allow-unsafe-socket-dir"]
+            process.environment = ["SAFARI_BROWSER_DAEMON_IDLE_TIMEOUT": "20", "TMPDIR": NSTemporaryDirectory()]
+            process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+            try process.run(); process.waitUntilExit()
+            XCTAssertNotEqual(process.terminationStatus, 0, "no daemon")
+            XCTAssertEqual(try mode(of: log), 0o600, "a log is there: \(isThere)")
+            XCTAssertEqual(try String(contentsOf: log, encoding: .utf8).hasPrefix("old\n"), isThere)
+        }
     }
 
     func testLateWriterKeepsOriginalInodeAfterRotation() throws {
