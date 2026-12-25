@@ -12,7 +12,7 @@ final class SnapshotPasswordTests: XCTestCase {
                 classList: [], childNodes: [], offsetParent: {}, matches: function() { return true; }, checkValidity: function() { return true; },
                 getAttribute: function() { return null; }, getBoundingClientRect: function() { return { width: 9, height: 9 }; } }, more || {});
             }
-            var fields = [field('text', 'plain'), field('password', 'hunter2'), field('password', ''), field('password', 'hunter2', { placeholder: 'Password' })];
+            var fields = [field('text', 'plain'), field('email', 'me@a.example'), field('', '', { tagName: 'A', href: 'https://w1.example/a' }), field('password', 'hunter2'), field('password', ''), field('password', 'hunter2', { placeholder: 'Password' })];
             var body = { nodeType: 1, tagName: 'BODY', childNodes: fields, querySelectorAll: function() { return fields; }, getAttribute: function() { return null; } };
             var document = { body: body, title: 'T', readyState: 'complete', visibilityState: 'visible', URL: 'https://w1.example/53' };
             var location = { href: 'https://w1.example/53' };
@@ -33,9 +33,11 @@ final class SnapshotPasswordTests: XCTestCase {
             } catch { _ = out.stop(); throw error }
             let said = out.stop()
             XCTAssertFalse(said.contains("hunter2"), "\(args): \(said)")
-            XCTAssertEqual(said.components(separatedBy: "@e").count - 1, 4, "\(args): \(said)")
+            XCTAssertEqual(said.components(separatedBy: "@e").count - 1, 6, "\(args): \(said)")
+            // A link without a text is known by its address; `--page` does not print one.
+            XCTAssertEqual(said.replacingOccurrences(of: "\\/", with: "/").components(separatedBy: "https://w1.example/a\"").count - 1, args.contains("--page") ? 0 : 1, "\(args): \(said)")
             guard args != ["--json"] else { continue }   // it has no values at all
-            XCTAssertEqual(said.components(separatedBy: "plain").count - 1, 1, "\(args): \(said)")
+            for value in ["plain", "me@a.example"] { XCTAssertEqual(said.components(separatedBy: value).count - 1, 1, "\(args): \(said)") }
             XCTAssertEqual(said.components(separatedBy: "value=(hidden)").count - 1, 1, "the filled one without another label: \(args) \(said)")
         }
     }
