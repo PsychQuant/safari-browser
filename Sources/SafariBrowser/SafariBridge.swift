@@ -354,7 +354,7 @@ enum SafariBridge {
         for target: BackgroundTabDiagnosticTarget?, after cause: BackgroundTabDiagnostics.Cause, warnWriter: ((String) -> Void)?
     ) async {
         guard let target,
-              let warning = BackgroundTabDiagnostics.warning(for: await BackgroundTabDiagnostics.inspect(target), after: cause) else { return }
+              let warning = BackgroundTabDiagnostics.warning(for: await BackgroundTabDiagnostics.inspect(target), after: cause, windowID: target.windowID) else { return }
         emitDiagnosticLine(warning, warnWriter: warnWriter)
     }
 
@@ -1362,7 +1362,7 @@ enum SafariBridge {
         let docRef = resolved.reference
         // #360: another page would take the dialog, and what someone was doing in it, away.
         if case .present(let dialog) = BlockingDialogGate.shared.state(for: resolved.key) {
-            throw NavigationUnderDialog(message: dialog.message)
+            throw NavigationUnderDialog(message: dialog.message, window: resolved.key)
         }
         // Route through runTargetedAppleScript so `--url typo open ...` also
         // gets the user-friendly documentNotFound error with available docs
@@ -5019,13 +5019,13 @@ enum SafariBridge {
 
     /// Strict scan for the `dialog` command: refuses to collapse several
     /// dialogs into one, and reports missing permission as missing permission.
-    static func observeBlockingDialogs(windowID: Int? = nil, session: GUISession = .live) -> WindowDialogObservation {
+    static func observeBlockingDialogs(windowIDs: Set<Int>? = nil, session: GUISession = .live) -> WindowDialogObservation {
         switch session.state {
         case .locked: return .unavailable(reason: "locked")
         case .unavailable: return .unavailable(reason: "unavailable")
         case .available: break
         }
-        return GlobalDialogProbe.shared.observe(windowID: windowID)
+        return GlobalDialogProbe.shared.observe(windowIDs: windowIDs)
     }
 
     /// Press a dialog button via `AXPress`, but only after re-reading the dialog
@@ -5045,7 +5045,7 @@ enum SafariBridge {
     /// caller saw; every other answer presses nothing.
     static func pressDialogButton(
         expectedWindowID: Int? = nil,
-        windowID: Int? = nil,
+        windowIDs: Set<Int>? = nil,
         session: GUISession = .live,
         press: (((BlockingDialog) -> Int?) -> DialogPressOutcome)? = nil,
         deciding decide: (BlockingDialog) -> Int?
@@ -5057,7 +5057,7 @@ enum SafariBridge {
         }
         if let press { return press(decide) }
         return BoundedAXWorker.shared.withExclusive(fallback: .inspectionIncomplete) {
-            DialogPressBoundary.current.perform(expectedWindowID, windowID, session, decide)
+            DialogPressBoundary.current.perform(expectedWindowID, windowIDs, session, decide)
         }
     }
 
