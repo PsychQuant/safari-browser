@@ -8,9 +8,9 @@ TBD - created by archiving change 'tab-targeting-v2'. Update Purpose after archi
 
 ### Requirement: Principle declaration
 
-safari-browser default behaviors SHALL emulate how a human uses Safari through its GUI. When a design decision must choose between an implementation-convenient behavior and a human-intuitive behavior, the default SHALL favor the human-intuitive behavior. Alternative behaviors MAY be exposed through explicit opt-in flags (e.g., `--replace-tab`, `--first-match`).
+safari-browser default behaviors SHALL emulate how a human uses Safari through its GUI. When a design decision must choose between an implementation-convenient behavior and a human-intuitive behavior, the default SHALL favor the human-intuitive behavior. Alternative behaviors MAY be exposed through explicit opt-in flags (e.g., `--replace-tab`, `--first-match`, `--foreground`).
 
-The `human-emulation` principle SHALL hold cross-cutting authority equivalent to the `non-interference` principle. When the two principles conflict for a given command, the command's specification SHALL resolve the conflict explicitly using the spatial gradient defined in this specification.
+The `non-interference` principle comes first: when the two conflict, a command SHALL leave what the person is looking at alone, and what a person would have done in Safari's windows SHALL need a flag such as `--foreground` (#494). With that flag the spatial gradient defined in this specification says how.
 
 #### Scenario: Default command behavior follows human intuition
 
@@ -18,17 +18,10 @@ The `human-emulation` principle SHALL hold cross-cutting authority equivalent to
 - **THEN** the default behavior SHALL match what a human would expect after performing the equivalent action through Safari's GUI
 - **AND** any implementation-level deviation from that behavior SHALL be exposed through a named opt-in flag rather than altering the default
 
-#### Scenario: Cross-principle conflict uses spatial gradient
+#### Scenario: Cross-principle conflict leaves the front window alone
 
 - **WHEN** a command's design would force a conflict between human-emulation (e.g., focus an existing tab) and non-interference (e.g., avoid raising a window)
-- **THEN** the command's specification SHALL apply the spatial gradient defined in requirement "Spatial interaction gradient" below rather than silently picking one principle
-
-
-<!-- @trace
-source: tab-targeting-v2
-updated: 2026-04-18
-code:
--->
+- **THEN** the command's specification SHALL follow non-interference by default, and the spatial gradient of the requirement "Spatial interaction gradient" when `--foreground` is given
 
 ---
 ### Requirement: Tab bar as ground truth
@@ -83,14 +76,14 @@ code:
 ---
 ### Requirement: Focus-existing for known URLs
 
-When a command's purpose is to make a URL visible to the user (e.g., `open <url>`), and Safari already has a tab whose URL exactly matches the requested URL, the default behavior SHALL be to focus that existing tab rather than navigate the front tab or create a duplicate tab. With `--profile` and no targeting flag, only the tabs of that profile count (#360).
+When a command opens a URL (e.g., `open <url>`), and Safari already has a tab whose URL exactly matches the requested URL, the default behavior SHALL be to use that existing tab rather than navigate the front tab or create a duplicate tab. With `--profile` and no targeting flag, only the tabs of that profile count (#360).
 
-"Focus the existing tab" resolves to a specific action determined by the spatial interaction gradient defined below. The original "navigate front tab" behavior MAY be preserved through an explicit `--replace-tab` opt-in.
+Without `--foreground`, "use" means what the requirement "What the person is looking at stays" of `non-interference` says: the tab becomes the current one of a window that is not in front, and in the front window nothing is switched. With `--foreground` the tab is focused, by the action that the spatial interaction gradient defined below determines. The original "navigate front tab" behavior MAY be preserved through an explicit `--replace-tab` opt-in.
 
 #### Scenario: Open URL that is already open
 
 - **WHEN** Safari has a tab at `https://web.plaud.ai/` (not currently focused)
-- **AND** user runs `safari-browser open https://web.plaud.ai/`
+- **AND** user runs `safari-browser open https://web.plaud.ai/ --foreground`
 - **THEN** the system SHALL focus the existing tab rather than navigate the current tab or open a new duplicate tab
 - **AND** focus resolution SHALL follow the spatial gradient (switch tab within window, or raise window in current Space, or, for a tab in another Space, what its layer 4 and the two exceptions to it say)
 
@@ -103,10 +96,10 @@ When a command's purpose is to make a URL visible to the user (e.g., `open <url>
 ---
 ### Requirement: Spatial interaction gradient
 
-When a command must reveal a target tab that is not currently focused, it SHALL choose the action based on the spatial relationship between the invocation context and the target tab. The gradient has four layers, applied in order:
+When a command that was given `--foreground` must reveal a target tab that is not currently focused, it SHALL choose the action based on the spatial relationship between the invocation context and the target tab. The gradient has four layers, applied in order. This gradient is for a command that was given `--foreground`. Without the flag the requirement "What the person is looking at stays" of `non-interference` applies instead (#494).
 
-1. **Target is front tab of front window** — no action; the tab is already visible.
-2. **Target is a background tab within the same window** — issue AppleScript `set current tab of window N to tab T` to switch tab within the window. This action is classified as passively interfering and transitively authorized under the command's existing semantics (no new opt-in flag required).
+1. **Target is front tab of front window** — bring Safari to the front; another app can cover it.
+2. **Target is a background tab within the same window** — issue AppleScript `set current tab of window N to tab T` to switch tab within the window, and bring Safari to the front. `--foreground` asks for this.
 3. **Target is in a different window within the same macOS Space** — activate that window (raise to front) and, if necessary, switch its current tab. This action is classified as passively interfering; an `stderr` warning SHALL be emitted.
 4. **Target is in a window on a different macOS Space** — do NOT perform cross-Space raise. Instead, fall back to opening a new tab in the current Space's front window (or the inferred user-active window).
 
@@ -117,20 +110,20 @@ Space membership SHALL be detected via CGWindow API (`kCGWindowWorkspace` or equ
 #### Scenario: Same-window background tab switches without warning
 
 - **WHEN** Safari's front window, which is not in another Space, has two tabs and the target is the background tab
-- **AND** the command's semantics permit tab switching (e.g., `open --focus-existing`)
-- **THEN** the system SHALL switch the current tab of that window to the target tab
+- **AND** the command's semantics permit tab switching (e.g., `open --foreground`)
+- **THEN** the system SHALL switch the current tab of that window to the target tab and bring Safari to the front
 - **AND** SHALL NOT emit any stderr interference warning
 
 #### Scenario: Cross-window same-Space raise emits warning
 
-- **WHEN** the target tab is in window 2 and window 1 is currently frontmost, and both windows are in the same Space
+- **WHEN** `--foreground` is given, the target tab is in window 2 and window 1 is currently frontmost, and both windows are in the same Space
 - **THEN** the system SHALL activate window 2 (raising it to front)
 - **AND** SHALL switch window 2's current tab to the target tab if needed
 - **AND** SHALL emit a stderr warning indicating the window was raised
 
 #### Scenario: Cross-Space target falls back to new tab
 
-- **WHEN** the target tab exists in window 3 which is on a different macOS Space from the caller's current Space
+- **WHEN** `--foreground` is given and the target tab exists in window 3 which is on a different macOS Space from the caller's current Space
 - **AND** Space detection succeeds via CGWindow API
 - **THEN** the system SHALL NOT raise window 3 or switch Space
 - **AND** SHALL open a new tab in the current Space's front window navigated to the requested URL
@@ -139,7 +132,7 @@ Space membership SHALL be detected via CGWindow API (`kCGWindowWorkspace` or equ
 #### Scenario: Space detection unavailable falls back to same-Space behavior
 
 - **WHEN** CGWindow API denies access (screen recording permission not granted)
-- **AND** a focus-existing operation needs cross-Space classification
+- **AND** a focus-existing operation with `--foreground` needs cross-Space classification
 - **THEN** the system SHALL treat the target as same-Space (performing layer 3 raise) rather than guess
 - **AND** SHALL emit a stderr note indicating Space detection was unavailable
 

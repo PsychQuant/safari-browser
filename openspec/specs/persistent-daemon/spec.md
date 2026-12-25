@@ -197,16 +197,72 @@ code:
 ---
 ### Requirement: Version handshake refuses mismatched client
 
-Upon each new client connection, the daemon SHALL send a handshake message containing its build identifier (git commit hash plus semantic version). The client SHALL compare it with its own identifier. When they do not match, the client SHALL NOT send the request and SHALL invoke the stateless fallback path with a `[daemon fallback: remote versionMismatch: daemon <identifier>, client <identifier>]` stderr warning. The comparison happens in the client only; the daemon is not told the client's identifier. Exactly two methods are exempt, because they do not depend on the build: a client SHALL send `daemon.shutdown` and `daemon.status` whatever the identifiers, as long as the handshake decodes, so its `daemon stop` and `daemon status` reach a daemon of any build; `daemon status` SHALL then add a stderr note that names both identifiers and says what is wrong (another build, a dirty daemon, or a dirty CLI, which runs every command stateless except these two), and SHALL keep its stdout unchanged. The exemption is a closed list: a lifecycle method added to the daemon later is not exempt until it is added to the list. Clients from before #304 do not have the exemption, so they cannot stop or query a newer stamped daemon (a newer unstamped daemon announces the same identifier they do, and matches): stop it with a newer binary, or let it reach its idle timeout (a refused connection sends no request and does not reset the idle timer).
+Upon each new client connection, the daemon SHALL send a handshake message containing its build identifier: the version stamped into the binary and, since #320, the `LC_UUID` of the running binary (`image`, 32 lowercase hexadecimal digits, read from the image in memory, because `self-update` replaces the file while old processes run). The binary is the program itself, not a library that `DYLD_INSERT_LIBRARIES` has loaded before it. The client SHALL compare it with its own identifier. When both sides name their binary, they SHALL match exactly when it is the same one, whatever the stamps say. When a side does not (a daemon or a client from before #320, a binary whose `LC_UUID` cannot be read, or one of the variables below set), they SHALL match when the stamps are the same and neither is dirty. The field was added to the handshake and nothing was taken from it, so a client from #304 on can still decode it; an `image` in any other form SHALL make the handshake invalid. When they do not match, the client SHALL NOT send the request and SHALL invoke the stateless fallback path with a `[daemon fallback: remote versionMismatch: daemon <identifier>, client <identifier>]` stderr warning. The comparison happens in the client only; the daemon is not told the client's identifier. Exactly two methods are exempt, because they do not depend on the build: a client SHALL send `daemon.shutdown` and `daemon.status` whatever the identifiers, as long as the handshake decodes, so its `daemon stop` and `daemon status` reach a daemon of any build; `daemon status` SHALL then add a stderr note that names both identifiers and says what is wrong (another build; a dirty daemon that does not name its binary; or a dirty CLI that does not, which runs every command stateless except these two), and when the stamps of the two are the same, this note and the warning above SHALL add the first eight digits of each `image`, and SHALL keep its stdout unchanged. The exemption is a closed list: a lifecycle method added to the daemon later is not exempt until it is added to the list. Clients from before #304 do not have the exemption, so they cannot stop or query a newer stamped daemon (a newer unstamped daemon announces the same identifier they do, and matches): stop it with a newer binary, or let it reach its idle timeout (a refused connection sends no request and does not reset the idle timer).
 
-The build identifier SHALL come from the build version stamped into the binary (`git describe --tags --match 'v[0-9]*' --always --dirty`, see `cli-version`), read from the right: a trailing `-dirty` SHALL set the dirty flag; then `<tag>-N-g<hash>` (hash of 4 to 64 lowercase hex digits) SHALL map to semver `<tag>` without its leading `v` and commit `<hash>`; a bare hash SHALL map to semver `0.0.0` and that hash; any other stamp is the tag itself and SHALL map to semver `<tag>` without its leading `v` and commit `<tag>` (so `v2.7.0` → `2.7.0`, `v2.7.0`; `v2.8.0-rc1` → `2.8.0-rc1`, `v2.8.0-rc1`). All of these SHALL carry vendor `git`. Only an unstamped build (`unknown`) SHALL keep the identifier `1.0.0`, `unknown`, not dirty, vendor `source`; no other stamp SHALL fall back to it. Each of `SAFARI_BROWSER_BUILD_SEMVER`, `SAFARI_BROWSER_BUILD_COMMIT`, `SAFARI_BROWSER_BUILD_DIRTY` (`1` sets the flag, `0` clears it, any other value leaves it as the stamp says) and `SAFARI_BROWSER_BUILD_VENDOR` (an unknown value means `source`) that is set to a non-empty value SHALL override its own field only. (#304: before this, nothing set the variables, every build identified as `1.0.0+unknown(source)`, and an old daemon silently served a new CLI.)
+The build identifier SHALL come from the build version stamped into the binary (`git describe --tags --match 'v[0-9]*' --always --dirty`, see `cli-version`), read from the right: a trailing `-dirty` SHALL set the dirty flag; then `<tag>-N-g<hash>` (hash of 4 to 64 lowercase hex digits) SHALL map to semver `<tag>` without its leading `v` and commit `<hash>`; a bare hash SHALL map to semver `0.0.0` and that hash; any other stamp is the tag itself and SHALL map to semver `<tag>` without its leading `v` and commit `<tag>` (so `v2.7.0` → `2.7.0`, `v2.7.0`; `v2.8.0-rc1` → `2.8.0-rc1`, `v2.8.0-rc1`). All of these SHALL carry vendor `git`. Only an unstamped build (`unknown`) SHALL keep the identifier `1.0.0`, `unknown`, not dirty, vendor `source`; no other stamp SHALL fall back to it. Each of `SAFARI_BROWSER_BUILD_SEMVER`, `SAFARI_BROWSER_BUILD_COMMIT`, `SAFARI_BROWSER_BUILD_DIRTY` (`1` sets the flag, `0` clears it, any other value leaves it as the stamp says) and `SAFARI_BROWSER_BUILD_VENDOR` (an unknown value means `source`) that is set to a non-empty value SHALL override its own field only, and SHALL leave `image` out, because with it the binary would decide and the variable would do nothing. A `SAFARI_BROWSER_BUILD_DIRTY` other than `1` and `0` overrides nothing and SHALL NOT leave it out. (#304: before this, nothing set the variables, every build identified as `1.0.0+unknown(source)`, and an old daemon silently served a new CLI.)
 
-Limits: all unstamped builds (a plain `swift build` such as `make build-debug`, a source tree without `.git`) share one identifier, and are not dirty unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or a stamp left behind (see below) is dirty, so the scenarios below do not detect a change between two of them. Every build from before #304, stamped or not, announces that same unstamped identifier, so it matches an unstamped build from after #304 in both directions (an old stamped daemon can serve a new `swift build` CLI with old code). Builds with the same stamp also share one identifier when they differ in what the stamp does not record: a stamp left in `BuildVersion.swift` by a stamping run killed with SIGKILL is carried by later unstamped builds until the next stamping run (`make build` and the targets built on it, `make release-signed`) puts the placeholder back first (#281), and dependency versions (`Package.resolved` is not tracked) and the toolchain are not part of it. For stamped builds, the dirty flag is that of `git describe --dirty`: it is set by any change to a tracked file anywhere in the working tree, including files that are not compiled, and it is not set by untracked source files. Identifying the running binary instead is tracked in #320.
+Limits: two builds of the same source can get different `LC_UUID`s, and a Universal binary has one for each architecture, so a client under Rosetta and an arm64 daemon of the same file do not match: the command then runs stateless, which is slower and never wrong. What follows is about the stamp, so it holds where a side does not name its binary. All unstamped builds (a plain `swift build` such as `make build-debug`, a source tree without `.git`) share one stamp, and are not dirty unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or a stamp left behind (see below) is dirty, so the scenarios below do not detect a change between two of them. Every build from before #304, stamped or not, announces that same unstamped identifier, so it matches an unstamped build from after #304 in both directions (an old stamped daemon can serve a new `swift build` CLI with old code). Builds with the same stamp also share one identifier when they differ in what the stamp does not record: a stamp left in `BuildVersion.swift` by a stamping run killed with SIGKILL is carried by later unstamped builds until the next stamping run (`make build` and the targets built on it, `make release-signed`) puts the placeholder back first (#281), and dependency versions (`Package.resolved` is not tracked) and the toolchain are not part of it. For stamped builds, the dirty flag is that of `git describe --dirty`: it is set by any change to a tracked file anywhere in the working tree, including files that are not compiled, and it is not set by untracked source files.
 
 #### Scenario: Two different builds mismatch
 
 - **WHEN** a daemon stamped `v2.7.0-2-gbfc830c` receives a connection from a client stamped `v2.7.0` (or from a client of any other commit)
 - **THEN** the identifiers differ, the client sends nothing, prints `[daemon fallback: remote versionMismatch: daemon 2.7.0+bfc830c(git), client 2.7.0+v2.7.0(git)]` and runs the command stateless
+
+#### Scenario: The binary decides when both sides name it
+
+- **WHEN** a client connects to a daemon and both handshakes name their binary
+- **THEN** the client sends its request exactly when it is the same binary
+
+##### Example: which builds match
+
+| Daemon | Client | Match |
+| ------ | ------ | ----- |
+| binary A, dirty | binary A, dirty | yes |
+| binary A, commit `abc1234` | binary A, commit `def5678` | yes |
+| binary A, commit `abc1234` | binary B, commit `abc1234` | no |
+| no binary named, commit `abc1234` | binary A, commit `abc1234` | yes |
+| no binary named, dirty | binary A, dirty | no |
+| binary A, commit `abc1234` | no binary named, commit `def5678` | no |
+
+##### Example: what the handshake carries
+
+- **GIVEN** a build whose `LC_UUID` is `a1a1…a1`
+- **WHEN** it sends its handshake
+- **THEN** `version` has `semver`, `commit`, `dirty`, `vendor` and `image`, and without an image it has the first four
+- **AND** an `image` that is empty, longer, in capitals, a number or `null` makes the handshake invalid
+
+##### Example: where the image comes from
+
+- **GIVEN** no variable that overrides the stamp, or an empty one, whichever of the four it is
+- **WHEN** the identifier is made
+- **THEN** it has the `LC_UUID` of the running binary
+- **AND** with any of the four variables set, `SAFARI_BROWSER_BUILD_DIRTY` to `1` or `0`, or an `LC_UUID` that cannot be read, it has none
+
+##### Example: a library loaded first
+
+- **GIVEN** `DYLD_INSERT_LIBRARIES` with a library of the system, and a build that macOS lets it be loaded into
+- **WHEN** the program names its binary
+- **THEN** it is the `LC_UUID` of the program's file, not that of the library
+
+##### Example: a file that was replaced
+
+- **GIVEN** a daemon that runs and has had no client yet
+- **WHEN** another binary is put in the place of its file, and then the first client connects
+- **THEN** the handshake has the `LC_UUID` of the binary that runs, not that of the file
+
+##### Example: what the warning says
+
+- **GIVEN** a daemon and a CLI of one stamp and two binaries
+- **WHEN** `js` is sent to it
+- **THEN** nothing is sent, and the warning has the first eight digits of both binaries
+- **AND** when the stamps differ, nothing is sent either, and the digits are left out
+
+##### Example: what the note says
+
+- **GIVEN** a daemon and a CLI of one dirty stamp and two binaries
+- **WHEN** the user runs `safari-browser daemon status`
+- **THEN** the note names both binaries, calls the daemon another build and says to restart it, because then they match
+- **AND** when the stamps differ, the digits of the binaries are left out
 
 #### Scenario: Two prerelease builds mismatch
 
@@ -227,13 +283,6 @@ Limits: all unstamped builds (a plain `swift build` such as `make build-debug`, 
 
 - **WHEN** the user upgrades the `safari-browser` binary, to a clean stamped build that includes #304, while a daemon from the prior version is still running
 - **THEN** the first command from the new binary gets a version mismatch, falls back to stateless, and the user can run `safari-browser daemon stop` followed by `safari-browser daemon start` to bring the daemon up to date
-
-
-<!-- @trace
-source: persistent-daemon
-updated: 2026-04-25
-code:
--->
 
 ---
 ### Requirement: Daemon subcommand group for lifecycle management
@@ -479,31 +528,31 @@ code:
 ---
 ### Requirement: Version handshake treats dirty builds as always-mismatched
 
-The build identifier compared during client/daemon handshake (see Requirement: Version handshake refuses mismatched client) SHALL include a `dirty` boolean flag that is `true` when the stamped build version ends in `-dirty` (that is, `git describe --dirty` saw a change to a tracked file in the working tree) and `false` otherwise, unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or `0`. The handshake SHALL compare as **mismatched** whenever either side has `dirty=true`, even if the commit hashes are byte-identical, so a stamped developer rebuild (`make build` or `make install` from a changed tree) never reuses a potentially-stale pre-compiled script cache. An unstamped `swift build` is not dirty unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or a dirty stamp was left behind (see the limits above), so this does not cover it.
+The build identifier compared during client/daemon handshake (see Requirement: Version handshake refuses mismatched client) SHALL include a `dirty` boolean flag that is `true` when the stamped build version ends in `-dirty` (that is, `git describe --dirty` saw a change to a tracked file in the working tree) and `false` otherwise, unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or `0`. When both sides name their binary (`image`), the binary alone decides (see Requirement: Version handshake refuses mismatched client), and nothing in this requirement applies. When a side does not name its binary, the handshake SHALL compare as **mismatched** whenever either side has `dirty=true`, even if the commit hashes are byte-identical, so a stamped developer rebuild (`make build` or `make install` from a changed tree) never reuses a potentially-stale pre-compiled script cache. An unstamped `swift build` is not dirty unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or a dirty stamp was left behind (see the limits above), so this does not cover it.
 
-When a binary is built without git metadata (tarball install, Homebrew bottle, `swift build` from an untracked source tree, Nix build), the identifier SHALL include a `vendor:<vendor-id>` tag (e.g., `vendor:homebrew`, `vendor:tarball`, `vendor:unknown`). Vendor-built binaries with identical `(version, vendor, commit_or_nil)` SHALL compare as matched. Client and daemon with differing vendor tags SHALL compare as mismatched.
+When a binary is built without git metadata (tarball install, Homebrew bottle, `swift build` from an untracked source tree, Nix build), the identifier SHALL include a `vendor:<vendor-id>` tag (e.g., `vendor:homebrew`, `vendor:tarball`, `vendor:unknown`). When a side does not name its binary, vendor-built binaries with identical `(version, vendor, commit_or_nil)` SHALL compare as matched, and client and daemon with differing vendor tags SHALL compare as mismatched.
 
 #### Scenario: Dirty client always mismatches clean daemon
 
 - **WHEN** the daemon was built from a clean git tree at commit `abc1234` and the client was just rebuilt with uncommitted changes (same commit `abc1234`, dirty flag true)
-- **THEN** the handshake reports mismatch and the client falls back to stateless with the `remote versionMismatch` warning; `daemon stop` still stops the daemon. A daemon started by a dirty build also mismatches that same dirty build, so a dirty build runs every command stateless except `daemon stop` and `daemon status`
+- **THEN** the handshake reports mismatch, by the binary when both name it and by the dirty flag when one does not, and the client falls back to stateless with the `remote versionMismatch` warning; `daemon stop` still stops the daemon
+
+##### Example: a dirty build and the daemon it started
+
+- **GIVEN** a daemon and a client of one dirty build
+- **WHEN** they compare
+- **THEN** they match when both name their binary
+- **AND** they do not when one of them does not, for instance because `SAFARI_BROWSER_BUILD_DIRTY` is `1`
 
 #### Scenario: Homebrew bottle and source build mismatch
 
 - **WHEN** the user upgrades `safari-browser` via Homebrew (vendor:homebrew, commit `def5678`) while a source-built daemon is still running (vendor:source, commit `def5678`)
-- **THEN** vendor tag mismatch triggers fallback, same as a commit mismatch
+- **THEN** they do not match: they are two binaries, and where one does not name its binary the vendor tag differs, same as a commit mismatch
 
 #### Scenario: Two Homebrew bottles of same version compare equal
 
-- **WHEN** both daemon and client are Homebrew bottles of `safari-browser` 2.7.0 (same commit, same vendor, same bottle rebuild count)
+- **WHEN** both daemon and client are the same Homebrew bottle of `safari-browser` 2.7.0 (same commit, same vendor, same bottle rebuild count)
 - **THEN** the handshake reports matched and the client uses the daemon path
-
-
-<!-- @trace
-source: persistent-daemon
-updated: 2026-04-25
-code:
--->
 
 ---
 ### Requirement: Lifecycle commands bypass the main-request actor
@@ -971,7 +1020,7 @@ The client SHALL check, after the version check and before writing any request b
 
 While a request runs, the daemon SHALL look at intervals of 200 milliseconds whether its client is still there. A client is gone when it closed the connection or its process ended. A client that only shut down its writing side is still there: it can read the reply. What the client sent after the request SHALL NOT be read for this and SHALL NOT change the answer.
 
-When the client is gone, the daemon SHALL cancel the request, give up its connection and write no reply. A cancelled request starts nothing more: a script starts no further step, and a request that has not reached Safari yet does not reach it. Requests take turns at Safari, and a client can leave while its request waits, so the daemon SHALL ask at the last moment, before each step of a script and before each AppleScript it runs, whether the request was cancelled and whether its client is still there; it SHALL NOT wait for the next look for that. One thing is owed to the page and not to the client, and SHALL run all the same: putting back what the request changed for itself, a closed list of three, the title that an ephemeral tab marker replaced, the page slot that held a result, and the scroll position that `screenshot` changed. A command that sends its scripts to the daemon one by one SHALL say so in the request that puts something back (`cleanup: true` in the parameters of `applescript.execute`), and the daemon SHALL run that script also when its client is gone; a daemon from before this ignores the parameter. What already runs in Safari SHALL NOT be interrupted, so its effect can still happen. The daemon SHALL go on serving other clients.
+When the client is gone, the daemon SHALL cancel the request, give up its connection and write no reply. A cancelled request starts nothing more: a script starts no further step, and a request that has not reached Safari yet does not reach it. Requests take turns at Safari, and a client can leave while its request waits, so the daemon SHALL ask at the last moment, before each step of a script and before each AppleScript it runs, whether the request was cancelled and whether its client is still there; it SHALL NOT wait for the next look for that. One thing is owed to the page and not to the client, and SHALL run all the same: putting back what the request changed for itself, a closed list of four, the title that an ephemeral tab marker replaced, the page slot that held a result, the page slot in which `upload --js` collected a file, and the scroll position that `screenshot` changed. A command that sends its scripts to the daemon one by one SHALL say so in the request that puts something back (`cleanup: true` in the parameters of `applescript.execute`), and the daemon SHALL run that script also when its client is gone, whether it was gone before the daemon began with the request, while the request waited its turn or while it ran; a daemon from before this ignores the parameter. Only the literal `true`, and only for `applescript.execute`, SHALL have this meaning. A tab that was named by its address can have moved by the time of its clean-up. When nothing is at its old place, the removal of a slot that held a result and the putting back of a title SHALL look the tab up once more, as every script for such a tab does; that lookup belongs to them. It is made by the program that sends the script: by the daemon for the steps it runs itself, and by the command for the scripts it sends one by one, so that nobody makes it once such a command has ended. The two others SHALL NOT look a moved tab up: the slot of an upload is removed at its last place (`file-upload` has the rule and its two exceptions), and the scroll position is put back at the place where it was changed, and, when the id of the window could be read, only while the tab is still the current one there (`screenshot` has the rule). The list of the windows that an error message would hold does not, and SHALL NOT decide it: when that list cannot be made, also because the client is gone, the clean-up goes on. A daemon that ends SHALL NOT begin with such a request. What already runs in Safari SHALL NOT be interrupted, so its effect can still happen. The daemon SHALL go on serving other clients.
 
 `daemon.status` and `daemon.shutdown` SHALL NOT be cancelled in this way: a shutdown that was asked for goes on without its client.
 
@@ -1033,6 +1082,29 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 - **GIVEN** a request with `cleanup: true` that waits behind a script of 1.5 seconds
 - **WHEN** its client closes the connection while it waits
 - **THEN** its script runs when its turn comes
+
+##### Example: a clean-up that had not begun
+
+- **GIVEN** a daemon that has read a request and is held up before it begins with it
+- **WHEN** the client closes its connection, the daemon has seen that, and goes on
+- **THEN** the script runs when the request says `cleanup: true`, and does not run when it says `false`, `1`, `"true"` or nothing
+
+##### Example: a daemon that ends
+
+- **GIVEN** the same request with `cleanup: true`
+- **WHEN** the daemon ends before it goes on
+- **THEN** the script does not run
+
+#### Scenario: A clean-up whose tab moved
+
+- **WHEN** a step that the daemon runs removes its result slot or puts a title back in a tab that was named by its address, the client is gone, and the tab moved so that nothing is at its old place
+- **THEN** the tab is looked up once more by its address, and the clean-up runs there
+
+##### Example: the tab is found by its address
+
+- **GIVEN** a slot in tab 2 of window 7, named by `named.example`; tab 1 was closed, so the tab is tab 1 now, and Safari answers -1719 or -1728 for tab 2
+- **WHEN** the slot is removed for a client that is gone
+- **THEN** the removal runs in tab 1
 
 #### Scenario: The lifecycle methods go on without their client
 
