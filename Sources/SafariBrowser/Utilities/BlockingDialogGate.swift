@@ -254,8 +254,9 @@ final class BlockingDialogGate: @unchecked Sendable {
 
     /// Keep the short state lock away from AX work: the bounded worker may be
     /// waiting on an unresponsive application while other windows need a result.
+    /// `namesItAgain`: a dialog is named although the command named one before (#548).
     @discardableResult
-    func check(_ key: WindowKey, forceRefresh: Bool = false) -> BlockingDialogState {
+    func check(_ key: WindowKey, forceRefresh: Bool = false, namesItAgain: Bool = false) -> BlockingDialogState {
         guard environment[Self.optOutVariable] != "1" else { return .unprobed }
         let started = now()
         let lookup: (cached: BlockingDialogState?, token: UInt64, reserved: TimeInterval, epoch: UInt64, limited: Bool) = lock.withLock {
@@ -300,7 +301,7 @@ final class BlockingDialogGate: @unchecked Sendable {
             var lines: [String] = []
             if result == .accessibilityDenied { sawAccessibilityDenied = true }
             switch result {
-            case .present(let dialog) where !warnedPresent:
+            case .present(let dialog) where !warnedPresent || namesItAgain:
                 warnedPresent = true
                 lines.append(BlockingDialogWarning.firstLine(windowKey: key, dialog: dialog) + "\n")
             case .accessibilityDenied where !warnedUnavailable:

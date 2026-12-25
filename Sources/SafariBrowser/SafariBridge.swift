@@ -1142,7 +1142,8 @@ enum SafariBridge {
         func explainTimeout(refusing: Bool) throws {
             guard let key = dialogKey else { return }
             let gate = BlockingDialogGate.shared
-            let after = gate.check(key, forceRefresh: true)
+            // Before a click that can open a dialog there was none, or it would have been refused: the one now is new.
+            let after = gate.check(key, forceRefresh: true, namesItAgain: canOpenADialogOfSafari)
             if refusing, !canOpenADialogOfSafari { try gate.throwIfBlocked(key) }
             if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
                 emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)

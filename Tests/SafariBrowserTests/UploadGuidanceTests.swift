@@ -82,12 +82,15 @@ final class UploadGuidanceTests: XCTestCase {
     func testADialogThatIsSeenAfterTheClickHasALineAndTheTimeoutStays() async {
         let limit = SafariBrowserError.processTimedOut(command: "/usr/bin/osascript", seconds: 30)
         let daemon = DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.timedOut)
-        for (failure, sees) in [(limit, true), (limit, false), (daemon, true), (daemon, false)] as [(any Error, Bool)] {
+        for (failure, sees, before) in [(limit, true, false), (limit, false, false), (daemon, true, false), (daemon, false, false), (limit, true, true)] as [(any Error, Bool, Bool)] {
             let looks = Looks()
             var printed: [String] = []
-            let context = DaemonRequestContext(probe: { _ in
-                looks.next() == 1 || !sees ? .clear : .present(.init(message: "Which kind of file?", buttons: ["OK"]))
+            let context = DaemonRequestContext(probe: { key in
+                if key == .id(5) { return .present(.init(message: "An earlier one", buttons: ["OK"])) }
+                return looks.next() == 1 || !sees ? .clear : .present(.init(message: "Which kind of file?", buttons: ["OK"]))
             }, environment: [:])
+            // One that the command named at its start and that was closed is not the one after the click.
+            if before { XCTAssertEqual(context.gate.check(.id(5)), .present(.init(message: "An earlier one", buttons: ["OK"]))) }
             do {
                 try await DaemonRequestContext.$current.withValue(context) {
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
@@ -101,7 +104,7 @@ final class UploadGuidanceTests: XCTestCase {
                 }
                 XCTFail("the error is passed on")
             } catch { XCTAssertEqual("\(error)", "\(failure)", "sees \(sees)") }
-            let line = context.diagnostics.filter { $0.contains("BLOCKING DIALOG") }
+            let line = context.diagnostics.filter { $0.contains("BLOCKING DIALOG") && !$0.contains("An earlier one") }
             XCTAssertEqual(line.count, sees ? 1 : 0, "\(context.diagnostics)")
             XCTAssertEqual(line.first?.contains("Which kind of file?"), sees ? true : nil, "\(context.diagnostics)")
             XCTAssertTrue(printed.contains { $0.contains("the file dialog of Safari may be open") }, "sees \(sees): \(printed)")
