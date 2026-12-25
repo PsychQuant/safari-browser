@@ -283,6 +283,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
                     } catch { failure = UploadCommand.message(for: error) }
                     let said = err.stop()
                     XCTAssertEqual(asked > 0, megabytes < 11 && readable, "\(what): \(failure)")
+                    XCTAssertEqual(said.contains("File is "), megabytes == 6 && readable, "\(what): \(said)")
                     XCTAssertEqual(said.contains("File is 6.0 MB"), megabytes == 6 && readable, "\(what): \(said)")
                     XCTAssertFalse(said.contains("--native"), "\(what): \(said)")
                     XCTAssertEqual(failure.contains("capped at 10 MB (file is 11.0 MB)"), megabytes == 11, "\(what): \(failure)")
@@ -319,14 +320,15 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         let selector = #"input[name="f"]"#
         for path in ["/no/such/a b.bin", #"/no/such/$(printf x)`printf y`"z"'\.bin"#, "/no/such/'", "/no/such/報告.bin", "-big.bin", "/no/such/x'\u{301};echo INJECTED;'", "/no/such/'\u{FF9E}"] {
             let line = try suggested(selector, path)
-            let words = line.replacingOccurrences(of: "<pattern>", with: "example.com").dropFirst("safari-browser ".count)
+            let words = line.replacingOccurrences(of: "PATTERN", with: "example.com").dropFirst("safari-browser ".count)
             let read = try await SafariBridge.runShell("/bin/sh", ["-c", "for w in \(words); do printf '%s\\n' \"$w\"; done"]).components(separatedBy: "\n")
             XCTAssertEqual(read.map { Array($0.utf8) }, ["upload", "--native", "--url", "example.com", "--", selector, path].map { Array($0.utf8) }, line)
             // The command takes them for what they are, also a name that looks like an option.
             let again = try UploadCommand.parse(Array(read.dropFirst()))
             XCTAssertEqual([again.selector, again.filePath], [selector, path])
         }
-        XCTAssertEqual(try suggested("input", "/no/such/a\nb.bin"), "safari-browser upload --native --url <pattern> -- 'input' <file>")
+        XCTAssertEqual(try suggested("input", "/no/such/a\nb.bin"), "safari-browser upload --native --url PATTERN -- 'input' FILE")
+        XCTAssertEqual(try suggested("input,\nselect", "/no/such/a.bin"), "safari-browser upload --native --url PATTERN -- SELECTOR '/no/such/a.bin'")
     }
 
     /// The size is that of the file that is read. A link can be pointed at another one after it was checked.

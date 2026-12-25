@@ -743,7 +743,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
 
     /// `--profile` alone: the page in front is one of another profile. The field is clicked in the window of the profile that
     /// was named, and that window is raised for the keys.
-    // spectra-scenario: document-targeting / No tab in front / the file dialog of a profile
+    // spectra-scenario: document-targeting / The file dialog for a profile / a page of another profile in front
     func testTheFileDialogOfAProfileIsForAWindowOfThatProfile() async throws {
         let fake = Fake(), (ran, dialogs) = await upload(["--native", "--profile", "Work"], on: fake)
         XCTAssertNil(ran.error, String(describing: ran.error))

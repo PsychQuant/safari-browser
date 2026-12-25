@@ -190,7 +190,7 @@ struct UploadCommand: AsyncParsableCommand {
 
                 For larger files use --native (which now accepts --url / --tab / --document via the \
                 native-path resolver, #26):
-                  safari-browser upload --native --url <pattern> -- \(Self.shellQuoted(selector) ?? "<selector>") \(Self.shellQuoted(filePath) ?? "<file>")
+                  safari-browser upload --native --url PATTERN -- \(Self.shellQuoted(selector) ?? "SELECTOR") \(Self.shellQuoted(filePath) ?? "FILE")
 
                 --native needs the Accessibility permission. It brings Safari to the front and takes the keyboard
                 for about a second, so an agent should ask the person first.
@@ -201,7 +201,8 @@ struct UploadCommand: AsyncParsableCommand {
     }
 
     /// One word for the shell, for a command that someone copies: nothing in single quotes has a meaning there (#552).
-    /// nil for a text with a line break or another control character, which a line that is printed cannot show.
+    /// nil for a text with a line break or another control character, which a line that is printed cannot show. What stands
+    /// there instead is a plain word: a shell reads `<file>` as a redirection.
     static func shellQuoted(_ text: String) -> String? {
         guard !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
         return text.singleQuotedForShell

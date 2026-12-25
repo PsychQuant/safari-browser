@@ -75,15 +75,20 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
     private var said: [String] = []
 
     /// With `clientIsGone` as the daemon runs it: before each script it asks whether somebody still wants it.
-    private func run(_ args: [String], in world: World, clientIsGone: @escaping @Sendable () -> Bool = { false }) async -> Error? {
+    private func run(_ args: [String], in world: World) async -> Error? {
+        await run(in: world) {
+            var command = try XCTUnwrap(try SafariBrowser.parseAsRoot(args) as? AsyncParsableCommand)
+            try await command.run()
+        }
+    }
+
+    @discardableResult
+    private func run(in world: World, clientIsGone: @escaping @Sendable () -> Bool = { false }, _ body: () async throws -> Void) async -> Error? {
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:], clientIsGone: clientIsGone)
         defer { said = context.diagnostics.filter { $0.contains("mark-tab") } }
         do {
             try await DaemonRequestContext.$current.withValue(context) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ try DaemonRequestContext.checkStillWanted(); return try world.respond($0) }) {
-                    var command = try XCTUnwrap(try SafariBrowser.parseAsRoot(args) as? AsyncParsableCommand)
-                    try await command.run()
-                }
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ try DaemonRequestContext.checkStillWanted(); return try world.respond($0) }, operation: body)
             }
             return nil
         } catch { return error }
@@ -185,11 +190,14 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
     /// The client leaves during the click and a tab before the marked one closes, so its place shows another tab that
     /// matches. The title is put back in the tab that was marked, not in the one that a lookup of the address would take.
     // spectra-scenario: persistent-daemon / A title that is put back after the client left / the marked tab moved
-    func testTheMarkedTabThatMovedGetsItsTitleBackAfterTheClientLeft() async {
+    func testTheMarkedTabThatMovedGetsItsTitleBackAfterTheClientLeft() async throws {
         final class Client: @unchecked Sendable { var gone = false }
         let client = Client(), world = World([("https://x.example/", "X"), ("https://a.example/1", "One"), ("https://a.example/2", "Two")])
         world.after[2] = { _ in world.close(1); client.gone = true }
-        _ = await run(click + ["--mark-tab"], in: world, clientIsGone: { client.gone })
+        // The daemon runs the script itself, so it is there to put the title back. A `click` of its own is not, once it has ended.
+        let request: [String: Any] = ["steps": [["cmd": "click", "args": ["a"]]], "targetArgs": ["--url", "a.example", "--first-match"], "markTab": "ephemeral"]
+        let data = try JSONSerialization.data(withJSONObject: request)
+        await run(in: world, clientIsGone: { client.gone }) { _ = try await DaemonDispatch.Handlers.execRunScript(paramsData: data) }
         XCTAssertEqual(world.titles(), ["One", "Two"]); XCTAssertEqual(world.clicked(), ["1", "0"])
         XCTAssertEqual(world.asked, [2, 1], "its place first, and then the tab with its address"); XCTAssertEqual(said, [])
     }
