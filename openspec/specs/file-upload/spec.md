@@ -16,6 +16,8 @@ The native file dialog path SHALL:
 3. Use `repeat until exists` polling instead of fixed `delay` for all dialog state transitions
 4. Use `AXDefault` button attribute to click the confirm button (locale-independent), with `keystroke return` as fallback
 
+When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout, except when the click ran out of the time limit of its program and the check that follows sees a dialog in that window: what blocks the page is known then, for example an alert that the page opens in the click, and the error names it, as for every command. With a daemon the error stays, because it says that the click may have been carried out (`blocking-dialog-probe`); a line of its own names the dialog that is seen, and what follows is said too, since that check can take the file dialog for one of the page. In every case but that exception stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
+
 The `--js` flag names the default and SHALL be kept for scripts that give it. `--allow-hid` SHALL mean the same as `--native`. In the rest of this specification a `--js` upload is one through JavaScript, also when the flag was not given; only `--frame` asks for the flag itself.
 
 A `--js` upload SHALL send only a regular file, also when it is reached through a symbolic link, with and without `--frame`. A pipe, a device or a folder, and a file that cannot be read, SHALL be refused with an error that says which it is and exit status 1, as for a file that does not exist (one above the 10 MB limit is refused for its size first, as a usage error), without waiting for a pipe that nobody writes to, and nothing SHALL be sent to the page. The path in such an error SHALL be written as the requirement "Upload into a file field inside a frame of the page" says for the lines of `--frame`, with and without `--frame`: a control character as `\u{…}`, and a `\u{` of the path itself with its backslashes doubled.
@@ -56,6 +58,36 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **GIVEN** a small file, and Accessibility granted or not
 - **WHEN** `upload` runs without `--js`, `--native` and `--allow-hid`
 - **THEN** no script opens a file dialog, activates Safari or raises a window, and the way the file goes in does not depend on what is granted
+
+#### Scenario: The time runs out in the file dialog
+
+- **WHEN** the click on the file field, or the script that drives the file dialog, does not end within its time limit
+- **THEN** the command fails with the timeout, and stderr says what to do about the dialog, unless the error names a dialog that is seen
+
+##### Example: what is said then
+
+| What fails, and with what | The error | On stderr, that the dialog may be open |
+| --- | --- | --- |
+| the dialog script, with the time limit of 60 s | `Process timed out after 60 seconds: /usr/bin/osascript` | yes |
+| the click, with a time limit or that of a request to a daemon | that | yes |
+| the dialog script, with `File dialog did not appear within 10 seconds` | that, and how to recover | no |
+| the dialog script, with `Safari lost focus after activate` | that | no |
+| the click, because the connection to a daemon broke | that | no |
+| the click, because there is no such field | that | no |
+
+##### Example: a dialog of the page in the click
+
+- **GIVEN** no daemon, and a file field whose click opens an alert with the text `Which kind of file?`
+- **WHEN** the click gets no answer in time, and the check that follows sees that alert
+- **THEN** the error says that this dialog blocks the tab, and stderr says nothing of the file dialog
+- **AND** when the check sees none, the error is the timeout and stderr says that the file dialog may be open
+
+##### Example: a dialog of the page in the click, with a daemon
+
+- **GIVEN** the same field, and a click that a daemon carries out
+- **WHEN** the daemon does not answer in time, and the check that follows sees that alert
+- **THEN** the error is that of the daemon, which does not know whether the click was carried out
+- **AND** stderr has a line that names the dialog, and says that the file dialog may be open
 
 #### Scenario: Clipboard preserved during upload
 
