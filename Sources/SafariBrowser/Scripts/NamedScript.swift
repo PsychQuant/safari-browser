@@ -158,13 +158,15 @@ struct NamedScript {
             // By the names as well: an argument can have a secret beside a captured value.
             var hasSecret = secrets.isIn(step.cmd) || step.args.contains(where: usesSecret)
             for (position, arg) in step.args.enumerated() {
+                // What an argument begins with is known also when a captured value stands behind it. One `-` alone is not enough: the
+                // whole argument can still be `-`.
+                if code[position] == nil, ScriptInterpreter.readsAsOption(try await store.substitute(VariableStore.part(of: arg, before: names)), at: position, of: step) {
+                    throw Problem("step \(index): \(ScriptDispatchError.valueReadAsOption(arg).message)")
+                }
                 guard let value = try await known(arg, index, {
                     code[position] == nil ? try await store.substitute(arg) : try await store.substitute(
                         inCode: String(arg.dropFirst(code[position]!)), expressionOnly: step.cmd.split(separator: " ").first == "wait")
                 }) else { continue }
-                if code[position] == nil, ScriptInterpreter.readsAsOption(value, at: position, of: step) {
-                    throw Problem("step \(index): \(ScriptDispatchError.valueReadAsOption(arg).message)")
-                }
                 hasSecret = hasSecret || secrets.isIn(value)
             }
             if hasSecret, !SecretStepDispatcher.canRunHere(cmd: step.cmd, args: step.args) { throw Self.cannotTakeSecret(index, step) }

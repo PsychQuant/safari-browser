@@ -62,7 +62,7 @@ struct ScriptInterpreter {
                         continue
                     }
                 } catch let err as ScriptDispatchError {
-                    let end = try await failed(err, at: index, step, args: step.args, sharedTargetArgs: sharedTargetArgs, store: store)
+                    let end = try await failed(err, at: index, step, args: nil, sharedTargetArgs: sharedTargetArgs, store: store)
                     results.append(end.result)
                     if end.endsTheRun { break }
                     continue
@@ -90,7 +90,7 @@ struct ScriptInterpreter {
                 }
                 substitutedArgs = collected
             } catch let err as ScriptDispatchError {
-                let end = try await failed(err, at: index, step, args: step.args, sharedTargetArgs: sharedTargetArgs, store: store)
+                let end = try await failed(err, at: index, step, args: nil, sharedTargetArgs: sharedTargetArgs, store: store)
                 results.append(end.result)
                 if end.endsTheRun { break }
                 continue
@@ -99,7 +99,7 @@ struct ScriptInterpreter {
             // Dispatch and bind the result.
             do {
                 if let check = step.before,
-                   let fault = try await fault(of: check, for: step, args: substitutedArgs, sharedTargetArgs: sharedTargetArgs, store: store) {
+                   let fault = try await fault(of: check, at: CommandDispatch.targetWords(cmd: step.cmd, args: substitutedArgs), sharedTargetArgs: sharedTargetArgs, store: store) {
                     results.append(.error(step: index, code: "checkFailed", message: "the step was not run: \(fault)"))
                     break
                 }
@@ -112,7 +112,7 @@ struct ScriptInterpreter {
                     await store.bind(name: varName, value: value)
                 }
                 if let check = step.after,
-                   let fault = try await fault(of: check, for: step, args: substitutedArgs, sharedTargetArgs: sharedTargetArgs, store: store) {
+                   let fault = try await fault(of: check, at: CommandDispatch.targetWords(cmd: step.cmd, args: substitutedArgs), sharedTargetArgs: sharedTargetArgs, store: store) {
                     results.append(.error(step: index, code: "readBackFailed", message: "the step ran, but \(fault)"))
                     break
                 }
@@ -133,8 +133,9 @@ struct ScriptInterpreter {
 
     /// The result of a step that failed, and whether the run ends with it. `onError: continue` is about the error of the
     /// step, and not about what the next step needs: a click that timed out can have done its work, or not. So `after` is
-    /// asked, and the run ends when it does not hold (#493).
-    private func failed(_ error: any Error, at index: Int, _ step: ScriptStep, args: [String], sharedTargetArgs: [String],
+    /// asked, and the run ends when it does not hold (#493). `args` is nil when the step failed before its words had their
+    /// values: the ones that name its tab get them here, and without them nothing can be asked.
+    private func failed(_ error: any Error, at index: Int, _ step: ScriptStep, args: [String]?, sharedTargetArgs: [String],
                         store: VariableStore) async throws -> (result: StepResult, endsTheRun: Bool) {
         let code: String, message: String
         switch error {
@@ -144,10 +145,21 @@ struct ScriptInterpreter {
         default: (code, message) = ("internalError", "\(error)")
         }
         guard step.onError == .continue, let check = step.after,
-              let fault = try await fault(of: check, for: step, args: args, sharedTargetArgs: sharedTargetArgs, store: store) else {
+              let fault = try await faultAfterFailure(of: check, step, args: args, sharedTargetArgs: sharedTargetArgs, store: store) else {
             return (.error(step: index, code: code, message: message), step.onError == .abort)
         }
         return (.error(step: index, code: "readBackFailed", message: "the step failed (\(message)), and \(fault)"), true)
+    }
+
+    private func faultAfterFailure(of check: StepCheck, _ step: ScriptStep, args: [String]?, sharedTargetArgs: [String],
+                                   store: VariableStore) async throws -> String? {
+        var target = CommandDispatch.targetWords(cmd: step.cmd, args: args ?? step.args)
+        if args == nil {
+            do {
+                for index in target.indices { target[index] = try await store.substitute(target[index]) }
+            } catch let error as ScriptDispatchError { return "`\(check.js)` could not be asked: \(error.message)" }
+        }
+        return try await fault(of: check, at: target, sharedTargetArgs: sharedTargetArgs, store: store)
     }
 
     /// The words of a page must not become an option of the step's command (#492). The script's own `-` and what follows

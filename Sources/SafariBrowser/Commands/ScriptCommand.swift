@@ -105,9 +105,16 @@ struct ScriptCommand: AsyncParsableCommand {
         @OptionGroup var folder: Folder
 
         func run() async throws {
-            let entry = try folder.library.find(name)
-            FileHandle.standardError.write(Data("\(entry.location.rawValue): \(entry.file.path)\n".utf8))
-            print(String(decoding: try Data(contentsOf: entry.file), as: UTF8.self).trimmingCharacters(in: .newlines))
+            let shown = try text(in: folder.library)
+            FileHandle.standardError.write(Data(shown.note.utf8))
+            print(shown.file)
+        }
+
+        /// The file for stdout, and where it is for stderr.
+        func text(in library: ScriptLibrary) throws -> (note: String, file: String) {
+            let entry = try library.find(name)
+            return ("\(entry.location.rawValue): \(entry.file.path)\n",
+                    String(decoding: try Data(contentsOf: entry.file), as: UTF8.self).trimmingCharacters(in: .newlines))
         }
     }
 
@@ -123,10 +130,13 @@ struct ScriptCommand: AsyncParsableCommand {
         var to: ScriptLibrary.Location
         @Flag(name: .long, help: "Replace a script that has this name") var force = false
 
-        func run() async throws {
+        func run() async throws { print(try save(in: ScriptLibrary())) }
+
+        /// The path of the file that was saved.
+        func save(in library: ScriptLibrary) throws -> String {
             let path = (script as NSString).expandingTildeInPath
             guard FileManager.default.fileExists(atPath: path) else { throw SafariBrowserError.fileNotFound(script) }
-            print(try ScriptLibrary().save(Data(contentsOf: URL(fileURLWithPath: path)), as: name, to: to, force: force).path)
+            return try library.save(Data(contentsOf: URL(fileURLWithPath: path)), as: name, to: to, force: force).path
         }
     }
 }

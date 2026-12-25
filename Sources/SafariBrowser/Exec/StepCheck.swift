@@ -37,14 +37,13 @@ struct StepCheck: Equatable {
 
 extension ScriptInterpreter {
     /// Nil when the page gives what the check expects, or else what it gave, or why it could not be asked. Only a
-    /// cancelled run throws: a check that cannot be asked holds no more than one that fails.
-    func fault(of check: StepCheck, for step: ScriptStep, args: [String], sharedTargetArgs: [String], store: VariableStore) async throws -> String? {
+    /// cancelled run throws: a check that cannot be asked holds no more than one that fails. `target` is the target of the step.
+    func fault(of check: StepCheck, at target: [String], sharedTargetArgs: [String], store: VariableStore) async throws -> String? {
         let code: String, expected: String
         do {
             code = try await store.substitute(inCode: check.js)
             expected = try await store.substitute(check.equals).trimmingCharacters(in: .newlines)
         } catch let error as ScriptDispatchError { return "`\(check.js)` could not be asked: \(error.message)" }
-        let target = CommandDispatch.targetWords(cmd: step.cmd, args: args)
         let asked = code.hasPrefix("-") ? target + ["--", code] : [code] + target
         let deadline = ContinuousClock.now + .milliseconds(check.within)
         while true {

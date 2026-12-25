@@ -103,6 +103,19 @@ actor VariableStore {
         return false
     }
 
+    /// What stands in front of the first `$name` whose name is not one of `names`; the whole text when there is none (#493).
+    static func part(of input: String, before names: Set<String>) -> String {
+        let chars = Array(input)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "$" { i += 2; continue }
+            guard let (name, end) = reference(in: chars, at: i) else { i += 1; continue }
+            if !names.contains(name) { return String(chars[..<i]) }
+            i = end
+        }
+        return input
+    }
+
     /// The names of the `$name` and `${raw:name}` references of a text (#493).
     static func references(in input: String) -> [String] { scan(input).map(\.name) }
 
