@@ -23,13 +23,17 @@
 # exits, and a TERM during a 30 s release build should not wait 30 s to clean up.
 #
 # Two runs in one tree, and a run that was killed (#281):
-#   - Runs in the same tree take turns: a lock directory, .build/stamp-version.lock under
-#     the current directory, is held from before the tree is described until the original
+#   - Runs in the same tree take turns: a lock (flock) on .build/stamp-version.lockfile under
+#     the current directory is held from before the tree is described until the original
 #     is back. Without it a second run described the tree while the first one's stamp was
 #     in it (`-dirty`), backed that stamp up as the original and put it back at the end.
-#     The lock holds the owner's pid. A lock whose owner is no longer running (killed with
-#     SIGKILL, which no trap sees) is taken over; a lock whose pid now belongs to another
-#     process is waited on, and the message names the lock to remove by hand.
+#     The system releases the lock when its owner ends, also when it was killed with SIGKILL,
+#     which no trap sees. So nobody has to find out that an owner is dead and remove its lock:
+#     with a lock directory two runs could do that at once, and both stamped. The file holds
+#     the owner's pid, for the message only, and stays.
+#     The lock ends only when nobody has its descriptor any more. So what can go on running after
+#     this script does not get it: the command, and git, which with core.fsmonitor leaves a daemon. The
+#     shell of each `$(…)` with git closes it first; `git … 9>&-` in there would leave it to that shell.
 #   - A stamp found in the file while holding the lock was left by such a killed run: no
 #     other run can be stamping. It is reset to the placeholder before the tree is described,
 #     so it neither makes this run `-dirty` nor gets backed up as the original.
@@ -53,28 +57,35 @@ value_of() { sed -n 's/.*static let value = "\([^"]*\)".*/\1/p' "$1" | head -1; 
 # Writes $1 as the value of $2, keeping every other line. $1 is `unknown` or a version that
 # passed the whitelist below, so it holds no character that sed would read in a replacement.
 set_value() {
-  local tmp
-  tmp="$(mktemp "${TMPDIR:-/tmp}/stamp-version.XXXXXX")" || return 1
-  if sed "s/\(static let value = \"\)[^\"]*\"/\1$1\"/" "$2" > "$tmp" && cp "$tmp" "$2"; then
-    rm -f "$tmp"
-  else
-    rm -f "$tmp"; return 1
-  fi
+  local done=1
+  WORK="$(mktemp "${TMPDIR:-/tmp}/stamp-version.XXXXXX")" || return 1
+  sed "s/\(static let value = \"\)[^\"]*\"/\1$1\"/" "$2" > "$WORK" && cp "$WORK" "$2" && done=0
+  rm -f "$WORK"; WORK=""
+  return "$done"
 }
 
-LOCK=".build/stamp-version.lock"
-OWN_LOCK=""
-release_lock() {
-  [ -n "$OWN_LOCK" ] && rm -rf "$LOCK"
-  OWN_LOCK=""
+LOCK=".build/stamp-version.lockfile"
+# Descriptor 9 has the lock. Bash cannot take one itself; one that perl takes on an inherited descriptor belongs to the
+# open file and stays when perl ends. (`lockf` on a descriptor is not in every macOS.) With the lock, the pid of this
+# script takes the place of what the file held. Status 75: another run has it. Any other: no lock can be
+# taken; 1 is what perl also ends with for reasons of its own, so it does not mean "wait".
+# `binmode`: an environment can give every file of perl a UTF-8 layer, and `syswrite` ends perl on such a file.
+try_lock() {
+  perl -MFcntl=:flock -MErrno=EWOULDBLOCK -e 'open(my $f, ">&=", 9) or exit 2; binmode($f);
+    flock($f, LOCK_EX | LOCK_NB) or exit($! == EWOULDBLOCK ? 75 : 3);
+    truncate($f, 0); syswrite($f, getppid() . "\n");'
 }
+release_lock() { exec 9>&-; }
 
 # --- take turns with other runs in this tree ------------------------------------------
 # The traps are set first, so that a signal while waiting, or while the lock is held,
 # releases the lock.
 BACKUP=""
+WORK=""   # a temporary file of the moment; a signal can come before the line that removes it
 CHILD=""
 restore() {
+  [ -n "$WORK" ] && rm -f "$WORK"
+  WORK=""
   if [ -n "$BACKUP" ] && [ -f "$BACKUP" ]; then
     # Keep the backup when the copy back fails: it is the only copy of the original.
     if cp "$BACKUP" "$FILE"; then
@@ -98,31 +109,15 @@ trap 'on_signal 129' HUP
 trap 'on_signal 131' QUIT
 
 mkdir -p "$(dirname "$LOCK")" 2>/dev/null
+{ exec 9>>"$LOCK"; } 2>/dev/null || { echo "stamp-version: cannot open the lock $LOCK" >&2; exit 2; }
 SAID_WAITING=""
-NO_PID=0
 while :; do
-  if mkdir "$LOCK" 2>/dev/null; then
-    OWN_LOCK=1
-    echo "$$" > "$LOCK/pid"
-    break
-  fi
-  [ -d "$LOCK" ] || { echo "stamp-version: cannot create the lock $LOCK" >&2; exit 2; }
-  HOLDER="$(cat "$LOCK/pid" 2>/dev/null)"
-  STALE=""
-  if [ -z "$HOLDER" ]; then
-    # Between another run's mkdir and its pid write; a lock that stays without a pid for
-    # 5 s belongs to a run that was killed in between.
-    NO_PID=$((NO_PID + 1)); [ "$NO_PID" -ge 25 ] && STALE=1
-  elif ! ps -p "$HOLDER" >/dev/null 2>&1; then
-    STALE=1
-  fi
-  if [ -n "$STALE" ]; then
-    echo "stamp-version: taking over $LOCK from a run that is no longer running (pid ${HOLDER:-unknown})" >&2
-    rm -rf "$LOCK"; NO_PID=0
-    continue
-  fi
+  try_lock; TAKEN=$?
+  [ "$TAKEN" -eq 0 ] && break
+  [ "$TAKEN" -eq 75 ] || { echo "stamp-version: cannot lock $LOCK (perl ended with $TAKEN)" >&2; exit 2; }
+  HOLDER="$(cat "$LOCK" 2>/dev/null)"
   if [ -z "$SAID_WAITING" ] && [ -n "$HOLDER" ]; then
-    echo "stamp-version: waiting for another stamp-version run in this tree (pid $HOLDER) to finish; if pid $HOLDER is not a build, remove $LOCK" >&2
+    echo "stamp-version: waiting for another stamp-version run in this tree (pid $HOLDER) to finish" >&2
     SAID_WAITING=1
   fi
   sleep 0.2
@@ -139,10 +134,10 @@ fi
 # directories, so a source archive unpacked inside some other repository would
 # otherwise be stamped with that repository's tag, a value that looks real.
 VERSION="unknown"
-TOP="$(git rev-parse --show-toplevel 2>/dev/null)" && TOP="$(cd "$TOP" 2>/dev/null && pwd -P)"
+TOP="$(exec 9>&-; git rev-parse --show-toplevel 2>/dev/null)" && TOP="$(cd "$TOP" 2>/dev/null && pwd -P)"
 HERE="$(pwd -P)"
 if [ -n "${TOP:-}" ] && [ "$TOP" = "$HERE" ] \
-   && DESCRIBED="$(git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null)" && [ -n "$DESCRIBED" ]; then
+   && DESCRIBED="$(exec 9>&-; git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null)" && [ -n "$DESCRIBED" ]; then
   # LC_ALL=C: bracket ranges follow the locale's collation order in bash 3.2, and
   # under en_US.UTF-8 a range like A-Z lets non-ASCII letters through.
   case "$(LC_ALL=C; printf '%s' "$DESCRIBED" | LC_ALL=C tr -d 'A-Za-z0-9._+-')" in
@@ -151,9 +146,9 @@ if [ -n "${TOP:-}" ] && [ "$TOP" = "$HERE" ] \
   esac
 fi
 
-NEW_BACKUP="$(mktemp "${TMPDIR:-/tmp}/stamp-version.XXXXXX")" || exit 2
-cp "$FILE" "$NEW_BACKUP" || { rm -f "$NEW_BACKUP"; exit 2; }
-BACKUP="$NEW_BACKUP"
+WORK="$(mktemp "${TMPDIR:-/tmp}/stamp-version.XXXXXX")" || exit 2
+cp "$FILE" "$WORK" || exit 2
+BACKUP="$WORK" WORK=""
 
 if grep -q 'static let value = "[^"]*"' "$FILE"; then
   set_value "$VERSION" "$FILE" || exit 2
@@ -162,7 +157,8 @@ else
   printf 'enum BuildVersion { static let value = "%s" }\n' "$VERSION" > "$FILE"
 fi
 
-"$@" <&0 &
+# Not with the lock: what a killed run left running must not hold it.
+"$@" <&0 9>&- &
 CHILD=$!
 wait "$CHILD"
 CODE=$?
