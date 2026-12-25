@@ -103,27 +103,27 @@ final class BoundedDialogProbeTests: XCTestCase {
 
     private func makeProbe(
         calls: Calls = Calls(), roots: [Int] = [1],
-        nodes: [Int: Node] = dialogTree, maxDepth: Int = BoundedDialogProbe.maxDepth, maxNodes: Int = 128
+        nodes: [Int: Node] = dialogTree, maxDepth: Int? = nil, maxNodes: Int? = nil, denied: Bool = false
     ) -> BoundedDialogProbe {
-        BoundedDialogProbe(maxDepth: maxDepth, maxNodes: maxNodes) {
+        let provider: @Sendable () -> Provider = {
             _ = calls.factory()
-            return Provider(nodes: nodes, roots: roots, calls: calls)
+            return Provider(nodes: nodes, roots: roots, calls: calls, denied: denied)
         }
+        // Without limits of its own a test has those of the product: the same `init` that `shared` calls.
+        guard maxDepth != nil || maxNodes != nil else { return BoundedDialogProbe(provider: provider) }
+        return BoundedDialogProbe(maxDepth: maxDepth ?? BoundedDialogProbe.maxDepth, maxNodes: maxNodes ?? 128, provider: provider)
     }
 
     /// What the probe says when it had its time. That is 95 ms, a limit of the product: a busy machine can run the worker
     /// later, and the answer is `.unprobed` then, as it has to be (#478). Such a try is made again, with calls of its own.
     /// An `.unprobed` that came sooner has another reason and is the answer.
     private func verdict(
-        roots: [Int] = [1], nodes: [Int: Node] = dialogTree, maxDepth: Int = BoundedDialogProbe.maxDepth, maxNodes: Int = 128,
+        roots: [Int] = [1], nodes: [Int: Node] = dialogTree, maxDepth: Int? = nil, maxNodes: Int? = nil,
         failed: Operation? = nil, denied: Bool = false, for key: BlockingDialogGate.WindowKey = .id(42)
     ) -> (state: BlockingDialogState, calls: Calls) {
         for attempt in 1... {
             let calls = Calls(failed: failed)
-            let probe = BoundedDialogProbe(maxDepth: maxDepth, maxNodes: maxNodes) {
-                _ = calls.factory()
-                return Provider(nodes: nodes, roots: roots, calls: calls, denied: denied)
-            }
+            let probe = makeProbe(calls: calls, roots: roots, nodes: nodes, maxDepth: maxDepth, maxNodes: maxNodes, denied: denied)
             let started = DispatchTime.now().uptimeNanoseconds
             let state = probe.check(windowKey: key)
             let late = state == .unprobed && DispatchTime.now().uptimeNanoseconds - started >= 95_000_000
@@ -464,6 +464,49 @@ final class BoundedDialogProbeTests: XCTestCase {
         deeper[30] = Node(children: [31])
         deeper[31] = Node(role: "AXSheet")
         XCTAssertEqual(verdict(nodes: deeper).state, .unprobed)
+    }
+
+    /// `safariWindow` with a side bar before the page: a list of rows at level 5, each with a cell, an image and a text below.
+    private static func safariWindow(rows: Int, slow: TimeInterval = 0) -> [Int: Node] {
+        var nodes = safariWindow
+        nodes[2]!.children.insert(1000, at: 0)
+        nodes[1000] = Node(children: [1001])
+        nodes[1001] = Node(role: "AXScrollArea", children: [1002])
+        nodes[1002] = Node(role: "AXOutline", children: (0..<rows).map { 2000 + 10 * $0 })
+        for row in (0..<rows).map({ 2000 + 10 * $0 }) {
+            nodes[row] = Node(role: "AXRow", children: [row + 1])
+            nodes[row + 1] = Node(role: "AXCell", children: [row + 2, row + 3], roleDelay: slow)
+            nodes[row + 2] = Node(role: "AXImage", roleDelay: slow)
+            nodes[row + 3] = Node(role: "AXStaticText", roleDelay: slow)
+        }
+        return nodes
+    }
+
+    /// The deeper look takes nothing from the five levels that were looked at before it (#187).
+    // spectra-scenario: blocking-dialog-probe / Deep native dialog / a side bar before the page
+    func testALongSideBarHidesNoDialogOfTheFirstLevels() {
+        for (rows, slow) in [(35, 0), (60, 0), (100, 0), (20, 0.02)] as [(Int, TimeInterval)] {
+            // At the fifth level, in the tab, and at the window itself; and with the side bar behind the page.
+            for (parent, isLast) in [(5, false), (3, false), (1, false), (5, true)] {
+                var nodes = Self.safariWindow(rows: rows, slow: slow)
+                if isLast { nodes[2]!.children = [3, 11, 1000] }
+                nodes[parent]!.children.append(30)
+                nodes[30] = Node(role: "AXSheet", children: [31])
+                nodes[31] = Node(role: "AXButton", title: "OK")
+                guard case .present = verdict(nodes: nodes).state else { XCTFail("\(rows) rows, below node \(parent), \(isLast)"); continue }
+            }
+        }
+        XCTAssertEqual(verdict(nodes: Self.safariWindow(rows: 20)).state, .clear)
+        XCTAssertEqual(verdict(nodes: Self.safariWindow(rows: 35)).state, .unprobed, "more than the 128 elements that are looked at")
+        // What is not looked at any more can be of the deeper levels alone: the part after the side bar took their room.
+        var full = Self.safariWindow(rows: 40)
+        for row in (0..<40).map({ 2000 + 10 * $0 }) { full[row + 1] = Node(role: "AXStaticText") }
+        full[8] = Node(role: "AXScrollBar")
+        XCTAssertEqual(verdict(nodes: full).state, .clear, "premise: each of the two parts has room by itself")
+        full[1]!.children.append(3000)
+        full[3000] = Node(children: Array(3001...3060))
+        for id in 3001...3060 { full[id] = Node(role: "AXButton") }
+        XCTAssertEqual(verdict(nodes: full).state, .unprobed)
     }
 
     // spectra-scenario: blocking-dialog-probe / A window without a dialog / the text of a dialog
