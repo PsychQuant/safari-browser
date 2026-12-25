@@ -60,7 +60,7 @@ struct ScriptCommand: AsyncParsableCommand {
             let given = try script.values(arguments: arg, fromEnvironment: argEnv, environment: environment)
             try await script.check(given)
             let secrets = ScriptSecrets(given.secrets)
-            let target = ExecCommand.usesExecLevelTarget(script.steps, marked: false) ? try await self.target.pinWindowAtStart() : self.target
+            let target = ExecCommand.usesExecLevelTarget(script.steps, marked: false) ? try await self.target.pinWindowAtStart(for: .stepsDecide) : self.target
             let results = try await ScriptInterpreter(
                 maxSteps: maxSteps, dispatcher: SecretStepDispatcher(secrets: secrets, processes: processes, note: note, environment: environment),
                 values: given.values, redact: secrets.redacted).runSteps(script.steps, target: target)
