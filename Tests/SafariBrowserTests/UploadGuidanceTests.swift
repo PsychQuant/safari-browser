@@ -73,6 +73,32 @@ final class UploadGuidanceTests: XCTestCase {
         func next() -> Int { lock.withLock { count += 1; return count } }
     }
 
+    /// With a daemon the error says that the click may have been carried out, and stays. The dialog that is seen has a line
+    /// of its own (#489), and the advice about the file dialog stays: the look can take that one for a dialog of the page.
+    // spectra-scenario: file-upload / The time runs out in the file dialog / a dialog of the page in the click, with a daemon
+    func testWithADaemonTheClickKeepsItsTimeoutAndBothLinesAreSaid() async {
+        let looks = Looks()
+        var printed: [String] = []
+        let context = DaemonRequestContext(probe: { _ in
+            looks.next() == 1 ? .clear : .present(.init(message: "Which kind of file?", buttons: ["OK"]))
+        }, environment: [:])
+        do {
+            try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    guard script.contains("do JavaScript") else { return "101" }
+                    throw DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.timedOut)
+                }) {
+                    try await UploadCommand.runNativeUploadEffects(
+                        UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: 1), jsTarget: .windowIndex(1), warn: { printed.append($0) },
+                        runJS: { try await SafariBridge.doJavaScript($0, target: $1) }, runScript: { _ in XCTFail("the click failed") })
+                }
+            }
+            XCTFail("the error is passed on")
+        } catch let error as DaemonClient.Error { XCTAssertTrue(error.isTimeout, "\(error)") } catch { XCTFail("\(error)") }
+        XCTAssertTrue(context.diagnostics.contains { $0.contains("BLOCKING DIALOG") }, "\(context.diagnostics)")
+        XCTAssertTrue(printed.contains { $0.contains("the file dialog of Safari may be open") }, "\(printed)")
+    }
+
     /// Code of the page can open a dialog of its own in the click. The look after the timeout sees it, and then what blocks
     /// the page is known. Through the bridge, which is what looks.
     // spectra-scenario: file-upload / The time runs out in the file dialog / a dialog of the page in the click
