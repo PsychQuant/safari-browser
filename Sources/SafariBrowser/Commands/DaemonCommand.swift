@@ -107,8 +107,7 @@ struct DaemonStartCommand: AsyncParsableCommand {
         }
         process.arguments = serveArgs
         process.standardInput = nil
-        let logFd = open(logPath, O_WRONLY | O_CREAT | O_APPEND, 0o644)
-        if logFd >= 0 {
+        if let logFd = DaemonLogFile.open(logPath) {
             let logHandle = FileHandle(fileDescriptor: logFd, closeOnDealloc: true)
             process.standardOutput = logHandle
             process.standardError = logHandle

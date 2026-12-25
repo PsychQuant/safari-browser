@@ -84,7 +84,7 @@ struct CommandPacing {
         let median = try number("MEDIAN", default: TruncatedCauchy.defaultMedian)!
         let scale = try number("SCALE", default: nil)
         guard maximum <= WaitCommand.longJitterMaxMilliseconds else {
-            throw ValidationError("SAFARI_BROWSER_PACING_MAX_MS (--pacing-max-ms) must not exceed 3600000 milliseconds.")
+            throw ValidationError("SAFARI_BROWSER_PACING_MAX_MS must not exceed 3600000 milliseconds. With --pacing cauchy, --pacing-max-ms sets it for one run.")
         }
         do {
             let distribution = try TruncatedCauchy(min: minimum, max: maximum, median: median, scale: scale)

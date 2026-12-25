@@ -82,10 +82,11 @@ struct ExecCommand: AsyncParsableCommand {
                 .merging([CommandPacing.key: CommandPacing.Mode.cauchy.rawValue], uniquingKeysWith: { _, own in own }))
         }
         var pinned = self
-        // No note about a read that failed: the daemon makes one more attempt, and step by step each command makes its
-        // own. Whoever cannot read the id then says so; a note from here could be untrue by then (#377).
+        // The note about a read that failed is not written: the daemon makes one more attempt, and step by step each
+        // command makes its own. Whoever cannot read the id then says so; that note could be untrue by then (#377).
+        var readFailed = false
         if Self.usesExecLevelTarget(steps, marked: target.markTabResolved(env: environment) != .off) {
-            pinned.target = try await target.pinWindowAtStart(for: .stepsDecide, note: { _ in })
+            pinned.target = try await target.pinWindowAtStart(for: .stepsDecide, note: { _ in readFailed = true })
         }
         let command = pinned
         let target = command.target
@@ -94,6 +95,11 @@ struct ExecCommand: AsyncParsableCommand {
            let results = try await viaDaemon(command, parsed) {
             print(results)
             return
+        }
+
+        // What stays true when the attempt of a step succeeds: the steps do not share it (#563).
+        if readFailed, let n = target.window, steps.filter({ Self.usesExecLevelTarget([$0], marked: false) }).count > 1 {
+            note("note: Safari did not say the id of window \(n) before the first step, so each step looks up which window is number \(n) then. When another window comes to the front between two steps, they act in different windows. `\(ProgramName.running) documents` shows the ids, and `--window-id` names one window for all steps.\n")
         }
 
         // Only the daemon wraps a whole run in the tab-ownership marker. A script that runs step by

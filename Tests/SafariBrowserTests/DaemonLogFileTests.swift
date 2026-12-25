@@ -51,6 +51,52 @@ final class DaemonLogFileTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "old-first\nnew-record\nold-late\n")
     }
 
+    private func mode(of url: URL) throws -> Int {
+        try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber).intValue & 0o777
+    }
+
+    /// A log that others may read, as `daemon start` made it once, is for its owner alone from the next start on, with what
+    /// it holds. What the owner may do stays as it is.
+    // spectra-scenario: persistent-daemon / The log is for its owner alone / a log that others may read
+    func testALogThatIsThereIsForItsOwnerAlone() throws {
+        let directory = try directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (before, after) in [(0o644, 0o600), (0o666, 0o600), (0o755, 0o700), (0o600, 0o600)] {
+            let url = directory.appendingPathComponent("log-\(before)")
+            try Data("old\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: before], ofItemAtPath: url.path)
+            try XCTUnwrap(DaemonLogFile(path: url.path)).write("new\n")
+            XCTAssertEqual(try mode(of: url), after, String(before, radix: 8))
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "old\nnew\n")
+        }
+    }
+
+    /// `daemon start` opens the log before the daemon does.
+    // spectra-scenario: persistent-daemon / The log is for its owner alone / daemon start
+    func testDaemonStartMakesTheLogForItsOwnerAlone() throws {
+        let program = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser")
+        for isThere in [false, true] {
+            let folder = URL(fileURLWithPath: "/tmp/sb564-\(UUID().uuidString.prefix(8))")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let log = URL(fileURLWithPath: DaemonClient.logPath(dir: folder.path, name: "l"))
+            if isThere {
+                try Data("old\n".utf8).write(to: log)
+                try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: log.path)
+            }
+            for action in ["start", "stop"] {
+                let process = Process()
+                process.executableURL = program
+                process.arguments = ["daemon", action, "--name", "l", "--socket-dir", folder.path, "--allow-unsafe-socket-dir"]
+                // Should `stop` not reach it, it ends by itself.
+                process.environment = ["SAFARI_BROWSER_DAEMON_IDLE_TIMEOUT": "20", "TMPDIR": NSTemporaryDirectory()]
+                process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+                try process.run(); process.waitUntilExit()
+                XCTAssertEqual(try mode(of: log), 0o600, "\(action), a log is there: \(isThere)")
+            }
+        }
+    }
+
     func testLateWriterKeepsOriginalInodeAfterRotation() throws {
         let directory = try directory()
         defer { try? FileManager.default.removeItem(at: directory) }

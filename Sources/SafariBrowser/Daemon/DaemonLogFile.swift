@@ -10,10 +10,22 @@ final class DaemonLogFile: @unchecked Sendable {
     private let onClose: @Sendable () -> Void
 
     init?(path: String, onClose: @escaping @Sendable () -> Void = {}) {
-        let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode_t(0o600))
-        guard fd >= 0 else { return nil }
+        guard let fd = Self.open(path) else { return nil }
         descriptor = fd
         self.onClose = onClose
+    }
+
+    /// Opens a log to append to, for its owner alone. `daemon start` made the file with 0644, and a file that is there
+    /// keeps its mode, so what others could do with it is taken away as well (#564): the socket folder can be one that
+    /// others may enter (`--allow-unsafe-socket-dir`), and the log can hold text of pages.
+    static func open(_ path: String) -> Int32? {
+        let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode_t(0o600))
+        guard fd >= 0 else { return nil }
+        var info = stat()
+        if fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o077 != 0 {
+            _ = fchmod(fd, info.st_mode & 0o700)   // fails for a file of somebody else, who can change it anyway
+        }
+        return fd
     }
 
     var descriptorFlagsForTesting: Int32 { fcntl(descriptor, F_GETFD) }

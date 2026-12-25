@@ -25,10 +25,12 @@ enum CLIExecution {
                           bytes: message.isEmpty ? Data() : Data((message + "\n").utf8))
     }
 
-    /// `dialogProbe` is a test seam: what the persistent mode asks for a dialog, instead of Accessibility.
+    /// `dialogProbe` is a test seam: what the persistent mode asks for a dialog, instead of Accessibility. So is `sleep`,
+    /// for the wait of the pacing.
     static func execute(arguments: [String]? = nil, mode: Mode = .standalone,
                         environment: [String: String] = ProcessInfo.processInfo.environment,
                         dialogProbe: ((BlockingDialogGate.WindowKey) -> BlockingDialogState)? = nil,
+                        sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) },
                         diagnosticSink: (Stream, Data) -> Void = writeDiagnostic) async -> Int32 {
         let invocation = mode == .persistent ? MCPInvocationContext(probe: dialogProbe, environment: environment) : nil
         let timing = mode == .persistent ? invocation?.timing
@@ -54,7 +56,7 @@ enum CLIExecution {
                     if command is MCPCommand, !given.variables.isEmpty {
                         let variables = given.variables.merging([CommandPacing.key: "cauchy"], uniquingKeysWith: { flag, _ in flag })
                             .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
-                        throw ValidationError("--pacing is for one command. For the commands that the MCP server runs, start it with the variables: \(variables) safari-browser mcp")
+                        throw ValidationError("--pacing is for one command. For the commands that the MCP server runs, start it with the variables: \(variables) safari-browser \(given.rest.map(SelfUpdateRunner.shellWord).joined(separator: " "))")
                     }
                     // Long-lived hosts own no command-wide timing collector.
                     if command is DaemonServeCommand || command is MCPCommand
@@ -62,7 +64,7 @@ enum CLIExecution {
                         _ = timing?.finish(status: .ok)
                     }
                     try await CommandPacing.$variables.withValue(given.variables) {
-                        try await runParsed(command, environment: environment.merging(given.variables, uniquingKeysWith: { _, flag in flag }))
+                        try await runParsed(command, environment: environment.merging(given.variables, uniquingKeysWith: { _, flag in flag }), sleep: sleep)
                     }
                 }
             }

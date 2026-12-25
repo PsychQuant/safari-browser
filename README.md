@@ -1199,7 +1199,8 @@ window closes mid-command. `--tab-in-window M` stays a position inside that
 window. When the id cannot be read at start, the command prints one note on
 stderr (the id of window N could not be read when the command started, so
 `--window N` is looked up by its position at each step; a window raised
-mid-command can take its place) and N stays a position; with `--profile`, a
+mid-command can take its place) and N stays a position (`exec` says instead that
+each step looks for window N itself, when more than one step does); with `--profile`, a
 listing of the windows that times out or fails at that point is the command's
 error instead. Some commands handle
 the window themselves and are not pinned; the list is closed: `js`, `wait` and
@@ -1630,8 +1631,8 @@ The log stays on disk. Of each text in a result it keeps the first 256 bytes, bu
 pieces of a result above 256 KB, and of the arguments, values and errors of the steps of `exec`. The code
 that was run is replaced by its size, but an error of `js` can quote a piece of it, texts in it included, and that stays
 in the result. Addresses of the form `scheme://…` lose their query, fragment and credentials there
-(`https://h.example/p?…`), because those can sign someone in, and of a `data:` or `javascript:` address only that word (`data:` with a space, a `"`, a `<` or a `>` right behind it is taken for text and stays)
-stays. A secret that is part of a path, of an error, which has the address that you gave (`--url …`) as it is, of an address of another form (`/reset?token=…`, `mailto:…`, `about:blank#…`) or
+(`https://h.example/p?…`), because those can sign someone in, and of a `data:` or `javascript:` address only that word stays, up to the end of the line, or up to
+the quote that ends it when it stands in `"…"`: a second line of such an address is logged. (`data:` with a space, a `"`, a `<` or a `>` right behind it is taken for text and stays.) A secret that is part of a path, of an error, which has the address that you gave (`--url …`) as it is, of an address of another form (`/reset?token=…`, `mailto:…`, `about:blank#…`) or
 of the text of a page can still be in it, so look at it before you give it to someone.
 `SAFARI_BROWSER_DAEMON_LOG_FULL=1` logs everything.
 

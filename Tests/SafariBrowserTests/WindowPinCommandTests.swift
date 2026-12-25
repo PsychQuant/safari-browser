@@ -290,6 +290,32 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertEqual(declinedRecorder.shared, [["--window", "2"]])
     }
 
+    /// `exec` could not read the id, and its steps can: each finds the window that is number 2 then. When more than one
+    /// step does that, one line says so. It holds whether the attempts of the steps succeed or not (#563).
+    // spectra-scenario: script-exec / exec cannot read the id of its window / two steps
+    func testExecSaysThatEachStepLooksForTheWindowItself() async throws {
+        let step = ##"{"cmd":"get url"}"##, own = ##"{"cmd":"get url","args":["--window-id","9"]}"##
+        for (source, daemon, said) in [("[\(step),\(step)]", false, true), ("[\(step),\(step)]", true, true), ("[\(step),\(own)]", false, false), ("[\(step)]", false, false)] {
+            let fake = PinFakeSafari(), recorder = Recorder()
+            fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
+            var notes: [String] = []
+            try await fake.drive {
+                try await ExecCommand.parse(["--window", "2"]).execute(
+                    source: source, pacingEnabled: false, daemonOptedIn: daemon, viaDaemon: { _, _ in nil },
+                    note: { notes.append($0) }, environment: [:], stepDispatcher: recorder)
+            }
+            XCTAssertEqual(notes.count, said ? 1 : 0, "\(source): \(notes)")
+            if said { XCTAssertTrue(notes[0].hasPrefix("note: Safari did not say the id of window 2 before the first step, so each step looks up which window is number 2 then."), notes[0]) }
+        }
+        // The daemon ran the whole script: it makes one attempt for all steps, and speaks for itself.
+        let fake = PinFakeSafari(); var notes: [String] = []
+        fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
+        try await fake.drive {
+            try await ExecCommand.parse(["--window", "2"]).execute(source: "[\(step),\(step)]", pacingEnabled: false, daemonOptedIn: true, viaDaemon: { _, _ in "[]" }, note: { notes.append($0) }, environment: [:])
+        }
+        XCTAssertEqual(notes, [])
+    }
+
     /// In the daemon: a step's own `--window N` is pinned at the start of that step; the shared `--window-id`
     /// is used as it is, without another read.
     func testAnInProcessStepPinsItsOwnWindowNumber() async throws {
