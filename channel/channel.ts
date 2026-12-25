@@ -16,8 +16,9 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import { unlinkSync, existsSync } from "fs";
+import { commandResult } from "./command-output.js";
 
 // --- Configuration ---
 // Monitor loop is OFF by default (#10). Set SB_CHANNEL_MONITOR=1 to enable.
@@ -64,11 +65,17 @@ const mcp = new Server(
       '  safari_action({ command: "fill", args: ["input#email", "user@example.com"] })',
       '  safari_action({ command: "get", args: ["url"] })',
       "",
+      "`open` puts a page in the background and prints flags such as `--window-id 101 --tab-in-window 3`.",
+      "Add them to the args of the commands that follow; without them a command means the tab the person is looking at.",
+      "",
       "The observe → decide → act loop:",
       "1. You receive a page_change event describing what you see",
       "2. You decide what action to take",
       "3. You call safari_action to execute it",
       "4. Wait for the next page_change event to see the result",
+      "",
+      "The events describe the tab in front. A page that you opened in the background is not in them:",
+      "read it with `snapshot` or `get` and the flags that `open` printed.",
     ].join("\n"),
   }
 );
@@ -216,19 +223,17 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     }
 
     try {
-      const result = execFileSync(SAFARI_BROWSER, [command, ...args], {
+      // stderr too: it says when a command that names no tab used the one in front (#494).
+      return commandResult(spawnSync(SAFARI_BROWSER, [command, ...args], {
         timeout: 30000,
         encoding: "utf-8",
-      });
-      return {
-        content: [{ type: "text" as const, text: result.trim() || "(no output)" }],
-      };
+      }));
     } catch (e: any) {
       return {
         content: [
           {
             type: "text" as const,
-            text: `Error: ${e.stderr?.trim() || e.message}`,
+            text: `Error: ${e.message}`,
           },
         ],
         isError: true,

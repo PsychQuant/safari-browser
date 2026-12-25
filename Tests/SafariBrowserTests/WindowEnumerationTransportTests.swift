@@ -44,7 +44,7 @@ final class WindowEnumerationTransportTests: XCTestCase {
         let urls2 = ["https://b.example/1", "https://b.example/2", "https://b.example/3", "https://b.example/4"].map { u(Array($0.utf16)) }
         return """
             return {{1, 4711, \(u(Array(Self.windowName1.utf16))), 1, {\(urls1.joined(separator: ", "))}, {\(t[0]), \(t[1]), \(t[2])}}, \
-            {2, 5, \(u(Array("仕事 — Last".utf16))), 4, {\(urls2.joined(separator: ", "))}, {\(t[3]), \(t[5]), \(t[6]), \(t[4])}}, \
+            {2, 5, \(u(Array(("仕事 — " + Self.titles[4]).utf16))), 4, {\(urls2.joined(separator: ", "))}, {\(t[3]), \(t[5]), \(t[6]), \(t[4])}}, \
             {3, missing value, \(u(Array(("Forged — " + Self.measured).utf16))), 0, {}, {}}}
             """
     }
@@ -85,25 +85,36 @@ final class WindowEnumerationTransportTests: XCTestCase {
 
     /// Long titles cost time linear in their length. 2^20 characters of the worst case for escaping
     /// (`"` and `\` alternating) and of combining marks (the case that made fac190c's handler take
-    /// 9–11 s at 65,536 marks). The bound is loose on purpose: it guards against a quadratic return,
-    /// not a slow machine.
+    /// 9–11 s at 65,536 marks). It guards against a quadratic return, not a slow machine: when the
+    /// time is over 20 s, a title of an eighth of the length is timed next to it (#478). Eight times
+    /// the length takes eight times as long, or 64 times when the time is quadratic.
     func testLongTitlesDecodeInLinearTime() throws {
         for unit in [#""\"\\""#, "(character id 769)"] {
-            let script = """
-                set s to \(unit)
-                repeat 19 times
-                set s to s & s
-                end repeat
-                return {{1, 7, "x — " & s, 1, {"https://a/"}, {s}}}
-                """
-            let start = Date()
-            let stateless = try AppleScriptSourceFormRenderTests.osascriptSourceForm(script)
-            let daemon = try AppleScriptSourceFormRenderTests.renderedSourceForm(script)
-            let windows = try SafariBridge.decodeWindowEnumeration(stateless)
-            XCTAssertEqual(try SafariBridge.decodeWindowEnumeration(daemon), windows)
-            XCTAssertEqual(windows.first?.tabs.count, 1)
-            XCTAssertLessThan(Date().timeIntervalSince(start), 20, "unit \(unit)")
+            for attempt in 1...3 {
+                let long = try secondsForATitle(of: unit, doublings: 19)
+                if long < 20 { break }
+                let ratio = long / (try secondsForATitle(of: unit, doublings: 16))
+                if ratio < 16 { break }
+                if attempt == 3 { XCTFail("unit \(unit): \(long) s, \(ratio) times the time of an eighth of the length") }
+            }
         }
+    }
+
+    private func secondsForATitle(of unit: String, doublings: Int) throws -> TimeInterval {
+        let script = """
+            set s to \(unit)
+            repeat \(doublings) times
+            set s to s & s
+            end repeat
+            return {{1, 7, "x — " & s, 1, {"https://a/"}, {s}}}
+            """
+        let start = Date()
+        let stateless = try AppleScriptSourceFormRenderTests.osascriptSourceForm(script)
+        let daemon = try AppleScriptSourceFormRenderTests.renderedSourceForm(script)
+        let windows = try SafariBridge.decodeWindowEnumeration(stateless)
+        XCTAssertEqual(try SafariBridge.decodeWindowEnumeration(daemon), windows)
+        XCTAssertEqual(windows.first?.tabs.count, 1)
+        return Date().timeIntervalSince(start)
     }
 
     // MARK: - A title cut inside a surrogate pair (real Safari, issue comment 6743483662)

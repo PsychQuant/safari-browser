@@ -31,8 +31,7 @@ final class ListingTextEscapingTests: XCTestCase {
         XCTAssertTrue(line.contains("\\r\\u{85}\\u{2028}\\u{2029}\\u{1D}\\u{1E}\\t9\\tFake"), line)
     }
 
-    /// A default-profile window's name is its page title, so the `[profile]` column is page text
-    /// too (#364): a title holding ` — ` claims a profile.
+    /// The profile is text of the window name, printed in the `[profile]` column.
     func testDocumentsProfileFromAWindowNameCannotStartALineOrAColumn() throws {
         let windows = try SafariBridge.decodeWindowEnumeration(
             #"{{1, 7, "Fake]  https://evil.test\#n[9] * w1.t1  [Work — Real", 1, {"https://real.test/"}, {"Real"}}}"#)
