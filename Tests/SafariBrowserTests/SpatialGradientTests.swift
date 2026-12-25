@@ -2,10 +2,8 @@ import XCTest
 @testable import SafariBrowser
 
 /// Tests for the spatial-interference gradient policy function
-/// `SafariBridge.selectFocusAction`. This is the pure core of Group 9;
-/// Space detection itself is SPI-backed and tested via integration.
-///
-/// Covers all four layers plus the Space-detection-unavailable fallback.
+/// `SafariBridge.selectFocusAction`. This is the pure core of Group 9.
+/// How the Space of a window is read is in `WindowSpacesTests`.
 final class SpatialGradientTests: XCTestCase {
 
     // MARK: - Layer 1: already-focused no-op
@@ -14,9 +12,7 @@ final class SpatialGradientTests: XCTestCase {
         let action = SafariBridge.selectFocusAction(
             targetWindow: 1,
             targetIsCurrent: true,
-            frontWindowIndex: 1,
-            currentSpace: 100,
-            targetSpace: 100
+            frontWindowIndex: 1
         )
         XCTAssertEqual(action, .noop,
                        "Target is the front tab of the front window — nothing to do")
@@ -34,16 +30,15 @@ final class SpatialGradientTests: XCTestCase {
                        "Same window, background tab — switch tab in place (no warning needed)")
     }
 
-    func testLayer2_spaceIdsIrrelevantWhenSameWindow() {
-        // Even if Space IDs are supplied, same-window Layer 2 takes
+    func testLayer2_theSpaceDoesNotMatterInTheFrontWindow() {
+        // Even in another Space, same-window Layer 2 takes
         // precedence — we never raise a window when target is in the
         // current front window.
         let action = SafariBridge.selectFocusAction(
             targetWindow: 1,
             targetIsCurrent: false,
             frontWindowIndex: 1,
-            currentSpace: 100,
-            targetSpace: 999  // different Space, but target is in front window
+            isInAnotherSpace: true
         )
         XCTAssertEqual(action, .sameWindowTabSwitch)
     }
@@ -54,9 +49,7 @@ final class SpatialGradientTests: XCTestCase {
         let action = SafariBridge.selectFocusAction(
             targetWindow: 2,
             targetIsCurrent: true,
-            frontWindowIndex: 1,
-            currentSpace: 100,
-            targetSpace: 100
+            frontWindowIndex: 1
         )
         XCTAssertEqual(action, .sameSpaceRaise,
                        "Cross-window on the same Space — raise the target window")
@@ -69,9 +62,7 @@ final class SpatialGradientTests: XCTestCase {
         let action = SafariBridge.selectFocusAction(
             targetWindow: 3,
             targetIsCurrent: false,
-            frontWindowIndex: 1,
-            currentSpace: 100,
-            targetSpace: 100
+            frontWindowIndex: 1
         )
         XCTAssertEqual(action, .sameSpaceRaise)
     }
@@ -83,49 +74,10 @@ final class SpatialGradientTests: XCTestCase {
             targetWindow: 2,
             targetIsCurrent: true,
             frontWindowIndex: 1,
-            currentSpace: 100,
-            targetSpace: 200
+            isInAnotherSpace: true
         )
         XCTAssertEqual(action, .crossSpaceNewTab,
                        "Target lives on a different Space — open a new tab in current Space instead of cross-Space raise")
-    }
-
-    // MARK: - Space detection unavailable (fallback to Layer 3)
-
-    func testSpaceDetectionUnavailable_currentSpaceNil_fallsBackToLayer3() {
-        // Current Space detection failed (nil) — even if target Space
-        // is known, policy must not invoke Layer 4. Conservative
-        // default is Layer 3 raise (matches legacy behavior).
-        let action = SafariBridge.selectFocusAction(
-            targetWindow: 2,
-            targetIsCurrent: true,
-            frontWindowIndex: 1,
-            currentSpace: nil,
-            targetSpace: 200
-        )
-        XCTAssertEqual(action, .sameSpaceRaise)
-    }
-
-    func testSpaceDetectionUnavailable_targetSpaceNil_fallsBackToLayer3() {
-        let action = SafariBridge.selectFocusAction(
-            targetWindow: 2,
-            targetIsCurrent: true,
-            frontWindowIndex: 1,
-            currentSpace: 100,
-            targetSpace: nil
-        )
-        XCTAssertEqual(action, .sameSpaceRaise)
-    }
-
-    func testSpaceDetectionUnavailable_bothNil_fallsBackToLayer3() {
-        let action = SafariBridge.selectFocusAction(
-            targetWindow: 2,
-            targetIsCurrent: true,
-            frontWindowIndex: 1,
-            currentSpace: nil,
-            targetSpace: nil
-        )
-        XCTAssertEqual(action, .sameSpaceRaise)
     }
 
     // MARK: - Non-standard front window index
@@ -165,7 +117,7 @@ final class SpatialGradientTests: XCTestCase {
             XCTAssertEqual(
                 SafariBridge.selectFocusAction(
                     targetWindow: 2, targetIsCurrent: false,
-                    currentSpace: 100, targetSpace: 200
+                    isInAnotherSpace: true
                 ),
                 .crossSpaceNewTab
             )

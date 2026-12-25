@@ -8,8 +8,8 @@ import XCTest
 enum Spaces {
     static let current: UInt64 = 7
     static func run<T>(_ space: @escaping @Sendable (Int, Int?) -> UInt64?, _ body: () async throws -> T) async rethrows -> T {
-        try await SafariBridge.$currentSpace.withValue({ current }) {
-            try await SafariBridge.$windowSpace.withValue(space, operation: body)
+        try await SafariBridge.$shownSpaces.withValue({ [current] }) {
+            try await SafariBridge.$windowSpaces.withValue({ position, id in space(position, id).map { [$0] } }, operation: body)
         }
     }
 }
@@ -28,12 +28,6 @@ enum Spaces {
 /// is in `ForegroundTests`. The tests of raising a window here ask for it.
 final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     typealias Fake = WindowIDCommandTests.TwoProfileFake
-
-    /// The tests of this class say themselves which Space is looked at. Without that the Mac is asked; its answer is not
-    /// compared with another one, because the person can change the Space in between (#550).
-    func testWithoutATestTheMacIsAskedForItsSpace() {
-        XCTAssertEqual(SafariBridge.currentSpace() == nil, SafariBridge.getCurrentSpace() == nil)
-    }
 
     // MARK: 3.2 the script
 
@@ -214,7 +208,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / the page is open there
     func testAProfileAloneFocusesTheTabThatShowsThePage() async throws {
         let fake = Fake()
-        try await SafariBridge.$windowSpace.withValue({ _, _ in nil }) { try await open(["https://own.example/2", "--profile", "個人", "--foreground"], on: fake) }
+        try await SafariBridge.$windowSpaces.withValue({ _, _ in nil }) { try await open(["https://own.example/2", "--profile", "個人", "--foreground"], on: fake) }
         XCTAssertEqual(navigations(fake), [])
         XCTAssertEqual(tabsMade(fake), 0)
         let focus = fake.scripts.filter { $0.contains("set current tab of") }
@@ -226,7 +220,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     /// The window is behind another one: raising it must not make the tab switch land in the other window.
     func testATabInABackgroundWindowIsFocusedByItsWindowsID() async throws {
         let fake = Fake()
-        try await SafariBridge.$windowSpace.withValue({ _, _ in nil }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
+        try await SafariBridge.$windowSpaces.withValue({ _, _ in nil }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
         XCTAssertEqual(tabsMade(fake), 0)
         XCTAssertEqual(navigations(fake), [])
         let focus = fake.scripts.filter { $0.contains("set current tab of") }
@@ -246,6 +240,28 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
         do { try await run() } catch { _ = err.stop(); throw error }
         return err.stop()
+    }
+
+    /// The page is in window 202 behind the front one. The person sees Space 7 on one display and 8 on the other.
+    // spectra-scenario: human-emulation / The Space of a window is read / which windows count as being here
+    // spectra-scenario: human-emulation / Space detection unavailable falls back to same-Space behavior / not known
+    func testAWindowIsHereWhenOneOfItsSpacesIsShown() async throws {
+        let note = "note: open could not tell in which macOS Space window 2 is", raised = "warning: open --focus-existing raised window 2"
+        for (shown, of, isRaised, isUnknown) in [([7, 8], [7], true, false), ([7, 8], [8], true, false), ([7], [1, 7, 9], true, false), ([7, 8], [9], false, false),
+                                                 ([7], nil, true, true), (nil, [7], true, true), (nil, nil, true, true)] as [(Set<UInt64>?, Set<UInt64>?, Bool, Bool)] {
+            let fake = Fake(), what = "\(String(describing: shown)) \(String(describing: of))"
+            let printed = try await said {
+                try await SafariBridge.$shownSpaces.withValue({ shown }) {
+                    try await SafariBridge.$windowSpaces.withValue({ _, _ in of }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
+                }
+            }
+            XCTAssertEqual(printed.contains(raised), isRaised, "\(what): \(printed)")
+            XCTAssertEqual(printed.contains(note), isUnknown, "\(what): \(printed)")
+            XCTAssertEqual(newTabScripts(fake), isRaised ? [] : [SafariBridge.openURLInNewTabScript("https://work.example/2", window: .front, foreground: true)], what)
+        }
+        // In the front window nothing is raised over another one, so nothing is said.
+        let front = try await said { try await SafariBridge.$windowSpaces.withValue({ _, _ in nil }) { try await open(["https://own.example/2", "--foreground"], on: Fake()) } }
+        XCTAssertFalse(front.contains("could not tell"), front)
     }
 
     private static let behind = SafariBridge.TabMatch(window: 2, windowID: 202, tabInWindow: 2, isCurrent: false, wouldGetTheNewTab: false)
@@ -449,8 +465,10 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
                     var refused: Error?
                     do {
                         try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: probe, environment: [:])) {
-                            // Window 2 is the one with the id 202; the stand-in does not say so by itself.
-                            try await DaemonRequestContext.$appleScriptRunner.withValue({ $0.contains("set _id to id of window 2") ? "202\u{1D}1" : try fake.respond($0) }) {
+                            // Window 2 is the one with the id 202, the front window that with 101; the stand-in does not say so by itself.
+                            try await DaemonRequestContext.$appleScriptRunner.withValue({
+                                $0.contains("set _id to id of window 2") ? "202\u{1D}1" : $0.hasSuffix("to get id of window 1") ? "101" : try fake.respond($0)
+                            }) {
                                 var command = command
                                 try await command.run()
                             }

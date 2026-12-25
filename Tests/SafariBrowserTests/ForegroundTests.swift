@@ -31,7 +31,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             }
             if script.contains("set _id to id of window 2") { return "202\u{1D}1" }
             if script.hasSuffix("to get id of window 1") { return "101" }
-            if script.contains("return _place") { return "\(script.contains("window id 202") ? 202 : 101),\(Fake.int(after: "close tab ", in: script) ?? 1)\n" }
+            if script.contains("return _place") { return "\(script.contains("window id 202") || script.contains("of window 2") ? 202 : 101),\(Fake.int(after: "close tab ", in: script) ?? 1)\n" }
             guard script.contains("make new ") else { return reply }
             if fake.windows.isEmpty || (unnamed && !script.contains("make new tab")) { return "0,1\n" } // Safari made it and gives its window no id
             return script.contains("window id 202") ? "202,2\n" : "101,3\n"

@@ -18,30 +18,6 @@ import Foundation
 @_silgen_name("_AXUIElementGetWindow")
 private func _AXUIElementGetWindow(_ element: AXUIElement, _ outID: UnsafeMutablePointer<CGWindowID>) -> AXError
 
-// MARK: - Private CGS SPI (Group 9: Spatial gradient Space detection)
-//
-// Space detection needs the CGSServices ("SkyLight") private SPI. Apple
-// does not expose Space membership through any public API — NSWorkspace
-// lacks it, CGWindow dicts don't include it. The CGS SPI has been used
-// by yabai, Witch, Contexts, and every serious window manager for
-// ~15 years and is stable across macOS 10.x → 15.
-//
-// `CGSMainConnectionID()` returns the default GUI connection ID.
-// `CGSGetActiveSpace(cid)` returns the Space ID of the active Space.
-// `CGSGetWindowWorkspace(cid, wid, &space)` returns the Space ID of a
-// given window (0 == success; non-zero == failure).
-//
-// Space IDs are opaque UInt64 — we never interpret them, just compare
-// equality to decide same-Space vs cross-Space in the spatial gradient.
-@_silgen_name("CGSMainConnectionID")
-private func CGSMainConnectionID() -> Int32
-
-@_silgen_name("CGSGetActiveSpace")
-private func CGSGetActiveSpace(_ cid: Int32) -> UInt64
-
-@_silgen_name("CGSGetWindowWorkspace")
-private func CGSGetWindowWorkspace(_ cid: Int32, _ wid: CGWindowID, _ space: UnsafeMutablePointer<UInt64>) -> Int32
-
 enum SafariBridge {
     // MARK: - Document Targeting (#17/#18/#21)
 
@@ -889,19 +865,26 @@ enum SafariBridge {
     /// A match that is not in another Space comes first. When all of them are, the one in the window that would get the
     /// new tab, which is the first that was searched, is made current there, and the window stays where it is: a new tab
     /// next to it would only be a second one. Else the answer is `crossSpaceNewTab`.
-    static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (match: TabMatch, action: FocusAction)? {
+    ///
+    /// `isSpaceKnown` is false when the window is raised although it could not be told whether it is in this Space (#473).
+    static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (match: TabMatch, action: FocusAction, isSpaceKnown: Bool)? {
         let matches = findExactMatches(url: url, in: try await listAllWindows(), profile: profile)
-        let current = matches.isEmpty ? nil : currentSpace()
-        func space(_ match: TabMatch) -> UInt64? { windowSpace(match.window, match.windowID) }
-        let here = matches.first { match in
-            guard let current, let other = space(match) else { return true }
-            return current == other
+        guard let first = matches.first else { return nil }
+        let shown = shownSpaces()
+        /// nil when it is not known; such a window counts as being here.
+        func isElsewhere(_ match: TabMatch) -> Bool? {
+            guard let shown, let spaces = windowSpaces(match.window, match.windowID) else { return nil }
+            return spaces.isDisjoint(with: shown)
         }
-        guard let match = here ?? matches.first else { return nil }
-        let action = selectFocusAction(targetWindow: match.window, targetIsCurrent: match.isCurrent,
-                                       currentSpace: current, targetSpace: here != nil ? nil : space(match))
+        var elsewhere: Bool? = true, match = first
+        for candidate in matches where elsewhere == true {
+            elsewhere = isElsewhere(candidate)
+            if elsewhere != true { match = candidate }
+        }
         // Also for the front window, which `selectFocusAction` decides without a look at its Space.
-        return (match, here == nil && match.wouldGetTheNewTab ? .crossSpaceTabSwitch : action)
+        if elsewhere == true, match.wouldGetTheNewTab { return (match, .crossSpaceTabSwitch, true) }
+        let action = selectFocusAction(targetWindow: match.window, targetIsCurrent: match.isCurrent, isInAnotherSpace: elsewhere == true)
+        return (match, action, elsewhere != nil || action != .sameSpaceRaise)
     }
 
     /// One of four spatial-gradient outcomes for `open` focus-existing
@@ -935,22 +918,13 @@ enum SafariBridge {
     ///   - targetIsCurrent: whether the match is its window's current tab.
     ///   - frontWindowIndex: AppleScript's current front window index
     ///     (typically `1`, but parameterized so tests can exercise edge cases).
-    ///   - currentSpace: opaque Space ID of the caller's active Space, or
-    ///     `nil` when Space detection is unavailable (missing permission,
-    ///     SPI failure, etc.).
-    ///   - targetSpace: opaque Space ID of the target window's Space, or
-    ///     `nil` when Space detection is unavailable.
-    ///
-    /// Fallback policy: when either Space ID is `nil`, the policy treats
-    /// the target as same-Space (Layer 3 raise). This is the conservative
-    /// direction — it matches legacy "always raise" behavior rather than
-    /// silently skipping the raise because we couldn't detect Spaces.
+    ///   - isInAnotherSpace: whether the target's window is known to be in a Space that no display shows. One whose
+    ///     Space cannot be read is taken for a window in this Space, which is what `open` did before it looked at Spaces.
     static func selectFocusAction(
         targetWindow: Int,
         targetIsCurrent: Bool,
         frontWindowIndex: Int = 1,
-        currentSpace: UInt64? = nil,
-        targetSpace: UInt64? = nil
+        isInAnotherSpace: Bool = false
     ) -> FocusAction {
         if targetWindow == frontWindowIndex && targetIsCurrent {
             return .noop
@@ -958,44 +932,18 @@ enum SafariBridge {
         if targetWindow == frontWindowIndex {
             return .sameWindowTabSwitch
         }
-        if let cur = currentSpace, let tgt = targetSpace, cur != tgt {
-            return .crossSpaceNewTab
-        }
-        return .sameSpaceRaise
+        return isInAnotherSpace ? .crossSpaceNewTab : .sameSpaceRaise
     }
 
-    // MARK: - Space detection (Group 9: CGS SPI)
-
-    /// Return the active macOS Space ID via the private CGS SPI
-    /// `CGSGetActiveSpace`. Returns `nil` when the SPI returns 0 (which
-    /// the SPI uses for error conditions — e.g., WindowServer not
-    /// reachable). This function is synchronous and does not require
-    /// Accessibility permission.
-    static func getCurrentSpace() -> UInt64? {
-        let cid = CGSMainConnectionID()
-        let space = CGSGetActiveSpace(cid)
-        return space == 0 ? nil : space
-    }
-
-    /// Return the Space ID of a given CGWindow, or `nil` on failure.
-    static func detectSpace(cgWindowID: CGWindowID) -> UInt64? {
-        let cid = CGSMainConnectionID()
-        var space: UInt64 = 0
-        let err = CGSGetWindowWorkspace(cid, cgWindowID, &space)
-        guard err == 0, space != 0 else { return nil }
-        return space
-    }
+    // MARK: - Space detection (Group 9; `WindowSpaces`)
 
     /// Best-effort: map AppleScript `window N` to its CGWindowID via
     /// the AX bridge. Requires Accessibility permission. Returns `nil`
     /// when permission is unavailable, when Safari is not running, or
     /// when the index is out of range for the AX window list.
     ///
-    /// The returned CGWindowID can be passed to `detectSpace` to obtain
-    /// the target window's Space ID. If this function returns `nil`,
-    /// `selectFocusAction`'s `targetSpace` parameter should be `nil`
-    /// and the policy falls back to Layer 3 (same-Space raise).
-    static func detectWindowSpace(windowIndex: Int) -> UInt64? {
+    /// Without it the Spaces of the window are not known, and the policy takes the window for one in this Space (Layer 3).
+    static func spaces(ofWindowAt windowIndex: Int) -> Set<UInt64>? {
         guard AXIsProcessTrusted() else { return nil }
         guard let safari = NSWorkspace.shared.runningApplications
             .first(where: { $0.bundleIdentifier == "com.apple.Safari" })
@@ -1011,15 +959,15 @@ enum SafariBridge {
         guard _AXUIElementGetWindow(axWindows[windowIndex - 1], &cgID) == .success, cgID != 0 else {
             return nil
         }
-        return detectSpace(cgWindowID: cgID)
+        return WindowSpaces.of(cgID)
     }
 
-    /// The Space that the person looks at. A test seam: a person who changes it during a test run changes no result (#550).
-    @TaskLocal static var currentSpace: @Sendable () -> UInt64? = { getCurrentSpace() }
+    /// The Spaces that the person looks at. A test seam: a person who changes one during a test run changes no result (#550).
+    @TaskLocal static var shownSpaces: @Sendable () -> Set<UInt64>? = { WindowSpaces.shown() }
 
-    /// The Space of a window by its id, or by its position when the listing gave none. A test seam too.
-    @TaskLocal static var windowSpace: @Sendable (_ position: Int, _ id: Int?) -> UInt64? = { position, id in
-        id.flatMap { CGWindowID(exactly: $0) }.map { detectSpace(cgWindowID: $0) } ?? detectWindowSpace(windowIndex: position)
+    /// The Spaces of a window by its id, or by its position when the listing gave none. A test seam too.
+    @TaskLocal static var windowSpaces: @Sendable (_ position: Int, _ id: Int?) -> Set<UInt64>? = { position, id in
+        id.flatMap { CGWindowID(exactly: $0) }.flatMap { WindowSpaces.of($0) } ?? spaces(ofWindowAt: position)
     }
 
     /// Makes a tab the current one of its window and, with `raise`, brings that window and Safari to the front
@@ -5365,7 +5313,8 @@ enum SafariBridge {
     }
 
     /// File-dialog logs are delivered after the subprocess finishes, including
-    /// failure and timeout. Capture the request's writer before asynchronous I/O.
+    /// failure and timeout, and with them that the clipboard still has the path
+    /// of the file (#549). Capture the request's writer before asynchronous I/O.
     @discardableResult
     static func runFileDialogScript(
         _ script: String,
@@ -5378,6 +5327,7 @@ enum SafariBridge {
             return try await runShell("/usr/bin/osascript", ["-e", script], timeout: timeout,
                                       stderrWriter: { raw in
                 if let line = FileDialogDiagnostics.trace(raw) { writer(line) }
+                if let line = FileDialogDiagnostics.lostClipboard(raw) { writer(line) }
             })
         }
     }
@@ -5698,6 +5648,7 @@ enum SafariBridge {
         return """
                     -- Save user's clipboard
                     set oldClip to the clipboard
+                    set clipboardHasPath to false
                     set maxWait to \(pdfSave ? "60" : "10")
 
                     try
@@ -5726,7 +5677,11 @@ enum SafariBridge {
                             end if
                         end repeat
 
-                        -- Paste path via clipboard (fast, supports all characters)
+                        -- Paste path via clipboard (fast, supports all characters).
+                        -- It is logged first: a run that is stopped after this
+                        -- line cannot say it any more (#549).
+                        set clipboardHasPath to true
+                        log "\(FileDialogDiagnostics.clipboardTaken)"
                         set the clipboard to "\(path.escapedForAppleScript)"
                         \(pdfGuard)
                         keystroke "v" using command down
@@ -5745,16 +5700,23 @@ enum SafariBridge {
                             end if
                         end repeat
 
+                        -- Restore user's clipboard, before the wait for the
+                        -- file: a run is most often stopped there (#549).
+                        set the clipboard to oldClip
+                        set clipboardHasPath to false
+                        log "\(FileDialogDiagnostics.clipboardBack)"
+
                         delay 0.3
         \(pdfGuard)
         \(saveNameGuard)
         \(fileDialogConfirmationScript())
-
-                        -- Restore user's clipboard
-                        set the clipboard to oldClip
                     on error errMsg number errNum
-                        -- Always restore clipboard, even on unexpected errors
-                        set the clipboard to oldClip
+                        -- Restore the clipboard here too, unless it was not
+                        -- taken or is back: it can have something new by now
+                        if clipboardHasPath then
+                            set the clipboard to oldClip
+                            log "\(FileDialogDiagnostics.clipboardBack)"
+                        end if
                         error errMsg number errNum
                     end try
         """
