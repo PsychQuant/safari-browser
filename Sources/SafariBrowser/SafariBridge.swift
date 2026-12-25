@@ -780,13 +780,7 @@ enum SafariBridge {
                 _ = try await resolveNativeTarget(
                     from: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
                 guard let anchor = await readWindowAnchor(windowID: windowID) else {
-                    // #354 verify F4: an id an `exec --window N` step received names that N.
-                    throw SafariBrowserError.documentNotFound(
-                        pattern: "\(windowIDDescription(windowID, tab: nil, pinnedFrom: pinnedFrom)) (profile: \"\(profile)\")",
-                        availableDocuments: [
-                            "(could not read the current tab of window id \(windowID): no tabs, or Safari did not answer; "
-                                + "run `safari-browser documents --json` for window ids)",
-                        ])
+                    throw currentTabNotRead(ofWindowID: windowID, pinnedFrom: pinnedFrom, profile: profile)
                 }
                 return .anchoredCurrentTab(windowID: windowID, tabInWindow: anchor.currentTabIndex,
                                            profile: profile)
@@ -839,16 +833,23 @@ enum SafariBridge {
                 return .resolvedTab(windowID: windowID, tabInWindow: tab, rematch: nil, profile: profile)
             }
             guard let anchor = await readWindowAnchor(windowID: windowID) else {
-                throw SafariBrowserError.documentNotFound(
-                    pattern: windowIDDescription(windowID, tab: nil, pinnedFrom: pinnedFrom),
-                    availableDocuments: [
-                        "(could not read the current tab of window id \(windowID): no such window, no tabs, "
-                            + "or Safari did not answer; run `safari-browser documents --json` for window ids)",
-                    ])
+                throw currentTabNotRead(ofWindowID: windowID, pinnedFrom: pinnedFrom, profile: nil)
             }
             return .anchoredCurrentTab(windowID: windowID, tabInWindow: anchor.currentTabIndex,
                                        profile: profile)
         }
+    }
+
+    /// The error for a window id whose current tab could not be read. With a profile the window was found among those of
+    /// the profile before. #354 verify F4: an id that an `exec --window N` step received names that N.
+    static func currentTabNotRead(ofWindowID windowID: Int, pinnedFrom: TargetDocument.PinnedFrom?, profile: String?) -> SafariBrowserError {
+        let name = windowIDDescription(windowID, tab: nil, pinnedFrom: pinnedFrom), found = !(profile ?? "").isEmpty
+        return .documentNotFound(
+            pattern: name + (found ? " (profile: \"\(profile!)\")" : ""),
+            availableDocuments: [
+                "(could not read the current tab of window id \(windowID): \(found ? "" : "no such window, ")no tabs, "
+                    + "or Safari did not answer; run `safari-browser documents --json` for window ids)",
+            ])
     }
 
     // MARK: - Focus-existing (Group 8: open default)

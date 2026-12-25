@@ -23,13 +23,13 @@ final class ExecJSStepTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The step as the daemon runs it, whose answers have lost the whitespace at their ends.
-    private func step(_ code: String, in named: [String]? = nil, page: FakePage?, fake: JSCommandRoundTripTests.FakeSafari = .init(), state: String? = nil, secret: Bool = false) async -> Ran {
+    private func step(_ code: String, in named: [String]? = nil, own: [String] = [], page: FakePage?, fake: JSCommandRoundTripTests.FakeSafari = .init(), state: String? = nil) async -> Ran {
         page?.transport = .daemon
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:]), run = world(page, fake, state), target = named ?? target
         var ran = Ran()
         await DaemonRequestContext.$current.withValue(context) {
             await DaemonRequestContext.$appleScriptRunner.withValue(run) {
-                do { ran.value = try await InProcessStepDispatcher(tellsOfSeveralMatches: secret).dispatch(cmd: "js", args: [code], sharedTargetArgs: target) } catch { ran.error = message(error) }
+                do { ran.value = try await InProcessStepDispatcher().dispatch(cmd: "js", args: own + [code], sharedTargetArgs: target) } catch { ran.error = message(error) }
             }
         }
         ran.notes = context.diagnostics.joined()
@@ -121,16 +121,41 @@ final class ExecJSStepTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// Safari does not say which tab of the window is the current one. The command runs its code in the window all the same,
+    /// unless it was given the id of the window.
+    // spectra-scenario: script-exec / one answer for the same code / a window whose current tab cannot be read
+    func testAStepGoesOnOrStopsAsTheCommandDoesWhenTheCurrentTabIsNotKnown() async throws {
+        for (target, runs) in [(["--profile", "個人"], true), (["--window", "2"], true), (["--profile", "個人", "--window", "2"], true),
+                               (["--window", "9"], true), (["--window-id", "102"], false), (["--profile", "個人", "--window-id", "102"], false)] {
+            func fake() -> JSCommandRoundTripTests.FakeSafari { let fake = JSCommandRoundTripTests.FakeSafari(); fake.noWindowAnchors = true; return fake }
+            let (own, whole, other) = (fake(), fake(), fake())
+            let ran = try await command("1", in: target, page: nil, fake: other)
+            let stepped = await step("1", in: [], own: target, page: nil, fake: own), shared = await step("1", in: target, page: nil, fake: whole)
+            XCTAssertEqual(stepped, ran, "a target of the step: \(target)"); XCTAssertEqual(ran.value != nil, runs, "\(target): \(ran)")
+            XCTAssertEqual(ran.error?.contains("window id 102 (profile: "), runs ? nil : target.count > 2, "\(target): \(ran)")
+            XCTAssertEqual(shared.value, ran.value, "\(target)"); XCTAssertEqual(shared.error, ran.error, "\(target)")
+            for fake in [own, whole, other] { XCTAssertEqual(fake.javaScripts.count, runs ? 1 : 0, "\(target): \(fake.transcript)") }
+        }
+    }
+
     /// The first tab left the pattern before the code was sent, and another one is taken. A step that has a secret does not
     /// ride the daemon, so it says which one, as the command does.
     // spectra-scenario: script-exec / one answer for the same code / another tab of several
     func testAStepWithASecretSaysWhichTabItTookInTheEnd() async throws {
-        func fake() -> JSCommandRoundTripTests.FakeSafari { let fake = JSCommandRoundTripTests.FakeSafari(); fake.guardTripsOnFirstWrapperDispatches = 1; return fake }
-        let target = ["--url", "w1.example/5", "--first-match"]
-        let stepped = await step("1", in: target, page: nil, fake: fake(), secret: true), ran = try await command("1", in: target, page: nil, fake: fake())
-        XCTAssertEqual(stepped, ran)
-        XCTAssertEqual(stepped.notes.components(separatedBy: "w1.example/5").count > 2, true, stepped.notes)
-        let ridden = await step("1", in: target, page: nil, fake: fake())
+        func fake() -> JSCommandRoundTripTests.FakeSafari {
+            let fake = JSCommandRoundTripTests.FakeSafari(); fake.guardTripsOnFirstWrapperDispatches = 1; fake.tab5LeavesWithTheGuard = true; return fake
+        }
+        let target = ["--url", "w1.example/5", "--first-match"], code = "'s3cr3t'"
+        let ran = try await command(code, in: target, page: nil, fake: fake())
+        let notes = ExecSubprocessOutputTests.Output(), safari = fake()
+        let apart = SecretStepDispatcher(secrets: ScriptSecrets(["s3cr3t"]), processes: ScriptProcesses(
+            step: { _, _, _ in XCTFail("a secret went to a process"); return "" }, osascript: { _, script in try safari.respond(script) }),
+            note: { notes.append($0) }, environment: [BlockingDialogGate.optOutVariable: "1"])   // no look at a real Safari
+        let value = try await apart.dispatch(cmd: "js", args: [code], sharedTargetArgs: target)
+        XCTAssertEqual(value, ran.value); XCTAssertEqual(notes.text, ran.notes)
+        for tab in [5, 50] { XCTAssertTrue(ran.notes.contains("to window 1 tab \(tab) (of "), "\(tab): \(ran.notes)") }
+        XCTAssertTrue(safari.javaScripts.last?.contains("tab 50 of window id 101") == true, safari.transcript)
+        let ridden = await step(code, in: target, page: nil, fake: fake())
         XCTAssertEqual(ridden.value, ran.value); XCTAssertEqual(ridden.notes, "", "a known difference")
     }
 

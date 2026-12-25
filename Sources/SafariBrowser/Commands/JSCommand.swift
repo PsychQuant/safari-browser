@@ -79,10 +79,10 @@ struct JSCommand: AsyncParsableCommand {
 
     /// What the code gives, as `run` prints it; nil when the code took the page to another address. A `js` step that `exec`
     /// runs in its own process comes here as well (#283): there is one way to run code, so the same code has one answer.
-    /// Its target was settled before; `named` is the one that the user gave, for the error of a tab that is gone.
+    /// Its target was settled before, and against the profile. `given` is what the user gave.
     static func value(
-        of jsCode: String, in initialTarget: SafariBridge.TargetDocument, named: SafariBridge.TargetDocument? = nil, firstMatch: Bool,
-        warnWriter: ((String) -> Void)?, profile within: String? = nil, inChunks: Bool = false
+        of jsCode: String, in initialTarget: SafariBridge.TargetDocument, given: (target: SafariBridge.TargetDocument, profile: String?)? = nil,
+        firstMatch: Bool, warnWriter: ((String) -> Void)?, profile within: String? = nil, inChunks: Bool = false
     ) async throws -> String? {
         // Resolve once at the command boundary so (a) `--first-match`
         // multi-match fires its stderr warning at most once and (b)
@@ -99,12 +99,19 @@ struct JSCommand: AsyncParsableCommand {
         // `.windowTab` cost one full enumeration per step (six round-trips).
         // #255: the default path now needs one `do JavaScript` after the
         // anchor; `--large` / `--output` still issue several.
-        let documentTarget = try await SafariBridge.resolveToAnchoredTarget(
-            initialTarget,
-            firstMatch: firstMatch,
-            warnWriter: warnWriter,
-            profile: within
-        )
+        let documentTarget: SafariBridge.TargetDocument
+        do {
+            documentTarget = try await SafariBridge.resolveToAnchoredTarget(
+                initialTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: within)
+        } catch let error as SafariBrowserError {
+            // The current tab of a window could not be read. The command goes on without it when the user gave a position
+            // or a profile, and stops when they gave the id (#283).
+            guard let given, case .documentNotFound = error, case .windowID(let id, nil, let pinnedFrom) = initialTarget else { throw error }
+            switch given.target {
+            case .frontWindow, .windowIndex: documentTarget = initialTarget
+            default: throw SafariBridge.currentTabNotRead(ofWindowID: id, pinnedFrom: pinnedFrom, profile: given.profile)
+            }
+        }
         // #482: a window that Safari gives no id for is a number of Safari's own by now. The reads of the address would
         // count it within the profile once more.
         let profile: String?
@@ -122,7 +129,7 @@ struct JSCommand: AsyncParsableCommand {
             }
         } catch let error as SafariBrowserError {
             // A window id that was read for `--window N` knows that N, and what the user gave may not any more.
-            var original = named ?? initialTarget
+            var original = given?.target ?? initialTarget
             if case .windowID(_, _, .some) = initialTarget { original = initialTarget }
             throw Self.anchoredFailure(error, original: original, anchored: documentTarget)
         }

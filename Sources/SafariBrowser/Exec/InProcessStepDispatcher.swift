@@ -305,7 +305,8 @@ struct InProcessStepDispatcher: StepDispatcher {
                                            warn: { DaemonRequestContext.current?.emit($0) })
         }
         let resolved = cmd == "documents" ? target.resolve()
-            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart(for: .stepsDecide)).target
+            // `js` looks its window up once, so the note that it is looked up at each step is not for it (#283).
+            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart(for: .stepsDecide, note: cmd == "js" ? { _ in } : nil)).target
             : try await sharedResolution.resolve(args: effectiveTargetArgs, firstMatchNote: target.firstMatch ? { DaemonRequestContext.current?.emit($0) } : nil, {
                 try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target))
             })
@@ -324,11 +325,11 @@ struct InProcessStepDispatcher: StepDispatcher {
             // As the command runs it (#283): Safari takes a bare script for a program, where `return` is an error, and it
             // answers an error with nothing. `resolved` was checked against a `--profile` when it was settled.
             let say: @Sendable (String) -> Void = { DaemonRequestContext.current?.emit($0) }
-            let named = target.resolve(), tellOfTheOther = tellsOfSeveralMatches ? say : nil
+            let given = (target: target.resolve(), profile: target.resolveProfile()), tellOfTheOther = tellsOfSeveralMatches ? say : nil
             let value = try await JSCommand.$note.withValue(say) {
                 try await PageVisibilityWatch.$warn.withValue(say) {
                     try await PageVisibilityWatch.reading {
-                        try await JSCommand.value(of: code, in: resolved, named: named, firstMatch: target.firstMatch, warnWriter: tellOfTheOther)
+                        try await JSCommand.value(of: code, in: resolved, given: given, firstMatch: target.firstMatch, warnWriter: tellOfTheOther)
                     }
                 }
             }
