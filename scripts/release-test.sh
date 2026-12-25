@@ -1792,7 +1792,9 @@ grep -Fq -- "--repo Owner/Repo" "$C/stdout" && ok "32d the name of the repositor
 C="$(new_case origin-port)"
 "$REAL_GIT" -C "$C/repo" remote add origin https://github.com:x/o/r
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
-assert_lacks "32d https://github.com:x/o/r names no repository" "--repo" "$(grep 'gh release create' "$C/stdout" > "$C/gh-line"; echo "$C/gh-line")"
+grep 'gh release create' "$C/stdout" > "$C/gh-line"
+assert_has "32d the command that makes the release is printed" "gh release create" "$C/gh-line"
+assert_lacks "32d https://github.com:x/o/r names no repository" "--repo" "$C/gh-line"
 assert_has "32d the look at the keychain profile, which asks Apple, is said" "keychain profile" "$C/stdout"
 
 # 33. a guard binary older than one of the three files it is built from (the script run without make)

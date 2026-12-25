@@ -52,7 +52,7 @@ struct FindCommand: AsyncParsableCommand {
             })()
             """
         case "role":
-            byAttribute("role", "has === value")
+            byAttribute("role", "value !== '' && has === value")
         case "label":
             """
             (function(){

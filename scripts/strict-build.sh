@@ -16,9 +16,10 @@ command -v perl > /dev/null || { echo "strict-build: needs perl to read the outp
 cd "$(dirname "$0")/.." || exit 2
 STRICT=.build/strict
 LISTING=
-# One run at a time in a checkout: they share the folder. The lock is on a file of its own, because git replaces this
-# one when it changes. It ends with the process, however it ends; the builds do not inherit it (9<&- below).
-mkdir -p .build && exec 9>> .build/.strict-build.lock || exit 2
+# One run at a time in a checkout: they share the folder. The lock is on the folder of the checkout: git replaces this
+# file when it changes, and `make clean` deletes .build. It ends with the process, however it ends; the builds do not
+# inherit it (9<&- below).
+exec 9< . || exit 2
 perl -e 'use Fcntl ":flock"; open(my $f, "<&=", 9) or exit 1; exit 0 if flock($f, LOCK_EX | LOCK_NB);
   print STDERR "strict-build: waiting for another run in this checkout\n"; flock($f, LOCK_EX) or exit 1' \
   || { echo "strict-build: could not take the lock" >&2; exit 2; }
@@ -79,7 +80,8 @@ if [ "$LISTED_STATUS" != 0 ]; then
   echo "strict-build: that was the second build, which failed too; its warnings are:" >&2
 fi
 [ -z "$WARNINGS" ] || printf '%s\n' "$WARNINGS" >&2
-echo "strict-build: $(printf '%s' "$WARNINGS" | grep -c '^[^[:space:]]') warning(s) in that build (exit status $LISTED_STATUS)" >&2
+# The lines that belong to a warning are indented, or begin with "`- " (where the macro is used).
+echo "strict-build: $(printf '%s' "$WARNINGS" | grep -v '^`- ' | grep -c '^[^[:space:]]') warning(s) in that build (exit status $LISTED_STATUS)" >&2
 [ "$LISTED_STATUS" = 0 ] || echo "  It failed and stopped early: warnings of any file it had not compiled by then are missing from the list, in the same module too." >&2
 echo "  A newer toolchain can bring new warnings; they are fixed like any other." >&2
 exit 1

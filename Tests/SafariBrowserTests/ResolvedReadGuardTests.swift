@@ -943,24 +943,24 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     /// said that the element was found and the page changed (#474).
     // spectra-scenario: find-elements / A value with a quote / which element is clicked
     func testAValueOfFindIsComparedAsItIs() async throws {
-        let names = ["say \"hi\"", "a\\b", "x]", "it's", "two\nlines", "plain", "a \"plain\" one"]
-        func page() -> FakePage {
+        let names = ["", "say \"hi\"", "a\\b", "x]", "it's", "two\nlines", "plain", "a \"plain\" one"]
+        func page(_ attribute: String) -> FakePage {
             let page = pageWithAnElement()
             _ = page.evaluate("var hit = '', all = [" + names.map { "'\($0.escapedForJS)'" }.joined(separator: ",") + """
-                ].map(function(name) { var one = Object.create(el); one.getAttribute = function() { return name; }; one.click = function() { hit = name; }; return one; });
-                document.querySelectorAll = function() { return all; };
+                ].map(function(name) { var one = Object.create(el); one.getAttribute = function(n) { return n === '\(attribute)' ? name : null; }; one.click = function() { hit = 'clicked ' + name; }; return one; });
+                document.querySelectorAll = function(s) { return s === '[\(attribute)]' ? all : []; };
                 """)
             return page
         }
-        for name in names {
-            let role = page(), got = try await inTwoPages(["find", "role", name, "click"], leaves: 0, role, FakePage())
+        for name in names.dropFirst() {
+            let role = page("role"), got = try await inTwoPages(["find", "role", name, "click"], leaves: 0, role, FakePage())
             XCTAssertNil(got.error, name)
-            XCTAssertEqual(role.evaluate("hit"), name)
+            XCTAssertEqual(role.evaluate("hit"), "clicked " + name)
         }
         // A part of a placeholder is enough, the first one that has it is taken, and a role has to be the whole one.
         for (args, hit) in [(["placeholder", "\"hi"], "say \"hi\""), (["placeholder", "plain"], "plain"), (["role", "\"hi"], nil), (["placeholder", ""], nil), (["role", ""], nil)] {
-            let one = page(), got = try await inTwoPages(["find"] + args + ["click"], leaves: 0, one, FakePage())
-            XCTAssertEqual(one.evaluate("hit"), hit ?? "", "\(args)")
+            let one = page(args[0]), got = try await inTwoPages(["find"] + args + ["click"], leaves: 0, one, FakePage())
+            XCTAssertEqual(one.evaluate("hit"), hit.map { "clicked " + $0 } ?? "", "\(args)")
             guard hit == nil else { XCTAssertNil(got.error, "\(args)"); continue }
             guard case SafariBrowserError.elementNotFound? = got.error else { XCTFail("\(args): \(String(describing: got.error))"); continue }
         }

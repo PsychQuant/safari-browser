@@ -33,15 +33,20 @@ run
 check "code without warnings passes" [ "$RC" = 0 ]
 
 # the same warning in the same macro, at two places
+# spectra-scenario: build-and-install / A warning in a macro / two classes with the same deprecated type
 package '}
 @available(*, deprecated) public struct Old { public init() {} }
-@Observable public final class A { var x: Old? }
-@Observable public final class B { var x: Old? }
+@available(macOS 14, *) @Observable public final class A { var x: Old? }
+@available(macOS 14, *) @Observable public final class B { var x: Old? }
 func rest() {' ''
 perl -pi -e 's/^public func lib/import Observation\npublic func lib/' "$DIR/Sources/Lib/Lib.swift"
 run
+# The first build prints what the compiler says as it is; the list comes after the second one.
+sed '1,/building again without the flag/d' "$DIR/log" > "$DIR/list"
 check "a warning in a macro is listed with each place where the macro is used" \
-  sh -c '[ "$(grep -A1 "^macro expansion .*Old. is deprecated" "$1" | grep -o "Lib.swift:[56]:[0-9]*: note" | cut -d: -f2 | sort -u | tr "\n" " ")" = "5 6 " ]' - "$DIR/log"
+  sh -c '[ "$(grep -A1 "^macro expansion .*Old. is deprecated" "$1" | grep -o "Lib.swift:[56]:[0-9]*: note" | cut -d: -f2 | sort -u | tr "\n" " ")" = "5 6 " ]' - "$DIR/list"
+check "in a build that ends well" grep -q "in that build (exit status 0)" "$DIR/list"
+check "and each is counted once" grep -q ": $(grep -c '^[^[:space:]].*warning: .*Old. is deprecated' "$DIR/list") warning(s) in that build" "$DIR/list"
 
 package 'let inLibrary = 1' 'let inTests = 1'
 run
@@ -177,14 +182,24 @@ check "a warning of the linker is seen after it" [ "$RC" = 1 ]
 check "and is listed" grep -q "ld: warning:.*no/such/directory" "$DIR/log"
 check "and the second build of a killed run is cleared away" [ ! -e "$DIR/.build/strict-listing.killed" ]
 
-# two runs at once, also when git replaces the script in between
-bash "$DIR/scripts/strict-build.sh" > "$DIR/first" 2>&1 & FIRST=$!
-sleep 1
-cp "$DIR/scripts/strict-build.sh" "$DIR/scripts/new" && mv -f "$DIR/scripts/new" "$DIR/scripts/strict-build.sh"
-run
-wait "$FIRST"; FIRST=$?
-check "one of two runs at once waits for the other" grep -q "waiting for another run" "$DIR/log" "$DIR/first"
-check "and both list the warning" [ "$RC$FIRST$(cat "$DIR/log" "$DIR/first" | grep -c '^strict-build: .*with these warnings')" = 112 ]
+# two runs at once, also when git replaces the script in between, and when somebody deletes .build
+# spectra-scenario: build-and-install / Two strict builds at once / the script is replaced, or .build is deleted
+mkdir "$DIR/bin" # a first run that stays in its build until it is told to go on
+printf '%s\n' '#!/bin/bash' '[ "$1" != build ] || while [ ! -e "$GO" ]; do sleep 0.1; done' 'echo "warning: one"' > "$DIR/bin/swift"
+chmod +x "$DIR/bin/swift"
+for BETWEEN in 'mv -f "$DIR/scripts/new" "$DIR/scripts/strict-build.sh"' 'rm -rf "$DIR/.build"'; do
+  rm -f "$DIR/go"; cp "$DIR/scripts/strict-build.sh" "$DIR/scripts/new"
+  GO="$DIR/go" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/first" 2>&1 & FIRST=$!
+  until grep -q "swift build" "$DIR/first" 2>/dev/null; do sleep 0.1; done # it says so when it has the lock
+  eval "$BETWEEN"
+  GO="$DIR/go" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1 & SECOND=$!
+  WAITED=no; for _ in $(seq 100); do grep -q "waiting for another run" "$DIR/log" 2>/dev/null && { WAITED=yes; break; }; sleep 0.1; done
+  : > "$DIR/go"
+  wait "$FIRST"; FIRST=$?; wait "$SECOND"; SECOND=$?
+  check "the second of two runs waits for the first ($BETWEEN)" [ "$WAITED" = yes ]
+  check "and both say the warning ($BETWEEN)" [ "$FIRST$SECOND$(cat "$DIR/log" "$DIR/first" | grep -c '^strict-build: .*with these warnings')" = 112 ]
+done
+rm -rf "$DIR/bin" "$DIR/scripts/new"; mkdir -p "$DIR/.build"; echo kept > "$DIR/.build/marker"
 
 # a program whose linker warning is said while something else fails the build is not done with: it warns again
 # after the other thing is put right
