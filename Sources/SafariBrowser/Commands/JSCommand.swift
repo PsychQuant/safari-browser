@@ -33,6 +33,20 @@ struct JSCommand: AsyncParsableCommand {
         }
     }
 
+    /// What the code gives, as `run` would print it, for a caller in this process (#493); nil when the code took the page
+    /// to another address.
+    func value(of code: String) async throws -> String? {
+        try await PageVisibilityWatch.reading {
+            try await BlockingDialogGate.withSingleProbe { try await outcome(of: code) }
+        }
+    }
+
+    /// Where the notes of `value(of:)` go; stderr without it.
+    @TaskLocal static var note: (@Sendable (String) -> Void)?
+    private static func write(_ text: String) {
+        if let note { note(text) } else { FileHandle.standardError.write(Data(text.utf8)) }
+    }
+
     private func runCommand() async throws {
         let jsCode: String
         if let file {
@@ -45,6 +59,26 @@ struct JSCommand: AsyncParsableCommand {
             jsCode = code!
         }
 
+        // #82: the code navigated — reported, and there is no result. Printing nothing is right; writing
+        // nothing over a file the user named is too: `--output` used to truncate it to zero bytes and exit 0.
+        guard let result = try await outcome(of: jsCode) else {
+            if let output {
+                throw SafariBrowserError.appleScriptFailed(
+                    "The page navigated away while the code ran, so there is no result to write. \(output) was left as it was.")
+            }
+            return
+        }
+
+        if let output {
+            let path = (output as NSString).expandingTildeInPath
+            try result.write(toFile: path, atomically: true, encoding: .utf8)
+            FileHandle.standardError.write(Data("Written \(result.count) bytes to \(output)\n".utf8))
+        } else if !result.isEmpty {
+            print(result)
+        }
+    }
+
+    private func outcome(of jsCode: String) async throws -> String? {
         // Resolve once at the command boundary so (a) `--first-match`
         // multi-match fires its stderr warning at most once and (b)
         // downstream internal `doJavaScript` calls (store/read-length/
@@ -60,7 +94,8 @@ struct JSCommand: AsyncParsableCommand {
         // `.windowTab` cost one full enumeration per step (six round-trips).
         // #255: the default path now needs one `do JavaScript` after the
         // anchor; `--large` / `--output` still issue several.
-        let (initialTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
+        let (initialTarget, firstMatch, _) = target.resolveWithFirstMatch()
+        let warnWriter = Self.write
         let within = target.resolveProfile()
         let documentTarget = try await SafariBridge.resolveToAnchoredTarget(
             initialTarget,
@@ -75,35 +110,16 @@ struct JSCommand: AsyncParsableCommand {
         case .windowIndex, .windowTab: profile = nil
         default: profile = within
         }
-        let outcome: String?
         do {
             if large || output != nil {
-                outcome = try await runLargePath(jsCode, target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+                return try await runLargePath(jsCode, target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             } else {
-                outcome = try await runNonLargePath(
+                return try await runNonLargePath(
                     jsCode, target: documentTarget, firstMatch: firstMatch,
                     warnWriter: warnWriter, profile: profile)
             }
         } catch let error as SafariBrowserError {
             throw Self.anchoredFailure(error, original: initialTarget, anchored: documentTarget)
-        }
-
-        // #82: the code navigated — reported, and there is no result. Printing nothing is right; writing
-        // nothing over a file the user named is too: `--output` used to truncate it to zero bytes and exit 0.
-        guard let result = outcome else {
-            if let output {
-                throw SafariBrowserError.appleScriptFailed(
-                    "The page navigated away while the code ran, so there is no result to write. \(output) was left as it was.")
-            }
-            return
-        }
-
-        if let output {
-            let path = (output as NSString).expandingTildeInPath
-            try result.write(toFile: path, atomically: true, encoding: .utf8)
-            FileHandle.standardError.write(Data("Written \(result.count) bytes to \(output)\n".utf8))
-        } else if !result.isEmpty {
-            print(result)
         }
     }
 
@@ -434,7 +450,7 @@ struct JSCommand: AsyncParsableCommand {
     /// wrapper would have reported through are gone with the old document. Say
     /// so on stderr so stdout stays empty for scripts.
     static func reportNavigation(to url: String) {
-        FileHandle.standardError.write(Data(navigationNote(for: url).utf8))
+        write(navigationNote(for: url))
     }
 
     /// Pure message builder so the wording is testable without capturing stderr.

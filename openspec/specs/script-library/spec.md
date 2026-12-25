@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-493-named-scripts'. Update Purpose after archive.
+Scripts with a name: where they are kept, how one is saved, listed, shown and run, what its parameters are, and what happens to a secret. The steps themselves are those of `exec` (`script-exec`).
 
 ## Requirements
 

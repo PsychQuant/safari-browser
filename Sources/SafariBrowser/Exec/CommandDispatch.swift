@@ -1,3 +1,4 @@
+import ArgumentParser
 import Foundation
 
 /// Subprocess-based step dispatcher (v1 default). Spawns the same
@@ -73,6 +74,43 @@ enum CommandDispatch {
         (cmd.split(separator: " ").map(String.init) + args).prefix { $0 != "--" }.contains { word in
             TargetOptions.targetFlagNames.contains(String(word.prefix { $0 != "=" }))
         }
+    }
+
+    /// The target flags of a step with their values and `--first-match`, each as a word of its own, for another command
+    /// that is about the same tab (#493).
+    static func targetWords(cmd: String, args: [String]) -> [String] {
+        let words = Array((cmd.split(separator: " ").map(String.init) + args).prefix { $0 != "--" })
+        var found: [String] = [], index = 0
+        while index < words.count {
+            let word = words[index], parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            if word == "--first-match" {
+                found.append(word)
+            } else if TargetOptions.targetFlagNames.contains(parts[0]) {
+                if parts.count == 2 {
+                    found += parts[1].hasPrefix("-") ? [word] : parts
+                } else {
+                    found += words[index...].prefix(2)
+                    index += 1
+                }
+            }
+            index += 1
+        }
+        return found
+    }
+
+    /// Whether the words of a step begin with a command that a script can use, down to its subcommand (`storage local
+    /// get`). A word that is a reference is not known before the run (#493).
+    static func isCommand(cmd: String, args: [String]) -> Bool {
+        var words = (cmd.split(separator: " ").map(String.init) + args)[...]
+        guard let head = words.first, phase1Commands.contains(head) else { return false }
+        var command: any ParsableCommand.Type = SafariBrowser.self
+        while !command.configuration.subcommands.isEmpty {
+            guard let word = words.popFirst() else { return false }
+            if VariableStore.containsReference(word) { return true }
+            guard let next = command.configuration.subcommands.first(where: { $0._commandName == word }) else { return false }
+            command = next
+        }
+        return true
     }
 
     /// Executes the running `safari-browser` binary with the given

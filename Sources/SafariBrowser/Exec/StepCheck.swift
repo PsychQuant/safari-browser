@@ -35,27 +35,38 @@ struct StepCheck: Equatable {
 }
 
 extension ScriptInterpreter {
-    /// Nil when the page gives what the check expects, or else what it gave.
+    /// Nil when the page gives what the check expects, or else what it gave, or why it could not be asked. Only a
+    /// cancelled run throws: a check that cannot be asked holds no more than one that fails.
     func fault(of check: StepCheck, for step: ScriptStep, args: [String], sharedTargetArgs: [String], store: VariableStore) async throws -> String? {
-        let code = try await store.substitute(inCode: check.js), expected = try await store.substitute(check.equals)
-        let own = InProcessStepDispatcher.extractTargetArgs(args)
+        let code: String, expected: String
+        do {
+            code = try await store.substitute(inCode: check.js)
+            expected = try await store.substitute(check.equals)
+        } catch let error as ScriptDispatchError { return "`\(check.js)` could not be asked: \(error.message)" }
+        let target = CommandDispatch.targetWords(cmd: step.cmd, args: args)
+        let asked = code.hasPrefix("-") ? target + ["--", code] : [code] + target
         let deadline = ContinuousClock.now + .milliseconds(check.within)
         while true {
             try DaemonRequestContext.checkStillWanted()
             let seen: String
             do {
-                let value = try await dispatcher.dispatch(cmd: "js", args: [code] + own, sharedTargetArgs: own.isEmpty ? sharedTargetArgs : [])
-                if value == expected { return nil }
-                seen = "gave \(Self.quoted(value))"
+                let value = try await dispatcher.dispatch(cmd: "js", args: asked, sharedTargetArgs: sharedTargetArgs)
+                // By bytes: for Swift, two spellings of an accented letter are equal.
+                if value.utf8.elementsEqual(expected.utf8) { return nil }
+                seen = "gave \(quoted(value))"
             } catch let error as CancellationError {
                 throw error
+            } catch let error as ScriptDispatchError {   // the same at every try
+                return "`\(check.js)` could not be asked: \(error.message)"
             } catch {   // the page can be on its way to another one
-                seen = "failed: \(Self.quoted((error as? LocalizedError)?.errorDescription ?? "\(error)"))"
+                seen = "failed: \(quoted((error as? LocalizedError)?.errorDescription ?? "\(error)"))"
             }
-            if ContinuousClock.now >= deadline { return "`\(check.js)` \(seen), and not \(Self.quoted(expected))" }
+            if ContinuousClock.now >= deadline {
+                return (check.within > 0 ? "after \(check.within) ms " : "") + "`\(check.js)` \(seen), and not \(quoted(expected))"
+            }
             try await Task.sleep(nanoseconds: StepCheck.interval)
         }
     }
 
-    private static func quoted(_ text: String) -> String { "\"" + TerminalText.escaped(text, limit: 200) + "\"" }
+    private func quoted(_ text: String) -> String { "\"" + TerminalText.escaped(redact(text), limit: 200) + "\"" }
 }

@@ -1668,7 +1668,7 @@ A step can say what has to be true before it runs and after it ran, and the run 
  "after": {"js": "document.querySelector('.status').textContent", "equals": "Saved", "within": 10000}}
 ```
 
-The CLI asks for `after` again and again until its time, in milliseconds, is over. A timer inside of the page would run slowly in a tab that nobody sees.
+The CLI asks for `after` again and again until its time, in milliseconds, is over. A timer inside of the page would run slowly in a tab that nobody sees. The code runs in the tab of the step, and what it gives has to be the same text byte for byte. A check that cannot be asked ends the run as well, also with `"onError": "continue"`.
 
 ### Scripts with a name (`script`)
 
@@ -1696,7 +1696,7 @@ The file is what `exec` takes, or an object with a description and parameters ar
  "steps": [{"cmd": "fill", "args": ["#id", "$id"]}, {"cmd": "fill", "args": ["#pw", "$password"]}]}
 ```
 
-Parameters are checked before anything touches the page, and a value is never code. `--arg-env` takes a value from an environment variable and keeps it secret: it is in no argument of a process, the daemon does not get it, and the output has `(secret)` in its place. Only the steps that `exec` can run in one process take a secret (`fill`, `type`, `js`, `press`, `click`, `storage`, `get`), so not `wait` or `snapshot`. The exit code is 1 when a step ended the run. A script does not press native dialogs.
+Parameters are checked before anything touches the page, and a value is never code. A value that begins with `-` would be read as an option: write `{"cmd": "fill", "args": ["--", "#amount", "$amount"]}`; without the `--` such a run is refused before its first step. `--arg-env` takes a value from an environment variable and keeps it secret: it is in no argument of a process, the daemon does not get it, and the output has `(secret)` in its place. Only the steps that `exec` can run in one process take a secret (`fill`, `type`, `js`, `press`, `click`, `storage`, `get`), so not `wait` or `snapshot`. Give `--arg-env` the name of the variable without a `$`; with it your shell would put the secret into the command line. The exit code is 1 when a step ended the run. A script does not press native dialogs.
 
 ### Tab ownership marker (opt-in)
 

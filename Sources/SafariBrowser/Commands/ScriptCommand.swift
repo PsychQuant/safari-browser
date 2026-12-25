@@ -43,19 +43,28 @@ struct ScriptCommand: AsyncParsableCommand {
         }
 
         func run() async throws {
-            let entry = try folder.library.find(name)
+            let (output, stopped) = try await execute(library: folder.library, environment: ProcessInfo.processInfo.environment)
+            print(output)
+            if stopped { throw ExitCode.failure }
+        }
+
+        /// The run without what surrounds it, so that a test sees every process it starts and all that it says.
+        func execute(library: ScriptLibrary, environment: [String: String], processes: ScriptProcesses = ScriptProcesses(),
+                     note: @escaping ScriptProcesses.Note = { FileHandle.standardError.write(Data($0.utf8)) }) async throws -> (output: String, stopped: Bool) {
+            let entry = try library.find(name)
             if !entry.alsoAt.isEmpty {
                 let others = entry.alsoAt.map(\.rawValue).joined(separator: ", ")
-                FileHandle.standardError.write(Data("note: running the \(entry.location.rawValue) script \(entry.url.path); there is one with this name in: \(others).\n".utf8))
+                note("note: running the \(entry.location.rawValue) script \(entry.url.path); there is one with this name in: \(others).\n")
             }
             let script = try NamedScript(Data(contentsOf: entry.url), maxSteps: maxSteps)
-            let given = try script.values(arguments: arg, fromEnvironment: argEnv, environment: ProcessInfo.processInfo.environment)
+            let given = try script.values(arguments: arg, fromEnvironment: argEnv, environment: environment)
+            try await script.check(given)
             let secrets = ScriptSecrets(given.secrets)
             let target = ExecCommand.usesExecLevelTarget(script.steps, marked: false) ? try await self.target.pinWindowAtStart() : self.target
-            let dispatcher: any StepDispatcher = given.secrets.isEmpty ? SubprocessStepDispatcher() : SecretStepDispatcher(secrets: secrets)
-            let results = try await ScriptInterpreter(maxSteps: maxSteps, dispatcher: dispatcher, values: given.values).runSteps(script.steps, target: target)
-            print(StepResult.encodeArray(secrets.redacted(results)))
-            if Self.stopped(script.steps, results) { throw ExitCode.failure }
+            let results = try await ScriptInterpreter(
+                maxSteps: maxSteps, dispatcher: SecretStepDispatcher(secrets: secrets, processes: processes, note: note, environment: environment),
+                values: given.values, redact: secrets.redacted).runSteps(script.steps, target: target)
+            return (StepResult.encodeArray(secrets.redacted(results)), Self.stopped(script.steps, results))
         }
 
         /// Whether a step ended the run: its error with `onError: abort`, or a check of it that failed.

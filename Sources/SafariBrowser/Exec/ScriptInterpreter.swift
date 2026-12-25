@@ -10,17 +10,22 @@ struct ScriptInterpreter {
     let dispatcher: any StepDispatcher
     /// #493: names that have a value before the first step, the parameters of a script.
     let values: [String: String]
+    /// #493: takes the secrets of a run out of a text. A message that quotes a value cuts and escapes it, and after that
+    /// nobody finds the secret in it.
+    let redact: @Sendable (String) -> String
     /// The errors of a check. They end a run whatever `onError` says.
     static let checkCodes: Set = ["checkFailed", "readBackFailed"]
 
     init(
         maxSteps: Int = ScriptInterpreter.defaultMaxSteps,
         dispatcher: any StepDispatcher = SubprocessStepDispatcher(),
-        values: [String: String] = [:]
+        values: [String: String] = [:],
+        redact: @escaping @Sendable (String) -> String = { $0 }
     ) {
         self.maxSteps = maxSteps
         self.dispatcher = dispatcher
         self.values = values
+        self.redact = redact
     }
 
     /// Parses and executes a script document. Returns the result array
@@ -77,10 +82,7 @@ struct ScriptInterpreter {
                     } else {
                         value = try await store.substitute(arg)
                     }
-                    // The words of a page must not become an option of the step's command (#492). The script's own
-                    // `-` and what follows its `--` are its business; one `-` alone is a value for the parser.
-                    if value.unicodeScalars.first == "-", value != "-", arg.unicodeScalars.first != "-",
-                       !step.args.prefix(position).contains("--"), !step.cmd.split(separator: " ").contains("--") {
+                    if Self.readsAsOption(value, at: position, of: step) {
                         throw ScriptDispatchError.valueReadAsOption(arg)
                     }
                     collected.append(value)
@@ -109,7 +111,7 @@ struct ScriptInterpreter {
                 }
                 if let check = step.after,
                    let fault = try await fault(of: check, for: step, args: substitutedArgs, sharedTargetArgs: sharedTargetArgs, store: store) {
-                    results.append(.error(step: index, code: "readBackFailed", message: "the step ran, but after \(check.within) ms \(fault)"))
+                    results.append(.error(step: index, code: "readBackFailed", message: "the step ran, but \(fault)"))
                     break
                 }
                 results.append(.ok(step: index, value: value, varName: step.varName))
@@ -139,6 +141,13 @@ struct ScriptInterpreter {
         }
 
         return results
+    }
+
+    /// The words of a page must not become an option of the step's command (#492). The script's own `-` and what follows
+    /// its `--` are its business; one `-` alone is a value for the parser.
+    static func readsAsOption(_ value: String, at position: Int, of step: ScriptStep) -> Bool {
+        value.unicodeScalars.first == "-" && value != "-" && step.args[position].unicodeScalars.first != "-"
+            && !step.args.prefix(position).contains("--") && !step.cmd.split(separator: " ").contains("--")
     }
 
     /// Maps a `SafariBrowserError` case to a stable string code for the

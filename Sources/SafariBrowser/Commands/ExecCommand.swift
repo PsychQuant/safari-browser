@@ -110,7 +110,8 @@ struct ExecCommand: AsyncParsableCommand {
     /// that names no target flag of its own and is not `documents` (which lists every tab).
     static func usesExecLevelTarget(_ steps: [ScriptStep], marked: Bool) -> Bool {
         marked || steps.contains { step in
-            step.cmd != "documents" && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
+            // A check of a `documents` step looks at a tab, though the step does not (#493).
+            (step.cmd != "documents" || step.before != nil || step.after != nil) && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
         }
     }
 

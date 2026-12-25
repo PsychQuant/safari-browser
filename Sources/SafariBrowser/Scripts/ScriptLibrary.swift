@@ -104,8 +104,8 @@ struct ScriptLibrary {
         let target = try Self.file(name, in: folder)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let staged = folder.appendingPathComponent(".\(name).\(UUID().uuidString)")
-        try source.write(to: staged)
         defer { try? FileManager.default.removeItem(at: staged) }
+        try source.write(to: staged)
         guard renamex_np(staged.path, target.path, force ? 0 : UInt32(RENAME_EXCL)) == 0 else {
             let code = errno
             throw NamedScript.Problem(code == EEXIST ? "there is a script '\(name)' already (\(target.path)); --force replaces it"

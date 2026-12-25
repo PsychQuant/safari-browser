@@ -28,9 +28,14 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// Steps that use the exec-level arguments then get exactly that value (the id with its profile check, or
     /// the position if the id could not be read) and make no attempt of their own, so a read that succeeds
     /// later cannot move them to a window the marker was not wrapped on.
-    init(sharedTarget: TargetOptions? = nil) {
+    init(sharedTarget: TargetOptions? = nil, tellsOfSeveralMatches: Bool = false) {
         sharedWindowPin = SharedWindowPin(settled: sharedTarget)
+        self.tellsOfSeveralMatches = tellsOfSeveralMatches
     }
+
+    /// #493: whether `--first-match` says that several tabs match, as the command of the step does. A whole script in the
+    /// daemon does not (document-targeting).
+    private let tellsOfSeveralMatches: Bool
 
     /// Only a `--url` target (any matcher form) is effectively reused: it
     /// resolves to a tab that can be re-checked by its URL, while
@@ -180,7 +185,10 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// or misread while a child process running the CLI command honours or rejects it. A step
     /// outside this closed list of shapes is run by a child process, and so is the whole script
     /// (the client pre-flights with this; the dispatcher enforces it too, before resolving).
-    static func runsInProcess(cmd: String, args: [String]) -> Bool {
+    ///
+    /// `text` is what a script wrote behind `--`: arguments that are no options, whatever they begin with (#493). Only a
+    /// caller that has taken the `--` out gives them; a step that still has one is not of these shapes.
+    static func runsInProcess(cmd: String, args: [String], text: [String] = []) -> Bool {
         guard supportedCommands.contains(cmd) else { return false }
         // A target flag needs a value that is not another option: a child's parser reads
         // `--url --first-match` as a flag missing its value, while `stripTargetFlags` here would
@@ -196,24 +204,25 @@ struct InProcessStepDispatcher: StepDispatcher {
         }
         let hasTargetFlag = args.contains { TargetOptions.targetFlagNames.contains($0) }
         if args.contains("--first-match"), !hasTargetFlag { return false }
-        let rest = stripTargetFlags(args)
+        let front = stripTargetFlags(args), rest = front + text
+        let hasNoOption = !front.contains { $0.hasPrefix("-") }
         switch cmd {
         case "js":
             // Exactly the code; text that starts like an option is misread by a child's parser.
-            return rest.count == 1 && !rest[0].hasPrefix("-")
+            return rest.count == 1 && hasNoOption
         case "documents":
             // In-process is always JSON, and so is a `documents` child under exec (#220).
             return rest.isEmpty || rest == ["--json"]
         case "press":
             // As below, and the key must have a name: an empty key or one made only of `+` is reported
             // by the CLI command's own error, so a child process runs it.
-            return rest.count == 1 && !rest[0].hasPrefix("-") && rest[0].contains { $0 != "+" }
+            return rest.count == 1 && hasNoOption && rest[0].contains { $0 != "+" }
         case "click", "storage local get", "storage local remove",
              "storage session get", "storage session remove":
             // Exactly one positional; a value that starts like an option is misread by a child's parser (#219).
-            return rest.count == 1 && !rest[0].hasPrefix("-")
+            return rest.count == 1 && hasNoOption
         case "fill", "type", "storage local set", "storage session set":
-            return rest.count == 2 && !rest[0].hasPrefix("-") && !rest[1].hasPrefix("-")
+            return rest.count == 2 && hasNoOption
         default:
             return rest.isEmpty
         }
@@ -224,6 +233,10 @@ struct InProcessStepDispatcher: StepDispatcher {
         args: [String],
         sharedTargetArgs: [String]
     ) async throws -> String {
+        try await dispatch(cmd: cmd, args: args, text: [], sharedTargetArgs: sharedTargetArgs)
+    }
+
+    func dispatch(cmd: String, args: [String], text: [String], sharedTargetArgs: [String]) async throws -> String {
         // Cancelled before the step starts: nothing is resolved or dispatched for it.
         try Task.checkCancellation()
         BlockingDialogGate.shared.beginCommand()
@@ -234,13 +247,13 @@ struct InProcessStepDispatcher: StepDispatcher {
         // evidence and budget). The other in-process commands never had it as their own processes.
         if cmd == "js" {
             return try await BlockingDialogGate.withSingleProbe {
-                try await self.runStep(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs)
+                try await self.runStep(cmd: cmd, args: args, text: text, sharedTargetArgs: sharedTargetArgs)
             }
         }
-        return try await runStep(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs)
+        return try await runStep(cmd: cmd, args: args, text: text, sharedTargetArgs: sharedTargetArgs)
     }
 
-    private func runStep(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
+    private func runStep(cmd: String, args: [String], text: [String], sharedTargetArgs: [String]) async throws -> String {
 
         // Reconstruct the per-step target. If the step has its own
         // target flags, those override; otherwise use the shared exec
@@ -250,12 +263,12 @@ struct InProcessStepDispatcher: StepDispatcher {
         let effectiveTargetArgs = stepHasTargetFlag
             ? Self.extractTargetArgs(args)
             : sharedTargetArgs
-        let cmdArgs = Self.stripTargetFlags(args)
+        let cmdArgs = Self.stripTargetFlags(args) + text
 
         // A step that cannot run in-process must not pay for a resolution
         // first, nor report a resolution error instead of its own (verify R2).
         guard Self.supportedCommands.contains(cmd) else { throw ScriptDispatchError.unsupportedInExec(cmd) }
-        guard Self.runsInProcess(cmd: cmd, args: args) else {
+        guard Self.runsInProcess(cmd: cmd, args: args, text: text) else {
             throw ScriptDispatchError.unsupportedArguments(cmd)
         }
 
@@ -274,7 +287,7 @@ struct InProcessStepDispatcher: StepDispatcher {
         let resolveConcrete = { (options: TargetOptions) in
             try await SafariBridge.resolveWithAddress(
                 options.resolve(), firstMatch: options.firstMatch,
-                warnWriter: nil, profile: options.resolveProfile())
+                warnWriter: tellsOfSeveralMatches ? { DaemonRequestContext.current?.emit($0) } : nil, profile: options.resolveProfile())
         }
         let resolved = cmd == "documents" ? target.resolve()
             : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart()).target
