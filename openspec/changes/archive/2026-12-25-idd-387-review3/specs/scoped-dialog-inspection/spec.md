@@ -1,0 +1,181 @@
+## MODIFIED Requirements
+
+### Requirement: Stable scoped inspection
+Dialog list and dismiss SHALL accept a positive `--window-id`, `--window` and `--profile`, and no option that names a tab. Before they ask Safari for anything they SHALL refuse a `--window-id` or `--window` that is not positive, the two together, and a `--profile` that is empty, blank or holds control characters. `--profile` alone SHALL select the windows of that profile, and with `--window N` the N-th of them. The command SHALL look the windows up once and use their IDs from then on: each scan it makes, the one that the press is decided on included, SHALL be confined to these IDs. When no window is found for the options the command SHALL fail, SHALL NOT answer that there is no dialog, SHALL NOT name any other window, page or profile, and SHALL NOT advise an option that it does not have. When it has to ask Safari for the windows (`--window` or `--profile`), it SHALL report a locked or unavailable session first. Paired dismissal expectations SHALL select the window they name, which has to be in the scope of the options; conflicting IDs SHALL fail. The scanner SHALL completely enumerate bounded unique positive window IDs before traversing only the selected windows, and SHALL be incomplete when one of them is not among those it enumerated. Missing, duplicate, unreadable or changed target identity SHALL remain incomplete. It SHALL NOT fall back to another window or a positional index.
+
+#### Scenario: Unrelated window traversal fails
+- **WHEN** window 42 has a complete native confirm and window 99 has unreadable descendants or an unrelated AXDialog
+- **THEN** inspection scoped to 42 returns its dialog without reading window 99 descendants
+- **AND** an unscoped incomplete or ambiguous scan still refuses dismissal
+
+##### Example: the other window cannot be read
+
+- **GIVEN** window 42 with a confirm that has "Cancel" and "Continue", and window 99 whose tree cannot be read
+- **WHEN** the scan is confined to window 42
+- **THEN** it is complete and has that one confirm, and a scan of all windows is incomplete
+
+#### Scenario: Target identity cannot be established
+- **WHEN** enumeration is truncated, an ID cannot be read, IDs are duplicated, or target 42 disappears or changes identity
+- **THEN** no decision or press is authorized
+
+##### Example: identities that are refused
+
+| Windows | `--window-id` | Result |
+| ------- | ------------- | ------ |
+| 42 and 99 | 777 | incomplete |
+| 42 and 42 | 42 | incomplete |
+| 42 and one without an id | 42 | incomplete |
+| 42, and 99 when it is asked again | 42 | incomplete |
+
+#### Scenario: The command confines the scan
+- **WHEN** window 42 has a complete native confirm, window 99 cannot be read, and a command is given window 42
+- **THEN** each scan that the command makes is confined to window 42
+
+##### Example: list with and without the option
+
+- **GIVEN** those two windows
+- **WHEN** `dialog list --window-id 42` runs, and then `dialog list`
+- **THEN** the first prints the dialog and the second fails as incomplete
+
+##### Example: the read before the press
+
+- **GIVEN** those two windows
+- **WHEN** `dialog dismiss --window-id 42 --button Continue` runs, or the same with `--expect-window-id 42 --expect-message "Source Body"` in place of `--window-id`
+- **THEN** the read that the press is decided on is confined to window 42
+
+#### Scenario: Options that name no window
+- **WHEN** a command is given an option of the scope that cannot name a window
+- **THEN** it fails before it asks Safari for anything, and says which option it is
+
+##### Example: what is refused
+
+| Options | The error says |
+| ------- | -------------- |
+| `--window 0`, `--window=-1` | `--window must be a positive number` |
+| `--window-id 0` | `--window-id must be a positive` … |
+| `--window 1 --window-id 42` | that the two exclude each other |
+| `--profile ""`, `--profile " "`, a name with a control character (U+001B, U+007F or U+009B, for example) | `--profile needs the name of a profile` … |
+| `--url a` | that there is no such option |
+
+#### Scenario: A profile or a numbered window
+- **WHEN** a command is given `--profile` or `--window`
+- **THEN** it looks only at the windows that these select, and fails when they select none
+
+##### Example: what each option looks at
+
+- **GIVEN** window 99 (Home) in front, which cannot be read, then window 42 (Work) with a confirm that has "Cancel" and "Continue", and window 43 (Work)
+- **WHEN** `dialog list` and `dialog dismiss --button Continue` run with `--profile Work`, `--window 2`, `--window 1 --profile Work` or `--window-id 42 --profile Work`
+- **THEN** the first prints the dialog and suggests `dialog dismiss --window-id 42`, and the second presses "Continue"
+- **AND** without an option, with `--window 1` or with `--profile Home`, both are incomplete and nothing is pressed
+
+##### Example: nothing to look at
+
+- **GIVEN** those windows
+- **WHEN** a command is given `--profile Play`, `--window 9`, `--window 3 --profile Work` or `--window-id 99 --profile Work`
+- **THEN** it fails and says that this window, or a window of this profile, is not there, and names neither Home, a page, `--url` nor `--tab-in-window`
+- **AND** when a third window of Work has no ID, or is not among the enumerated ones, `--profile Work` is incomplete, and so is `--window 3 --profile Work` when it has none; nothing is pressed
+
+##### Example: none and several in a profile
+
+- **GIVEN** no dialog in the windows of Work, or one in each of the two
+- **WHEN** a command is given `--profile Work`
+- **THEN** without a dialog `dialog list` prints the line `the windows of profile "Work"` and "no blocking dialog found", and `dialog dismiss` fails with "no blocking dialog found in the windows of profile "Work""
+- **AND** with two, both fail with an error that counts two dialogs in these windows and gives their text
+
+##### Example: a locked screen
+
+- **GIVEN** a locked session
+- **WHEN** a command is given `--profile Play`, `--window 9`, `--window 9 --profile Work` or `--window-id 42`
+- **THEN** it says that the session is locked, and nothing is pressed
+
+##### Example: the expected window is outside
+
+- **GIVEN** those windows
+- **WHEN** `dialog dismiss --button Continue --expect-window-id 42 --expect-message "Source Body"` runs with `--profile Work`, and with `--profile Home` or `--window 1`
+- **THEN** the first presses "Continue", also when window 43 has a dialog too, and the others press nothing
+
+### Requirement: Scoped reporting and handoff
+Listing and post-press reporting SHALL identify an explicitly selected scope. When a scope was selected and a dialog is still there after a press, the report SHALL name the window that has it, because the scope can be several windows. Incomplete and no-candidate diagnostics SHALL explain the native AX visibility boundary and human handoff when a visible dialog remains. They SHALL NOT recommend repeated identical inspection or replaying the page action as recovery. Without a scope, listing and dismissal SHALL print no window id and SHALL NOT suggest a scoped dismissal, which would drop the check that no other window has a dialog. An error about several dialogs SHALL name the scope and give the text of each, when there is a scope, and SHALL then not suggest closing another window; without one it SHALL give no text, which can come from the windows of any profile, and name the options that select a scope. The two warnings that a window has a dialog, or could not be inspected, SHALL give the listing command with the window's id when it is known. An error or a report after a press that several dialogs are there, or that none was found, SHALL name the scope when there is one. Other messages of the two commands that say to run `dialog list` SHALL say to give the same `--window-id`, `--window` or `--profile`, if one was given. The hint about a background tab, and the refusal to navigate a page under a dialog, SHALL give the listing command with the window's id when it is known. A dialog that was found in one window and is in another one when it is read for the press SHALL be reported as such.
+
+#### Scenario: Visible but unexposed card
+- **WHEN** Safari displays a card that the supported native AX traversal cannot identify
+- **THEN** the command reports its inspection limitation and directs manual handling rather than guessing a button
+
+##### Example: the message of an incomplete inspection
+
+- **GIVEN** an inspection that is incomplete
+- **WHEN** its error is printed
+- **THEN** it names `--window-id` and handling the dialog manually, and does not say to run `dialog list` again
+
+#### Scenario: No scope was given
+- **WHEN** `dialog list` or `dialog dismiss` runs without `--window-id`, `--window`, `--profile` and `--expect-window-id`, and one window has a dialog
+- **THEN** its output names no window, and the command it suggests has no `--window-id`
+
+##### Example: list and dismiss of all windows
+
+- **GIVEN** window 42 with a confirm that says "Source Body" and has "Cancel" and "Continue"
+- **WHEN** `dialog list` runs, and then `dialog dismiss --button Continue`
+- **THEN** the listing is the message, the buttons and `safari-browser dialog dismiss --button "<title>"`, and neither command prints a window id
+
+#### Scenario: Two dialogs in the scope
+- **WHEN** a scan finds more than one dialog
+- **THEN** the error says in which window it looked when a window was given
+
+##### Example: what the error says
+
+| Scope | Names the window | Suggests closing the extra window |
+| ----- | ---------------- | --------------------------------- |
+| window 42 | yes | no |
+| none | no | yes |
+
+##### Example: no text without a scope
+
+- **GIVEN** a confirm that says "Source Body" in window 42, and a sheet in window 99
+- **WHEN** `dialog list` or `dialog dismiss --button Continue` runs without a scope
+- **THEN** the error counts two dialogs, names `--profile`, and does not contain "Source Body"
+
+#### Scenario: A warning about a known window
+- **WHEN** a command warns that a window has a dialog, or that a window could not be inspected
+- **THEN** the warning ends with the listing command for that window
+
+##### Example: what it says to run
+
+| Window | Ends with |
+| ------ | --------- |
+| id 42 | `safari-browser dialog list --window-id 42` |
+| the front window, id unknown | `safari-browser dialog list` |
+
+#### Scenario: After the press
+- **WHEN** a button was pressed and the scope is read again
+- **THEN** the report says what is there now, and names the scope when there is one
+
+##### Example: what is said
+
+| Found after the press | Scope | Standard output ends with |
+| --------------------- | ----- | ------------------------- |
+| two dialogs | none | "pressed; more than one dialog is now present — run `dialog list`" |
+| two dialogs | window 42 | "pressed; more than one dialog is now present in Safari window id 42; inspect Safari before another action" |
+| none | none | "pressed; no dialog remains" |
+| none | window 42 | the scope, and "pressed; no dialog remains" |
+| an incomplete answer | none | "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press." |
+
+Without a dialog, and after an incomplete answer, standard error says that Safari does not expose every dialog.
+
+##### Example: another window of the profile
+
+- **GIVEN** windows 42 and 43 of the profile Work, a confirm in 42, and a sheet with the text `Second question` that is in 43 after the press
+- **WHEN** `dialog dismiss --button Continue --profile Work` runs
+- **THEN** standard output begins with `Safari window id 42` and ends with `pressed; a dialog is still present in Safari window id 43: "Second question"`
+
+#### Scenario: Nothing is found
+- **WHEN** a complete scan finds no dialog
+- **THEN** the answer names the scope when there is one, and says that Safari does not expose every dialog
+
+##### Example: list and dismiss
+
+| Command | Says |
+| ------- | ---- |
+| `dialog list` | "no blocking dialog found", and the note on standard error |
+| `dialog list --window-id 42` | the scope and "no blocking dialog found", and the note on standard error |
+| `dialog dismiss --button OK` | fails with "no blocking dialog found." and the note |
+| `dialog dismiss --button OK --window-id 42` | fails with "no blocking dialog found in Safari window id 42." and the note |

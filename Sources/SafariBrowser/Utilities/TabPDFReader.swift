@@ -16,8 +16,8 @@ import Foundation
 /// Safari 27.3 and WebKit). The verdict is reported and the bytes are kept for every verdict. A page no service
 /// worker controls never calls `performance`.
 ///
-/// The scripts written here contain no address, because a script is an `osascript` argument, part of a timeout
-/// message and a daemon log entry; the page reports back only the protocol, host and path. Finding the tab is
+/// The scripts written here contain no address, because a script is an `osascript` argument, which
+/// the list of processes shows, and a daemon log entry; the page reports back only the protocol, host and path. Finding the tab is
 /// separate: `--url` reads the tabs' URLs as every command does.
 ///
 /// What it saves is what the fetch answers: without the flag, and with it while WebKit holds the document, that is
