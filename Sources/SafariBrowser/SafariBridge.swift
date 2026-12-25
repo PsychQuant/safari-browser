@@ -1127,22 +1127,32 @@ enum SafariBridge {
         target: TargetDocument,
         timeout: TimeInterval = SafariBridge.defaultProcessTimeout,
         dialogKey: BlockingDialogGate.WindowKey? = nil,
+        dialogReplacesTimeout: Bool = true,
         diagnosticTarget: BackgroundTabDiagnosticTarget? = nil,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
     ) async throws -> String {
+        /// The lines about a dialog that can be the cause of a timeout.
+        func explainTimeout(refusing: Bool) throws {
+            guard let key = dialogKey else { return }
+            let gate = BlockingDialogGate.shared
+            let after = gate.check(key, forceRefresh: true)
+            if refusing { try gate.throwIfBlocked(key) }
+            if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
+                emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
+            } else if let line = gate.otherWindowLine(than: key, after: after) {
+                emitDiagnosticLine(line, warnWriter: warnWriter)
+            }
+        }
         do {
             return try await runAppleScript(script, timeout: timeout)
+        } catch let error as DaemonClient.Error where error.isTimeout {
+            // The error stays: it says that the script may have run in the daemon.
+            try explainTimeout(refusing: false)
+            throw error
         } catch let error as SafariBrowserError {
             if case .processTimedOut = error {
-                if let key = dialogKey {
-                    let gate = BlockingDialogGate.shared
-                    let after = gate.check(key, forceRefresh: true)
-                    try gate.throwIfBlocked(key)
-                    if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
-                        emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
-                    }
-                }
+                try explainTimeout(refusing: dialogReplacesTimeout)
                 await emitBackgroundTabHint(for: diagnosticTarget, after: .timeout, warnWriter: warnWriter)
             }
             // Only translate when the error is "document not found" from a
@@ -1359,6 +1369,7 @@ enum SafariBridge {
         // listed, matching the read-only getter behavior.
         let mark = "__sbLeftPDF_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let navigate = navigationScript(url: url, docRef: docRef, mark: mark)
+        // A timeout stays one, whatever dialog is found then (#489): the navigation may have been sent.
         // #494: last, and only when asked for.
         let show = foreground ? showScript(docRef) : ""
         let answer: String
@@ -1376,7 +1387,7 @@ enum SafariBridge {
                 \(show)
                     return _left
                 end tell
-                """, target: target)
+                """, target: target, dialogKey: resolved.key, dialogReplacesTimeout: false)
         } else {
             answer = try await runTargetedAppleScript("""
                 tell application "Safari"
@@ -1390,7 +1401,7 @@ enum SafariBridge {
                         return _left
                     end if
                 end tell
-                """, target: target)
+                """, target: target, dialogKey: resolved.key, dialogReplacesTimeout: false)
         }
         if answer.hasPrefix(leftPDFMark) {
             let left = pdfThatWasLeft(answer, docRef: docRef)
