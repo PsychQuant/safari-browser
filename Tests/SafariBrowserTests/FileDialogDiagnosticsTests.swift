@@ -29,6 +29,71 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file))
     }
 
+    /// The script as it is, with a variable for the clipboard and without the keys and the panels.
+    private func withoutADialog(focus: Bool = true, panelCloses: Bool = true, confirm: String) -> String {
+        var script = SafariBridge.fileDialogNavigationScript(path: "/tmp/the file.txt")
+        for (old, new) in [("set oldClip to the clipboard", "set oldClip to clip"), ("set the clipboard to", "set clip to"),
+                           ("if not frontmost then\n", "if \(!focus) then\n"), ("keystroke \"g\" using {command down, shift down}", ""),
+                           ("keystroke \"v\" using command down", "log \"pasted \" & clip"), ("keystroke return", ""),
+                           ("repeat until exists sheet 1 of sheet 1 of front window", "repeat until true"),
+                           ("repeat until not (exists sheet 1 of sheet 1 of front window)", "repeat until \(panelCloses)"),
+                           ("set maxWait to 10", "set maxWait to 900"), (SafariBridge.fileDialogConfirmationScript(), confirm)] {
+            XCTAssertTrue(script.contains(old), "the script has it no more: \(old)")
+            script = script.replacingOccurrences(of: old, with: new)
+        }
+        return "set clip to \"mine\"\ntry\n\(script)\non error e\nlog \"failed \" & e\nend try\nlog \"at the end \" & clip"
+    }
+
+    // spectra-scenario: file-upload / Clipboard preserved during upload / when it is put back
+    func testTheClipboardIsBackBeforeTheFileIsConfirmedAndIsNotWrittenTwice() async throws {
+        let pasted = "pasted /tmp/the file.txt", taken = FileDialogDiagnostics.clipboardTaken, back = FileDialogDiagnostics.clipboardBack
+        for (what, script, said) in [
+            ("all goes well", withoutADialog(confirm: "log \"confirm \" & clip"), [taken, pasted, back, "confirm mine", "at the end mine"]),
+            // The person copied something meanwhile, and then the confirmation fails.
+            ("a new clip", withoutADialog(confirm: "set clip to \"new\"\nerror \"no button\""), [taken, pasted, back, "failed no button", "at the end new"]),
+            ("Safari is not in front", withoutADialog(focus: false, confirm: ""), ["failed Safari lost focus before keystrokes — aborting to avoid sending keys to wrong application", "at the end mine"]),
+        ] {
+            let captured = Capture()
+            try await SafariBridge.runShell("/usr/bin/osascript", ["-e", script], stderrWriter: { captured.append($0) })
+            XCTAssertEqual(captured.values.joined().split(separator: "\n").map(String.init), said, what)
+            // None of it is about a clipboard that was lost, and the lines about it are not for the person.
+            let shown = Capture()
+            try await reallyRun(script, warnWriter: { shown.append($0) })
+            XCTAssertEqual(shown.values.count, 1, "\(what): \(shown.values)")
+            XCTAssertTrue(shown.values.joined().contains("at the end") && !shown.values.joined().contains(taken) && !shown.values.joined().contains(back), "\(what): \(shown.values)")
+        }
+    }
+
+    /// The error of `osascript` is all that it wrote, so what the script says to this program would be in it.
+    // spectra-scenario: file-upload / Clipboard preserved during upload / when a step after that fails
+    func testTheErrorOfAFailedScriptHasNothingAboutTheClipboard() async throws {
+        let script = withoutADialog(confirm: "error \"no button\"").replacingOccurrences(of: "log \"failed \" & e", with: "error e")
+        do {
+            try await reallyRun(script, warnWriter: { _ in })
+            XCTFail("the script fails")
+        } catch SafariBrowserError.appleScriptFailed(let message) {
+            XCTAssertTrue(message.contains("no button"), message)
+            XCTAssertFalse(message.contains(FileDialogDiagnostics.clipboardTaken) || message.contains(FileDialogDiagnostics.clipboardBack), message)
+        }
+    }
+
+    // spectra-scenario: file-upload / Clipboard preserved during upload / when the time is over
+    func testAScriptThatIsStoppedWithThePathInTheClipboardIsSaid() async throws {
+        let script = withoutADialog(panelCloses: false, confirm: "")
+        for limit in Self.limits.dropFirst() {
+            let captured = Capture()
+            do {
+                try await reallyRun(script, timeout: limit, warnWriter: { captured.append($0) })
+                return XCTFail("Expected timeout")
+            } catch let error as SafariBrowserError {
+                guard case .processTimedOut = error else { return XCTFail("Wrong error: \(error)") }
+                if captured.values.isEmpty, limit != Self.limits.last { continue }
+                XCTAssertTrue(captured.values.last?.contains("What was in the clipboard before is lost") == true, "\(captured.values)")
+                return
+            }
+        }
+    }
+
     /// In the program itself nothing takes the place of the script (#567).
     func testOutsideOfATestTheScriptOfAFileDialogRuns() throws {
         XCTAssertNil(SafariBridge.defaultFileDialogStandIn(inATest: false))

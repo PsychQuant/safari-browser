@@ -113,7 +113,7 @@ safari-browser 預設行為應貼近人類用 Safari 的心智模型。**與 Non
   | 3 | Different window, same Space | tab-switch，之後才把視窗移到最前（抬升會重新編號視窗）| Passively (stderr warning) |
   | 4 | Different macOS Space | 不跨 Space raise，改開 new tab 在當前 Space；帶 `--profile` 時開在該 profile 最前面的視窗。該視窗本來就有這一頁時只切分頁、不抬升 | Non-interfering；只切分頁時為 Passively (stderr note) |
 
-  Space detection 透過私 SPI `CGSGetActiveSpace` / `CGSGetWindowWorkspace`；讀不到時（權限不足，或 macOS 27.4 上一律如此，#473）fallback 到 Layer 3（保守）。
+  Space detection 在 `WindowSpaces`：視窗的 Space 用私有的 `CGSCopySpacesForWindows`，每個螢幕目前的 Space 用 `CGSCopyManagedDisplaySpaces`，都以 `dlsym` 取得、不需要權限；任一螢幕正顯示視窗的任一 Space 就算在這裡（#473）。原本的 `CGSGetWindowWorkspace` 在 macOS 27 對每個視窗都回 0。讀不到時 fallback 到 Layer 3（保守）並在 stderr 說明。`WindowSpacesTests` 直接問這台 Mac，系統改掉時會失敗。
 
 完整規範：`openspec/specs/human-emulation/spec.md`（tab-targeting-v2 archive 後生成）
 
