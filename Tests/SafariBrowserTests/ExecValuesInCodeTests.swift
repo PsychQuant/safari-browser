@@ -163,17 +163,18 @@ final class ExecValuesInCodeTests: XCTestCase {
             XCTAssertEqual(results.components(separatedBy: "referenceIsNotAValue").count, 3, results)
             // The option in `cmd` is the same option.
             let inCommand = Recorder(title: "x")
-            _ = try await ScriptInterpreter(dispatcher: inCommand).run(
+            let stopped = try await ScriptInterpreter(dispatcher: inCommand).run(
                 source: #"[{"cmd":"get title","var":"t"},{"cmd":"wait --js","args":["\#(condition)"]}]"#, target: try TargetOptions.parse([]))
             XCTAssertEqual(inCommand.sent, [[]], condition)
+            XCTAssertEqual(stopped.last?.errorCode, "referenceIsNotAValue", condition)
             XCTAssertTrue(results.contains("a parenthesis that has no other half"), results)
         }
         // What is no statement of its own and what has no value in it goes on as it is written.
-        for condition in ["[$t, 1].length", "({a: $t}).a", "f(...[$t])"] {
+        for condition in ["[$t, 1].length", "({a: $t}).a", "f(...[$t])", "return true", "1); (1", "return ${raw:t}"] {
             let recorder = Recorder(title: "x")
             _ = try await ScriptInterpreter(dispatcher: recorder).run(
                 source: #"[{"cmd":"get title","var":"t"},{"cmd":"wait","args":["--js","\#(condition)"]}]"#, target: try TargetOptions.parse([]))
-            XCTAssertEqual(recorder.sent.last?.last, condition.replacingOccurrences(of: "$t", with: "\"x\""))
+            XCTAssertEqual(recorder.sent.last?.last, condition.replacingOccurrences(of: "${raw:t}", with: "x").replacingOccurrences(of: "$t", with: "\"x\""))
         }
         let recorder = Recorder(title: "x")
         let source = #"[{"cmd":"get title","var":"t"},{"cmd":"wait","args":["--js","document.title !== $t // changed"]},{"cmd":"js","args":["return $t;"]}]"#
@@ -194,6 +195,7 @@ final class ExecValuesInCodeTests: XCTestCase {
                 XCTAssertEqual(results.last?.errorCode, "valueReadAsOption", "\(cmd) \(value)")
                 // The whole message: it names the argument as it was written, and nothing of what was captured.
                 XCTAssertEqual(results.last?.errorMessage, ScriptDispatchError.valueReadAsOption(written).message)
+                XCTAssertTrue(results.last?.errorMessage?.hasPrefix("the argument \(written) begins with `-`") == true, "\(results)")
                 let message = ScriptDispatchError.valueReadAsOption(written).message
                 XCTAssertTrue(message.contains("\"--\" in front") && message.contains("--url=$v"), "how to write a value, and that of an option: \(message)")
             }
