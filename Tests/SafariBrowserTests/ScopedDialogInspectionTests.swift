@@ -16,7 +16,7 @@ final class ScopedDialogInspectionTests: XCTestCase {
 
     private func scan(_ p: Provider, id: Int? = 42,
                       scanner: DialogTreeScanner<Provider> = .init(), budget: TimeInterval = 0.7) -> DialogTreeSnapshot<Int> {
-        scanner.scan(provider: p, deadline: .now() + budget, targetWindowID: id)
+        scanner.scan(provider: p, deadline: .now() + budget, targetWindowIDs: id.map { [$0] })
     }
 
     // spectra-scenario: scoped-dialog-inspection / Unrelated window traversal fails / the other window cannot be read
@@ -69,11 +69,11 @@ final class ScopedDialogInspectionTests: XCTestCase {
         let probe = GlobalDialogProbe { provider }
         XCTAssertEqual(probe.observe().scanResult, .inspectionIncomplete)
         XCTAssertNil(probe.observe().singleDialogWindowID)
-        let scoped = probe.observe(windowID: 42)
+        let scoped = probe.observe(windowIDs: [42])
         XCTAssertEqual(scoped.singleDialogWindowID, 42)
         XCTAssertEqual(scoped.scanResult, .one(.init(message: "Source Body", buttons: ["Cancel", "Continue"])))
-        XCTAssertNil(probe.observe(windowID: 99).singleDialogWindowID)
-        XCTAssertEqual(probe.scan(budget: 0, windowID: 42), .inspectionIncomplete)
+        XCTAssertNil(probe.observe(windowIDs: [99]).singleDialogWindowID)
+        XCTAssertEqual(probe.scan(budget: 0, windowIDs: [42]), .inspectionIncomplete)
     }
 
     // spectra-scenario: scoped-dialog-inspection / Target identity cannot be established / identities that are refused
@@ -90,7 +90,7 @@ final class ScopedDialogInspectionTests: XCTestCase {
         XCTAssertEqual(scan(unknown).scanResult, .inspectionIncomplete)
         XCTAssertEqual(scan(p, scanner: .init(maxWindows: 1)).scanResult, .inspectionIncomplete)
         XCTAssertEqual(DialogTreeScanner<ChangingIdentity>().scan(
-            provider: ChangingIdentity(), deadline: .now() + 1, targetWindowID: 42).scanResult, .inspectionIncomplete)
+            provider: ChangingIdentity(), deadline: .now() + 1, targetWindowIDs: [42]).scanResult, .inspectionIncomplete)
     }
 
     func testIncompleteTargetAndBudgetLimitsNeverDecideOrPress() {
@@ -147,12 +147,15 @@ final class ScopedDialogInspectionTests: XCTestCase {
 
     /// A provider is confined to one scanner invocation, as are native AX nodes.
     private final class ChangingIdentity: DialogProbeProvider, @unchecked Sendable {
-        let base = DialogTreeScannerTests.dialog
+        /// Of the window at `node` the id is another one when it is read again.
+        let base: DialogTreeScannerTests.Provider, node: Int
         var idReads = 0
+        init(_ base: DialogTreeScannerTests.Provider = DialogTreeScannerTests.dialog, node: Int = 1) { self.base = base; self.node = node }
         func windows(timeout: Float) throws -> [Int] { try base.windows(timeout: timeout) }
         func windowID(_ node: Int, timeout: Float) throws -> Int {
+            guard node == self.node else { return try base.windowID(node, timeout: timeout) }
             idReads += 1
-            return idReads == 1 ? 42 : 99
+            return idReads == 1 ? try base.windowID(node, timeout: timeout) : 900
         }
         func role(_ node: Int, timeout: Float) throws -> String { try base.role(node, timeout: timeout) }
         func subrole(_ node: Int, timeout: Float) throws -> String? { try base.subrole(node, timeout: timeout) }
@@ -164,11 +167,21 @@ final class ScopedDialogInspectionTests: XCTestCase {
 
     func testTargetIdentityChangeDuringTraversalCannotAuthorizePress() {
         let snapshot = DialogTreeScanner<ChangingIdentity>().scan(
-            provider: ChangingIdentity(), deadline: .now() + 1, targetWindowID: 42)
+            provider: ChangingIdentity(), deadline: .now() + 1, targetWindowIDs: [42])
         XCTAssertEqual(snapshot.scanResult, .inspectionIncomplete)
         XCTAssertEqual(DialogPressExecutor.perform(snapshot: snapshot, deadline: .now() + 1,
             session: .init { [:] }, expectedWindowID: 42,
             decide: { _ in XCTFail("identity changed"); return 0 },
             press: { _, _ in XCTFail("identity changed"); return .pressed }), .inspectionIncomplete)
+        // Each window of a profile is asked again, not only the last one.
+        var two = DialogTreeScannerTests.dialog
+        two.roots = [1, 20]
+        two.nodes[20] = .init(role: "AXWindow", id: 43)
+        for node in [1, 20] {
+            XCTAssertEqual(DialogTreeScanner<ChangingIdentity>().scan(provider: ChangingIdentity(two, node: node), deadline: .now() + 1, targetWindowIDs: [42, 43])
+                .scanResult, .inspectionIncomplete, "\(node)")
+        }
+        guard case .one = DialogTreeScanner<ChangingIdentity>().scan(provider: ChangingIdentity(two, node: 0), deadline: .now() + 1, targetWindowIDs: [42, 43]).scanResult
+        else { return XCTFail("no id changed") }
     }
 }
