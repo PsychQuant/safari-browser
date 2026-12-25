@@ -12,7 +12,7 @@ enum MCPWorkerContext {
     }
 
     static func currentImageIdentifier() throws -> String {
-        guard let pointer = _dyld_get_image_header(0), pointer.pointee.magic == MH_MAGIC_64,
+        guard let pointer = MCPExecutableIdentity.programHeader, pointer.pointee.magic == MH_MAGIC_64,
               pointer.pointee.sizeofcmds <= 64 * 1024 * 1024 else {
             throw ValidationError("MCP requires an identifiable Mach-O executable")
         }
