@@ -38,6 +38,7 @@ final class DaemonLogAddressTests: XCTestCase {
             (#"{"javascript:", "https://b.example/"}"#, #"{"javascript:", "https://b.example/"}"#),
             (#"{"data:text/html,<a href=\"x\">SECRET</a>", "https://b.example/"}"#, #"{"data:…", "https://b.example/"}"#),
             ("<a href=https://h.example/p?x=SECRET>text</a>", "<a href=https://h.example/p?…>text</a>"),
+            ("https://h.example/p?x=SECRET<br>text", "https://h.example/p?…<br>text"),
             (#"x:\\srv\share?SECRET rest"#, #"x:\\srv\share?… rest"#),
             ("https://h.example/" + String(repeating: "d", count: 200) + "/report.pdf", "https://h.example/" + String(repeating: "d", count: 200) + "/report.pdf"),
             ("Can't open https://h.example/p?page=SECRET (-1728)", "Can't open https://h.example/p?… (-1728)"),
@@ -85,6 +86,11 @@ final class DaemonLogAddressTests: XCTestCase {
         }
         XCTAssertEqual(try logged("\(size):https://h.example/p?sig=SECRET\u{1E}"), "\(size):https://h.example/p?…\\x1E", "the first piece begins with the result")
         XCTAssertEqual(try logged("\(size + 5): lines"), "\(size + 5): lines", "text that is no piece")
+        // What `documents --json` asks of the tabs in front has the same form when a window has a large id.
+        XCTAssertTrue(PageVisibility.script([(size + 1, 2)]).contains(#"":" & _v & (character id 29) & _u & (character id 30)"#), "the form of the answer")
+        for state in ["visible", "hidden"] {
+            XCTAssertEqual(try logged("\(size + 1):\(state)\u{1D}https://h.example/p?sig=SECRET\u{1E}"), "\(size + 1):\(state)\\x1Dhttps://h.example/p?…\\x1E")
+        }
     }
 
     // spectra-scenario: persistent-daemon / An address in the log has no query / the target of a request

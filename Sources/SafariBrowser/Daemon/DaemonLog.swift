@@ -273,11 +273,13 @@ enum DaemonLog {
 
     /// Whether this is a piece of a large result that the client reads back in several (`ResultSlot.readScript`:
     /// `<end>:<text>` and U+001E), and not the first one. It can begin in the middle of an address, which is then not known
-    /// for one (#230).
+    /// for one (#230). The visibility of the current tabs (`PageVisibility.script`: `<window id>:visible` or `:hidden`, U+001D
+    /// and an address) has the same form, and a window can have a large id. What it holds is known, so it is no piece.
     private static func isLaterPiece(_ s: String) -> Bool {
         let scalars = s.unicodeScalars
         guard scalars.last == "\u{1E}", let colon = scalars.firstIndex(of: ":"), let end = Int(String(scalars[..<colon])) else { return false }
-        return end > ResultSlot.chunkSize
+        let text = scalars[scalars.index(after: colon)...]
+        return end > ResultSlot.chunkSize && !["visible\u{1D}", "hidden\u{1D}"].contains { text.starts(with: $0.unicodeScalars) }
     }
 
     // MARK: - Control-char sanitization (#66)
