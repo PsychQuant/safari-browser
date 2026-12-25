@@ -79,10 +79,17 @@ struct SecretStepDispatcher: StepDispatcher {
         if let note { self.note = note }
     }
 
-    /// Whether a step can run in this process, whatever its values will be.
-    static func canRunHere(cmd: String, args: [String]) -> Bool {
-        let step = parts(cmd: cmd, args: args)
-        return InProcessStepDispatcher.runsInProcess(cmd: step.cmd, args: step.args, text: step.text)
+    /// Why a step cannot take a secret, whatever the value is. Nil when it can: then it runs in this process.
+    static func obstacle(cmd: String, args: [String]) -> String? {
+        func runsHere(_ words: [String]) -> Bool {
+            let step = parts(cmd: words.first ?? "", args: Array(words.dropFirst()))
+            return InProcessStepDispatcher.runsInProcess(cmd: step.cmd, args: step.args, text: step.text)
+        }
+        let words = cmd.split(separator: " ").map(String.init) + args, others = words.filter { $0 != "--first-match" }
+        if runsHere(words) { return nil }
+        return others.count < words.count && runsHere(others)
+            ? "this step cannot take a secret with --first-match and no target flag of its own; leave --first-match out, or give the step a target flag beside it"
+            : "`\(cmd)` cannot take a secret, because it runs in a process of its own and its arguments are visible there"
     }
 
     /// A step as its command reads it. The words of `cmd` and of `args` are one command line: a subcommand can be in either
@@ -104,8 +111,8 @@ struct SecretStepDispatcher: StepDispatcher {
             // Its page can still answer with a secret.
             return try await CommandDispatch.dispatch(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs) { try await processes.step($0, $1, write) }
         }
+        if let why = Self.obstacle(cmd: cmd, args: args) { throw ScriptDispatchError.secretInAnArgument(why) }
         let step = Self.parts(cmd: cmd, args: args)
-        guard InProcessStepDispatcher.runsInProcess(cmd: step.cmd, args: step.args, text: step.text) else { throw ScriptDispatchError.secretInAnArgument(cmd) }
         // A new one for each step, as each has a process of its own otherwise: it looks for its tab and says what it finds.
         let here = InProcessStepDispatcher(tellsOfSeveralMatches: true)
         let context = DaemonRequestContext(environment: environment), osascript = processes.osascript

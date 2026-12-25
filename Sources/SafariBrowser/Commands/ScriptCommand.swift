@@ -34,7 +34,7 @@ struct ScriptCommand: AsyncParsableCommand {
 
         @Argument(help: "Name of the script") var name: String
         @Option(name: .long, help: "Value of a parameter, as name=value (repeatable)") var arg: [String] = []
-        @Option(name: .long, help: "Value of a parameter from an environment variable, as name=VARIABLE (repeatable); it is in no argument of a process, and the output has (secret) in its place, but not in the place of a form that the page made of it, such as %20 for a space")
+        @Option(name: .long, help: "Value of a parameter from an environment variable, as name=VARIABLE (repeatable); it is in no argument of a process, and the output has (secret) in its place, but not in the place of a form that the page made of it, such as %20 for a space, or of a part of it, such as the 40 characters of a field that `snapshot` shows")
         var argEnv: [String] = []
         @Option(name: .long, help: "Maximum number of steps allowed in one invocation") var maxSteps: Int = ScriptInterpreter.defaultMaxSteps
         @OptionGroup var folder: Folder
@@ -75,9 +75,11 @@ struct ScriptCommand: AsyncParsableCommand {
             try await script.check(given)
             let secrets = ScriptSecrets(given.secrets)
             let target = ExecCommand.usesExecLevelTarget(script.steps, marked: false) ? try await self.target.pinWindowAtStart(for: .stepsDecide) : self.target
-            let results = try await ScriptInterpreter(
-                maxSteps: maxSteps, dispatcher: SecretStepDispatcher(secrets: secrets, processes: processes, note: note, environment: environment),
-                values: given.values, redact: secrets.redacted).runSteps(script.steps, target: target)
+            let results = try await URLText.$secretsOut.withValue(secrets.redacted) {
+                try await ScriptInterpreter(
+                    maxSteps: maxSteps, dispatcher: SecretStepDispatcher(secrets: secrets, processes: processes, note: note, environment: environment),
+                    values: given.values, redact: secrets.redacted).runSteps(script.steps, target: target)
+            }
             return (StepResult.encodeArray(secrets.redacted(results)), Self.stopped(script.steps, results))
         }
 
@@ -93,8 +95,10 @@ struct ScriptCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Print JSON, with the path and the rules of each parameter") var json = false
         @OptionGroup var folder: Folder
 
-        func run() async throws {
-            let entries = try folder.library.list()
+        func run() async throws { try list(folder.library) }
+
+        func list(_ library: ScriptLibrary) throws {
+            let entries = try library.list()
             if json { print(ScriptLibrary.json(entries)) } else { entries.forEach { print($0.line) } }
         }
     }
@@ -104,17 +108,13 @@ struct ScriptCommand: AsyncParsableCommand {
         @Argument(help: "Name of the script") var name: String
         @OptionGroup var folder: Folder
 
-        func run() async throws {
-            let shown = try text(in: folder.library)
-            FileHandle.standardError.write(Data(shown.note.utf8))
-            print(shown.file)
-        }
+        func run() async throws { try show(in: folder.library) }
 
-        /// The file for stdout, and where it is for stderr.
-        func text(in library: ScriptLibrary) throws -> (note: String, file: String) {
-            let entry = try library.find(name)
-            return ("\(entry.location.rawValue): \(entry.file.path)\n",
-                    String(decoding: try Data(contentsOf: entry.file), as: UTF8.self).trimmingCharacters(in: .newlines))
+        /// The file goes to stdout, so that it can be saved from there, and where it is to stderr.
+        func show(in library: ScriptLibrary) throws {
+            let entry = try library.find(name), file = try Data(contentsOf: entry.file)
+            FileHandle.standardError.write(Data("\(entry.location.rawValue): \(entry.file.path)\n".utf8))
+            print(String(decoding: file, as: UTF8.self).trimmingCharacters(in: .newlines))
         }
     }
 
@@ -130,13 +130,13 @@ struct ScriptCommand: AsyncParsableCommand {
         var to: ScriptLibrary.Location
         @Flag(name: .long, help: "Replace a script that has this name") var force = false
 
-        func run() async throws { print(try save(in: ScriptLibrary())) }
+        func run() async throws { try save(in: ScriptLibrary()) }
 
-        /// The path of the file that was saved.
-        func save(in library: ScriptLibrary) throws -> String {
+        /// Prints the path of the file that was saved.
+        func save(in library: ScriptLibrary) throws {
             let path = (script as NSString).expandingTildeInPath
             guard FileManager.default.fileExists(atPath: path) else { throw SafariBrowserError.fileNotFound(script) }
-            return try library.save(Data(contentsOf: URL(fileURLWithPath: path)), as: name, to: to, force: force).path
+            print(try library.save(Data(contentsOf: URL(fileURLWithPath: path)), as: name, to: to, force: force).path)
         }
     }
 }

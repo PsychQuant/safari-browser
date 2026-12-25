@@ -100,7 +100,7 @@ struct NamedScript {
                 }
             }
             try Self.checkCode(index, step)
-            if usesSecret(step.args), !SecretStepDispatcher.canRunHere(cmd: step.cmd, args: step.args) { throw Self.cannotTakeSecret(index, step) }
+            if usesSecret(step.args), let why = SecretStepDispatcher.obstacle(cmd: step.cmd, args: step.args) { throw Problem("step \(index): \(why)") }
             for check in [step.before, step.after].compactMap({ $0 }) where usesSecret([check.js]) { try Self.checkTakesSecret(index, step) }
             if let name = step.varName {
                 guard !parameters.contains(where: { $0.name == name }) else { throw Problem("step \(index) captures into '\(name)', which is a parameter") }
@@ -125,17 +125,9 @@ struct NamedScript {
         }
     }
 
-    private static func cannotTakeSecret(_ index: Int, _ step: ScriptStep) -> Problem {
-        let words = step.cmd.split(separator: " ").map(String.init) + step.args, others = words.filter { $0 != "--first-match" }
-        if others.count < words.count, SecretStepDispatcher.canRunHere(cmd: others.first ?? "", args: Array(others.dropFirst())) {
-            return Problem("step \(index): this step cannot take a secret with --first-match and no target flag of its own; leave --first-match out, or give the step a target flag beside it")
-        }
-        return Problem("step \(index): `\(step.cmd)` cannot take a secret, because it runs in a process of its own and its arguments are visible there")
-    }
-
     /// A check is a `js` step with the target flags of its step.
     private static func checkTakesSecret(_ index: Int, _ step: ScriptStep) throws {
-        guard SecretStepDispatcher.canRunHere(cmd: "js", args: ["x"] + CommandDispatch.targetWords(cmd: step.cmd, args: step.args)) else {
+        guard SecretStepDispatcher.obstacle(cmd: "js", args: ["x"] + CommandDispatch.targetWords(cmd: step.cmd, args: step.args)) == nil else {
             throw Problem("step \(index): with the target of this step, a check cannot take a secret; leave --first-match out, or give the step a target flag beside it")
         }
     }
@@ -169,7 +161,7 @@ struct NamedScript {
                 }) else { continue }
                 hasSecret = hasSecret || secrets.isIn(value)
             }
-            if hasSecret, !SecretStepDispatcher.canRunHere(cmd: step.cmd, args: step.args) { throw Self.cannotTakeSecret(index, step) }
+            if hasSecret, let why = SecretStepDispatcher.obstacle(cmd: step.cmd, args: step.args) { throw Problem("step \(index): \(why)") }
             for check in [step.before, step.after].compactMap({ $0 }) {
                 let asked = try await known(check.js, index) { try await store.substitute(inCode: check.js) }
                 if usesSecret(check.js) || secrets.isIn(asked ?? check.js) { try Self.checkTakesSecret(index, step) }

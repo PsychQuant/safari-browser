@@ -1,9 +1,11 @@
 import Foundation
 import Darwin
 
-/// Keeps MCP descendants in their parent's owned process group. Foundation's
-/// macOS Process launcher creates a new group, which would escape cancellation.
-/// Outside MCP, launches and observation still use Foundation Process.
+/// Starts a child with the arguments as they are. Foundation's `Process` hands them over as if they were file names, with
+/// each `é` taken apart into a letter and a mark, and the page then gets another text than the one that was typed (#566).
+///
+/// Inside MCP a child stays in its parent's owned process group, or it would escape cancellation. Outside it gets a group
+/// of its own, as `Process` gives it one.
 final class MCPCommandProcess: @unchecked Sendable {
     var executableURL: URL?
     var arguments: [String]?
@@ -13,7 +15,6 @@ final class MCPCommandProcess: @unchecked Sendable {
     var standardError: Any? = FileHandle.standardError
 
     private let useMCPIsolation: Bool
-    private let ordinary = Process()
     private let condition = NSCondition()
     private var started = false
     private var childPID: pid_t = 0
@@ -26,19 +27,16 @@ final class MCPCommandProcess: @unchecked Sendable {
     }
 
     var processIdentifier: Int32 {
-        if !useMCPIsolation { return ordinary.processIdentifier }
         condition.lock(); defer { condition.unlock() }
         return childPID
     }
 
     var terminationStatus: Int32 {
-        if !useMCPIsolation { return ordinary.terminationStatus }
         condition.lock(); defer { condition.unlock() }
         return status
     }
 
     var isRunning: Bool {
-        if !useMCPIsolation { return ordinary.isRunning }
         condition.lock(); defer { condition.unlock() }
         return running
     }
@@ -57,28 +55,18 @@ final class MCPCommandProcess: @unchecked Sendable {
         guard streams.allSatisfy({ $0 == nil || $0 is Pipe || $0 is FileHandle }) else {
             throw failure(EINVAL, "Command streams must be Pipe, FileHandle or nil")
         }
-        if !useMCPIsolation {
-            ordinary.executableURL = executableURL
-            ordinary.arguments = arguments
-            // Foundation on macOS treats an explicitly assigned nil as an
-            // empty environment. Leave its inherited default untouched.
-            if let environment { ordinary.environment = environment }
-            ordinary.standardInput = standardInput
-            ordinary.standardOutput = standardOutput
-            ordinary.standardError = standardError
-            try ordinary.run()
-            started = true
-            return
-        }
 
         let inherited = ProcessInfo.processInfo.environment
         var childEnvironment = environment ?? inherited
-        // Call-site overrides must not silently drop the current worker context.
-        for key in [MCPWorkerContext.directKey, MCPWorkerContext.imageKey] {
-            if let value = inherited[key] { childEnvironment[key] = value }
+        var childArguments = arguments ?? []
+        if useMCPIsolation {
+            // Call-site overrides must not silently drop the current worker context.
+            for key in [MCPWorkerContext.directKey, MCPWorkerContext.imageKey] {
+                if let value = inherited[key] { childEnvironment[key] = value }
+            }
+            childArguments = try MCPWorkerContext.subprocessArguments(
+                executable: executableURL, arguments: childArguments, environment: childEnvironment)
         }
-        let childArguments = try MCPWorkerContext.subprocessArguments(
-            executable: executableURL, arguments: arguments ?? [], environment: childEnvironment)
         let argv = [executableURL.path] + childArguments
         guard argv.allSatisfy({ !$0.utf8.contains(0) }), childEnvironment.allSatisfy({
             !$0.key.isEmpty && !$0.key.contains("=") && !$0.key.utf8.contains(0) && !$0.value.utf8.contains(0)
@@ -132,9 +120,15 @@ final class MCPCommandProcess: @unchecked Sendable {
         guard error == 0 else { throw failure(error, "Command signal mask could not be configured") }
         error = posix_spawnattr_setsigdefault(&attributes, &defaultSignals)
         guard error == 0 else { throw failure(error, "Command default signals could not be configured") }
-        // Deliberately omit SETPGROUP: the child belongs to the owned group
-        // continuously from creation, with no post-launch join race.
-        error = posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
+        var flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF
+        // Inside MCP SETPGROUP is deliberately omitted: the child belongs to the
+        // owned group continuously from creation, with no post-launch join race.
+        if !useMCPIsolation {
+            flags |= POSIX_SPAWN_SETPGROUP
+            error = posix_spawnattr_setpgroup(&attributes, 0)
+            guard error == 0 else { throw failure(error, "Command process group could not be configured") }
+        }
+        error = posix_spawnattr_setflags(&attributes, Int16(flags))
         guard error == 0 else { throw failure(error, "Command spawn flags could not be configured") }
         let argvPointers = argv.map { strdup($0) } + [nil]
         let envPointers = childEnvironment.sorted(by: { $0.key < $1.key }).map { strdup("\($0.key)=\($0.value)") } + [nil]
@@ -158,7 +152,8 @@ final class MCPCommandProcess: @unchecked Sendable {
         // Like Foundation, Pipe transfers its child-facing end on successful
         // launch. Borrowed FileHandle objects remain open in the caller.
         for end in childPipeEnds { try? end.close() }
-        DispatchQueue.global(qos: .utility).async { [pid] in self.reap(pid) }
+        // The command waits for this, so it does not run behind it on a busy Mac.
+        DispatchQueue.global(qos: .userInitiated).async { [pid] in self.reap(pid) }
     }
 
     private func reap(_ pid: pid_t) {
@@ -183,23 +178,15 @@ final class MCPCommandProcess: @unchecked Sendable {
     }
 
     func waitUntilExit() {
-        if !useMCPIsolation { ordinary.waitUntilExit(); return }
         condition.lock(); defer { condition.unlock() }
         while running { condition.wait() }
     }
 
     func terminate() {
-        if !useMCPIsolation { ordinary.terminate(); return }
         signalOwnedChild(SIGTERM)
     }
 
     func forceKill() {
-        if !useMCPIsolation {
-            // Preserve the existing ordinary-CLI watchdog behavior. Foundation
-            // has no public force-kill operation or externally lockable reaper.
-            if ordinary.isRunning { kill(ordinary.processIdentifier, SIGKILL) }
-            return
-        }
         signalOwnedChild(SIGKILL)
     }
 

@@ -13,6 +13,9 @@ import Foundation
 /// redaction in the rendering would leave the payload — and everything that prints it — carrying
 /// the full URL. It is idempotent, so applying it again at a rendering is harmless.
 enum URLText {
+    /// Takes the secrets of a running script out of an address (#493).
+    @TaskLocal static var secretsOut: @Sendable (String) -> String = { $0 }
+
     /// The sentence that every message listing URLs carries (#227), so that two entries that differ
     /// only in a part that is not shown do not read as a repeated line.
     static let shortenedNote = "URLs are shown shortened — a query, fragment, credentials, path parameters or a long tail is replaced by `…`; `safari-browser documents` prints them in full."
@@ -54,13 +57,15 @@ enum URLText {
     /// exactly two slashes, so that in `file:///app;jsessionid=…` the first segment is path.
     ///
     /// `limit` is for output in which the end of the address matters (`pdf-cache`, where it is the file name).
+    ///
+    /// What `script run` keeps secret goes first (`secretsOut`): of a value that is cut, a part would stay.
     static func redactURL(_ url: String, limit: Int = maxLength) -> String {
         // The cap can cut inside a `;…` marker or drop the `://` a step relied on, and one more pass
         // would then change the text again, so the pass is repeated until the text stops changing.
         // At most five applications are made; in the inputs tried the second is the last that
         // changes anything, but that is not proved, and `testRedactionIsIdempotent` and the sweep
         // check the result rather than this bound.
-        var current = redactOnce(url, limit: limit)
+        var current = redactOnce(secretsOut(url), limit: limit)
         for _ in 0..<4 {
             let next = redactOnce(current, limit: limit)
             if next == current { break }

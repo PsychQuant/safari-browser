@@ -155,7 +155,7 @@ enum ScriptDispatchError: Error, Equatable {
     case unsupportedArguments(String)
     /// #286: a `$name` in the code of a `js` step that stands where no value can stand.
     case referenceIsNotAValue(String)
-    /// #493: a secret in a step that has to run in a process of its own.
+    /// #493: a secret in a step that has to run in a process of its own, and why it has to.
     case secretInAnArgument(String)
     /// #492: a captured value that begins with `-`, where the step's command would read it as an option.
     case valueReadAsOption(String)
@@ -181,8 +181,8 @@ enum ScriptDispatchError: Error, Equatable {
         case .unsupportedArguments(let cmd):
             return "step '\(cmd)' is not one the in-process dispatcher runs exactly as the CLI command would (its arguments are not a shape it honours); "
                 + "run the script without the daemon (the same script then runs each step as its own command)"
-        case .secretInAnArgument(let cmd):
-            return "the step `\(cmd)` was not run: it has a secret in its arguments and would run in a process of its own, where every process can read them"
+        case .secretInAnArgument(let why):
+            return "there is a secret in the arguments, so this was not run: \(why)"
         case .referenceIsNotAValue(let name):
             return "$\(name) is a string in code (a `js` step, `wait --js`), quotes included, and here it is inside a string, a template, a regular expression or a comment, "
                 + "or the code does not parse. Write 'Title: ' + $\(name) instead of 'Title: $\(name)'. ${raw:\(name)} inserts the text as it is; "

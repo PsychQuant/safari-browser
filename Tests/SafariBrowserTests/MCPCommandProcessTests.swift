@@ -38,7 +38,28 @@ final class MCPCommandProcessTests: XCTestCase {
         XCTAssertEqual(child.terminationStatus, 0)
     }
 
-    func testMCPInheritsGroupButOrdinaryFoundationRemainsSeparate() throws {
+    /// #566: Foundation's `Process` takes these characters apart, and Swift then still calls the two texts equal.
+    // spectra-scenario: js-execution / A script reaches Safari with its characters as they are / without a daemon
+    func testAChildGetsTheCharactersOfAnArgumentAsTheyAre() async throws {
+        let text = "Jos\u{E9} \u{304C} \u{D55C} e\u{301}"
+        for isolated in [false, true] {
+            let output = Pipe()
+            let child = fixture("import os,sys; print(os.fsencode(sys.argv[1]).hex())", isolated: isolated)
+            child.arguments!.append(text)
+            child.standardOutput = output
+            try child.run()
+            let got = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            child.waitUntilExit()
+            XCTAssertEqual(got, text.utf8.map { String(format: "%02x", $0) }.joined() + "\n", "isolated=\(isolated)")
+        }
+        // The two ways to Safari: the script of a command, and a step that is a command of its own.
+        let script = try await SafariBridge.runShell("/usr/bin/osascript", ["-e", "return \"\(text)\""])
+        XCTAssertEqual(Array(script.utf8), Array(text.utf8))
+        let step = try await CommandDispatch.runSubprocess(executable: "/bin/echo", arguments: [text])
+        XCTAssertEqual(Array(step.utf8), Array(text.utf8))
+    }
+
+    func testMCPInheritsGroupButOthersGetOneOfTheirOwn() throws {
         for isolated in [true, false] {
             let output = Pipe()
             let child = fixture("import os; print(os.getpgrp())", isolated: isolated)

@@ -152,7 +152,7 @@ final class NamedScriptTests: XCTestCase {
     }
 
     // spectra-scenario: script-library / Saving a script / what is saved
-    func testAScriptIsCheckedBeforeItIsSavedAndNothingIsReplacedUnasked() throws {
+    func testAScriptIsCheckedBeforeItIsSavedAndNothingIsReplacedUnasked() async throws {
         let source = Data(Self.form.utf8), library = library()
         let saved = try library.save(source, as: "form", to: .project, force: false)
         XCTAssertEqual(try Data(contentsOf: saved), source)
@@ -175,25 +175,58 @@ final class NamedScriptTests: XCTestCase {
         let file = root.appendingPathComponent("steps.json")
         try source.write(to: file)
         let command = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script", "save", "second", "--script", file.path, "--to", "project"]) as? ScriptCommand.Save)
-        XCTAssertEqual(try command.save(in: library), try library.find("second").file.path)
+        let printed = try await output { try command.save(in: library) }
+        XCTAssertEqual(printed.stdout, try library.find("second").file.path + "\n")
+        XCTAssertEqual(printed.stderr, "")
         // More steps than `exec` takes unasked.
         let long = "[" + Array(repeating: #"{"cmd": "get url"}"#, count: 1001).joined(separator: ",") + "]"
         XCTAssertThrowsError(try library.save(Data(long.utf8), as: "long", to: .project, force: false)) { XCTAssertTrue(message($0).contains("1000"), message($0)) }
         try write("long", long, to: project)
         XCTAssertTrue(try library.list().first { $0.name == "long" }?.problem?.contains("1000") == true)
+        // It runs for one who asks for that many.
+        let machine = Machine()
+        do { _ = try await machine.run("long", [], in: library); XCTFail("1001 steps") } catch { XCTAssertTrue(message(error).contains("1000"), message(error)) }
+        XCTAssertEqual(machine.steps.count, 0)
+        _ = try await machine.run("long", ["--max-steps", "1001"], in: library)
+        XCTAssertEqual(machine.steps.count, 1001)
     }
 
     // spectra-scenario: script-library / Showing a script
-    func testShowPrintsTheFileAndSaysWhereItIs() throws {
+    func testShowPrintsTheFileAndSaysWhereItIs() async throws {
         try write("form", Self.form + "\n", to: project)
         let command = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script", "show", "form"]) as? ScriptCommand.Show)
-        let shown = try command.text(in: library())
-        XCTAssertEqual(shown.file, Self.form.trimmingCharacters(in: .newlines))
-        XCTAssertEqual(shown.note, "project: \(try library().find("form").file.path)\n")
+        let printed = try await output { try command.show(in: library()) }
+        XCTAssertEqual(printed.stdout, Self.form.trimmingCharacters(in: .newlines) + "\n")
+        XCTAssertEqual(printed.stderr, "project: \(try library().find("form").file.path)\n")
+    }
+
+    /// What a command really writes, and where. None of those asked here sends anything to Safari.
+    private func output(of run: () async throws -> Void) async throws -> (stdout: String, stderr: String) {
+        let out = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO), err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
+        var failure: (any Error)?
+        out.start(); err.start()
+        do {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in throw SafariBrowserError.appleScriptFailed("Safari was asked") }, operation: run)
+        } catch { failure = error }
+        let texts = (out.stop(), err.stop())
+        if let failure { throw failure }
+        return texts
+    }
+
+    /// The commands as they are, with a folder that was named: what they write needs no Safari when there is no step.
+    // spectra-scenario: script-library / Running a script / what is written where
+    func testTheCommandsWriteToTheRightPlace() async throws {
+        try write("none", "[]", to: root.appendingPathComponent("named"))
+        for (words, stdout, stderr) in [(["run", "none"], "[]\n", ""), (["show", "none"], "[]\n", "directory: "), (["list"], "none\tdirectory\t\t\n", "")] {
+            let command = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script"] + words + ["--dir", root.appendingPathComponent("named").path]) as? any AsyncParsableCommand)
+            let written = try await output { var command = command; try await command.run() }
+            XCTAssertEqual(written.stdout, stdout, "\(words)")
+            XCTAssertTrue(stderr.isEmpty ? written.stderr.isEmpty : written.stderr.hasPrefix(stderr) && written.stderr.hasSuffix("none.json\n"), "\(words): \(written.stderr)")
+        }
     }
 
     // spectra-scenario: script-library / Listing scripts / a script of each place
-    func testTheListNamesThePlaceTheDescriptionAndTheParameters() throws {
+    func testTheListNamesThePlaceTheDescriptionAndTheParameters() async throws {
         try write("form", Self.form, to: project)
         try write("plain", #"[{"cmd": "get url"}]"#, to: personal)
         try write("broken", "{", to: personal)
@@ -205,7 +238,13 @@ final class NamedScriptTests: XCTestCase {
         XCTAssertEqual(list[0].line, "form\tproject\tChanges the date of a form\tid, [note]")
         XCTAssertNotNil(list[1].problem)
         XCTAssertEqual(list[2].line, "plain\tglobal\t\t")
-        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(ScriptLibrary.json(list).utf8)) as? [[String: Any]])
+        func command(_ words: [String]) throws -> ScriptCommand.List { try XCTUnwrap(try SafariBrowser.parseAsRoot(["script", "list"] + words) as? ScriptCommand.List) }
+        let lines = try await output { try command([]).list(library()) }
+        XCTAssertEqual(lines.stdout, list.map { $0.line + "\n" }.joined())
+        XCTAssertTrue(list[1].line.hasPrefix("broken\tglobal\tcannot be read: "), list[1].line)
+        let printed = try await output { try command(["--json"]).list(library()) }
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(printed.stdout.utf8)) as? [[String: Any]])
+        XCTAssertEqual(json[0]["path"] as? String, list[0].file.path)
         XCTAssertEqual((json[0]["params"] as? [[String: Any]])?.compactMap { $0["name"] as? String }, ["id", "note"])
         XCTAssertEqual((json[0]["params"] as? [[String: Any]])?.compactMap { $0["required"] as? Bool }, [true, false])
     }
@@ -278,8 +317,8 @@ final class NamedScriptTests: XCTestCase {
         // A secret beside a captured value, and one in a check that would need a process of its own.
         try write("mixed", ##"{"params": {"v": {}}, "steps": [{"cmd": "js", "args": ["1"], "var": "u"}, {"cmd": "wait", "args": ["--js", "$v === $u"]}]}"##, to: project)
         try write("check", ##"{"params": {"v": {}}, "steps": [\##(steps), {"cmd": "click", "args": ["#save", "--first-match"], "after": {"js": "f($v)", "equals": "1"}}]}"##, to: project)
-        for (name, options, word) in [("fill", ["--arg", "v=-100"], "\"--\""), ("beside", ["--arg", "v=-100"], "\"--\""), ("wait", ["--arg-env", "v=TOKEN"], "secret"),
-                                      ("mixed", ["--arg-env", "v=TOKEN"], "secret"), ("check", ["--url", "x", "--arg-env", "v=TOKEN"], "a check cannot take a secret")] {
+        for (name, options, word) in [("fill", ["--arg", "v=-100"], "\"--\""), ("beside", ["--arg", "v=-100"], "\"--\""), ("wait", ["--arg-env", "v=TOKEN"], "`wait` cannot take a secret"),
+                                      ("mixed", ["--arg-env", "v=TOKEN"], "`wait` cannot take a secret"), ("check", ["--url", "x", "--arg-env", "v=TOKEN"], "a check cannot take a secret")] {
             let machine = Machine()
             do {
                 _ = try await machine.run(name, options, in: library(), environment: ["TOKEN": "tok-9f3"])
@@ -321,8 +360,8 @@ final class NamedScriptTests: XCTestCase {
             // What a step captures is there for `after`, and not for `before`, also when both ask the same.
             (#"{"steps": [{"cmd": "get url", "var": "u", "before": {"js": "x", "equals": "$u"}, "after": {"js": "x", "equals": "$u", "within": 0}}]}"#, "$u is neither"),
             (#"{"params": {"a": {}}, "steps": [{"cmd": "js", "args": ["${raw:a}"]}]}"#, "raw"),
-            (#"{"params": {"a": {}}, "steps": [{"cmd": "get url", "var": "a"}]}"#, "a"),
-            (#"{"params": {"a": {}}, "steps": [{"cmd": "js", "args": ["$b"]}]}"#, "b"),
+            (#"{"params": {"a": {}}, "steps": [{"cmd": "get url", "var": "a"}]}"#, "'a', which is a parameter"),
+            (#"{"params": {"a": {}}, "steps": [{"cmd": "js", "args": ["$b"]}]}"#, "$b is neither"),
             (#"{"params": {"a": {"required": "no"}}, "steps": []}"#, "required"),
             (#"{"params": {"mode": {}}, "steps": [{"cmd": "get url", "if": "$mdoe exists"}]}"#, "mdoe"),
             (#"{"params": {"a": {}}, "steps": [{"cmd": "clik"}]}"#, "clik"),
@@ -387,6 +426,13 @@ final class NamedScriptTests: XCTestCase {
         XCTAssertEqual(never.calls.count, 3)
         XCTAssertEqual(never.results.map(\.errorCode), ["readBackFailed"])
         XCTAssertTrue(never.results[0].errorMessage?.contains("ran") == true, "\(never.results)")
+        // It is asked again until the time is over, and that is said.
+        let late = try await run(click.replacingOccurrences(of: "1000", with: "300"), answers: ["Form 7", ""] + Array(repeating: "no", count: 9))
+        XCTAssertGreaterThan(late.calls.count, 3, "\(late.calls)")
+        XCTAssertEqual(late.results.map(\.errorCode), ["readBackFailed"])
+        XCTAssertTrue(late.results[0].errorMessage?.contains("after 300 ms") == true, "\(late.results)")
+        let usual = try ScriptInterpreter.parseScript(source: #"[{"cmd": "get url", "after": {"js": "1", "equals": "1"}}]"#, maxSteps: 5)
+        XCTAssertEqual(usual[0].after?.within, 5000)
         // The check looks at the page that the step is about.
         let own = try await run(##"{"cmd": "click", "args": ["#save", "--url", "y"], "before": {"js": "1", "equals": "1"}}"##, answers: ["1"])
         XCTAssertEqual(Array(own.calls.prefix(2)), ["js 1 --url y --url x", "click #save --url y --url x"])
@@ -647,6 +693,12 @@ final class NamedScriptTests: XCTestCase {
         XCTAssertThrowsError(try NamedScript(Data(##"{"params": {"pw": {"secret": true}}, "steps": [{"cmd": "fill", "args": ["#p", "$pw", "--first-match"]}]}"##.utf8))) {
             XCTAssertTrue(message($0).contains("leave --first-match out"), message($0))
         }
+        // The same reason when a captured value brings the secret in, which only the run shows.
+        try write("captured", ##"{"params": {"pw": {"secret": true}}, "steps": [{"cmd": "js", "args": ["return $pw"], "var": "u"}, {"cmd": "fill", "args": ["#p", "$u", "--first-match"]}]}"##, to: project)
+        let captured = Machine()
+        let run = try await captured.run("captured", given + ["--window-id", "4711"], in: library(), environment: environment)
+        XCTAssertTrue(run.stopped && run.output.contains("secretInAnArgument") && run.output.contains("leave --first-match out"), run.output)
+        XCTAssertTrue(captured.steps.isEmpty, "\(captured.steps)")
         // Behind `--` a password can begin with a minus sign.
         for step in [##"{"cmd": "fill", "args": ["--", "#p", "$pw"]}"##, ##"{"cmd": "fill --", "args": ["#p", "$pw"]}"##] {
             try write("minus", #"{"params": {"pw": {"secret": true}}, "steps": [\#(step)]}"#, to: project)
@@ -676,6 +728,20 @@ final class NamedScriptTests: XCTestCase {
             _ = try await machine.run("one", [], in: library(), environment: ["SAFARI_BROWSER_MARK_TAB": value])
             XCTAssertEqual(machine.notes.filter { $0.contains("SAFARI_BROWSER_MARK_TAB") }.count, count, value)
         }
+    }
+
+    // spectra-scenario: script-library / Secrets / a long value in the address of a page
+    func testAnAddressIsShortenedAfterTheSecretIsTakenOut() async throws {
+        let token = String(repeating: "Ab3-", count: 75), address = "https://a.example/verify/" + token
+        XCTAssertTrue(JSCommand.navigationNote(for: address).contains("Ab3-"), "premise: it is longer than what is shown")
+        let note = URLText.$secretsOut.withValue(ScriptSecrets([token]).redacted) { JSCommand.navigationNote(for: address) }
+        XCTAssertTrue(note.contains("https://a.example/verify/(secret))") && !note.contains("Ab3-"), note)
+        // In a run, whatever shortens the address in this process.
+        try write("go", ##"{"params": {"t": {"secret": true}}, "steps": [{"cmd": "get url"}]}"##, to: project)
+        let machine = Machine()
+        machine.answer = { _ in URLText.redactURL(address) }
+        let run = try await machine.run("go", ["--arg-env", "t=TOKEN"], in: library(), environment: ["TOKEN": token])
+        XCTAssertTrue(run.output.contains("(secret)") && !run.output.contains("Ab3-"), run.output)
     }
 
     // spectra-scenario: script-library / Secrets / the command line of osascript
@@ -732,7 +798,7 @@ final class NamedScriptTests: XCTestCase {
         XCTAssertEqual(run.arg, ["id=1", "note=x y"])
         XCTAssertEqual(run.argEnv, ["pw=P"])
         XCTAssertEqual(run.target.url, "z")
-        XCTAssertThrowsError(try SafariBrowser.parseAsRoot(["script", "run", "form", "--mark-tab"]))
+        for flag in ["--mark-tab", "--mark-tab-persist"] { XCTAssertThrowsError(try SafariBrowser.parseAsRoot(["script", "run", "form", flag]), flag) }
         let save = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script", "save", "form", "--script", "a.json", "--to", "global"]) as? ScriptCommand.Save)
         XCTAssertEqual(save.to, .personal)
         XCTAssertThrowsError(try SafariBrowser.parseAsRoot(["script", "save", "form", "--script", "a.json", "--to", "plugin"]))
