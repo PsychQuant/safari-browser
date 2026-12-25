@@ -69,6 +69,11 @@ The server SHALL support modern 2026-07-28 request metadata and legacy 2025-06-1
 - **WHEN** a modern client sends `server/discover`, or a legacy client sends `initialize`
 - **THEN** `serverInfo` is `{"name": "safari-browser", "version": "v2.10.0"}`
 
+##### Example: the server that is started
+- **GIVEN** a program and what it prints for `safari-browser --version`
+- **WHEN** `safari-browser mcp` of the same program is asked in both ways
+- **THEN** the version in `serverInfo` is that text
+
 #### Scenario: CLI diagnostics
 - **WHEN** the command writes stdout/stderr or exits nonzero
 - **THEN** the MCP result preserves separate encoded streams and exit status, presents stderr before data, and distinguishes command failure from a successful empty result.
