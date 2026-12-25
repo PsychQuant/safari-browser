@@ -8,7 +8,7 @@ TBD - created by archiving change 'snapshot-refs'. Update Purpose after archive.
 
 ### Requirement: Scan interactive elements and assign refs
 
-The system SHALL scan the current page's DOM for interactive elements and assign sequential ref IDs (`@e1`, `@e2`, ...). The element references SHALL be stored in `window.__sbRefs` as an array. The output SHALL list each element with its ref ID, tag, type, and descriptive text.
+The system SHALL scan the current page's DOM for interactive elements and assign sequential ref IDs (`@e1`, `@e2`, ...). The element references SHALL be stored in `window.__sbRefs` as an array. The output SHALL list each element with its ref ID, tag, type, and descriptive text. When an `input` has no other text than its value, that text is `value="…"` with the first 40 characters. What an `input[type=password]` holds SHALL NOT be printed in any form of the output, with and without `--page` and `--json`: Safari fills such a field in by itself, and what is printed ends up in a transcript or a log (#560). When it is filled in, its text is `value=(hidden)`.
 
 #### Scenario: Snapshot a login form
 
@@ -26,29 +26,16 @@ The system SHALL scan the current page's DOM for interactive elements and assign
 - **WHEN** user runs `safari-browser snapshot` on a page with no interactive elements
 - **THEN** stdout is empty and `window.__sbRefs` is an empty array
 
+#### Scenario: A password field that is filled in
 
-<!-- @trace
-source: snapshot-refs
-updated: 2026-03-28
-code:
-  - README.md
-  - Sources/SafariBrowser/Commands/GetCommand.swift
-  - Sources/SafariBrowser/Commands/ClickCommand.swift
-  - Sources/SafariBrowser/SafariBrowser.swift
-  - Sources/SafariBrowser/Commands/TypeCommand.swift
-  - Sources/SafariBrowser/Commands/FocusCommand.swift
-  - Sources/SafariBrowser/Commands/UploadCommand.swift
-  - Sources/SafariBrowser/Commands/SelectCommand.swift
-  - Sources/SafariBrowser/Commands/HighlightCommand.swift
-  - Sources/SafariBrowser/Commands/DblclickCommand.swift
-  - Sources/SafariBrowser/Commands/ScrollIntoViewCommand.swift
-  - Sources/SafariBrowser/Commands/IsCommand.swift
-  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
-  - Sources/SafariBrowser/SafariBridge.swift
-  - Sources/SafariBrowser/Commands/FillCommand.swift
-  - Sources/SafariBrowser/Commands/HoverCommand.swift
-  - Sources/SafariBrowser/Commands/CheckCommand.swift
--->
+- **WHEN** user runs `safari-browser snapshot` on a page with a password field that holds a text and has no placeholder and no label
+- **THEN** the field is listed with `value=(hidden)`, and the text is not in the output
+
+##### Example: each form of the output
+
+- **GIVEN** a text field with `plain`, a password field with `hunter2`, an empty one, and one with `hunter2` and the placeholder `Password`
+- **WHEN** `snapshot` runs, with `--compact`, `--json`, `--page` and `--page --json`
+- **THEN** each lists the four fields, `hunter2` is in none, and those that print values have `plain` once and `value=(hidden)` once
 
 ---
 ### Requirement: Interactive-only filter
