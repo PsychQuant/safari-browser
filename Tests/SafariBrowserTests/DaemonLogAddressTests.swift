@@ -19,6 +19,13 @@ final class DaemonLogAddressTests: XCTestCase {
             ("https://me:SECRET@h.example/p", "https://…@h.example/p"),
             ("https://h.example/a;jsessionid=SECRET/b", "https://h.example/a;…/b"),
             ("data:text/html,SECRET", "data:…"),
+            ("data:text/html,<p title='a'>SECRET</p>", "data:…"),
+            ("javascript:go('SECRET')", "javascript:…"),
+            (#"{"data:text/html,<a href=\"x\">SECRET</a>", "https://b.example/"}"#, #"{"data:…", "https://b.example/"}"#),
+            ("<a href=https://h.example/p?x=SECRET>text</a>", "<a href=https://h.example/p?…>text</a>"),
+            (#"x:\\srv\share?SECRET rest"#, #"x:\\srv\share?… rest"#),
+            ("https://h.example/" + String(repeating: "d", count: 200) + "/report.pdf", "https://h.example/" + String(repeating: "d", count: 200) + "/report.pdf"),
+            ("Can't open https://h.example/p?page=SECRET (-1728)", "Can't open https://h.example/p?… (-1728)"),
             (#"{{1, 7, "w", 1, {"https://a.example/x?k=SECRET", "https://b.example/"}, {"A", "B"}}}"#, #"{{1, 7, "w", 1, {"https://a.example/x?…", "https://b.example/"}, {"A", "B"}}}"#),
             (#"{"next":"https:\/\/h.example\/p?sig=SECRET","n":1}"#, #"{"next":"https:\/\/h.example\/p?…","n":1}"#),
             ("see https://h.example/p?a=SECRET and http://i.example/?b=SECRET\nend", "see https://h.example/p?… and http://i.example/?…\nend"),
@@ -36,8 +43,13 @@ final class DaemonLogAddressTests: XCTestCase {
         let text = try logged(line)
         XCTAssertFalse(text.contains("SECRET"), text)
         XCTAssertTrue(text.contains("https://…@"), text)
-        let long = try logged("https://h.example/p?a=" + String(repeating: "SECRET", count: 200_000))
-        XCTAssertTrue(long.hasPrefix("https://h.example/p?…") && long.hasSuffix("…(truncated)"), long)
+        XCTAssertEqual(try logged("https://h.example/p?a=" + String(repeating: "SECRET", count: 200_000)), "https://h.example/p?…")
+        // Only the start of a long result is looked at, and that does not end within an address either.
+        for start in [65_505, 65_520, 65_530] {
+            let query = "https://a.example/?q=" + String(repeating: "x", count: start - 21)
+            let far = try logged(query + " https://me:SECRETSECRET@b.example/ " + String(repeating: "y", count: 1000))
+            XCTAssertEqual(far, "https://a.example/?… https://…@b.example/…(truncated)", "\(start)")
+        }
     }
 
     // spectra-scenario: persistent-daemon / An address in the log has no query / the target of a request

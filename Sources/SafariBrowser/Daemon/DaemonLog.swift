@@ -16,8 +16,9 @@ import Foundation
 /// 2. An address in a result, or in what is left of the params, loses its
 ///    query, fragment, credentials and path parameters (#230). After that a
 ///    result string longer than 256 bytes SHALL be truncated to 256 bytes
-///    with a trailing `…(truncated)` marker. Error messages pass through
-///    unchanged so debugging stays effective.
+///    with a trailing `…(truncated)` marker. The `error` field of a line is
+///    not touched; a message inside a result (`errorKind`, `message`) loses
+///    the same parts of an address as any other result.
 /// 3. Method name, requestId, timestamp, duration, error code SHALL
 ///    NEVER be redacted because they are the primary debugging surface.
 /// 4. `SAFARI_BROWSER_DAEMON_LOG_FULL=1` MAY disable redaction entirely
@@ -247,8 +248,9 @@ enum DaemonLog {
     /// underlying UTF-8 bytes at a valid character boundary at or below
     /// the cap and appends the truncation marker.
     private static func truncateString(_ s: String) -> String {
-        // Of a long result only the start can end up in the log, so only that is looked at.
-        let head = s.unicodeScalars.index(s.startIndex, offsetBy: scannedScalars, limitedBy: s.endIndex) ?? s.endIndex
+        // Of a long result only the start can end up in the log, so only that is looked at, to the end of an address in it.
+        let start = s.unicodeScalars.index(s.startIndex, offsetBy: scannedScalars, limitedBy: s.endIndex) ?? s.endIndex
+        let head = s.unicodeScalars[start...].firstIndex(where: URLText.endsAddress) ?? s.endIndex
         // #230: addresses first, while they are whole: cut at the limit, `user:password@` is no longer known for what it is.
         // #66: neutralize control chars / ANSI escapes before truncation so
         // raw sequences can't reach the log file via a result payload.
