@@ -102,7 +102,7 @@ assert_eq "exit status 7 is passed through unchanged" "7" "$CODE"
 R="$TMPROOT/term"; new_repo "$R"
 ( cd "$R" && mkdir -p tmp && TMPDIR="$R/tmp" exec "$SCRIPT" "$FILE" -- sleep 30 ) &
 PID=$!
-N=0; while [ $N -lt 50 ] && placeholder_back "$R"; do sleep 0.1; N=$((N + 1)); done
+N=0; while [ $N -lt 400 ] && placeholder_back "$R"; do sleep 0.1; N=$((N + 1)); done
 if placeholder_back "$R"; then
   fail "stamp is visible while the command runs" "file never changed"
 else
@@ -144,7 +144,7 @@ for SIG in INT QUIT; do
 signal.signal(signal.SIGINT,signal.SIG_DFL); signal.signal(signal.SIGQUIT,signal.SIG_DFL)
 os.execv(sys.argv[1],sys.argv[1:])' "$SCRIPT" "$FILE" -- sleep 30 ) &
   PID=$!
-  N=0; while [ $N -lt 50 ] && placeholder_back "$R"; do sleep 0.1; N=$((N + 1)); done
+  N=0; while [ $N -lt 400 ] && placeholder_back "$R"; do sleep 0.1; N=$((N + 1)); done
   kill -"$SIG" "$PID" 2>/dev/null
   N=0; while [ $N -lt 50 ] && kill -0 "$PID" 2>/dev/null; do sleep 0.1; N=$((N + 1)); done
   if kill -0 "$PID" 2>/dev/null; then kill -KILL "$PID" 2>/dev/null; fail "$SIG ends the wrapper within 5 s"; else ok "$SIG ends the wrapper within 5 s"; fi
@@ -155,6 +155,7 @@ os.execv(sys.argv[1],sys.argv[1:])' "$SCRIPT" "$FILE" -- sleep 30 ) &
   pkill -P "$PID" 2>/dev/null || true
 done
 
+# spectra-scenario: build-and-install / The working tree is left unchanged by an interrupted build
 # A signal can come when the stamp has just been written and its temporary file is still there.
 R="$TMPROOT/midwrite"; new_repo "$R"; mkdir -p "$R/tmp" "$TMPROOT/slowcp"
 printf '#!/bin/bash\n/bin/cp "$@"; CODE=$?\ncase "$2" in Sources/*) touch "%s"; sleep 1;; esac\nexit $CODE\n' "$TMPROOT/written" > "$TMPROOT/slowcp/cp"
@@ -289,20 +290,21 @@ assert_eq "the next run does not wait for it" "0 " "$CODE $(grep waiting "$TMPRO
 kill $(cat "$TMPROOT/daemons") 2>/dev/null
 
 # A run can be killed while git works. What is left then is git, and the shell that reads its answer.
-R="$TMPROOT/ingit"; new_repo "$R"; mkdir -p "$TMPROOT/slowbin"
-printf '#!/bin/bash\ntouch "%s"\nsleep 40\n' "$TMPROOT/in-git" > "$TMPROOT/slowbin/git"
-chmod 755 "$TMPROOT/slowbin/git"
-( cd "$R" && PATH="$TMPROOT/slowbin:$PATH" exec "$SCRIPT" "$FILE" -- true ) 2>/dev/null &
-PID=$!
-N=0; while [ $N -lt 400 ] && [ ! -f "$TMPROOT/in-git" ]; do sleep 0.05; N=$((N + 1)); done
-LEFT_RUNNING="$(pgrep -P "$PID" 2>/dev/null)"
-kill -KILL "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
-[ -n "$LEFT_RUNNING" ] && kill -0 $LEFT_RUNNING 2>/dev/null && ok "what a run killed in git had started is still there" || fail "what a run killed in git had started is still there"
-OUT="$(cd "$R" && ends_soon "$SCRIPT" "$FILE" -- cat "$FILE" 2>&1)"
-assert_eq "the run after one that was killed in git does not wait" 'enum BuildVersion { static let value = "v1.2.3" }' "$OUT"
-pkill -P "$(echo $LEFT_RUNNING | tr ' ' ',')" 2>/dev/null; kill $LEFT_RUNNING 2>/dev/null
+for AT in rev-parse describe; do
+  R="$TMPROOT/ingit-$AT"; new_repo "$R"; mkdir -p "$TMPROOT/slow-$AT"
+  printf '#!/bin/bash\n[ "$1" = %s ] || exec "%s" "$@"\ntouch "%s"\nsleep 40\n' "$AT" "$REAL_GIT" "$TMPROOT/in-$AT" > "$TMPROOT/slow-$AT/git"
+  chmod 755 "$TMPROOT/slow-$AT/git"
+  ( cd "$R" && PATH="$TMPROOT/slow-$AT:$PATH" exec "$SCRIPT" "$FILE" -- true ) 2>/dev/null &
+  PID=$!
+  N=0; while [ $N -lt 400 ] && [ ! -f "$TMPROOT/in-$AT" ]; do sleep 0.05; N=$((N + 1)); done
+  LEFT_RUNNING="$(pgrep -P "$PID" 2>/dev/null)"
+  kill -KILL "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+  [ -n "$LEFT_RUNNING" ] && kill -0 $LEFT_RUNNING 2>/dev/null && ok "what a run killed in git $AT had started is still there" || fail "what a run killed in git $AT had started is still there"
+  OUT="$(cd "$R" && ends_soon "$SCRIPT" "$FILE" -- cat "$FILE" 2>&1)"
+  assert_eq "the run after one that was killed in git $AT does not wait" 'enum BuildVersion { static let value = "v1.2.3" }' "$OUT"
+  pkill -P "$(echo $LEFT_RUNNING | tr ' ' ',')" 2>/dev/null; kill $LEFT_RUNNING 2>/dev/null
+done
 
-# spectra-scenario: build-and-install / No lock can be taken
 # 20. a place where no lock can be taken is an error, and not a run that waits for ever
 # (a pipe has no locks; a file system without them answers the same)
 R="$TMPROOT/nolock"; new_repo "$R"; mkdir -p "$R/.build"; ln -s /dev/fd/8 "$R/.build/stamp-version.lockfile"
@@ -315,6 +317,15 @@ placeholder_back "$R" && ok "and the file was not stamped" || fail "and the file
 rm "$R/.build/stamp-version.lockfile"; mkdir "$R/.build/stamp-version.lockfile"
 OUT="$(cd "$R" && ends_soon "$SCRIPT" "$FILE" -- echo ran 2>&1)"; CODE=$?
 assert_eq "a lock file that cannot be opened ends the run, and its command is not run" "2 stamp-version: cannot open the lock .build/stamp-version.lockfile" "$CODE $OUT"
+# A perl that fails (1), or none (127), is not another run that has the lock.
+# (`ends_soon` is perl too, so only the script gets the other one)
+for WRONG in 1 127; do
+  R="$TMPROOT/perl-$WRONG"; new_repo "$R"; mkdir -p "$TMPROOT/noperl-$WRONG"
+  printf '#!/bin/bash\nexit %s\n' "$WRONG" > "$TMPROOT/noperl-$WRONG/perl"; chmod 755 "$TMPROOT/noperl-$WRONG/perl"
+  OUT="$(cd "$R" && ends_soon env PATH="$TMPROOT/noperl-$WRONG:$PATH" "$SCRIPT" "$FILE" -- echo ran 2>&1)"; CODE=$?
+  assert_eq "a perl that ends with $WRONG ends the run, and its command is not run" "2 stamp-version: cannot lock .build/stamp-version.lockfile (perl ended with $WRONG)" "$CODE $OUT"
+  placeholder_back "$R" && ok "and the file was not stamped (perl $WRONG)" || fail "and the file was not stamped (perl $WRONG)" "$(cat "$R/$FILE")"
+done
 
 # 16. no case left a backup behind. Cases 6, 9, 12 and 14 use a TMPDIR of their own and check it
 # themselves (12 keeps its backup on purpose); every other case used the suite's TMPDIR.

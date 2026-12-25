@@ -67,10 +67,11 @@ set_value() {
 LOCK=".build/stamp-version.lockfile"
 # Descriptor 9 has the lock. Bash cannot take one itself; one that perl takes on an inherited descriptor belongs to the
 # open file and stays when perl ends. (`lockf` on a descriptor is not in every macOS.) With the lock, the pid of this
-# script takes the place of what the file held. Status 1: another run has it; 3: no lock can be taken there at all.
+# script takes the place of what the file held. Status 75: another run has it. Any other: no lock can be
+# taken; 1 is what perl also ends with for reasons of its own, so it does not mean "wait".
 try_lock() {
   perl -MFcntl=:flock -MErrno=EWOULDBLOCK -e 'open(my $f, ">&=", 9) or exit 2;
-    flock($f, LOCK_EX | LOCK_NB) or exit($! == EWOULDBLOCK ? 1 : 3);
+    flock($f, LOCK_EX | LOCK_NB) or exit($! == EWOULDBLOCK ? 75 : 3);
     truncate($f, 0); syswrite($f, getppid() . "\n");'
 }
 release_lock() { exec 9>&-; }
@@ -112,7 +113,7 @@ SAID_WAITING=""
 while :; do
   try_lock; TAKEN=$?
   [ "$TAKEN" -eq 0 ] && break
-  [ "$TAKEN" -eq 1 ] || { echo "stamp-version: cannot lock $LOCK (perl ended with $TAKEN)" >&2; exit 2; }
+  [ "$TAKEN" -eq 75 ] || { echo "stamp-version: cannot lock $LOCK (perl ended with $TAKEN)" >&2; exit 2; }
   HOLDER="$(cat "$LOCK" 2>/dev/null)"
   if [ -z "$SAID_WAITING" ] && [ -n "$HOLDER" ]; then
     echo "stamp-version: waiting for another stamp-version run in this tree (pid $HOLDER) to finish" >&2
