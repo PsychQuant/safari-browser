@@ -29,10 +29,14 @@ enum Spaces {
 final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     typealias Fake = WindowIDCommandTests.TwoProfileFake
 
-    /// The tests of this class say themselves which Space is looked at. Without that the Mac is asked; its answer is not
-    /// compared with another one, because the person can change the Space in between (#550).
+    /// The tests of this class say themselves which Space is looked at. Without that the Mac is asked. The person can change
+    /// the Space in between (#550), so an answer counts when the Mac says the same before and after it.
     func testWithoutATestTheMacIsAskedForItsSpace() {
-        XCTAssertEqual(SafariBridge.currentSpace() == nil, SafariBridge.getCurrentSpace() == nil)
+        for _ in 1...50 {
+            let before = SafariBridge.getCurrentSpace(), asked = SafariBridge.currentSpace()
+            if before == SafariBridge.getCurrentSpace() { return XCTAssertEqual(asked, before) }
+        }
+        XCTFail("the Space changed fifty times")
     }
 
     // MARK: 3.2 the script

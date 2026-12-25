@@ -745,12 +745,14 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     /// was named, and that window is raised for the keys.
     // spectra-scenario: document-targeting / The file dialog for a profile / a page of another profile in front
     func testTheFileDialogOfAProfileIsForAWindowOfThatProfile() async throws {
-        let fake = Fake(), (ran, dialogs) = await upload(["--native", "--profile", "Work"], on: fake)
+        // Two windows of the profile: it is the first of them.
+        let fake = Fake(windows: [(101, "個人", ["https://own.example/1"]), (202, "Work", ["https://work.example/1"]), (303, "Work", ["https://work.example/2"])])
+        let (ran, dialogs) = await upload(["--native", "--profile", "Work"], on: fake)
         XCTAssertNil(ran.error, String(describing: ran.error))
         let clicks = fake.scripts.filter { $0.contains(".click()") }, click = try XCTUnwrap(clicks.first, "\(fake.scripts)")
         XCTAssertEqual(clicks.count, 1)
         XCTAssertNotNil(click.range(of: #"window (id 202|2)\b"#, options: .regularExpression), click)
-        XCTAssertNil(click.range(of: #"front window|window (id 101|1)\b"#, options: .regularExpression), click)
+        XCTAssertNil(click.range(of: #"front window|window (id 101|id 303|1|3)\b"#, options: .regularExpression), click)
         XCTAssertEqual(dialogs.count, 1)
         XCTAssertTrue(dialogs.allSatisfy { $0.hasPrefix(#"tell application "Safari" to set index of window 2 to 1"#) }, "\(dialogs)")
     }
