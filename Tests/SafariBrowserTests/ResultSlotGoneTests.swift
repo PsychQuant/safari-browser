@@ -66,12 +66,13 @@ final class ResultSlotGoneTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.keys(withPrefix: "__sbr_"), [])
     }
 
-    /// The slot is there and holds nothing (the expression threw): an empty result, as before; the decision for this
-    /// case is not part of #272.
-    func testASlotThatIsThereWithNothingStoredIsStillEmpty() async throws {
+    /// The slot is there and holds nothing, because the expression threw: an error too (#569).
+    func testASlotThatIsThereWithNothingStoredIsAnError() async {
         let page = FakePage()
-        let result = try await withPage(page) { try await SafariBridge.doJavaScriptLarge("(function(){ throw 'boom' })()") }
-        XCTAssertEqual(result, "")
+        do {
+            let result = try await withPage(page) { try await SafariBridge.doJavaScriptLarge("(function(){ throw 'boom' })()") }
+            XCTFail("the result is \(result.debugDescription)")
+        } catch { XCTAssertEqual((error as? LocalizedError)?.errorDescription, PageAnswer.threwWhenRead.errorDescription) }
         XCTAssertEqual(progressReads(page), 1)
         XCTAssertEqual(page.keys(withPrefix: "__sbr_"), [])
     }

@@ -46,12 +46,13 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
         ["cookies", "set", "k", "v"], ["cookies", "clear"], ["set", "media", "dark"],
         ["console", "--start"], ["console", "--clear"], ["errors", "--start"], ["errors", "--clear"],
     ]
+    /// What is printed for `abc`, without the line end, and all that is printed when the value is empty.
     private static let reading: [(args: [String], prints: String, whenEmpty: String)] = [
-        (["is", "visible", "#x"], "true", "true"), (["is", "exists", "#x"], "true", "true"), (["is", "enabled", "#x"], "true", "true"), (["is", "checked", "#x"], "false", "false"),
-        (["get", "count", "#x"], "1.0", "1.0"), (["get", "box", "#x"], #"{"x":1,"y":2,"width":3,"height":4}"#, #"{"x":1,"y":2,"width":3,"height":4}"#),
-        (["get", "text"], "abc", ""), (["get", "text", "#x"], "abc", ""), (["get", "html", "#x"], "abc", ""), (["get", "value", "#x"], "abc", ""), (["get", "attr", "#x", "title"], "abc", ""),
-        (["storage", "local", "get", "k"], "abc", ""), (["storage", "session", "get", "k"], "abc", ""),
-        (["cookies", "get", "k"], "abc", ""), (["cookies", "get"], "k=abc", ""), (["cookies", "get", "--json"], #"{"k":"abc"}"#, "{}"),
+        (["is", "visible", "#x"], "true", "true\n"), (["is", "exists", "#x"], "true", "true\n"), (["is", "enabled", "#x"], "true", "true\n"), (["is", "checked", "#x"], "false", "false\n"),
+        (["get", "count", "#x"], "1.0", "1.0\n"), (["get", "box", "#x"], #"{"x":1,"y":2,"width":3,"height":4}"#, #"{"x":1,"y":2,"width":3,"height":4}"# + "\n"),
+        (["get", "text"], "abc", "\n"), (["get", "text", "#x"], "abc", ""), (["get", "html", "#x"], "abc", "\n"), (["get", "value", "#x"], "abc", "\n"), (["get", "attr", "#x", "title"], "abc", "\n"),
+        (["storage", "local", "get", "k"], "abc", "\n"), (["storage", "session", "get", "k"], "abc", "\n"),
+        (["cookies", "get", "k"], "abc", "\n"), (["cookies", "get"], "k=abc", "\n"), (["cookies", "get", "--json"], #"{"k":"abc"}"#, "{}\n"),
         (["console"], "abc", ""), (["errors"], "abc", ""),
     ]
     private static let silent = "the page gave no answer, as one that is still loading does"
@@ -124,12 +125,12 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
     func testAnEmptyValueIsToldFromNoAnswer() async throws {
         for row in Self.reading {
             let page = makePage()
-            let read = try await run(row.args, on: page)
-            XCTAssertNil(read.error, "\(row.args): \(says(read.error))"); XCTAssertEqual(read.prints, row.prints, "\(row.args)")
+            let read = try await run(row.args, on: page, trims: false)
+            XCTAssertNil(read.error, "\(row.args): \(says(read.error))"); XCTAssertEqual(read.prints, row.prints + "\n", "\(row.args)")
             _ = page.evaluate("text = ''; __sbConsole = []; __sbErrors = []")
-            let empty = try await run(row.args, on: page)
+            let empty = try await run(row.args, on: page, trims: false)
             XCTAssertNil(empty.error, "\(row.args): \(says(empty.error))"); XCTAssertEqual(empty.prints, row.whenEmpty, "\(row.args)")
-            let silent = try await run(row.args, on: page, loading: true)
+            let silent = try await run(row.args, on: page, loading: true, trims: false)
             XCTAssertTrue(says(silent.error).contains(Self.silent + ". Wait until it has loaded"), "\(row.args): \(says(silent.error))")
             XCTAssertEqual(silent.prints, "", "\(row.args)")
         }
@@ -143,6 +144,14 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
             let failed = try await run(args, on: page)
             XCTAssertTrue(says(failed.error).contains("JavaScript error: URIError"), "\(args): \(says(failed.error))"); XCTAssertEqual(failed.prints, "", "\(args)")
         }
+        let refused = try await run(["snapshot", "-s", "a["], on: makePage(), trims: false)
+        XCTAssertTrue(says(refused.error).contains("JavaScript error: "), says(refused.error)); XCTAssertEqual(refused.prints, "")
+        // A text or a snapshot that is read in parts, where nothing says what was thrown.
+        for args in [["get", "text"], ["snapshot"]] {
+            let page = makePage(); _ = page.evaluate("document.body = null; document.querySelectorAll = null; document.createTreeWalker = null")
+            let failed = try await run(args, on: page, trims: false)
+            XCTAssertTrue(says(failed.error).contains("JavaScript error: the page threw an error while its value was read"), "\(args): \(says(failed.error))"); XCTAssertEqual(failed.prints, "", "\(args)")
+        }
     }
 
     // spectra-scenario: page-info / An empty value is told from no answer / a snapshot
@@ -153,7 +162,7 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// An accent that has no letter in front joins the mark of the answer, and a daemon cuts off the space at both ends.
+    /// An accent that has no letter in front joins the mark of the answer.
     // spectra-scenario: page-info / An empty value is told from no answer / what a value begins with
     func testWhatAValueBeginsWithIsPrintedAsItIs() async throws {
         for transport in [FakePage.Transport.stateless, .daemon] {
@@ -164,6 +173,18 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
                     XCTAssertNil(read.error, "\(args) \(value): \(says(read.error))")
                     XCTAssertEqual(Array(read.prints.unicodeScalars), Array((is_ + "\n").unicodeScalars), "\(transport) \(args) \(value)")
                 }
+            }
+        }
+    }
+
+    /// What a daemon cuts off: the space at the end of every value, and at both ends of what `get text` and `get html` read.
+    // spectra-scenario: page-info / An empty value is told from no answer / what a daemon cuts off
+    func testWhatADaemonCutsOff() async throws {
+        for (args, daemon) in [(["get", "value", "#x"], "  abc\n"), (["storage", "local", "get", "k"], "  abc\n"), (["get", "text", "#x"], "abc\n"), (["get", "html", "#x"], "abc\n")] {
+            for (transport, expected) in [(FakePage.Transport.stateless, "  abc  \n"), (.daemon, daemon)] {
+                let page = makePage(); page.transport = transport; _ = page.evaluate("text = '  abc  '")
+                let read = try await run(args, on: page, trims: false)
+                XCTAssertNil(read.error, "\(args)"); XCTAssertEqual(read.prints, expected, "\(transport) \(args)")
             }
         }
     }

@@ -27,6 +27,8 @@ enum PageAnswer {
         "the page gave no answer, as one that is still loading does, so it is not known whether this was done. Look at the page before you run the command again")
     static let silentWhenRead = SafariBrowserError.appleScriptFailed(
         "the page gave no answer, as one that is still loading does. Wait until it has loaded, and run the command again")
+    /// A value that is read in parts leaves nothing behind but that it threw.
+    static let threwWhenRead = SafariBrowserError.appleScriptFailed("JavaScript error: the page threw an error while its value was read")
 }
 
 extension SafariBridge {

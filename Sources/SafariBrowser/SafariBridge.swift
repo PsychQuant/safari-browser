@@ -2891,13 +2891,13 @@ enum SafariBridge {
             guard let totalLen = length, totalLen > 0 else {
                 // #569: the script always answers something. A caller with a slot of its own looks at that itself.
                 if ownsSlot, lenStr.isEmpty { throw PageAnswer.silentWhenRead }
-                // #272: a slot of this call's own whose length is unset is either there with nothing stored (the
-                // expression threw: an empty result, as before) or gone (the page was replaced between the store
-                // and this read, or the slot was reclaimed after a stall). Only this branch reads the progress, one
-                // more round trip; an empty result (length 0) does not. Only an answer of exactly `gone` is an error.
-                if ownsSlot, lenStr.trimmingCharacters(in: .whitespacesAndNewlines) == JSWrapper.lenUnsetSentinel,
-                   try await doJavaScript(slot.progressScript, following: &target, firstMatch: firstMatch)
-                       .trimmingCharacters(in: .whitespacesAndNewlines) == "gone" {
+                // #272, #569: a slot of this call's own whose length is unset is either gone (the page was replaced
+                // between the store and this read, or the slot was reclaimed after a stall) or there with nothing
+                // stored, because the expression threw. Both are errors. Only this branch reads the progress, one more
+                // round trip; an empty result (length 0) does not.
+                if ownsSlot, lenStr.trimmingCharacters(in: .whitespacesAndNewlines) == JSWrapper.lenUnsetSentinel {
+                    guard try await doJavaScript(slot.progressScript, following: &target, firstMatch: firstMatch)
+                        .trimmingCharacters(in: .whitespacesAndNewlines) == "gone" else { throw PageAnswer.threwWhenRead }
                     throw SafariBrowserError.appleScriptFailed(
                         "\(ResultSlot.incompleteTransferPrefix): the result slot was gone when its length was read "
                             + "(the page was replaced while the command ran, or the slot was removed after the call stalled). "
