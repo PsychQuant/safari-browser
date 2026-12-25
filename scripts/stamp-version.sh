@@ -23,13 +23,14 @@
 # exits, and a TERM during a 30 s release build should not wait 30 s to clean up.
 #
 # Two runs in one tree, and a run that was killed (#281):
-#   - Runs in the same tree take turns: a lock directory, .build/stamp-version.lock under
-#     the current directory, is held from before the tree is described until the original
+#   - Runs in the same tree take turns: a lock (flock) on .build/stamp-version.lockfile under
+#     the current directory is held from before the tree is described until the original
 #     is back. Without it a second run described the tree while the first one's stamp was
 #     in it (`-dirty`), backed that stamp up as the original and put it back at the end.
-#     The lock holds the owner's pid. A lock whose owner is no longer running (killed with
-#     SIGKILL, which no trap sees) is taken over; a lock whose pid now belongs to another
-#     process is waited on, and the message names the lock to remove by hand.
+#     The system releases the lock when its owner ends, also when it was killed with SIGKILL,
+#     which no trap sees. So nobody has to find out that an owner is dead and remove its lock:
+#     with a lock directory two runs could do that at once, and both stamped. The file holds
+#     the owner's pid, for the message only, and stays.
 #   - A stamp found in the file while holding the lock was left by such a killed run: no
 #     other run can be stamping. It is reset to the placeholder before the tree is described,
 #     so it neither makes this run `-dirty` nor gets backed up as the original.
@@ -62,12 +63,11 @@ set_value() {
   fi
 }
 
-LOCK=".build/stamp-version.lock"
-OWN_LOCK=""
-release_lock() {
-  [ -n "$OWN_LOCK" ] && rm -rf "$LOCK"
-  OWN_LOCK=""
-}
+LOCK=".build/stamp-version.lockfile"
+# Descriptor 9 has the lock. Bash cannot take one itself; one that perl takes on an inherited descriptor belongs to the
+# open file and stays when perl ends. (`lockf` on a descriptor is not in every macOS.) Status 1: another run has it.
+try_lock() { perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)'; }
+release_lock() { exec 9>&-; }
 
 # --- take turns with other runs in this tree ------------------------------------------
 # The traps are set first, so that a signal while waiting, or while the lock is held,
@@ -98,35 +98,20 @@ trap 'on_signal 129' HUP
 trap 'on_signal 131' QUIT
 
 mkdir -p "$(dirname "$LOCK")" 2>/dev/null
+{ exec 9>>"$LOCK"; } 2>/dev/null || { echo "stamp-version: cannot open the lock $LOCK" >&2; exit 2; }
 SAID_WAITING=""
-NO_PID=0
 while :; do
-  if mkdir "$LOCK" 2>/dev/null; then
-    OWN_LOCK=1
-    echo "$$" > "$LOCK/pid"
-    break
-  fi
-  [ -d "$LOCK" ] || { echo "stamp-version: cannot create the lock $LOCK" >&2; exit 2; }
-  HOLDER="$(cat "$LOCK/pid" 2>/dev/null)"
-  STALE=""
-  if [ -z "$HOLDER" ]; then
-    # Between another run's mkdir and its pid write; a lock that stays without a pid for
-    # 5 s belongs to a run that was killed in between.
-    NO_PID=$((NO_PID + 1)); [ "$NO_PID" -ge 25 ] && STALE=1
-  elif ! ps -p "$HOLDER" >/dev/null 2>&1; then
-    STALE=1
-  fi
-  if [ -n "$STALE" ]; then
-    echo "stamp-version: taking over $LOCK from a run that is no longer running (pid ${HOLDER:-unknown})" >&2
-    rm -rf "$LOCK"; NO_PID=0
-    continue
-  fi
+  try_lock; TAKEN=$?
+  [ "$TAKEN" -eq 0 ] && break
+  [ "$TAKEN" -eq 1 ] || { echo "stamp-version: cannot lock $LOCK (perl ended with $TAKEN)" >&2; exit 2; }
+  HOLDER="$(cat "$LOCK" 2>/dev/null)"
   if [ -z "$SAID_WAITING" ] && [ -n "$HOLDER" ]; then
-    echo "stamp-version: waiting for another stamp-version run in this tree (pid $HOLDER) to finish; if pid $HOLDER is not a build, remove $LOCK" >&2
+    echo "stamp-version: waiting for another stamp-version run in this tree (pid $HOLDER) to finish" >&2
     SAID_WAITING=1
   fi
   sleep 0.2
 done
+echo "$$" > "$LOCK"
 
 # Holding the lock, a stamp in the file can only have been left by a killed run.
 LEFT="$(value_of "$FILE")"
@@ -162,7 +147,8 @@ else
   printf 'enum BuildVersion { static let value = "%s" }\n' "$VERSION" > "$FILE"
 fi
 
-"$@" <&0 &
+# Not with the lock: what a killed run left running must not hold it.
+"$@" <&0 9>&- &
 CHILD=$!
 wait "$CHILD"
 CODE=$?

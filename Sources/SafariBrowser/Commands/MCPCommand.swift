@@ -40,7 +40,7 @@ struct MCPCommand: AsyncParsableCommand {
         do { writer = try MCPStdioWriter(fileDescriptor: STDOUT_FILENO) }
         catch { await reader.close(); throw error }
         let pump = try MCPResponsePump(writer: writer, onFailure: { await reader.close() })
-        let session = MCPSession(catalog: catalog, runner: runner, expectedImage: identity) { frame in
+        let session = MCPSession(catalog: catalog, runner: runner, expectedImage: identity, buildVersion: BuildVersion.value) { frame in
             do { try await pump.enqueue(frame) }
             catch { await reader.close(); throw error }
         }

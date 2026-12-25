@@ -31,7 +31,7 @@ actor MCPSession {
     }
     private var active: Active?
 
-    init(catalog: MCPToolCatalog, runner: any MCPCommandRunning, expectedImage: String, buildVersion: String = BuildVersion.value,
+    init(catalog: MCPToolCatalog, runner: any MCPCommandRunning, expectedImage: String, buildVersion: String,
          output: @escaping Output) {
         self.catalog = catalog; self.runner = runner
         serverInfo = .object(["name": .string("safari-browser"), "version": .string(buildVersion)])

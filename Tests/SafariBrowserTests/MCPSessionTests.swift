@@ -77,6 +77,14 @@ final class MCPSessionTests: XCTestCase, @unchecked Sendable {
         let modern = values[0]["result"]?["_meta"]?["io.modelcontextprotocol/serverInfo"], legacy = values[1]["result"]?["serverInfo"]
         for info in [modern, legacy] { XCTAssertEqual(info, .object(["name": .string("safari-browser"), "version": .string("v2.10.0")])) }
     }
+    /// The tests run on a build without a stamp, whose version is `unknown`, so a constant `unknown` would look right
+    /// everywhere. This reads the one place that starts the server.
+    func testTheCommandGivesTheServerTheVersionOfTheBuild() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Sources/SafariBrowser/Commands/MCPCommand.swift").standardized, encoding: .utf8)
+        XCTAssertEqual(source.components(separatedBy: "MCPSession(").count - 1, 1)
+        XCTAssertTrue(source.contains("expectedImage: identity, buildVersion: BuildVersion.value)"), "the server is told another version than that of the build")
+    }
     func testLegacyInitializationAndFramingErrorsDoNotExecute() async throws {
         let (session, output, runner) = try fixture()
         try await session.receive(request("tools/list", modern: false))

@@ -42,6 +42,7 @@ new_repo() { # dir
     printf '%s\n' "$PLACEHOLDER" > "$FILE"
     echo a > other.txt
     git add -A && git commit -q -m one && git tag v1.2.3
+    echo .build/ >> .git/info/exclude   # the lock file stays there; the real tree ignores .build too
   )
 }
 placeholder_back() { # dir
@@ -192,11 +193,11 @@ assert_eq "both overlapping runs succeed" "0 0" "$CODE_A $CODE_B"
 assert_eq "the second run stamps the clean version, not the first one's stamp as -dirty" 'enum BuildVersion { static let value = "v1.2.3" }' "$(cat "$M/b-saw" 2>/dev/null)"
 placeholder_back "$R" && ok "placeholder restored after two overlapping runs" || fail "placeholder restored after two overlapping runs" "$(cat "$R/$FILE")"
 assert_eq "the tree is clean after two overlapping runs" "" "$(cd "$R" && git status --porcelain)"
-[ ! -e "$R/.build/stamp-version.lock" ] && ok "the lock is released" || fail "the lock is released"
+(cd "$R" && "$SCRIPT" "$FILE" -- true) 2>&1 | grep -q waiting && fail "the lock is released" || ok "the lock is released"
 
-# 14. a run killed with SIGKILL leaves its stamp and its lock behind (nothing can trap KILL).
-# The next run in that tree must not keep the stamp alive (#281): it takes over the dead run's
-# lock, puts the placeholder back before it describes the tree (so its own stamp is not
+# 14. a run killed with SIGKILL leaves its stamp behind (nothing can trap KILL).
+# The next run in that tree must not keep the stamp alive (#281): the system has released the
+# dead run's lock, so it puts the placeholder back before it describes the tree (so its own stamp is not
 # -dirty), and the file ends as committed. The file has text around the value line here, as
 # the real BuildVersion.swift does, and that text must survive both the stamp and the repair.
 R="$TMPROOT/killed"; new_repo "$R"; mkdir -p "$R/tmp"
@@ -212,7 +213,7 @@ CHILDREN="$(pgrep -P "$PID" 2>/dev/null)"
 kill -KILL "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
 [ -n "$CHILDREN" ] && kill $CHILDREN 2>/dev/null
 assert_eq "the stamp changes only the value line" "$STAMPED" "$(cat "$R/$FILE")"
-[ -d "$R/.build/stamp-version.lock" ] && ok "a killed run leaves its lock behind" || fail "a killed run leaves its lock behind"
+assert_eq "the lock file still names the killed run" "$PID" "$(cat "$R/.build/stamp-version.lockfile" 2>/dev/null)"
 rm -f "$R"/tmp/stamp-version.*   # the killed run's backup: nothing can clean up after SIGKILL
 OUT="$(cd "$R" && TMPDIR="$R/tmp" "$SCRIPT" "$FILE" -- cat "$FILE" 2>"$TMPROOT/killed-stderr")"; CODE=$?
 assert_eq "the run after a killed one succeeds" "0" "$CODE"
@@ -220,7 +221,7 @@ assert_eq "the run after a killed one stamps the clean version, not -dirty" "$ST
 case "$(cat "$TMPROOT/killed-stderr")" in *"left behind"*) ok "it says it found a stamp left behind" ;; *) fail "it says it found a stamp left behind" "$(cat "$TMPROOT/killed-stderr")" ;; esac
 assert_eq "the file is as committed after the run after a killed one" "$COMMITTED" "$(cat "$R/$FILE")"
 assert_eq "the tree is clean after the run after a killed one" "" "$(cd "$R" && git status --porcelain)"
-[ ! -e "$R/.build/stamp-version.lock" ] && ok "the dead run's lock is gone" || fail "the dead run's lock is gone"
+grep -q waiting "$TMPROOT/killed-stderr" && fail "nobody waits for the dead run" || ok "nobody waits for the dead run"
 assert_eq "the run after a killed one leaves no backup" "0" "$(ls "$R/tmp" | wc -l | tr -d ' ')"
 
 # 15. a stamp left behind without a lock (by a run from before the lock, or a lock removed by
@@ -230,6 +231,26 @@ printf 'enum BuildVersion { static let value = "v0.9.0-3-gabcdef1" }\n' > "$R/$F
 OUT="$(cd "$R" && "$SCRIPT" "$FILE" -- cat "$FILE" 2>/dev/null)"
 assert_eq "a leftover stamp does not make the run -dirty" 'enum BuildVersion { static let value = "v1.2.3" }' "$OUT"
 placeholder_back "$R" && ok "a leftover stamp is replaced by the placeholder" || fail "a leftover stamp is replaced by the placeholder" "$(cat "$R/$FILE")"
+
+# 18. many runs that start at the same moment after one that was killed. Taking its lock over was two steps, and a
+# second run could delete the lock that the first had just made: both stamped at once. A run that found the lock gone
+# between two steps ended with "cannot create the lock".
+# spectra-scenario: build-and-install / A stamp left by a killed build does not outlive the next build
+R="$TMPROOT/race"; new_repo "$R"; M="$TMPROOT/race-marks"; mkdir -p "$M"
+for ROUND in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  # what a killed run leaves: of this version, and of the one before it
+  mkdir -p "$R/.build/stamp-version.lock"; echo 999999 > "$R/.build/stamp-version.lock/pid"; echo 999999 > "$R/.build/stamp-version.lockfile"
+  PIDS=""
+  for RUN in 1 2 3 4; do
+    ( cd "$R" && exec "$SCRIPT" "$FILE" -- /bin/bash -c "mkdir '$M/inside' 2>/dev/null || echo both >> '$M/overlaps'; cat '$FILE' >> '$M/saw'; sleep 0.02; rmdir '$M/inside' 2>/dev/null" ) 2>>"$M/stderr" &
+    PIDS="$PIDS $!"
+  done
+  for PID in $PIDS; do wait "$PID" || echo "$ROUND" >> "$M/failed"; done
+done
+assert_eq "no two runs are inside at once after a killed one" "0" "$(cat "$M/overlaps" 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "every one of them runs its command" "" "$(cat "$M/failed" 2>/dev/null; grep cannot "$M/stderr" | sort | uniq -c)"
+assert_eq "every one of them sees the clean version" "60 enum BuildVersion { static let value = \"v1.2.3\" }" "$(sort "$M/saw" | uniq -c | sed 's/^ *//')"
+placeholder_back "$R" && ok "placeholder restored after all of them" || fail "placeholder restored after all of them" "$(cat "$R/$FILE")"
 
 # 16. no case left a backup behind. Cases 6, 9, 12 and 14 use a TMPDIR of their own and check it
 # themselves (12 keeps its backup on purpose); every other case used the suite's TMPDIR.
