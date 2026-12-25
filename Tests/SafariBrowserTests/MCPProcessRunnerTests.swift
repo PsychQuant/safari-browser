@@ -218,9 +218,8 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
     }
 
     /// Whenever the worker came to its end, its status is there. A run whose worker did not start, or was not run to its
-    /// end in 3 s, says nothing. A run without the status counts, so a status that gets lost is found, whatever the KILL
-    /// has to do with it. A supervisor that only needs long to write the status down is not: from here that looks like a
-    /// busy machine.
+    /// end in 3 s, says nothing. A run without the status counts, so a status that gets lost now and then is found. The
+    /// supervisor gets the time it needs here; that it is quick enough is the matter of the next test.
     func testTimeoutReportsTheSignalStatusOfTheActualWorker() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -235,6 +234,24 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(run.said, "completed", "run \(number)")
             XCTAssertEqual(run.result.exitCode, 143, "Report the actual CLI signal status, not a missing helper record (run \(number))")
         }
+    }
+
+    /// With the KILL of the product, 0.15 s after the TERM. A worker that ends at the TERM leaves the supervisor all of that
+    /// time to write its status down. A busy machine can take it away, so one run of ten is enough here. A supervisor that
+    /// needs longer every time has none.
+    func testTheSupervisorWritesTheStatusBeforeTheKill() async {
+        var codes: [String] = []
+        repeat {
+            let (result, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in
+                let result = await fixture(timeout: timeout, cleanupTimeout: 5)
+                    .run(arguments: ["import time; print('ready',flush=True); time.sleep(60)"], input: Data(), expectedImage: "fixture")
+                return (result, !result.stdout.isEmpty, result.failure)
+            }
+            XCTAssertEqual(result.stdout, Data("ready\n".utf8))
+            XCTAssertTrue(result.failure?.contains("timed out") == true)
+            codes.append(result.exitCode.map { "\($0)" } ?? "none")
+        } while codes.last != "143" && codes.count < 10
+        XCTAssertEqual(codes.last, "143", "No run got the status of its worker through: \(codes)")
     }
 
     /// Writes down when the product began to end a run and when it had sent the first KILL.
@@ -252,8 +269,8 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The worker has 0.15 s to end by itself between the TERM and the KILL. Both times are read around the calls of the
-    /// product, so a busy machine can only make the difference larger. Whether a worker that uses this time gets its
-    /// status through is the matter of the test above.
+    /// product, so a busy machine can only make the difference larger. Whether the status of a worker gets through is the
+    /// matter of the two tests above.
     func testTimeoutPreservesActualWorkerTermGrace() async throws {
         let script = "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('ready',flush=True); time.sleep(60)"
         let (run, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in

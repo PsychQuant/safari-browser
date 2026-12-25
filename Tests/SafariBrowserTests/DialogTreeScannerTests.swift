@@ -31,11 +31,13 @@ final class DialogTreeScannerTests: XCTestCase {
     /// still there. A busy machine can use up the budget before the worker gets to the read, and can make any wait longer.
     /// Such an attempt says nothing, so this asks again, with a new probe, until the worker was at the read and the caller
     /// was back in time. A caller that does not keep to its budget is late every time, and one that lets go of the worker
-    /// fails in `then`.
+    /// fails in `then`. What `then` asks finds the worker busy and has to be back at once: one that waits for the worker
+    /// first is back after the 0.8 s that a probe has, every time.
     static func askWhileHeld(at operation: String, file: StaticString = #filePath, line: UInt = #line,
                              _ ask: (GlobalDialogProbe, TimeInterval) -> Void, then: (GlobalDialogProbe) -> Void) {
-        let budget = 0.05, limit = 0.15
+        let budget = 0.05, limit = 0.15, atOnce = 0.4
         var waits: [TimeInterval] = []   // of the attempts whose worker was at the read when the caller came back
+        var next: [TimeInterval] = []    // and how long `then` took in them
         let end = ProcessInfo.processInfo.systemUptime + 30
         repeat {
             let gate = Gate(), worker = BoundedAXWorker()
@@ -49,12 +51,15 @@ final class DialogTreeScannerTests: XCTestCase {
             if gate.isReached {
                 waits.append(wait)
                 XCTAssertFalse(worker.isQuiescent, "\(operation): the worker is still at the read", file: file, line: line)
+                let asked = ProcessInfo.processInfo.systemUptime
                 then(global)
+                next.append(ProcessInfo.processInfo.systemUptime - asked)
             }
             gate.open()
-        } while !waits.contains { $0 < limit } && waits.count < 10 && ProcessInfo.processInfo.systemUptime < end
+        } while !(waits.contains { $0 < limit } && next.contains { $0 < atOnce }) && waits.count < 10 && ProcessInfo.processInfo.systemUptime < end
         XCTAssertFalse(waits.isEmpty, "\(operation): the worker never got to the read", file: file, line: line)
         XCTAssertLessThan(waits.min() ?? 0, limit, "\(operation): the caller waited longer than its budget", file: file, line: line)
+        XCTAssertLessThan(next.min() ?? 0, atOnce, "\(operation): the next caller waited for the busy worker", file: file, line: line)
     }
     struct Provider: DialogProbeProvider {
         var roots: [Int] = [1]
