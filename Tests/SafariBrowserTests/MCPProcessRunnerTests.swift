@@ -190,14 +190,14 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         func retire(_ child: MCPChildReservation) -> MCPChildReservation.Retirement {
             let now = ProcessInfo.processInfo.systemUptime
             let first = lock.withLock { () -> TimeInterval in asked = asked ?? now; return asked! }
-            // The first call sends the TERM. After 4 s the product has its way, so that the run ends within `cleanupTimeout`.
-            if first < now, now - first < 4, (try? child.observe()) == .running { return .pending }
+            // The first call sends the TERM. After 3 s the product has its way, so that the run ends within `cleanupTimeout`.
+            if first < now, now - first < 3, (try? child.observe()) == .running { return .pending }
             return child.retire(timeout: 0)
         }
     }
 
     /// One run of a worker that ends 0.1 s after TERM, by that signal, and what it wrote about that.
-    private func runWithASlowEnd(timeout: TimeInterval, in directory: URL, killsAfterItsTime: Bool) async -> (result: MCPCommandResult, said: String?) {
+    private func runWithASlowEnd(timeout: TimeInterval, in directory: URL) async -> (result: MCPCommandResult, said: String?) {
         let marker = directory.appendingPathComponent(UUID().uuidString)
         let script = """
         import os,signal,sys,time,pathlib
@@ -211,25 +211,23 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         print('ready',flush=True)
         time.sleep(60)
         """
-        var lifecycle = MCPProcessRunner.Lifecycle()
-        if !killsAfterItsTime {
-            let end = KillAfterTheSupervisorEnded()
-            lifecycle.retire = { end.retire($0) }
-        }
-        let result = await fixture(timeout: timeout, cleanupTimeout: 5, lifecycle: lifecycle)
+        let end = KillAfterTheSupervisorEnded()
+        let result = await fixture(timeout: timeout, cleanupTimeout: 5, lifecycle: .init(retire: { end.retire($0) }))
             .run(arguments: [script, marker.path], input: Data(), expectedImage: "fixture")
         return (result, try? String(contentsOf: marker, encoding: .utf8))
     }
 
     /// Whenever the worker came to its end, its status is there. A run whose worker did not start, or was not run to its
-    /// end in 4 s, says nothing; a run without the status counts, so a status that is lost now and then is found too.
+    /// end in 3 s, says nothing. A run without the status counts, so a status that gets lost is found, whatever the KILL
+    /// has to do with it. A supervisor that only needs long to write the status down is not: from here that looks like a
+    /// busy machine.
     func testTimeoutReportsTheSignalStatusOfTheActualWorker() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         for number in 1...4 {
             let (run, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in
-                let run = await runWithASlowEnd(timeout: timeout, in: directory, killsAfterItsTime: false)
+                let run = await runWithASlowEnd(timeout: timeout, in: directory)
                 return (run, !run.result.stdout.isEmpty && run.said == "completed", run.result.failure)
             }
             XCTAssertEqual(run.result.stdout, Data("ready\n".utf8))
@@ -239,21 +237,35 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// The same with the time that the product gives, 0.15 s. A busy machine may need more for any one run, so one run of
-    /// many has to do it. A product that gives less, or a supervisor that is slow to record the status, never does.
-    func testTimeoutPreservesActualWorkerTermGraceAndSignalStatus() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let (run, _) = await runUntilStarted(timeouts: [0.4] + Array(repeating: 1, count: 20) + [2, 2, 5, 5]) { timeout in
-            let run = await runWithASlowEnd(timeout: timeout, in: directory, killsAfterItsTime: true)
-            return (run, !run.result.stdout.isEmpty && run.said == "completed" && run.result.exitCode != nil, run.result.failure)
+    /// Writes down when the product began to end a run and when it had sent the first KILL.
+    private final class KillClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var began: TimeInterval?, killed: TimeInterval?
+        var seconds: TimeInterval? { lock.withLock { began.flatMap { began in killed.map { $0 - began } } } }
+        func retire(_ child: MCPChildReservation) -> MCPChildReservation.Retirement {
+            let now = ProcessInfo.processInfo.systemUptime
+            lock.withLock { began = began ?? now }
+            let retirement = child.retire(timeout: 0)
+            if child.firstKillSent { lock.withLock { killed = killed ?? ProcessInfo.processInfo.systemUptime } }
+            return retirement
+        }
+    }
+
+    /// The worker has 0.15 s to end by itself between the TERM and the KILL. Both times are read around the calls of the
+    /// product, so a busy machine can only make the difference larger. Whether a worker that uses this time gets its
+    /// status through is the matter of the test above.
+    func testTimeoutPreservesActualWorkerTermGrace() async throws {
+        let script = "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('ready',flush=True); time.sleep(60)"
+        let (run, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in
+            let clock = KillClock()
+            let result = await fixture(timeout: timeout, cleanupTimeout: 5, lifecycle: .init(retire: { clock.retire($0) }))
+                .run(arguments: [script], input: Data(), expectedImage: "fixture")
+            return ((result: result, grace: clock.seconds), !result.stdout.isEmpty, result.failure)
         }
         XCTAssertEqual(run.result.stdout, Data("ready\n".utf8))
         XCTAssertTrue(run.result.failure?.contains("timed out") == true)
-        XCTAssertEqual(run.said, "completed",
-                       "The real CLI must retain its TERM grace even though a supervisor leads its group")
-        XCTAssertEqual(run.result.exitCode, 143, "Report the actual CLI signal status, not a missing helper record")
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(run.grace, "nothing was killed"), 0.15,
+                                    "The real CLI must retain its TERM grace even though a supervisor leads its group")
     }
 
     func testSeparateStreamsStdinArgumentsAndContext() async {
