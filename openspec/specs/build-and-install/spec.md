@@ -235,7 +235,7 @@ Dependencies SHALL be built at the versions of the `Package.resolved` of the che
 
 The script SHALL stop before it signs when an input or a tool is not the one it checked: a signature guard older than its sources, entitlements that changed while the run started, or a `Package.resolved` that the build changed. The signature guard it runs SHALL be a copy it took before the build, and its age SHALL be that of the copy. A cdhash SHALL be recorded only when `codesign` succeeded and showed 40 hexadecimal digits.
 
-The output directory SHALL hold that `Package.resolved` and a file `PROVENANCE` with the lines `tag`, `commit`, `swift`, `macos-sdk`, `package-resolved-sha256`, `cdhash-arm64`, `cdhash-x86_64` and `sha256`. The Swift and SDK versions SHALL be those the tools report in the clone right before the build; when they report others right after it, the script SHALL stop before it signs. The binary SHALL NOT have the name of another file of the output, the output directory SHALL NOT lie inside the folder of the clone, also when its path is spelled in other letters that the file system takes for the same, and `DIST_DIR` SHALL NOT go up (`..`) after it has gone down into a folder. When `NOTARIZE=1` and a rehearsal of the same tag is there, the script SHALL compare the two before it submits, `sha256` left out, print a warning with the differing lines when they differ, and say on standard output that they are the same when they are; when there is no `PROVENANCE` of a rehearsal, or it cannot be read, or it or its folder is a symbolic link, it SHALL say that there is no record of one. None of the three SHALL stop the run. The commands it prints at the end SHALL push the tag by its full name (`refs/tags/<tag>`) and name the repository that `git push` resolves `origin` to with the user's own git configuration, also in the command that asks the remote for the tag; when that is no repository on the host github.com, that command names `origin`.
+The output directory SHALL hold that `Package.resolved` and a file `PROVENANCE` with the lines `tag`, `commit`, `swift`, `macos-sdk`, `package-resolved-sha256`, `cdhash-arm64`, `cdhash-x86_64` and `sha256`. The Swift and SDK versions SHALL be those the tools report in the clone right before the build; when they report others right after it, the script SHALL stop before it signs. The binary SHALL NOT have the name of another file of the output, the output directory SHALL NOT be `.build` nor lie inside it, where the clone is and which a clean build deletes, also when its path is spelled in other letters that the file system takes for the same, and `DIST_DIR` SHALL NOT go up (`..`) after it has gone down into a folder. When `NOTARIZE=1` and a rehearsal of the same tag is there, the script SHALL compare the two before it submits, `sha256` left out, print a warning with the differing lines when they differ, and say on standard output that they are the same when they are; when there is no `PROVENANCE` of a rehearsal, or it cannot be read, or it or its folder is a symbolic link, it SHALL say that there is no record of one. None of the three SHALL stop the run. The commands it prints at the end SHALL push the tag by its full name (`refs/tags/<tag>`) and name the repository that `git push` resolves `origin` to with the user's own git configuration, also in the command that asks the remote for the tag; when that is no repository on the host github.com, that command names `origin`.
 
 #### Scenario: The live checkout changes while the release is built
 
@@ -314,3 +314,34 @@ The output directory SHALL hold that `Package.resolved` and a file `PROVENANCE` 
 - **GIVEN** tag `v1.2.3` on a commit where `other.txt` holds `a`, and branch `v1.2.3` on a commit where it holds `b`
 - **WHEN** `scripts/release.sh` runs on the tag
 - **THEN** the build saw `other.txt` with `a`, and the exit code is 0
+
+---
+### Requirement: The strict build lists every warning
+
+`make test-strict-build` SHALL compile Sources and the tests with warnings as errors, and SHALL fail when there is a warning, also one of the package manager, of `Package.swift` or of the linker. A strict build stops at the first module that has one, so on failure `scripts/strict-build.sh` SHALL build the package again from nothing without the flag, and print the output of the strict build, then the warnings of the second build, and their number. When the second build fails as well, its whole output SHALL be printed first, and the script SHALL say that warnings can be missing from the list.
+
+A warning is a line that says so first, after the place in the code or the name of the program it comes from. An error or a note that quotes one is none, and neither is a line of quoted source. A warning is listed with the lines that belong to it: those that are indented, such as the file names of the package manager, and the one that says where a macro is used when the warning is in the macro. The same warning with the same lines is listed once, and the number counts each warning once, however many lines it has. Output that cannot be read SHALL end the run as a failure of its own (status 2), not count as no warnings.
+
+One strict build runs at a time in a checkout, because they share folders. A second one SHALL say that it waits, and wait until the first ends, however it ends, also when the script is replaced or `.build` is deleted in between.
+
+#### Scenario: A warning in a macro
+
+- **WHEN** the same warning is in a macro that is used at two places
+- **THEN** it is listed with each of the two places, and counted twice
+
+##### Example: two classes with the same deprecated type
+
+- **GIVEN** two `@Observable` classes in one file, on lines 5 and 6, each with a variable of a deprecated type
+- **WHEN** the strict build fails and the package is built again
+- **THEN** the list names lines 5 and 6 as the places where the macro is used, and the number is that of the warnings and not of the lines
+
+#### Scenario: Two strict builds at once
+
+- **WHEN** a second strict build is started in a checkout while the first builds
+- **THEN** it says that it waits for another run, and both end with the warnings of the code
+
+##### Example: the script is replaced, or .build is deleted
+
+- **GIVEN** a first run that has started to build
+- **WHEN** `scripts/strict-build.sh` is replaced by a new file, or `.build` is deleted, and a second run is started
+- **THEN** the second one waits until the first has ended
