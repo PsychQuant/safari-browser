@@ -3,6 +3,7 @@
 
 Also records the machine's state for a slow run (#274); that part is evidence only.
 """
+import json
 import math
 import os
 import queue
@@ -143,6 +144,12 @@ TEST_PROCESSES = ('xctest', 'swiftpm-testing-helper')
 SAMPLE = '/usr/bin/sample'
 MOST_STACKS = 8   # processes whose call stacks are read
 LOOK_LIMIT = 60   # seconds for all of it
+LONGEST_COMMAND = 200
+
+
+def shown(line):
+    """An argument can be a whole script."""
+    return line if len(line) <= LONGEST_COMMAND else line[:LONGEST_COMMAND] + '…'
 
 
 class Look(threading.Thread):
@@ -166,6 +173,10 @@ class Look(threading.Thread):
     def take(self):
         """Evidence only: it takes a limited time, and whether it works decides nothing."""
         try:
+            try:
+                self.folder = tempfile.mkdtemp()  # here, so that it is known when somebody interrupts this
+            except OSError as error:
+                self.error = f'{type(error).__name__}: {error}'
             self.start()
             self.join(LOOK_LIMIT)
             self.late = self.is_alive()
@@ -202,9 +213,7 @@ class Look(threading.Thread):
         stuck = below([int(name[0]) for name in named
                        if len(name) == 2 and os.path.basename(name[1]) in TEST_PROCESSES], table)
         self.unread = {pid: None if place < MOST_STACKS else f'only {MOST_STACKS} are read' for place, pid in enumerate(stuck)}
-        if stuck:
-            self.folder = tempfile.mkdtemp()
-        for place, pid in enumerate(stuck[:MOST_STACKS]):
+        for place, pid in enumerate(stuck[:MOST_STACKS] if self.folder else []):
             part = os.path.join(self.folder, str(pid))
             # Half of what is left, so that one that takes too long does not cost the others theirs.
             most = self.left() if place == len(stuck[:MOST_STACKS]) - 1 else self.left() / 2
@@ -239,7 +248,7 @@ class Look(threading.Thread):
     def words(self):
         said, missing = '', []
         if self.listed:
-            said += 'Its processes (number, parent, running for, command):\n' + ''.join(f'  {line[:200]}\n' for line in self.listed)
+            said += 'Its processes (number, parent, running for, command):\n' + ''.join(f'  {shown(line)}\n' for line in self.listed)
         if self.stacks is not None:
             said += f'The call stacks of the test process and of those below it are in {self.stacks}.\n'
         if self.unread:
@@ -388,35 +397,57 @@ def end_processes(child, begun):
 
 # #343: `started` can come behind what a test wrote without a line end.
 STARTED_OR_ENDED = re.compile(r"Test Case '(.+?)' (started\.|(?:passed|failed|skipped) \()")
-# Swift Testing, as Swift 6.4.4 writes it: a symbol, `Test`, the function or the name in quotes. The run and the cases of
-# a test with arguments have lines of the same form; a test that is skipped has no `started`. A name can hold any words,
-# so what comes behind it is told by the end of the line. Other lines have words of a test in them, which can be any as
-# well (#538): an issue (✘, ━ when it is known, ⚠ when it is a warning), a comment (↳), an attachment (⎙), a skipped test
-# (➜), a case of a test with arguments, and what follows such a line and begins with two spaces, which are its other
-# lines. They are taken whole, by the last alternative, so that nothing in them is looked at. All of them can come behind
-# what a test wrote without a line end, but for a comment and an attachment: those have nothing else that tells them from
-# such a rest. A line of XCTest never is one of them. The symbols are those of SWT_SF_SYMBOLS_ENABLED=0.
-OF_SWIFT_TESTING = re.compile(
-    r"◇ +Test (?!run |case |Case ')(.+?) (started\.)$|[^\x00-\x7f↳⎙] +Test (?!run |case )(.+?)(?: with \d+ test cases?)? "
-    r'((?:passed|failed) after [\d.]+ seconds(?: with \d+ [^"]*)?\.|was cancelled after [\d.]+ seconds(?:\.|: .*)?)$'
-    r"|(^[↳⎙] .*|[✘━⚠➜]\ufe0e? +Test (?!Case ').*|◇ +Test (?:run|case) .*)$")
 
 
-def not_ended(lines):
-    """What the lines say about the test that hangs."""
-    running, of_words = {}, False
+class Events:
+    """Swift Testing writes what happens into a file as well, one JSON object a line, as it happens. Its lines for people
+    do not tell a start from an error that quotes one (#538). `swift test` has to know the option (6.4.4 does)."""
+
+    def __init__(self):
+        self.folder = self.path = None
+        try:
+            self.folder = tempfile.mkdtemp(prefix='run-unit-tests-')
+            self.path = os.path.join(self.folder, 'events')
+        except OSError as error:  # the tests run without it, and only the tests of XCTest are named after a hang
+            say(f'run-unit-tests: no folder for the events of Swift Testing ({error}).')
+
+    def arguments(self):
+        return [] if self.path is None else ['--event-stream-output-path', self.path]
+
+    def running(self):
+        """The tests that have started and not ended, each with its file and line."""
+        try:
+            with open(self.path, encoding='utf-8', errors='replace') as file:
+                lines = file.read().split('\n')
+        except (OSError, TypeError):
+            return []
+        tests, running = set(), []
+        for line in lines:
+            try:
+                record = json.loads(line)
+                about, kind = record['payload'], record['payload']['kind']
+                if record['kind'] == 'test' and kind == 'function':
+                    tests.add(about['id'])
+                elif kind == 'testStarted' and about['testID'] in tests:  # the other ones are suites
+                    running.append(about['testID'])
+                elif kind == 'testEnded' and about['testID'] in running:
+                    running.remove(about['testID'])
+            except (ValueError, KeyError, TypeError):  # the last line can be half written
+                pass
+        return running
+
+    def remove(self):
+        if self.folder is not None:
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def not_ended(lines, events=None):
+    """What the lines of XCTest and the events of Swift Testing say about the test that hangs."""
+    running = {}
     for line in lines:
-        line = line.rstrip('\n')
-        of_swift_testing = OF_SWIFT_TESTING.findall(line)
-        # An issue can end with the words of an end. Then what comes before those is no test that has started.
-        of_words = of_words and line.startswith('  ') or any(
-            words or ended and ended not in running for _, _, ended, _, words in of_swift_testing)
-        if of_words:
-            continue
-        for name, what in STARTED_OR_ENDED.findall(line) + [(a + c, b + d) for a, b, c, d, _ in of_swift_testing]:
-            # Counted: two tests of Swift Testing can have one name, and run at the same time.
-            running[name] = running.get(name, 0) + (1 if what == 'started.' else -1)
-    running = [name for name, count in running.items() if count > 0]
+        for name, what in STARTED_OR_ENDED.findall(line):
+            running[name] = what == 'started.'
+    running = [name for name, runs in running.items() if runs] + (events.running() if events else [])
     if not running:
         return 'No test was running.'
     return 'These tests had started and not ended: ' + ', '.join(running) + '.'
@@ -439,7 +470,7 @@ def keep(output):
         return f'The whole output could not be kept ({error}).'
 
 
-def end_run(child, why, lines, rest, passer, output=None):
+def end_run(child, why, lines, rest, passer, output=None, events=None):
     alive = child.poll() is None
     # Nobody can see how a run without a reader goes on, so that one is ended at once.
     look = Look(child.pid) if alive and passer.failure is None else None
@@ -448,7 +479,7 @@ def end_run(child, why, lines, rest, passer, output=None):
             look.take()
     except KeyboardInterrupt:
         end_processes(child, look.begun)
-        say(f'FAIL: {why}; it was interrupted before the rest could be said.')
+        say(f"FAIL: {why}; it was interrupted before the rest could be said. {not_ended([*lines, rest], events)}\n{keep(''.join(lines) + rest)}")
         raise
     # First the processes, then the words: writing can fail or block.
     left = '' if end_processes(child, (look.begun or None) if look else {}) else ' The processes could not be listed, so some of them may still run.'
@@ -466,7 +497,7 @@ def end_run(child, why, lines, rest, passer, output=None):
     passer.lines.put(rest)
     passer.lines.put(None)
     passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
-    say(f"FAIL: {why}.{left} {not_ended([*lines, rest])}\n{doing}{keep(''.join(lines) + rest)}\nThe last lines:\n{last.rstrip()}")
+    say(f"FAIL: {why}.{left} {not_ended([*lines, rest], events)}\n{doing}{keep(''.join(lines) + rest)}\nThe last lines:\n{last.rstrip()}")
     passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
     if passer.failure is not None:
         say(NOT_PASSED_ON.format(passer.failure))
@@ -514,7 +545,7 @@ class Passer(threading.Thread):
             raise self.failure
 
 
-def run(child, limit, passer):
+def run(child, limit, passer, events=None):
     lines = []
     capture = None
 
@@ -534,7 +565,7 @@ def run(child, limit, passer):
     output = Output(child.stdout)
     stopped = follow(child, limit, heard, passer.look, output)
     if stopped is not None:
-        return end_run(child, stopped[0], lines, stopped[1], passer, output)
+        return end_run(child, stopped[0], lines, stopped[1], passer, output, events)
     passer.drain()
     if capture is not None and capture.ident is not None:
         capture.join(timeout=120)
@@ -574,23 +605,29 @@ def verdict(code, output):
 def main():
     limit = silence_limit()
     capture_machine_state('before the run')
+    events = Events()
+    try:
+        return run_tests(limit, events)
+    finally:
+        events.remove()
+
+
+def run_tests(limit, events):
     # SwiftPM can propagate an XCTest child's early _exit(0) as success.
     # Require the outer suite summary; a completed individual class is not
     # proof that the remainder of the suite ran. Swift Testing's separate
     # zero-test footer must not mask the XCTest summary.
     child = subprocess.Popen(
-        ['swift', 'test', *sys.argv[1:]],
+        ['swift', 'test', *events.arguments(), *sys.argv[1:]],
         # #343: into a pipe XCTest writes in blocks, and the last line that comes names a test of long ago; with this
         # it writes each line at once (measured with Swift 6.4.4: a test hung after 60 quick ones is the last line).
-        # Swift Testing marks its lines with symbols that only Apple's fonts have when it finds SF Pro; without that, a
-        # start is told from a comment by its symbol (#538).
-        env=dict(os.environ, SKIP_E2E='1', NSUnbufferedIO='YES', SWT_SF_SYMBOLS_ENABLED='0'),
+        env=dict(os.environ, SKIP_E2E='1', NSUnbufferedIO='YES'),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     passer = Passer(sys.stdout.fileno())
     passer.start()
     try:
-        return run(child, limit, passer)
+        return run(child, limit, passer, events)
     except KeyboardInterrupt:
         child.terminate()
         child.wait()

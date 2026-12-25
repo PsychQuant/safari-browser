@@ -4,6 +4,7 @@ import contextlib
 import faulthandler
 import importlib.util
 import io
+import json
 import os
 import re
 from pathlib import Path
@@ -11,6 +12,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -206,61 +208,37 @@ class UnitRunnerTests(unittest.TestCase):
     # spectra-scenario: unit-tests / A test never returns / which test it was
     def test_a_run_that_hangs_names_the_tests_that_did_not_end(self):
         def case(name,rest): return f"Test Case '-[T.A {name}]' {rest}.\n"
-        # As Swift 6.4.4 writes them.
-        swift=('◇ Test run started.\n◇ Suite S started.\n◇ Test one() started.\n➜ Test off() skipped: "why"\n◇ Test two() started.\n'
-               '◇ Test each(_:) started.\n◇ Test case passing 1 argument n → 1 to each(_:) started.\n'
-               '✔ Test one() passed after 0.001 seconds.\n✘ Test two() recorded an issue at T.swift:7:24: Expectation failed: 1 == 2\n'
-               '✘ Test two() failed after 0.001 seconds with 1 issue.\n✔ Test each(_:) with 2 test cases passed after 0.001 seconds.\n')
         done=''.join(case(f'test{end}','started')+case(f'test{end}',f'{end} (0.001 seconds)') for end in ('passed','failed','skipped'))
-        for written,said in (
+        # The events are as Swift 6.4.4 writes them. Its lines for people are looked at no more, whatever they say (#538).
+        def event(kind,test,**more): return {'kind':'event','payload':{'instant':{'absolute':1.5},'kind':kind,'messages':[],**({'testID':test} if test else {}),**more},'version':'6.4.0'}
+        def known(*tests): return [{'kind':'test','payload':{'id':test,'kind':'function' if '(' in test else 'suite','name':test},'version':'6.4.0'} for test in tests]
+        S,hang,other,each='P.S','P.S/hang()/T.swift:8:4','P.S/other()/T.swift:5:4','P.each(n:)/T.swift:6:4'
+        both=[*known(S,hang,other,each),event('runStarted',None),event('testStarted',S)]
+        over=[event('testStarted',other),event('issueRecorded',other,issue={'isKnown':False}),event('testEnded',other)]
+        words='◇ Test hang() started.\n✘ Test other() recorded an issue at T.swift:5:4: Caught error: first\n◇ Test err() started.\n✔ Test hang() passed after 0.001 seconds.\n↳ ◇ Test b() started.\n'
+        for written,said,*events in (
+            (done+words,f'These tests had started and not ended: {hang}.',*both,event('testStarted',hang),*over),
+            (words,'No test was running.',*both,*over,event('testEnded',S),event('runEnded',None)),
+            (words,'No test was running.'),
+            (case('testHung','started')+words,f'These tests had started and not ended: -[T.A testHung], {hang}.',*both,event('testStarted',hang)),
+            (words,f'These tests had started and not ended: {each}.',*both,event('testStarted',each),event('testCaseStarted',each),event('testCaseEnded',each)),
+            (words,'No test was running.',*both,event('testStarted',hang),event('testCancelled',hang),event('testEnded',hang),event('testSkipped',other)),
+            (words,f'These tests had started and not ended: {hang}, {other}.',*both,event('testStarted',hang),event('testStarted',other),{'cut':json.dumps(event('testEnded',hang))[:-9]}),
             (done+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
             (done+'some output'+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
             (case('testHung','started')+case('testTwo','started'),'These tests had started and not ended: -[T.A testHung], -[T.A testTwo].'),
             (case('testAgain','started')+case('testAgain','passed (0.001 seconds)')+case('testAgain','started'),'These tests had started and not ended: -[T.A testAgain].'),
             # The line is far behind the last ones that are shown.
             (case('testHung','started')+'a line\n'*200,'These tests had started and not ended: -[T.A testHung].'),
-            (done+swift+'◇ Test hang() started.\n','These tests had started and not ended: hang().'),
-            (swift+'◇ Test "a "name" passed after" started.\n','These tests had started and not ended: "a "name" passed after".'),
-            ('◇ Test same() started.\n'*2+'✔ Test same() passed after 0.001 seconds.\n','These tests had started and not ended: same().'),
-            ('◇ Test each(_:) started.\n◇ Test case passing 1 argument n → 1 to each(_:) started.\n'
-             '✔ Test case passing 1 argument n → 1 to each(_:) passed after 0.001 seconds.\n','These tests had started and not ended: each(_:).'),
-            (swift+'◇ Test "request failed after 30 seconds is retried" started.\n','These tests had started and not ended: "request failed after 30 seconds is retried".'),
-            (swift+'◇ Test "a passed after 3 seconds with 2 b" started.\n✔ Test "a passed after 3 seconds with 2 b" passed after 0.001 seconds with 1 known issue.\n','No test was running.'),
-            (swift+'◇ Test c() started.\n➜ Test c() was cancelled after 0.001 seconds: "why"\n','No test was running.'),
-            # What an issue or a comment says is not the start or the end of a test.
-            (swift+"✘ Test two() recorded an issue at T.swift:7:24: Expectation failed: it started.\n↳ Test one() started.\n",'No test was running.'),
-            ('◇ Test hang() started.\n↳ Test hang() passed after 0.001 seconds.\n','These tests had started and not ended: hang().'),
-            # Not even when it is a whole line of that kind, in any of the places where Swift Testing writes such words.
-            (swift+"✘ Test two() recorded an issue at T.swift:7:24: ◇ Test a() started.\n↳ ◇ Test b() started.\n  ◇ Test c() started.\n"
-             "⎙ Attached '◇ Test d() started.\n➜ Test off() skipped: ◇ Test e() started.\n◇ Test case passing 1 argument s → ◇ Test f() started.\n"
-             "↳ Test Case '-[T.A testX]' started.\n",'No test was running.'),
-            ('◇ Test hang() started.\n↳ ✔ Test hang() passed after 0.001 seconds.\n✘ Test two() recorded an issue at T.swift:7:24: ✔ Test hang() passed after 0.001 seconds.\n'
-             '  ✔ Test hang() passed after 0.001 seconds.\n','These tests had started and not ended: hang().'),
-            ('◇ Test "it recorded an issue" started.\n✘ Test "it recorded an issue" failed after 0.001 seconds with 1 issue.\n◇ Test k() started.\n'
-             '━ Test k() recorded a known issue at T.swift:4:47: Issue recorded\n━ Test k() passed after 0.001 seconds with 1 known issue.\n','No test was running.'),
-            (swift+'HALF◇ Test hang() started.\n','These tests had started and not ended: hang().'),
-            # What is behind the first line of an issue or a comment, with words before the quoted line, and a warning.
-            ("✘ Test two() recorded an issue at T.swift:7:24: one\n  saw: ◇ Test a() started.\n  saw: Test Case '-[T.A q]' started.\n"
-             '↳ one\n\n◇ Test hang() started.\n','These tests had started and not ended: hang().'),
-            ('◇ Test hang() started.\n↳ one\n  two\n  saw: ✔ Test hang() passed after 0.001 seconds.\n','These tests had started and not ended: hang().'),
-            ('⚠︎ Test two() recorded a warning at T.swift:7:24: ◇ Test g() started.\n  ◇ Test h() started.\n','No test was running.'),
-            ('HALF✘ Test two() recorded an issue at T.swift:7:24: ◇ Test g() started.\n  ◇ Test h() started.\n','No test was running.'),
-            # A test wrote such a symbol, and no line end.
-            ('a ➜ b'+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
-            ('a ↳ b'+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
-            ('  ✓ half'+case('testHung','started'),'These tests had started and not ended: -[T.A testHung].'),
-            ('a ⎙ b◇ Test hang() started.\n','These tests had started and not ended: hang().'),
-            (case('testHung','started')+'a ⎙ b'+case('testHung','passed (0.001 seconds)'),'No test was running.'),
-            *((symbol+' '+case('testHung','started')+again,said) for symbol in '◇✘━⚠➜' for again,said in (
-                ('','These tests had started and not ended: -[T.A testHung].'),(case('testHung','passed (0.001 seconds)'),'No test was running.'))),
             # The line has no end yet.
             (case('testHung','started').rstrip('\n'),'These tests had started and not ended: -[T.A testHung].'),
-            (done+swift,'No test was running.'),
             (done,'No test was running.'),
             ('','No test was running.'),
         ):
             with self.subTest(written=written):
+                text=''.join(event.get('cut') or json.dumps(event)+'\n' for event in events)
                 result,pid,_,_=self.run_silent(lambda pids,seconds:
+                    (f'open(sys.argv[sys.argv.index("--event-stream-output-path")+1],"w").write({text!r})\n' if events else '')+
                     f'print({written!r},end="",flush=True)\nopen({pids!r}+".new","w").write(str(os.getpid()))\nos.rename({pids!r}+".new",{pids!r})\ntime.sleep({seconds})\n')
                 self.assertEqual(result.returncode,1)
                 self.assertIn(said,result.stderr)
@@ -316,6 +294,8 @@ class UnitRunnerTests(unittest.TestCase):
                 listed=re.search(r'Its processes \(number, parent, running for, command\):\n((?:  .*\n){3})',said)[1]
                 for pid,parent in zip(tree[1:],tree): self.assertRegex(listed,rf'(?m)^ +{pid} +{parent} +[\d:]+ ')
                 self.assertIn('sleep 300',listed)
+                # The first command is a whole script, and is cut off.
+                self.assertRegex(listed.splitlines()[0],r'^  .{200}…$'); self.assertNotIn('…',listed.splitlines()[1])
                 stacks=self.stacks(said)
                 self.assertEqual(re.findall(r'(?m)^Analysis of sampling .*\(pid (\d+)\)',stacks),[str(pid) for pid in tree[1:]])
                 self.assertIn('Call graph:',stacks)
@@ -344,13 +324,13 @@ class UnitRunnerTests(unittest.TestCase):
         tree,said=self.look(sample=self.stand_in('echo "stack of $1" > "$5"\n'),most=1)
         self.assertEqual(self.stacks(said),f'stack of {tree[1]}\n\n')
         self.assertIn(f'no call stack of {tree[2]} (only 1 are read).',said)
-        self.assertEqual(self.runner().MOST_STACKS,8)
+        self.assertEqual((self.runner().MOST_STACKS,self.runner().LOOK_LIMIT),(8,60))
 
     # spectra-scenario: unit-tests / A test never returns / nothing could be looked at
     def test_what_cannot_be_looked_at_is_said_and_the_run_is_ended(self):
         runner=self.runner(); folder=tempfile.mkdtemp
         def none(*a,**k):
-            if threading.current_thread() is threading.main_thread(): return folder(*a,**k)
+            if tempfile.tempdir!=self.kept: return folder(*a,**k)   # not the one of the look
             raise OSError(28,'No space left on device')
         for what,spoil in (('no thread',unittest.mock.patch.object(runner.Look,'start',side_effect=RuntimeError("can't start new thread"))),
                            ('no list',unittest.mock.patch.object(runner.Look,'ps',side_effect=ValueError('ps says nothing about them'))),
@@ -377,7 +357,9 @@ class UnitRunnerTests(unittest.TestCase):
     def test_a_run_that_is_interrupted_meanwhile_leaves_nothing(self):
         sample=self.stand_in(f'echo $$ >> "$0.pids"; kill -INT {os.getpid()}; exec sleep 300\n')
         with self.assertRaises(KeyboardInterrupt): self.look(sample=sample)
-        self.assertEqual(os.listdir(self.kept),[]); self.assertIn('FAIL: no output for 1 s; the run is ended; it was interrupted',self.said.getvalue())
+        said=self.said.getvalue(); self.assertIn('FAIL: no output for 1 s; the run is ended; it was interrupted',said)
+        self.assertIn('not ended: -[T.A testSlow].',said); self.assertEqual(self.output_kept(said).read_text(),"Test Case '-[T.A testSlow]' started.\n")
+        self.assertEqual(os.listdir(self.kept),[self.output_kept(said).name],'and nothing else is left behind')
         started=Path(sample+'.pids').read_text().split(); self.assertEqual(len(started),1,'no other one is started after that')
         for pid in [int(started[0]),*self.tree[1:]]: self.assert_gone(pid)
 
@@ -448,15 +430,33 @@ class UnitRunnerTests(unittest.TestCase):
             env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']); env.pop('NSUnbufferedIO',None)
             self.assertIn('told YES\n',subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True).stdout)
 
-    # spectra-scenario: unit-tests / A test never returns / the symbols of Swift Testing
-    def test_the_tests_are_told_which_symbols_to_write(self):
+    # spectra-scenario: unit-tests / A test never returns / the file with the events
+    def test_the_tests_are_told_where_to_write_their_events(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake=Path(tmp)/'swift'
-            fake.write_text(f'#!/usr/bin/env python3\nimport os\nprint("told",os.environ.get("SWT_SF_SYMBOLS_ENABLED"))\nprint({COMPLETE!r})\n')
+            fake.write_text(f'#!/usr/bin/env python3\nimport os,sys\nprint("told",sys.argv[1:])\nprint("mode",oct(os.stat(os.path.dirname(sys.argv[3])).st_mode&0o777))\nopen(sys.argv[3],"w")\nprint({COMPLETE!r})\n')
             fake.chmod(0o755)
-            for given in ({},{'SWT_SF_SYMBOLS_ENABLED':'1'}):
-                env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],**given)
-                self.assertIn('told 0\n',subprocess.run(['python3',str(RUNNER)],env=env,text=True,capture_output=True).stdout)
+            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH'],TMPDIR=self.temporary())
+            said=subprocess.run(['python3',str(RUNNER),'--filter','A'],env=env,text=True,capture_output=True)
+            self.assertEqual(said.returncode,0,said.stderr)
+            self.assertRegex(said.stdout,r"(?m)^told \['test', '--event-stream-output-path', '[^']+', '--filter', 'A'\]$")
+            self.assertIn('mode 0o700\n',said.stdout)
+            self.assertEqual(os.listdir(env['TMPDIR']),[],'nothing is left behind')
+            fake.unlink(); env['PATH']=tmp
+            subprocess.run([sys.executable,str(RUNNER)],env=env,text=True,capture_output=True)
+            self.assertEqual(os.listdir(env['TMPDIR']),[],'also when swift cannot be started')
+
+    # spectra-scenario: unit-tests / A test never returns / no room for the events
+    def test_the_tests_run_without_their_events_when_there_is_no_room(self):
+        runner=self.runner(); told=[]
+        class Told(Exception): pass
+        def start(command,**_): told.extend(command); raise Told
+        with unittest.mock.patch.object(runner.tempfile,'mkdtemp',side_effect=OSError(28,'No space left on device')), \
+             unittest.mock.patch.object(runner.subprocess,'Popen',start), unittest.mock.patch.object(runner,'capture_machine_state'), \
+             unittest.mock.patch.object(runner.sys,'argv',['run-unit-tests.py','--filter','A']), \
+             unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as noted:
+            with self.assertRaises(Told): runner.main()
+        self.assertEqual(told,['swift','test','--filter','A']); self.assertIn('No space left on device',noted.getvalue())
 
     # spectra-scenario: unit-tests / A test never returns / a process that left the tree holds the output
     def test_a_process_outside_the_tree_cannot_hold_the_run(self):
