@@ -8,7 +8,7 @@ final class WindowPinRound1Tests: XCTestCase {
 
     private func pin(_ args: [String], on fake: PinFakeSafari) async throws -> TargetOptions {
         let options = try TargetOptions.parse(args)
-        return try await fake.drive { try await options.pinWindowAtStart() }
+        return try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
     }
 
     private func flat(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
@@ -18,7 +18,7 @@ final class WindowPinRound1Tests: XCTestCase {
     func testACancelledPinThrowsInsteadOfFallingBack() async throws {
         let fake = PinFakeSafari()
         let options = try TargetOptions.parse(["--window", "2"])
-        let task = Task { try await fake.drive { try await options.pinWindowAtStart() } }
+        let task = Task { try await fake.drive { try await options.pinWindowAtStart(for: .reads) } }
         task.cancel()
         do {
             let pinned = try await task.value
@@ -292,7 +292,7 @@ final class WindowPinRound1Tests: XCTestCase {
         fake.raiseAfterScripts = 1
         let command = try UploadCommand.parse(["input[type=file]", file.path, "--window", "2"])
         do {
-            try await fake.drive { try await command.run(accessibilityProbe: { false }) }
+            try await fake.drive { try await command.run() }
         } catch {
             XCTFail("\(error)\n\(fake.transcript)")
         }
@@ -570,7 +570,7 @@ final class WindowPinRound1Tests: XCTestCase {
 
         let again = PinFakeSafari()
         do {
-            _ = try await again.drive { try await moved.pinWindowAtStart() }
+            _ = try await again.drive { try await moved.pinWindowAtStart(for: .reads) }
             XCTFail("the check at command start refuses it\n\(again.transcript)")
         } catch SafariBrowserError.documentNotFound {}
     }

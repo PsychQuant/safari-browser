@@ -8,7 +8,7 @@ TBD - created by archiving change 'phase2-advanced-features'. Update Purpose aft
 
 ### Requirement: Upload file via file dialog
 
-The system SHALL use the native macOS file dialog by default when Accessibility permission is granted. When Accessibility permission is NOT granted, the system SHALL automatically fall back to JS DataTransfer injection with a stderr warning.
+The system SHALL put the file into the page through JavaScript (DataTransfer) by default, whatever permissions it has. It SHALL use the native macOS file dialog only with `--native` or `--allow-hid`, because the dialog brings Safari to the front and takes the keyboard (#494). `--js` together with one of these two SHALL be a usage error, because they name different ways.
 
 The native file dialog path SHALL:
 1. Use clipboard paste (`Cmd+V`) instead of `keystroke` for path input
@@ -16,7 +16,7 @@ The native file dialog path SHALL:
 3. Use `repeat until exists` polling instead of fixed `delay` for all dialog state transitions
 4. Use `AXDefault` button attribute to click the confirm button (locale-independent), with `keystroke return` as fallback
 
-The `--js` flag SHALL force JS DataTransfer regardless of permission state. The `--native` and `--allow-hid` flags SHALL be kept for backward compatibility.
+The `--js` flag names the default and SHALL be kept for scripts that give it. `--allow-hid` SHALL mean the same as `--native`. In the rest of this specification a `--js` upload is one through JavaScript, also when the flag was not given; only `--frame` asks for the flag itself.
 
 A `--js` upload SHALL send only a regular file, also when it is reached through a symbolic link, with and without `--frame`. A pipe, a device or a folder, and a file that cannot be read, SHALL be refused with an error that says which it is and exit status 1, as for a file that does not exist (one above the 10 MB limit is refused for its size first, as a usage error), without waiting for a pipe that nobody writes to, and nothing SHALL be sent to the page.
 
@@ -35,19 +35,25 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **WHEN** `safari-browser upload --js "input[type=file]" <path>` runs with each, with and without `--frame`
 - **THEN** the first three are refused as not a regular file, the last one with the reason of the system, and no script is run in the page
 
-#### Scenario: Upload with Accessibility permission
+#### Scenario: Upload with --native
 
-- **WHEN** user runs `safari-browser upload "input[type=file]" "/path/to/file"` and Accessibility permission is granted
+- **WHEN** user runs `safari-browser upload "input[type=file]" "/path/to/file" --native` and Accessibility permission is granted
 - **THEN** the system uses native file dialog with clipboard path input, completing in under 2 seconds of keyboard control
 
-#### Scenario: Upload without Accessibility permission
+#### Scenario: Upload without a flag goes through JavaScript
 
-- **WHEN** user runs `safari-browser upload "input[type=file]" "/path/to/file"` and Accessibility permission is NOT granted
-- **THEN** the system falls back to JS DataTransfer with a stderr message indicating how to enable native upload via System Settings
+- **WHEN** user runs `safari-browser upload "input[type=file]" "/path/to/file"`
+- **THEN** the file is put in through JavaScript
+
+##### Example: whatever permissions there are
+
+- **GIVEN** a small file, and Accessibility granted or not
+- **WHEN** `upload` runs without `--js`, `--native` and `--allow-hid`
+- **THEN** no script opens a file dialog, activates Safari or raises a window, and the way the file goes in does not depend on what is granted
 
 #### Scenario: Clipboard preserved during upload
 
-- **WHEN** user has text "important data" in clipboard and runs upload
+- **WHEN** user has text "important data" in clipboard and runs `upload --native`
 - **THEN** after upload completes, the clipboard contains "important data" (restored)
 
 #### Scenario: JS upload detects navigation
@@ -112,21 +118,12 @@ The `upload` command SHALL NOT reject `--url`, `--tab`, or `--document` at valid
 ---
 ### Requirement: Upload command preserves 10 MB JS hard cap under targeting flags
 
-The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (established by #24) regardless of targeting flags. When the user supplies targeting flags (`--url`, `--tab`, `--document`) without explicit `--native` / `--allow-hid` / `--js`, the system SHALL continue to route the upload through `--native` by default, not fall back to the capped `--js` path.
+The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (established by #24) regardless of targeting flags. An upload without `--native` and `--allow-hid` takes that path, so the cap holds for it too; the error SHALL name `--native`, and say that it needs Accessibility and brings Safari to the front (#494).
 
-#### Scenario: Large file with --url routes through native by default
+#### Scenario: A large file without --native is refused
 
-- **WHEN** user runs `safari-browser upload "input" "/tmp/131MB.mp3" --url plaud` without `--js`, `--native`, or `--allow-hid`
-- **AND** Accessibility permission is granted
-- **THEN** the system SHALL route the upload through the native file dialog path (not JS DataTransfer)
-- **AND** SHALL resolve `--url plaud` via the native path resolver
-- **AND** SHALL NOT trigger the 10 MB `--js` cap error
-
-<!-- @trace
-source: clipboard-path-input
-updated: 2026-04-07
-code:
--->
+- **WHEN** user runs `safari-browser upload "input" "/tmp/131MB.mp3" --url plaud` without `--native` and `--allow-hid`
+- **THEN** the command fails before anything is sent to Safari, and the error names `--native`
 
 ---
 ### Requirement: Upload into a file field inside a frame of the page
@@ -139,7 +136,7 @@ The file SHALL be made with the constructors of the frame's own window, assigned
 
 The transferred chunks SHALL be kept apart for each call, so that two uploads in one page do not mix, and the command SHALL ask the page to remove them on an error, except after a timeout, when the page is busy and would be waited for again; then, and when that call fails too, they stay until a later command that keeps something in the page removes them, or the page is left. The field SHALL get the file only in the document in which the checks were made and only if it is still the same element of the same document, and only if all chunks arrived; otherwise the command SHALL fail and no event is sent. A chunk that is missing SHALL be the reason that is given also when the field is gone; when the chunks are gone the error SHALL say that the data is no longer in the page and what may have happened. No later element of the same selector is given the file.
 
-The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit, and the warning above 5 MB, count the file behind a symbolic link, with and without `--frame`; both are checked before the file is read, and the limit once more after. A path that names no file, as the name of a file with a `/` after it does, SHALL be reported as `File not found`, whatever the size of the file without the `/`. Above the limit, the error with `--frame` SHALL NOT suggest `--native`, which cannot reach a field in a frame, and neither SHALL the warning above 5 MB. The operation is Non-interfering. Without `--frame`, the field lookup and the event sent SHALL stay as they are: the first matching element of the page, and `change`.
+The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit, and the warning above 5 MB, count the file behind a symbolic link, with and without `--frame`; both are checked before the file is read, and the limit once more after. A path that names no file, as the name of a file with a `/` after it does, SHALL be reported as `File not found`, whatever the size of the file without the `/`. Above the limit, the error with `--frame` SHALL NOT suggest `--native`, which cannot reach a field in a frame, and neither SHALL the warning above 5 MB, with or without `--frame`: the file still goes in through JavaScript, and the file dialog would take the person's screen. The operation is Non-interfering. Without `--frame`, the field lookup and the event sent SHALL stay as they are: the first matching element of the page, and `change`.
 
 #### Scenario: A field in a same-origin frame
 
@@ -157,6 +154,12 @@ The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit,
 - **GIVEN** a file of 300,000 bytes, which is sent in two chunks
 - **WHEN** it is uploaded into the frame with `--window-id 4711`
 - **THEN** each of the four scripts addresses `window id 4711`
+
+##### Example: a file above 5 MB
+
+- **GIVEN** files of 5, 6 and 11 MB
+- **WHEN** the size is checked with and without `--frame`
+- **THEN** 5 MB brings no warning, 6 MB brings the same one in both cases, without `--native` in it, and 11 MB is refused; only the error without `--frame` advises `--native`
 
 #### Scenario: A path that names no file
 

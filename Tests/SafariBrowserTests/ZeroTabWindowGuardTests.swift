@@ -211,7 +211,7 @@ final class ZeroTabWindowGuardTests: XCTestCase {
                         throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)")
                     }) {
                         if command == "pdf" { try await PdfCommand.parse(["--allow-hid", "x.pdf"]).exportNative(to: file.path, deadline: .init(timeout: 0.05)) }
-                        else { try await UploadCommand.parse(["--native", "input", file.path]).run(accessibilityProbe: { true }) }
+                        else { try await UploadCommand.parse(["--native", "input", file.path]).run() }
                     }
                 } catch { thrown = error }
                 XCTAssertTrue(thrown?.localizedDescription.contains(says) == true, "\(command): \(String(describing: thrown))")
@@ -458,7 +458,7 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         // exists, and that false negative is the one #86 removed from the
         // existence probe. Guard the count first, and say what is actually
         // wrong.
-        let s = SafariBridge.closeCurrentTabScript(windowRef: "window 3")
+        let s = SafariBridge.closeTabScript(windowRef: "window 3")
         guard let body = guardBody(s, after: "if (count of tabs of window 3) = 0 then") else {
             return XCTFail("tab-count guard missing, unclosed, or no longer `= 0`")
         }
@@ -476,7 +476,7 @@ final class ZeroTabWindowGuardTests: XCTestCase {
     func testCloseCurrentTabScript_zeroWindowsGuardComesFirst() {
         // With no windows at all, `count of tabs of front window` would itself
         // raise -1728 — the guard has to be reachable to be useful.
-        let s = SafariBridge.closeCurrentTabScript(windowRef: "front window")
+        let s = SafariBridge.closeTabScript(windowRef: "front window")
         guard let winGuard = s.range(of: "if (count of windows) = 0 then"),
               let tabGuard = s.range(of: "count of tabs of front window") else {
             return XCTFail("script missing windows / tab guards")
