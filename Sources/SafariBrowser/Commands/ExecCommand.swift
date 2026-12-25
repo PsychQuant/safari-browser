@@ -46,6 +46,9 @@ struct ExecCommand: AsyncParsableCommand {
         }
     }
 
+    /// Test seam: what runs the steps of a script that the command line started.
+    @TaskLocal static var stepDispatcher: any StepDispatcher = SubprocessStepDispatcher()
+
     /// The part of `run()` after the script is read (#220). `viaDaemon` is the daemon request,
     /// injected so a test can see whether `run()` sends a script there or runs it locally.
     ///
@@ -70,9 +73,14 @@ struct ExecCommand: AsyncParsableCommand {
         viaDaemon: (ExecCommand, [ScriptStep]) async throws -> String?,
         note: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) },
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        stepDispatcher: any StepDispatcher = SubprocessStepDispatcher()
+        stepDispatcher: any StepDispatcher = Self.stepDispatcher
     ) async throws {
         let steps = try ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)
+        // A number that a paced step cannot use is an error before the first step, not when that step is reached (#289).
+        if steps.contains(where: { $0.pacing == .cauchy }) {
+            _ = try CommandPacing(environment: environment.merging(CommandPacing.variables, uniquingKeysWith: { _, own in own })
+                .merging([CommandPacing.key: CommandPacing.Mode.cauchy.rawValue], uniquingKeysWith: { _, own in own }))
+        }
         var pinned = self
         // The note of a read that failed is held back: on the daemon path the daemon makes one more attempt and
         // speaks for itself (the note of a read that then succeeds would be untrue, and two notes would say one
@@ -136,6 +144,8 @@ struct ExecCommand: AsyncParsableCommand {
     /// script whose steps would partially fail, or quietly differ, in the daemon path.
     static func allStepsRunInProcess(_ steps: [ScriptStep]) -> Bool {
         for step in steps {
+            // The daemon does not wait between the steps that it runs (#289).
+            if step.pacing == .cauchy { return false }
             // A step with an argument that begins with a variable has no shape until it runs
             // (`$code` may become `-1`), and a refusal at run time comes after earlier steps have
             // already run and cannot fall back — so such a step is not sent to the daemon (#220).

@@ -206,6 +206,51 @@ class CommandPacingTests(unittest.TestCase):
             finally:
                 daemon.close()
 
+    def test_flags_and_step_pacing_reach_the_children(self):
+        # #289, through the real binary: the flags of the run and the `pacing` of a step are what the
+        # process of the step gets. Every step fails at a missing file before it could touch Safari.
+        with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
+            env = environment(directory, 'off')
+            for name in ('MIN', 'MEDIAN', 'MAX'):
+                del env['SAFARI_BROWSER_PACING_%s_MS' % name]
+            step = {'cmd': 'js', 'args': ['--file', str(Path(directory, 'owned-does-not-exist.js'))], 'onError': 'continue'}
+            flags = ['--pacing', 'cauchy', '--pacing-min-ms', '3000', '--pacing-median-ms', '3050', '--pacing-max-ms=3100']
+
+            def run(front, *pacing):
+                script = json.dumps([dict(step, **({'pacing': mode} if mode else {})) for mode in pacing])
+                start = time.monotonic()
+                result = subprocess.run([BIN] + front + ['exec'], env=env, input=script.encode(), capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual([row['status'] for row in json.loads(result.stdout)], ['error'] * len(pacing))
+                return time.monotonic() - start
+
+            self.assertGreaterEqual(run(flags, None), 3)
+            self.assertLess(run(flags, 'off', 'off'), 3, 'a step can turn the pacing of the run off')
+            env.update(SAFARI_BROWSER_PACING_MIN_MS='3000', SAFARI_BROWSER_PACING_MEDIAN_MS='3050', SAFARI_BROWSER_PACING_MAX_MS='3100')
+            self.assertGreaterEqual(run([], None, 'cauchy'), 3, 'a step can turn its own pacing on')
+            self.assertLess(run([], None, None), 3)
+
+    # spectra-scenario: script-exec / the program of a step / called by its name
+    def test_the_steps_run_the_program_that_runs_whatever_it_was_called(self):
+        # A shell that finds the program through PATH gives it its bare name. That name was then looked up in the
+        # current directory: no step ran, or another file there did.
+        for other in (False, True):
+            with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
+                env, mark = environment(directory, 'off'), Path(directory, 'ran')
+                programs, here = Path(directory, 'bin'), Path(directory, 'here')
+                programs.mkdir(); here.mkdir()
+                Path(programs, 'safari-browser').symlink_to(BIN)
+                env['PATH'] = str(programs) + ':/usr/bin:/bin'
+                if other:
+                    Path(here, 'safari-browser').write_text('#!/bin/sh\n: > %s\n' % mark)
+                    Path(here, 'safari-browser').chmod(0o755)
+                missing = str(Path(directory, 'owned-does-not-exist.js'))
+                script = json.dumps([{'cmd': 'js', 'args': ['--file', missing], 'onError': 'continue'}])
+                result = subprocess.run(['safari-browser', 'exec'], env=env, cwd=here, input=script.encode(), capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertIn('owned-does-not-exist.js', json.loads(result.stdout)[0]['error']['message'])
+                self.assertFalse(mark.exists(), 'the file of that name in the current directory did not run')
+
     def test_runtime_error_pacing_matches_standalone_and_both_mcp_modes(self):
         with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
             env = environment(directory)

@@ -87,11 +87,15 @@ struct ScriptInterpreter {
 
             // Dispatch and bind the result.
             do {
-                let value = try await dispatcher.dispatch(
-                    cmd: step.cmd,
-                    args: substitutedArgs,
-                    sharedTargetArgs: sharedTargetArgs
-                )
+                var pacing = CommandPacing.variables
+                if let own = step.pacing { pacing[CommandPacing.key] = own.rawValue }
+                let value = try await CommandPacing.$variables.withValue(pacing) {
+                    try await dispatcher.dispatch(
+                        cmd: step.cmd,
+                        args: substitutedArgs,
+                        sharedTargetArgs: sharedTargetArgs
+                    )
+                }
                 if let varName = step.varName {
                     await store.bind(name: varName, value: value)
                 }
