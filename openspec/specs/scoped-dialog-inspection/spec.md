@@ -91,9 +91,9 @@ Dialog list and dismiss SHALL accept a positive `--window-id`, `--window` and `-
 
 ##### Example: a locked screen
 
-- **GIVEN** a locked session
+- **GIVEN** a locked session, or one that is not at the console because another user is in front
 - **WHEN** a command is given `--profile Play`, `--window 9`, `--window 9 --profile Work` or `--window-id 42`
-- **THEN** it says that the session is locked, and nothing is pressed
+- **THEN** it says that the session is locked, or not available, and nothing is pressed
 
 ##### Example: the expected window is outside
 
@@ -121,7 +121,7 @@ Scoped inspection SHALL preserve native-dialog classification, WebArea exclusion
 
 ---
 ### Requirement: Scoped reporting and handoff
-Listing and post-press reporting SHALL identify an explicitly selected scope. When a scope was selected and a dialog is still there after a press, the report SHALL name the window that has it, because the scope can be several windows. Incomplete and no-candidate diagnostics SHALL explain the native AX visibility boundary and human handoff when a visible dialog remains. They SHALL NOT recommend repeated identical inspection or replaying the page action as recovery. Without a scope, listing and dismissal SHALL print no window id and SHALL NOT suggest a scoped dismissal, which would drop the check that no other window has a dialog. An error about several dialogs SHALL name the scope and give the text of each, when there is a scope, and SHALL then not suggest closing another window; without one it SHALL give no text, which can come from the windows of any profile, and name the options that select a scope. The two warnings that a window has a dialog, or could not be inspected, SHALL give the listing command with the window's id when it is known. An error or a report after a press that several dialogs are there, or that none was found, SHALL name the scope when there is one. Other messages of the two commands that say to run `dialog list` SHALL say to give the same `--window-id`, `--window` or `--profile`, if one was given. The hint about a background tab, and the refusal to navigate a page under a dialog, SHALL give the listing command with the window's id when it is known. A dialog that was found in one window and is in another one when it is read for the press SHALL be reported as such.
+Listing and post-press reporting SHALL identify an explicitly selected scope. When a scope was selected and one dialog is still there after a press, the report SHALL name the window that has it, because the scope can be several windows; when there are several, it names the scope. Incomplete and no-candidate diagnostics SHALL explain the native AX visibility boundary and human handoff when a visible dialog remains. They SHALL NOT recommend repeated identical inspection or replaying the page action as recovery. Without a scope, listing and dismissal SHALL print no window id and SHALL NOT suggest a scoped dismissal, which would drop the check that no other window has a dialog. An error about several dialogs SHALL name the scope and give the text of each, when there is a scope, and SHALL then not suggest closing another window; without one it SHALL give no text, which can come from the windows of any profile, and name the options that select a scope. The two warnings that a window has a dialog, or could not be inspected, SHALL give the listing command with the window's id when it is known. An error or a report after a press that several dialogs are there, or that none was found, SHALL name the scope when there is one. Other messages of the two commands that say to run `dialog list` SHALL say to give the same `--window-id`, `--window` or `--profile`, if one was given. The hint about a background tab, and the refusal to navigate a page under a dialog, SHALL give the listing command with the window's id when it is known. When the dialog that is read for the press is in another window than the one that was read before, the error SHALL say so, and SHALL NOT say that it is the same one. When there is no dialog any more in the read for the press, the error SHALL say that, name the scope when there is one, and SHALL NOT say that the dialog changed (#547).
 
 #### Scenario: Visible but unexposed card
 - **WHEN** Safari displays a card that the supported native AX traversal cannot identify
@@ -178,6 +178,18 @@ Listing and post-press reporting SHALL identify an explicitly selected scope. Wh
 | id 42 | `safari-browser dialog list --window-id 42` |
 | the front window, id unknown | `safari-browser dialog list` |
 
+#### Scenario: The dialog is gone before the press
+- **WHEN** `dialog dismiss` found a dialog, and the read for the press finds none
+- **THEN** nothing is pressed, and the error says that no dialog was found any more
+
+##### Example: a dialog that is gone
+
+| Scope | The error says |
+| ----- | -------------- |
+| profile Work | `no blocking dialog was found any more in the windows of profile "Work" — nothing was clicked` |
+| window 42 | `no blocking dialog was found any more in Safari window id 42 — nothing was clicked` |
+| none | `no blocking dialog was found any more — nothing was clicked` |
+
 #### Scenario: After the press
 - **WHEN** a button was pressed and the scope is read again
 - **THEN** the report says what is there now, and names the scope when there is one
@@ -203,7 +215,7 @@ Without a dialog, and after an incomplete answer, standard error says that Safar
 - **GIVEN** windows 42 and 43 of the profile Work, a confirm in 42, and a sheet with the text `Second question` that is in 43 after the press
 - **WHEN** `dialog dismiss --button Continue --profile Work` runs
 - **THEN** standard output begins with `Safari window id 42` and ends with `pressed; a dialog is still present in Safari window id 43: "Second question"`
-- **AND** when the same confirm is in window 43 and no more in 42 before the press, nothing is pressed, and the error says that it is in another window
+- **AND** when the same confirm is in window 43 and no more in 42 before the press, nothing is pressed, and the error says that the dialog that is open now is in another window
 
 #### Scenario: Nothing is found
 - **WHEN** a complete scan finds no dialog
