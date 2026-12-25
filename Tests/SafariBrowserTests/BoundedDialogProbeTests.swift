@@ -103,7 +103,7 @@ final class BoundedDialogProbeTests: XCTestCase {
 
     private func makeProbe(
         calls: Calls = Calls(), roots: [Int] = [1],
-        nodes: [Int: Node] = dialogTree, maxDepth: Int = 5, maxNodes: Int = 128
+        nodes: [Int: Node] = dialogTree, maxDepth: Int = BoundedDialogProbe.maxDepth, maxNodes: Int = 128
     ) -> BoundedDialogProbe {
         BoundedDialogProbe(maxDepth: maxDepth, maxNodes: maxNodes) {
             _ = calls.factory()
@@ -115,7 +115,7 @@ final class BoundedDialogProbeTests: XCTestCase {
     /// later, and the answer is `.unprobed` then, as it has to be (#478). Such a try is made again, with calls of its own.
     /// An `.unprobed` that came sooner has another reason and is the answer.
     private func verdict(
-        roots: [Int] = [1], nodes: [Int: Node] = dialogTree, maxDepth: Int = 5, maxNodes: Int = 128,
+        roots: [Int] = [1], nodes: [Int: Node] = dialogTree, maxDepth: Int = BoundedDialogProbe.maxDepth, maxNodes: Int = 128,
         failed: Operation? = nil, denied: Bool = false, for key: BlockingDialogGate.WindowKey = .id(42)
     ) -> (state: BlockingDialogState, calls: Calls) {
         for attempt in 1... {
@@ -407,9 +407,7 @@ final class BoundedDialogProbeTests: XCTestCase {
 
     /// A window with many tabs used to exhaust the node budget in the tab bar
     /// and report "could not inspect completely". The tab bar is not inspected,
-    /// so the parts that can hold a dialog are read in full. The fixture's
-    /// content path is shallow on purpose: on a real window the page's scroll
-    /// area at depth 5 still makes the walk incomplete (#187).
+    /// so the parts that can hold a dialog are read in full.
     func testLargeTabBarNoLongerExhaustsTheNodeBudget() {
         var nodes: [Int: Node] = [
             1: Node(role: "AXWindow", children: [2, 8, 9], windowID: 42),
@@ -422,6 +420,61 @@ final class BoundedDialogProbeTests: XCTestCase {
         ]
         for id in 100..<240 { nodes[id] = Node(role: "AXRadioButton", subrole: "AXTabButton") }
         XCTAssertEqual(verdict(nodes: nodes).state, .clear)
+    }
+
+    /// The roles and levels of a window of Safari 27.4 with two tabs, as they were read from it (#187).
+    private static let safariWindow: [Int: Node] = [
+        1: Node(role: "AXWindow", subrole: "AXStandardWindow", children: [2, 12, 15, 16, 18, 19], windowID: 42),
+        2: Node(role: "AXSplitGroup", children: [3, 11]),
+        3: Node(role: "AXTabGroup", children: [4]),
+        4: Node(children: [5]),
+        5: Node(children: [6]),
+        6: Node(role: "AXScrollArea", children: [7, 8]),
+        7: Node(role: "AXWebArea", children: [9]),
+        8: Node(role: "AXScrollBar", children: [10]),
+        9: Node(subrole: "AXDialog"),
+        10: Node(role: "AXValueIndicator"),
+        11: Node(role: "AXSplitter"),
+        12: Node(role: "AXOpaqueProviderGroup", subrole: "AXOpaqueProviderList", children: [13, 14]),
+        13: Node(role: "AXRadioButton", subrole: "AXTabButton"),
+        14: Node(role: "AXRadioButton", subrole: "AXTabButton"),
+        15: Node(role: "AXButton", subrole: "AXCloseButton"),
+        16: Node(role: "AXButton", subrole: "AXFullScreenButton", children: [17]),
+        17: Node(),
+        18: Node(role: "AXToolbar", children: [20]),
+        19: Node(role: "AXButton", subrole: "AXMinimizeButton"),
+        20: Node(role: "AXButton"),
+    ]
+
+    // spectra-scenario: blocking-dialog-probe / A window without a dialog / the levels of a plain window
+    func testAPlainWindowIsReadWholeAndADialogBesideThePageIsFound() {
+        XCTAssertEqual(verdict(nodes: Self.safariWindow).state, .clear, "the dialog in the page is none of Safari")
+        // At each level down to the limit, and beside the page.
+        for parent in [1, 2, 3, 4, 5, 6, 8, 10] {
+            var nodes = Self.safariWindow
+            nodes[parent]!.children.append(30)
+            nodes[30] = Node(role: "AXSheet", children: [31])
+            nodes[31] = Node(role: "AXButton", title: "OK")
+            guard case .present(let dialog) = verdict(nodes: nodes).state else { XCTFail("below node \(parent)"); continue }
+            XCTAssertEqual(dialog.buttons, ["OK"])
+        }
+        // What is below the limit was not looked at, and that is said.
+        var deeper = Self.safariWindow
+        deeper[10]!.children = [30]
+        deeper[30] = Node(children: [31])
+        deeper[31] = Node(role: "AXSheet")
+        XCTAssertEqual(verdict(nodes: deeper).state, .unprobed)
+    }
+
+    // spectra-scenario: blocking-dialog-probe / A window without a dialog / the text of a dialog
+    func testTheTextOfADialogIsReadFromItsFirstFiveLevels() {
+        var nodes = Self.safariWindow
+        nodes[1]!.children.append(30)
+        nodes[30] = Node(role: "AXSheet", children: [31])
+        for id in 31...34 { nodes[id] = Node(children: [id + 1]) }
+        nodes[35] = Node(role: "AXStaticText", children: [36], text: "Save as")
+        nodes[36] = Node(role: "AXStaticText", text: "a file of the folder")
+        XCTAssertEqual(verdict(nodes: nodes).state, .present(.init(message: "Save as", buttons: [])))
     }
 
     func testPresentDialogCarriesARoleOnlyPathForDebugging() {
