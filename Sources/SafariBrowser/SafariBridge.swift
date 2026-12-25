@@ -1509,9 +1509,11 @@ enum SafariBridge {
     /// Test seam.
     @TaskLocal static var pdfReadBack = PDFReadBack()
 
-    /// JavaScript: whether this document began to load at `since` or later.
+    /// JavaScript: whether this document began to load at `since` or later. The time of an event counts from there, as
+    /// `performance.timeOrigin` says it (the same number in WebKit), and a page that has a global named `performance` of
+    /// its own does not change it (#539).
     private static func loadedSince(_ since: Int) -> String {
-        "(function(){ try { return typeof performance.timeOrigin === 'number' && performance.timeOrigin >= \(since); } catch (e) { return false; } })()"
+        "(function(){ try { var age = document.createEvent('Event').timeStamp; return typeof age === 'number' && Date.now() - age >= \(since); } catch (e) { return false; } })()"
     }
 
     private static func uncheckedPDFNote(_ why: String) -> String {
@@ -1577,13 +1579,21 @@ enum SafariBridge {
     struct TabPlace: Equatable, Sendable {
         let window: Int
         let tab: Int
+        /// Whether a new page is the one in front in Safari, although nobody asked for that: Safari had no window, or
+        /// the one that was in front could not be put back (#542).
+        var isInFront = false
 
         /// The flags that name it, as `open` and `tab new` print them.
         var flags: String { "--window-id \(window) --tab-in-window \(tab)" }
 
-        /// `<window id>,<position>`, as the scripts below answer.
+        /// `<window id>,<position>`, and `,front` where that is so, as the scripts below answer.
         init?(answer: String) {
-            let parts = answer.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ",").compactMap { Int($0) }
+            var fields = answer.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ",")
+            if fields.last == "front" {
+                isInFront = true
+                fields.removeLast()
+            }
+            let parts = fields.compactMap { Int($0) }
             guard parts.count == 2, parts[0] > 0, parts[1] > 0 else { return nil }
             (window, tab) = (parts[0], parts[1])
         }
@@ -1655,7 +1665,7 @@ enum SafariBridge {
                     if (count of windows) = 0 then
                         make new document\(properties)
                         \(foreground ? "activate" : "")
-                        return ((id of front window) as text) & ",1"
+                        return ((id of front window) as text) & ",1,front"
                     end if
                     set _w to id of \(window.reference)
                     if _w is missing value then error "Safari gives this window no id, so no tab was opened in it. Name another window with --window-id."
@@ -1686,7 +1696,7 @@ enum SafariBridge {
     ) async throws -> TabPlace? {
         var answer = try await runAppleScript(openURLInNewWindowScript(url, foreground: foreground)).trimmingCharacters(in: .whitespacesAndNewlines)
         if answer.hasSuffix(",left") {
-            answer.removeLast(5)
+            answer = answer.dropLast(5) + ",front"
             warn("note: Safari gave no id for the window that was in front, so it could not be put back there: the new window is in front of it.\n")
         }
         return TabPlace(answer: answer)
@@ -1697,8 +1707,11 @@ enum SafariBridge {
         tell application "Safari"
             set _before to id of every window
             set _front to 0
-            set _left to ""
-            if (count of windows) > 0 then set _front to id of front window
+            set _left to ",front"
+            if (count of windows) > 0 then
+                set _front to id of front window
+                set _left to ""
+            end if
             if _front is missing value then
                 set _front to 0
                 set _left to "\(foreground ? "" : ",left")"

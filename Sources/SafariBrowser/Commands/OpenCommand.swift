@@ -230,7 +230,11 @@ enum OpenedTab {
         }
         print(place.flags)
         guard !foreground else { return BackgroundTabs.shown(in: place.window) }
-        if isNew { TargetOptions.stderrWarnWriter("note: opened in the background. Give the flags above to the next command. --foreground shows the page; an agent should ask the person first.\n") }
+        if isNew {
+            TargetOptions.stderrWarnWriter(place.isInFront
+                ? "note: the page is the one in front in Safari, and Safari itself was not brought forward. Give the flags above to the next command.\n"
+                : "note: opened in the background. Give the flags above to the next command. --foreground shows the page; an agent should ask the person first.\n")
+        }
         if !BackgroundTabs.add(place) {
             TargetOptions.stderrWarnWriter("note: this could not be noted, so a later command that names no tab is not stopped and acts on the tab in front. Give it the flags above.\n")
         }

@@ -423,6 +423,33 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: blocking-dialog-probe / back, forward and reload do not leave a page under a dialog / each of the three
+    /// They run JavaScript in the page, and no command does that while a dialog is known in the window (#126, #455).
+    func testBackForwardAndReloadDoNotLeaveAPageUnderADialog() async throws {
+        let dialog = BlockingDialogState.present(.init(message: "Save as\nreport.pdf", buttons: ["Cancel", "Save"]))
+        for (name, js) in [("back", "history.back()"), ("forward", "history.forward()"), ("reload", "location.reload()")] {
+            for (flags, window) in [(["--window-id", "202"], BlockingDialogGate.WindowKey.id(202)), (["--window", "2"], .id(202)), (["--url", "work.example/2"], .id(202)), ([], .id(101))] {
+                for (state, others, leaves) in [(dialog, BlockingDialogState.clear, false), (.unprobed, dialog, true), (.accessibilityDenied, .accessibilityDenied, true)] {
+                    let fake = Fake(), command = try XCTUnwrap(SafariBrowser.parseAsRoot([name] + flags) as? any AsyncParsableCommand)
+                    let probe: @Sendable (BlockingDialogGate.WindowKey) -> BlockingDialogState = { $0 == window ? state : others }
+                    var refused: Error?
+                    do {
+                        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: probe, environment: [:])) {
+                            // Window 2 is the one with the id 202; the stand-in does not say so by itself.
+                            try await DaemonRequestContext.$appleScriptRunner.withValue({ $0.contains("set _id to id of window 2") ? "202\u{1D}1" : try fake.respond($0) }) {
+                                var command = command
+                                try await command.run()
+                            }
+                        }
+                    } catch { refused = error }
+                    XCTAssertEqual(fake.scripts.contains { $0.contains(js) }, leaves, "\(name) \(flags) \(state)")
+                    let text = refused?.localizedDescription ?? ""
+                    if leaves { XCTAssertNil(refused, "\(name) \(flags): \(text)") } else { XCTAssertTrue(text.contains("Save as") && text.contains("Cancel"), "\(name) \(flags): \(text)") }
+                }
+            }
+        }
+    }
+
     // spectra-scenario: blocking-dialog-probe / open does not navigate a page under a dialog / nothing known, or a new tab
     func testAnUnknownStateAndANewTabGoOn() async throws {
         let dialog = BlockingDialogState.present(.init(message: "x", buttons: []))

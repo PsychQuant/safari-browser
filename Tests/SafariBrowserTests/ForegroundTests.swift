@@ -10,9 +10,11 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     typealias Fake = WindowIDCommandTests.TwoProfileFake
 
     /// Answers the scripts that say where a new or a closed tab is, on top of the fake. The front window is 101; its tab
-    /// `shown` is the current one, and nil is a Safari that does not answer that question.
-    private func respond(_ fake: Fake, shown: Int?, unnamed: Bool = false) -> @Sendable (String) throws -> String {
+    /// `shown` is the current one, and nil is a Safari that does not answer that question. `made` is what a script that
+    /// makes a window or a tab answers, where it is not what the fake would say.
+    private func respond(_ fake: Fake, shown: Int?, unnamed: Bool = false, made: String? = nil) -> @Sendable (String) throws -> String {
         { script in
+            if let made, script.contains("make new ") { return made }
             if fake.windows.isEmpty, script.contains("if (count of windows) = 0 then") {   // Safari makes a window
                 _ = try? fake.respond(script)
                 return ""
@@ -29,7 +31,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             }
             if script.contains("set _id to id of window 2") { return "202\u{1D}1" }
             if script.hasSuffix("to get id of window 1") { return "101" }
-            if script.contains("return _place") { return "101,\(Fake.int(after: "close tab ", in: script) ?? 1)\n" }
+            if script.contains("return _place") { return "\(script.contains("window id 202") ? 202 : 101),\(Fake.int(after: "close tab ", in: script) ?? 1)\n" }
             guard script.contains("make new ") else { return reply }
             if fake.windows.isEmpty || (unnamed && !script.contains("make new tab")) { return "0,1\n" } // Safari made it and gives its window no id
             return script.contains("window id 202") ? "202,2\n" : "101,3\n"
@@ -39,7 +41,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     private struct Ran { var out = "", err = "", error: Error? }
 
     /// Runs one command after another with one file of notes, as processes of their own would.
-    private func run(_ commands: [[String]], on fake: Fake = Fake(), at minutes: [Double] = [], shown: [Int?] = [], file: String? = nil, unnamed: Bool = false) async -> [Ran] {
+    private func run(_ commands: [[String]], on fake: Fake = Fake(), at minutes: [Double] = [], shown: [Int?] = [], file: String? = nil, unnamed: Bool = false, made: String? = nil) async -> [Ran] {
         let notes = file ?? NSTemporaryDirectory() + "sb-notes-\(UUID().uuidString).json"
         defer { if file == nil { Self.remove(notes) } }
         var all: [Ran] = []
@@ -55,7 +57,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
                     try await BackgroundTabs.$now.withValue({ time }) {
                         try await DaemonRequestContext.$current.withValue(context) {
                             try await WindowDialogObservation.$provider.withValue({ WindowDialogObservation.unavailable(reason: "test") }) {
-                                try await DaemonRequestContext.$appleScriptRunner.withValue(respond(fake, shown: shown.count > i ? shown[i] : 1, unnamed: unnamed)) {
+                                try await DaemonRequestContext.$appleScriptRunner.withValue(respond(fake, shown: shown.count > i ? shown[i] : 1, unnamed: unnamed, made: made)) {
                                     if var command = command as? AsyncParsableCommand { try await command.run() } else { try command.run() }
                                 }
                             }
@@ -144,14 +146,15 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     /// before, wherever that one is in the list, and never with the person's.
     func testTheWindowThatIsPrintedIsTheNewOne() throws {
         for (before, front, after, answer) in [("{101, 202}", "101", "{300, 101, 202}", "300,1"), ("{101, 202}", "101", "{101, 202, 300}", "300,1"),
+                                               ("{}", "", "{300}", "300,1,front"),
                                                ("{101, missing value}", "missing value", "{300, 101, missing value}", "300,1,left"),
                                                ("{101}", "101", "{missing value, 101}", "0,1"), ("{}", "101", "{300}", "300,1")] {
             var lines = SafariBridge.openURLInNewWindowScript(Self.page, foreground: false).components(separatedBy: "\n")
             XCTAssertEqual(lines.filter { $0.contains("id of every window") }.count, 2)
             lines = lines.map { line in
                 if line.contains("set _before to") { return line.replacingOccurrences(of: "id of every window", with: before) }
-                return line.replacingOccurrences(of: "id of every window", with: after).replacingOccurrences(of: "(count of windows) > 0", with: "true")
-                    .replacingOccurrences(of: "id of front window", with: front)
+                return line.replacingOccurrences(of: "id of every window", with: after).replacingOccurrences(of: "(count of windows) > 0", with: "\(!front.isEmpty)")
+                    .replacingOccurrences(of: "id of front window", with: front.isEmpty ? "0" : front)   // not read then
             }
             lines.removeAll { $0.contains("tell application") || $0 == "end tell" || $0.contains("make new document") }
             lines = lines.map { $0.replacingOccurrences(of: "set index of window id _front to 1", with: "_front as integer") }
@@ -163,6 +166,32 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: non-interference / A page is opened behind what the person is looking at / the new page is the one in front
+    /// Safari had no window, or the one that was in front could not be put back. Nobody has to be asked whether the page may
+    /// be shown: it is.
+    func testAPageThatIsInFrontIsNotCalledOneInTheBackground() async throws {
+        let none: [(id: Int, profile: String, tabs: [String])] = []
+        for (args, made, fake) in [(["open", Self.page], "300,1,front\n", Fake(windows: none)), (["tab", "new"], "300,1,front\n", Fake(windows: none)),
+                                   (["open", Self.page, "--new-window"], "300,1,front\n", Fake(windows: none)), (["open", Self.page, "--new-window"], "300,1,left\n", Fake())] {
+            let file = NSTemporaryDirectory() + "sb-notes-\(UUID().uuidString).json"
+            defer { Self.remove(file) }
+            let ran = await run([args], on: fake, file: file, made: made)[0]
+            XCTAssertNil(ran.error, "\(args)")
+            XCTAssertEqual(ran.out, "--window-id 300 --tab-in-window 1\n", "\(args)")
+            XCTAssertTrue(ran.err.contains("the page is the one in front in Safari") && ran.err.contains("Give the flags above"), "\(args): \(ran.err)")
+            XCTAssertFalse(ran.err.contains("in the background") || ran.err.contains("--foreground"), "\(args): \(ran.err)")
+            let noted = try await BackgroundTabs.$file.withValue(file) { try await BackgroundTabs.$now.withValue({ 1_000_000 }) { BackgroundTabs.entries() } }
+            XCTAssertEqual(noted, [.init(window: 300, tab: 1, time: 1_000_000)], "the person can go to another page before the next command")
+        }
+        for script in [SafariBridge.openURLInNewTabScript(Self.page, window: .front), SafariBridge.openNewTabScript(window: .index(2))] {
+            let lines = script.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }, start = try XCTUnwrap(lines.firstIndex(of: "if (count of windows) = 0 then"))
+            XCTAssertEqual(lines[start...].first { $0.hasPrefix("return ") }, #"return ((id of front window) as text) & ",1,front""#)
+        }
+        // A page that is behind another one is still called that.
+        let behind = await run([["open", Self.page, "--new-window"]])[0]
+        XCTAssertTrue(behind.err.contains("opened in the background") && behind.err.contains("--foreground"), behind.err)
+    }
+
     // spectra-scenario: non-interference / A page is opened behind what the person is looking at / the window in front has no id
     func testAWindowThatCannotBePutBackIsSaid() async throws {
         var said: [String] = []
@@ -170,6 +199,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             try await SafariBridge.openURLInNewWindow(Self.page) { said.append($0) }
         }
         XCTAssertEqual(place?.flags, "--window-id 300 --tab-in-window 1")
+        XCTAssertEqual(place?.isInFront, true)
         XCTAssertEqual(said.count, 1)
         XCTAssertTrue(said.first?.contains("the new window is in front of it") == true, "\(said)")
         XCTAssertFalse(SafariBridge.openURLInNewWindowScript(Self.page, foreground: true).contains(",left"), "it was asked for")
@@ -340,10 +370,11 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     func testAChangeWithoutATargetIsStoppedAndSaysHowToNameTheTab() async throws {
         let a = "#a", file = #filePath
         for next in [["back"], ["forward"], ["reload"], ["close"], ["click", a], ["dblclick", a], ["check", a], ["uncheck", a], ["drag", a, a], ["hover", a],
-                     ["focus", a], ["mouse", "move", "1", "2"], ["press", "Enter"], ["fill", a, "x"], ["type", a, "x"], ["select", a, "x"], ["find", "text", "x", "click"],
+                     ["focus", a], ["mouse", "move", "1", "2"], ["mouse", "down"], ["mouse", "up"], ["mouse", "wheel", "5"], ["press", "Enter"], ["fill", a, "x"], ["type", a, "x"], ["select", a, "x"], ["find", "text", "x", "click"],
                      ["scroll", "down"], ["scrollintoview", a], ["highlight", a], ["set", "media", "dark"], ["js", "1"], ["wait", "--js", "1"],
                      ["upload", "input", file], ["upload", "input", file, "--native"], ["cookies", "set", "k", "v"], ["cookies", "clear"],
-                     ["storage", "local", "set", "k", "v"], ["storage", "local", "remove", "k"], ["storage", "session", "clear"], ["console", "--start"],
+                     ["storage", "local", "set", "k", "v"], ["storage", "local", "remove", "k"], ["storage", "local", "clear"],
+                     ["storage", "session", "set", "k", "v"], ["storage", "session", "remove", "k"], ["storage", "session", "clear"], ["console", "--start"],
                      ["console", "--clear"], ["errors", "--start"], ["errors", "--clear"], ["tab", "unmark"], ["open", Self.page + "b", "--replace-tab"]] {
             for profile in [[], ["--profile", "個人"]] {
                 let fake = Fake(), ran = await run([["open", Self.page] + profile, next + profile], on: fake)
@@ -434,6 +465,12 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         // `tab 2` chose what window 101 shows, so its own note is over for `--profile` as well.
         let chosen = await run([open, ["tab", "2"], ["reload", "--profile", "個人"]])
         XCTAssertFalse(chosen[2].error is BackgroundTabNotNamed)
+        // A tab closed to the left of the noted one moves the note. It is still one that counts with `--profile` only.
+        let moved = await run([open + ["--profile", "Work"], ["tab", "2"], ["close", "--url", "work.example/1"], reload, reload + ["--profile", "Work"]],
+                              shown: [1, 1, 2, 2, 2], made: "202,3\n")
+        XCTAssertNil(moved[2].error, String(describing: moved[2].error))
+        XCTAssertFalse(moved[3].error is BackgroundTabNotNamed, String(describing: moved[3].error))
+        XCTAssertTrue(moved[4].error?.localizedDescription.contains("--window-id 202 --tab-in-window 2") == true, String(describing: moved[4].error))
         // No window is open any more: there is no page of anyone. The command says that itself, or makes a new window.
         let file = NSTemporaryDirectory() + "sb-notes-\(UUID().uuidString).json", none = Fake(windows: [])
         defer { Self.remove(file) }
