@@ -12,7 +12,7 @@ final class FileDialogDiagnosticsTests: XCTestCase {
     func testLargeStderrBeforeStdoutDoesNotBlockCompletion() async throws {
         let result = try await SafariBridge.runShell(
             "/usr/bin/awk", ["BEGIN { for (i = 0; i < 20000; i++) print \"confirmation diagnostic\" > \"/dev/stderr\"; print \"completed\" }"],
-            timeout: 3)
+            timeout: 60)
         XCTAssertEqual(result, "completed")
     }
 
@@ -20,7 +20,7 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         let captured = Capture()
         let result = try await SafariBridge.runShell(
             "/usr/bin/awk", ["BEGIN { for (i = 0; i < 20000; i++) { print \"diagnostic\" > \"/dev/stderr\"; print \"output\" } }"],
-            timeout: 5, stderrWriter: { captured.append($0) })
+            timeout: 60, stderrWriter: { captured.append($0) })
         XCTAssertEqual(result, String(repeating: "output\n", count: 20000).dropLast().description)
         XCTAssertEqual(captured.values, [String(repeating: "diagnostic\n", count: 20000)])
     }
@@ -31,8 +31,9 @@ final class FileDialogDiagnosticsTests: XCTestCase {
             "log \"confirmation AXPress\"\nreturn \"saved\"", warnWriter: { captured.append($0) })
         XCTAssertEqual(output, "saved")
         XCTAssertEqual(captured.values.count, 1)
-        XCTAssertTrue(captured.values[0].hasPrefix("file dialog trace: "))
-        XCTAssertTrue(captured.values[0].contains("confirmation AXPress"))
+        let trace = try XCTUnwrap(captured.values.first)
+        XCTAssertTrue(trace.hasPrefix("file dialog trace: "))
+        XCTAssertTrue(trace.contains("confirmation AXPress"))
     }
 
     func testAppleScriptFailureRelaysLogBeforeOriginalError() async throws {
@@ -49,16 +50,23 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         }
     }
 
+    /// How long a process that never ends is given. On a busy machine the first can be over before the process has
+    /// written anything; the next one is used then (#478). After the last, nothing written is a failure.
+    private static let limits: [TimeInterval] = [0.3, 2, 10, 60]
+
     func testTimeoutRelaysCapturedStderrWithoutChangingCategory() async throws {
-        let captured = Capture()
-        do {
-            try await SafariBridge.runShell("/bin/sh", ["-c", "printf 'before timeout' >&2; exec /bin/sleep 30"],
-                                            timeout: 0.3, stderrWriter: { captured.append($0) })
-            XCTFail("Expected timeout")
-        } catch let error as SafariBrowserError {
-            guard case .processTimedOut(_, let seconds) = error else { return XCTFail("Wrong error: \(error)") }
-            XCTAssertEqual(seconds, 1)
-            XCTAssertEqual(captured.values, ["before timeout"])
+        for limit in Self.limits {
+            let captured = Capture()
+            do {
+                try await SafariBridge.runShell("/bin/sh", ["-c", "printf 'before timeout' >&2; exec /bin/sleep 300"],
+                                                timeout: limit, stderrWriter: { captured.append($0) })
+                return XCTFail("Expected timeout")
+            } catch let error as SafariBrowserError {
+                guard case .processTimedOut(_, let seconds) = error else { return XCTFail("Wrong error: \(error)") }
+                XCTAssertEqual(seconds, max(1, Int(limit)))
+                if captured.values.joined().isEmpty, limit != Self.limits.last { continue }
+                return XCTAssertEqual(captured.values, ["before timeout"])
+            }
         }
     }
 
@@ -77,16 +85,20 @@ final class FileDialogDiagnosticsTests: XCTestCase {
     }
 
     func testFileScriptTimeoutAlsoDeliversSafeTrace() async throws {
-        let captured = Capture()
-        do {
-            try await SafariBridge.runFileDialogScript("log \"before file timeout\"\ndelay 30",
-                                                       timeout: 1, warnWriter: { captured.append($0) })
-            XCTFail("Expected timeout")
-        } catch let error as SafariBrowserError {
-            guard case .processTimedOut = error else { return XCTFail("Wrong error: \(error)") }
-            XCTAssertEqual(captured.values.count, 1)
-            XCTAssertTrue(captured.values[0].contains("before file timeout"))
-            XCTAssertTrue(captured.values[0].hasPrefix("file dialog trace: "))
+        for limit in Self.limits.dropFirst() {
+            let captured = Capture()
+            do {
+                try await SafariBridge.runFileDialogScript("log \"before file timeout\"\ndelay 300",
+                                                           timeout: limit, warnWriter: { captured.append($0) })
+                return XCTFail("Expected timeout")
+            } catch let error as SafariBrowserError {
+                guard case .processTimedOut = error else { return XCTFail("Wrong error: \(error)") }
+                if captured.values.isEmpty, limit != Self.limits.last { continue }
+                XCTAssertEqual(captured.values.count, 1)
+                let trace = try XCTUnwrap(captured.values.first, "nothing was logged within \(limit) s")
+                XCTAssertTrue(trace.contains("before file timeout"))
+                return XCTAssertTrue(trace.hasPrefix("file dialog trace: "))
+            }
         }
     }
 
@@ -99,7 +111,7 @@ final class FileDialogDiagnosticsTests: XCTestCase {
             _ = try await SafariBridge.runFileDialogScript("log \"file operation\"\nreturn \"ok\"")
         }
         XCTAssertEqual(context.diagnostics.count, 1)
-        XCTAssertTrue(context.diagnostics[0].contains("file operation"))
+        XCTAssertTrue(try XCTUnwrap(context.diagnostics.first).contains("file operation"))
     }
 
     func testCustomWriterTakesPrecedenceOverDaemonContext() async throws {

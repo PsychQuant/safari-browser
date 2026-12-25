@@ -182,7 +182,7 @@ if [[ "$DISMISS_HELP" != *"--expect-window-id"* || "$DISMISS_HELP" != *"--expect
     echo "FAIL: guarded dialog dismissal is required; build the current branch." >&2
     exit 1
 fi
-"$SB" open "$URL" >/dev/null 2>&1 || exit 1
+"$SB" open "$URL" --foreground >/dev/null 2>&1 || exit 1
 FIXTURE_OPENED=1
 sleep 2
 GOT=$("$SB" get url "${LOCK[@]}" 2>/dev/null)

@@ -143,19 +143,16 @@ final class DaemonGoneClientTests: XCTestCase {
     // spectra-scenario: persistent-daemon / What is owed to the page still runs / a marked title
     func testAMarkedTitleIsRestoredForAClientThatIsGone() async throws {
         final class Page: @unchecked Sendable {
-            private let lock = NSLock(); private var _title = "Title", _gone = false
-            var title: String { get { lock.withLock { _title } } set { lock.withLock { _title = newValue } } }
+            private let lock = NSLock(), page = FakePage(); private var _gone = false
+            var title: String? { get { page.evaluate("document.title") } set { _ = page.evaluate("var document = { title: '\(newValue ?? "")' };") } }
+            func respond(_ script: String) throws -> String { try page.respond(script) }
             var gone: Bool { get { lock.withLock { _gone } } set { lock.withLock { _gone = newValue } } }
         }
         let page = Page()
         // As the cache does: asks before each script.
         let runner: DaemonRequestContext.AppleScriptRunner = { script in
             try DaemonRequestContext.checkStillWanted()
-            if script.contains("document.title =") {
-                page.title = script.contains(MarkerConstants.wrap(title: "Title")) ? MarkerConstants.wrap(title: "Title") : "Title"
-                return ""
-            }
-            return SafariBridge.documentTitleFramePrefix + page.title + "\u{1E}"
+            return try page.respond(script)
         }
         for (mode, leavesDuring) in [(TargetOptions.MarkTabMode.ephemeral, true), (.persist, false)] {
             page.title = "Title"; page.gone = !leavesDuring

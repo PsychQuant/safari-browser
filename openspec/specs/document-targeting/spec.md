@@ -391,7 +391,7 @@ When a `--url <pattern>` targeting flag matches the URLs of more than one tab (i
 
 When the resolver determines that a target document resides in a non-current tab of its owning window, the system SHALL switch that window's active tab to the target before dispatching any keystroke. The tab switch SHALL use AppleScript `set current tab of window N to tab T`. The tab switch SHALL be classified as a passively interfering side effect transitively authorized by the `--native` or `--allow-hid` opt-in flag.
 
-**Concurrent modification window** (#26 verify P1-3): The native-path workflow spans multiple independent `osascript` sessions — `listAllWindows` (resolver enumeration), `performTabSwitchIfNeeded` (optional tab switch), `getCurrentURL` / `ensureSystemEventsLive` (preflight), and the main upload / PDF / close keystroke dispatch. Safari window state MAY change between sessions (user closes a window, another AppleScript client reorders tabs); when the target window or tab disappears mid-workflow, downstream AppleScript surfaces the resulting runtime error rather than the user-friendly `documentNotFound` translation. Callers that cannot tolerate this race SHALL snapshot Safari state before invocation and validate it afterward; future hardening MAY consolidate the sessions behind a single `osascript` to close the gap.
+**Concurrent modification window** (#26 verify P1-3): The native-path workflow spans multiple independent `osascript` sessions — `listAllWindows` (resolver enumeration), `performTabSwitchIfNeeded` (optional tab switch), `getCurrentURL` / `ensureSystemEventsLive` (preflight), and the main upload / PDF keystroke dispatch. Safari window state MAY change between sessions (user closes a window, another AppleScript client reorders tabs); when the target window or tab disappears mid-workflow, downstream AppleScript surfaces the resulting runtime error rather than the user-friendly `documentNotFound` translation. Callers that cannot tolerate this race SHALL snapshot Safari state before invocation and validate it afterward; future hardening MAY consolidate the sessions behind a single `osascript` to close the gap.
 
 #### Scenario: Target URL in background tab of a window
 
@@ -431,7 +431,7 @@ The system SHALL expose a single `TargetOptions` parser struct to all subcommand
 ---
 ### Requirement: Backward compatibility with existing scripts
 
-The system SHALL NOT change behavior for invocations that omit all target flags, beyond switching the default read-only query from `current tab of front window` to `document 1`. In single-window Safari usage, `document 1` MUST be equivalent to `current tab of front window`, so existing scripts that assume the legacy target SHALL continue to work without modification. When invocations supply `--url`, `--window`, `--tab`, or `--document`, window-scoped and keystroke-based operations SHALL use the native path resolver to map the target to a window index and then perform the raise / tab-switch / keystroke sequence on that resolved window.
+The system SHALL NOT change behavior for invocations that omit all target flags, beyond switching the default read-only query from `current tab of front window` to `document 1`. In single-window Safari usage, `document 1` MUST be equivalent to `current tab of front window`, so existing scripts that assume the legacy target SHALL continue to work without modification. The exception is a command that changes a page and runs after `open` or `tab new` put a page behind the one in front: it names no tab and fails, because it would act on the page of the person (non-interference, "What the person is looking at stays", #494). A command that only reads still runs there, but it reads the page in front and not the one that was opened, and says so on stderr. When invocations supply `--url`, `--window`, `--tab`, or `--document`, window-scoped and keystroke-based operations SHALL use the native path resolver to map the target to a window index. The keystroke-based ones (`pdf`, and `upload` with `--native` or `--allow-hid`) SHALL then perform the raise / tab-switch / keystroke sequence on that resolved window; `close` and `screenshot` SHALL act on it where it is.
 
 #### Scenario: Single-window default targeting matches legacy
 
@@ -452,11 +452,11 @@ The system SHALL NOT change behavior for invocations that omit all target flags,
 - **AND** SHALL raise that window (switching tab if the plaud document is in a background tab of that window)
 - **AND** SHALL dispatch the keystroke path against the resolved, now-frontmost plaud window
 
-<!-- @trace
-source: multi-document-targeting
-updated: 2026-04-13
-code:
--->
+##### Example: close sends no keys
+
+- **GIVEN** window 101 in front, and window 202 behind it
+- **WHEN** `close` names the second tab of window 101 or the current tab of window 202
+- **THEN** that tab is closed, and no script activates Safari, raises a window or changes a current tab
 
 ---
 ### Requirement: Composite targeting flag --tab-in-window
@@ -1098,13 +1098,19 @@ Not covered, and not by analogy: the person's own input (the `--url` pattern and
 
 The system SHALL accept a global `--window-id <id>` flag on every subcommand that composes the shared targeting options. The value SHALL be a positive integer naming a Safari window by its AppleScript `id of window`, which does not change while the window exists. Without `--tab-in-window`, the target SHALL be the current tab of that window: `js`, `wait` and `save-pdf` SHALL read its index once at command start and fail if a different tab becomes current (the same check `--window <n>` has); other commands SHALL address it as `document of window id <id>`, that window's current tab at each Apple event, with or without `--profile`. With `--tab-in-window <m>`, the target SHALL be the `m`-th tab of that window, referenced as `tab m of window id <id>`; `js`, `wait` and `save-pdf` SHALL check that it exists before running anything.
 
-`--window-id` SHALL be mutually exclusive with `--window`, `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--tab` and `--document`; a combination SHALL be rejected with a validation error before Safari is contacted. `--tab-in-window` SHALL be accepted with either `--window` or `--window-id`. When `--profile <name>` is also given, the window SHALL belong to that profile; otherwise the command SHALL fail without acting. When no window has the given id, or the window has no tab `m`, the command SHALL fail with a document-not-found error and SHALL NOT fall back to the front window or to any other window; without `--profile` the error for a missing window SHALL list no window's tabs, the error for a missing tab SHALL list no other window's tabs, and both SHALL point at the window ids rather than at `--window <n>`. When the profile check fails, the error SHALL list only the windows of the requested profile, and when that profile has no window open it SHALL list none. A value below 1 SHALL be rejected with a validation error. `close`, `screenshot`, `pdf`, and `upload` on its native paths (`--native`, `--allow-hid`, or the default when Accessibility is granted) SHALL find the window by its id; acting on it by id end to end is out of scope here (safari-browser#353). This list of commands is closed. `documents` lists every tab and `wait <ms>` / `wait --jitter` read no tab: they accept the flag and do not use it, as they do `--window <n>`.
+`--window-id` SHALL be mutually exclusive with `--window`, `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--tab` and `--document`; a combination SHALL be rejected with a validation error before Safari is contacted. `--tab-in-window` SHALL be accepted with either `--window` or `--window-id`. When `--profile <name>` is also given, the window SHALL belong to that profile; otherwise the command SHALL fail without acting. When no window has the given id, or the window has no tab `m`, the command SHALL fail with a document-not-found error and SHALL NOT fall back to the front window or to any other window; without `--profile` the error for a missing window SHALL list no window's tabs, the error for a missing tab SHALL list no other window's tabs, and both SHALL point at the window ids rather than at `--window <n>`. When the profile check fails, the error SHALL list only the windows of the requested profile, and when that profile has no window open it SHALL list none. A value below 1 SHALL be rejected with a validation error. `close`, `screenshot`, `pdf`, and `upload` with `--native` or `--allow-hid` SHALL find the window by its id; acting on it by id end to end is out of scope here (safari-browser#353). This list of commands is closed. `documents` lists every tab and `wait <ms>` / `wait --jitter` read no tab: they accept the flag and do not use it, as they do `--window <n>`.
 
 #### Scenario: Current tab of a window by id
 
 - **WHEN** user runs `safari-browser get url --window-id 4711`
 - **AND** Safari has a window whose id is 4711 and whose current tab shows `https://example.com/a`
 - **THEN** the command prints `https://example.com/a`
+
+##### Example: upload without a flag
+
+- **GIVEN** window 202 behind window 101
+- **WHEN** `upload <selector> <file> --window-id 202` runs without `--native` and `--allow-hid`
+- **THEN** its JavaScript runs in window 202
 
 #### Scenario: A tab of a window by id
 
@@ -1165,7 +1171,7 @@ When the id cannot be read — no `n`-th window, a window with no tab, a tab `m`
 
 When the window whose id was read closes before a later step, or the tab `m` of it is gone, that step SHALL fail with a document-not-found error and SHALL NOT act on the window now in position `n`, on the front window, or on any other window. The error's pattern SHALL begin with `window <n> (window id <id> at command start)` (with `--tab-in-window`, `window <n> tab <m> (window id <id> at command start)`); it SHALL end with ` (profile: "<name>")` in two cases only, a closed list: (1) the check against `--profile` of an id at command start fails, because the id is not one of that profile's windows (this is what an `exec` step, or the daemon, reports for an id of another profile), and (2) a `js`, `wait` or `save-pdf` step under `--profile` cannot read the window's current tab. A pinned window that closes after the pin SHALL NOT get the suffix. The error's listing and hint SHALL be those of item 8 of "Document not found surfaces discoverable error". `js`, `wait` and `save-pdf` steps of an `exec` run that receive the resolved id SHALL name `<n>` the same way. Commands that resolve `--profile` once and pass no profile to their later calls (`get text`, `get html`, `save-image`, `upload` on its JavaScript path, `open`) list, for a window that is gone, the note of a window that is gone, not the profile's tabs.
 
-The commands are a closed list: `back`, `check`, `uncheck`, `click`, `console`, `cookies get`, `cookies set`, `cookies clear`, `dblclick`, `drag`, `errors`, `fill`, `find`, `focus`, `forward`, every `get` subcommand, `highlight`, `hover`, every `is` subcommand, every `mouse` subcommand, `open` when it navigates (not `--new-tab` or `--new-window`), `press`, `reload`, `save-image`, `scroll`, `scrollintoview`, `select`, `set media`, `snapshot`, every `storage` subcommand, `tab is-marked`, `tab unmark`, `type`, `upload` on its JavaScript path (`--js`, or the default without Accessibility), and `exec` (only when some step, or the tab-ownership marker, uses the exec-level target). The exceptions are also a closed list, each for its own reason: `js`, `wait` and `save-pdf` already resolve `--window <n>` once at command start and additionally require the current tab not to change; `tabs`, `tab focus`, `tab new` and `open --new-tab` read the window's id themselves before acting, and `exec` runs none of them (nor `tab <n>`, `open` or `close`) as a step, so none of them receives the id `exec` read (script-exec, Phase 1 command coverage; safari-browser#377); `tab <n>` with `--window <n>` and no `--profile` switches the tab in a single Apple event that names the window by its position (with `--profile` it uses the id the profile-scoped enumeration read); `pdf-cache get` reads one tab URL through a seam its tests inject, and nothing after it addresses the window; `close`, `screenshot`, `pdf`, and `upload` on its native paths are out of scope (safari-browser#353); `open --new-window`, `documents` and `wait <ms>` read or act on no existing tab; and a command given no targeting flag keeps the front window, looked up at each Apple event (safari-browser#287), except `open --replace-tab`, which reads the id of the front window once (navigation, "Open URL in current tab"). A command added later that composes the shared targeting options SHALL resolve `--window <n>` this way or be added to this list of exceptions.
+The commands are a closed list: `back`, `check`, `uncheck`, `click`, `console`, `cookies get`, `cookies set`, `cookies clear`, `dblclick`, `drag`, `errors`, `fill`, `find`, `focus`, `forward`, every `get` subcommand, `highlight`, `hover`, every `is` subcommand, every `mouse` subcommand, `open` when it navigates (not `--new-tab` or `--new-window`), `press`, `reload`, `save-image`, `scroll`, `scrollintoview`, `select`, `set media`, `snapshot`, every `storage` subcommand, `tab is-marked`, `tab unmark`, `type`, `upload` on its JavaScript path (`--js`, or neither `--native` nor `--allow-hid`), and `exec` (only when some step, or the tab-ownership marker, uses the exec-level target). The exceptions are also a closed list, each for its own reason: `js`, `wait` and `save-pdf` already resolve `--window <n>` once at command start and additionally require the current tab not to change; `tabs`, `tab focus`, `tab new` and `open --new-tab` read the window's id themselves before acting, and `exec` runs none of them (nor `tab <n>`, `open` or `close`) as a step, so none of them receives the id `exec` read (script-exec, Phase 1 command coverage; safari-browser#377); `tab <n>` with `--window <n>` and no `--profile` switches the tab in a single Apple event that names the window by its position (with `--profile` it uses the id the profile-scoped enumeration read); `pdf-cache get` reads one tab URL through a seam its tests inject, and nothing after it addresses the window; `close`, `screenshot`, `pdf`, and `upload` on its native paths are out of scope (safari-browser#353); `open --new-window`, `documents` and `wait <ms>` read or act on no existing tab; and a command given no targeting flag keeps the front window, looked up at each Apple event (safari-browser#287), except `open --replace-tab`, which reads the id of the front window once (navigation, "Open URL in current tab"). A command added later that composes the shared targeting options SHALL resolve `--window <n>` this way or be added to this list of exceptions.
 
 `click --mark-tab` (and `--mark-tab-persist`) SHALL resolve the id before it reads and rewrites the title, so the wrap, the click and the unwrap address the same window by id.
 
@@ -1180,6 +1186,12 @@ The id read at command start is not carried to the next command: a second comman
 - **AND** another window is raised to position 2 after the first Apple event
 - **THEN** the title is read and wrapped, the element is clicked, and the title is unwrapped in `window id 4711`
 - **AND** no AppleScript sent after the id was read addresses `window 2`
+
+##### Example: upload without a flag while a window is raised
+
+- **GIVEN** window 202 as the second window
+- **WHEN** `upload <selector> <file> --window 2` runs without `--native` and `--allow-hid`
+- **THEN** each JavaScript of it names window 202 by its id
 
 #### Scenario: A window closed mid-command fails closed
 
@@ -1297,7 +1309,7 @@ A window-level target (the front window, or window N) is resolved to a window, n
 ---
 ### Requirement: A tab resolved from a URL pattern is checked again when its content is read
 
-When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its page-text read (`get text` without a selector) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab unmark`, for one) is checked and made again in the same way, warnings included. What `tab unmark` writes comes from the title it read, so it SHALL write only in a tab that still has that title, whether its characters are composed or not. There are three exceptions: the page steps of `screenshot` (`--full`, `--element`) check the position of the tab, not its URL, as the screenshot specification says; the click of `upload --native` goes to the current tab of the window by its number (#353); and the removal of the buffer of a failed `upload --js` goes to the place in which the last script of the upload ran, whatever address is there by then, as the file-upload specification says (the name of the buffer is its own, so nothing else is removed).
+When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its read of the page's text or source (`get text` without a selector, `get source`) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab unmark`, for one) is checked and made again in the same way, warnings included. What `tab unmark` writes comes from the title it read, so it SHALL write only in a tab that still has that title, whether its characters are composed or not. There are three exceptions: the page steps of `screenshot` (`--full`, `--element`) check the position of the tab, not its URL, as the screenshot specification says; the click of `upload --native` goes to the current tab of the window by its number (#353); and the removal of the buffer of a failed `upload --js` goes to the place in which the last script of the upload ran, whatever address is there by then, as the file-upload specification says (the name of the buffer is its own, so nothing else is removed).
 
 When the check fails, or the tab or its window is gone, the pattern SHALL be looked up once more, within the profile the tab was resolved in, and the read SHALL be made again only in a tab of the same window. Otherwise the command SHALL fail and SHALL NOT print the other page's content.
 
@@ -1319,6 +1331,20 @@ When a later read of a long element comes to a tab that has no such element, `ge
 | `--url-exact https://w1.example/2` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
 | `--url-endswith w1.example/2` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
 | `--url-regex w1\.example/2$` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
+
+#### Scenario: The tab leaves the pattern before its source is read
+
+- **WHEN** a URL flag was resolved to a tab, and that tab navigates away from the pattern before `get source` reads it
+- **THEN** the source of that other page is not printed
+
+##### Example: the source of the named page
+
+- **GIVEN** `get source --url a.example --first-match` with tabs 1 and 2 of one window, and tab 1 navigates elsewhere right after the first lookup
+
+| Tab 2 shows | Result |
+| ----------- | ------ |
+| `https://a.example/2` | the source of tab 2 |
+| `https://b.example/2` | target changed, and nothing is printed |
 
 #### Scenario: The first match navigates away before the read
 
