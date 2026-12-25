@@ -4,6 +4,12 @@ import XCTest
 
 /// Items left by the reviews of #354 and #355 (#377, #379): what a step of a script and a daemon say, and whom a CLI talks to.
 final class DaemonMessagesTests: XCTestCase {
+    private final class Lines: @unchecked Sendable {
+        private let lock = NSLock(); private var items: [String] = []
+        func add(_ line: String) { lock.withLock { items.append(line) } }
+        var all: [String] { lock.withLock { items } }
+    }
+
     private func failure(_ stderr: String) async -> (message: String, written: String) {
         final class Seen: @unchecked Sendable { let lock = NSLock(); var text = "" }
         let seen = Seen()
@@ -46,7 +52,8 @@ final class DaemonMessagesTests: XCTestCase {
         let folder = "/tmp/sb-\(UUID().uuidString.prefix(8))"
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(atPath: folder) }
-        let server = DaemonServer.Instance()
+        let server = DaemonServer.Instance(), log = Lines()
+        await server.setLogWriter { line in log.add(line) }
         await server.register("gone") { _ in throw SafariBrowserError.documentNotFound(pattern: "plaud", availableDocuments: []) }
         await server.register("own") { _ in throw DaemonDispatch.ExecRunScriptError.malformedEnvelope("no steps") }
         try await server.start(socketPath: folder + "/safari-browser-m.sock")
@@ -59,6 +66,9 @@ final class DaemonMessagesTests: XCTestCase {
         guard case .remoteError(_, let text)? = gone, case .remoteError(_, let ownText)? = own else { return XCTFail("\(String(describing: gone))") }
         XCTAssertEqual(text, SafariBrowserError.documentNotFound(pattern: "plaud", availableDocuments: []).errorDescription)
         XCTAssertEqual(ownText, "exec.runScript envelope: no steps")
+        // The log is for whoever looks for the cause: it keeps the error as the program describes it, not the text for people.
+        let logged = try log.all.compactMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }.compactMap { $0["error"] as? String }
+        XCTAssertTrue(logged.contains { $0.hasPrefix("documentNotFound(") }, "\(logged)")
         // What the user reads, not only what is sent.
         for (error, same) in [(gone, SafariBrowserError.documentNotFound(pattern: "plaud", availableDocuments: []) as Error), (own, DaemonDispatch.ExecRunScriptError.malformedEnvelope("no steps"))] {
             XCTAssertEqual(SafariBrowser.fullMessage(for: try XCTUnwrap(error)), SafariBrowser.fullMessage(for: same))
@@ -114,11 +124,15 @@ final class DaemonMessagesTests: XCTestCase {
     func testJSAndWaitSayThatTheWindowNumberStaysAPosition() async throws {
         let run: [(String, @Sendable () async throws -> Void)] = [
             ("js", { try await JSCommand.parse(["--window", "2", "1"]).run() }),
+            // The tab that the window shows, and one behind it: without an id the first is the window alone, the second a tab of it.
+            ("js of the shown tab", { try await JSCommand.parse(["--window", "2", "--tab-in-window", "1", "1"]).run() }),
+            ("js of another tab", { try await JSCommand.parse(["--window", "2", "--tab-in-window", "2", "1"]).run() }),
             ("wait", { try await WaitCommand.parse(["--window", "2", "--js", "1", "--timeout", "1"]).run() }),
         ]
         for (name, command) in run {
             for fails in [true, false] {
                 let fake = PinFakeSafari()
+                fake.withoutIDs = fails   // the list of windows, which a tab is looked up in, gives no id either
                 if fails { fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)") }
                 let out = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO); out.start()
                 _ = try? await fake.drive { try await command() }

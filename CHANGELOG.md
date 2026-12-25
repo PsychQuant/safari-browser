@@ -3,10 +3,10 @@
 ## Unreleased
 
 - **What a script and the daemon say when something fails** (#377, #379):
-  - The `message` of a failed `exec` step leaves out the notes and `[daemon fallback: …]` lines that the step wrote before its error. They are on stderr only.
+  - The `message` of a failed `exec` step leaves out the notes and `[daemon fallback: …]` lines at the start of what the step wrote. They are on stderr only. A line of another kind, such as a warning, stays in the message, with everything after it.
   - `exec --window N` no longer writes a note when it could not read the window; the step or the daemon that reads it again says so if it cannot either. `js` and `wait` say it now as well, also outside a script.
   - An error in the daemon has the same text as without it, advice included. It was the inside of the program (`daemon remote error [handlerError]: documentNotFound(pattern: …)`).
-  - The advice to restart an old daemon names the program that is running, not just `safari-browser`, which can be another build on the PATH.
+  - When a daemon is too old for a request, the advice to restart it names the program that is running, not just `safari-browser`, which can be another build on the PATH. The warnings of `self-update` still say `safari-browser`.
   - The CLI does not talk to a daemon socket of another user. Without `TMPDIR` it looks in `/tmp`, where anyone can put one.
 - **Without a tab in front, the error says what is missing** (#484): a command without a target showed `Can’t get document of window 1. (-1728)`. It now says that Safari has no window, or that the front window has no tab, and what to do. The command still runs in no other window. The file dialog of `upload` no longer lists the tabs of other windows when Safari does not answer how many tabs the front window has (#515). `click --mark-tab` puts the title of the marked tab back when a window without a tab came to the front, and reads no other window for it (#515).
 - **A daemon and a CLI recognise each other by the binary** (#320), no longer only by what `git describe` said when it was built. An old daemon does not serve a CLI that was rebuilt from other code any more, also when neither has a version stamp (`swift build`, a source archive). A build that was stamped in a changed working tree (`-dirty`) uses the daemon that it started; before, it never used one. Against a daemon or a CLI from before this change the version stamp decides, as it did, so run `daemon stop` once after the update.
