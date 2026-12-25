@@ -1577,7 +1577,12 @@ When a command without a targeting flag and without `--profile` asks Safari for 
 - **WHEN** the click finds no page
 - **THEN** the error says that the front window has no tab, and it was asked once what is in front
 
-##### Example: the file dialog of a profile
+#### Scenario: The file dialog for a profile
+
+- **WHEN** user runs `upload --native` with `--profile` and no other targeting flag
+- **THEN** the page is that of the first window of the profile, whatever is in front
+
+##### Example: a page of another profile in front
 
 - **GIVEN** a page of another profile in front, and window 2 as the first window of the profile `Work`
 - **WHEN** user runs `upload --native "input" file --profile Work`

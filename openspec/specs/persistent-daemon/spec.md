@@ -1077,11 +1077,11 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 
 #### Scenario: A title that is put back after the client left
 
-- **WHEN** the client leaves while a page is marked, and the tab moved within its window
+- **WHEN** the client leaves while the daemon runs a script with `--mark-tab`, and the marked tab moved within its window and is found as the tab-ownership-marker specification says ("The marker stays with one tab")
 - **THEN** the title is put back in the page that was marked, and no other title is touched
 
 ##### Example: the marked tab moved
 
-- **GIVEN** tabs with `x.example`, `a.example/1` and `a.example/2`, and `click a --url a.example --first-match --mark-tab`, which marks the second
+- **GIVEN** tabs with `x.example`, `a.example/1` and `a.example/2`, and `exec --url a.example --first-match --mark-tab` with the step `click a`, which marks the second
 - **WHEN** the first tab closes and the client leaves during the click
 - **THEN** the title of `a.example/1` is put back, although the place where it was shows `a.example/2`, and that title stays as it is

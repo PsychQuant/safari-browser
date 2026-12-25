@@ -199,7 +199,7 @@ The `upload` command SHALL NOT reject `--url`, `--tab`, or `--document` at valid
 ---
 ### Requirement: Upload command preserves 10 MB JS hard cap under targeting flags
 
-The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (established by #24) regardless of targeting flags. An upload without `--native` and `--allow-hid` takes that path, so the cap holds for it too; the error SHALL name `--native`, and say that it needs Accessibility and brings Safari to the front (#494). The command that the error suggests SHALL have the selector and the file as it was given, each as one word in the single quotes of the shell and behind `--`, so that it means the same when it is copied, whatever the file is called; one with a control character in it, such as a line break, SHALL be left out for `<selector>` or `<file>` (#552).
+The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (established by #24) regardless of targeting flags. An upload without `--native` and `--allow-hid` takes that path, so the cap holds for it too; the error SHALL name `--native`, and say that it needs Accessibility and brings Safari to the front (#494). The command that the error suggests SHALL have the selector and the file as it was given, each as one word in the single quotes of the shell and behind `--`, so that it means the same when it is copied, whatever the file is called; one with a control character in it, such as a line break, SHALL be left out for the word `SELECTOR` or `FILE`, and the pattern of the tab is the word `PATTERN`; a shell reads a name in `<` and `>` as a redirection (#552).
 
 #### Scenario: A large file without --native is refused
 
@@ -215,7 +215,7 @@ The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (e
 
 - **GIVEN** the selector `input[name="f"]` and a file that is called `$(printf x)`, followed by a backtick, a `"`, a `'` and a backslash
 - **WHEN** the line is given to `/bin/sh`
-- **THEN** its words are `upload`, `--native`, `--url`, the pattern, `--`, the selector and the name of the file, as they were given; for a name with a line break the line has `<file>`
+- **THEN** its words are `upload`, `--native`, `--url`, the pattern, `--`, the selector and the name of the file, as they were given; for a name with a line break the line has `FILE`, and for a selector with one `SELECTOR`
 
 ##### Example: names that a reader of whole characters gets wrong
 
