@@ -26,6 +26,8 @@ final class DaemonLogAddressTests: XCTestCase {
             (#"JavaScript:go("a","SECRET")"#, "JavaScript:…"),
             ("javascript: go('SECRET')", "javascript:…"),
             (#"javascript:"SECRET""#, "javascript:…"),
+            // A single quote does not make it text: it can begin what the address holds.
+            ("{data:'SECRET', id: 7}", "{data:…"),
             // Right behind other text: another address, or a line break as JSON writes it.
             (#"https://a.example/x,javascript:login('SECRET')"#, #"https://a.example/x,javascript:…"#),
             (#"url(https://a.example/i.png),url(data:text/plain,SECRET)"#, #"url(https://a.example/i.png),url(data:…"#),
@@ -47,6 +49,14 @@ final class DaemonLogAddressTests: XCTestCase {
             ("https://h.example/p", "https://h.example/p"),
         ] { XCTAssertEqual(try logged(result), expected, result) }
         XCTAssertEqual(try logged("https://h.example/p?sig=SECRET", full: true), "https://h.example/p?sig=SECRET")
+    }
+
+    // spectra-scenario: persistent-daemon / An address in the log has no query / the message of a failed request
+    func testTheMessageOfAFailedRequestLosesTheQuery() throws {
+        let result = ["status": "error", "errorKind": "executeFailed", "message": "Can't open https://h.example/p?page=SECRET (-1728)"]
+        let data = DaemonLog.truncateResult(resultJSON: try JSONSerialization.data(withJSONObject: result), logFull: false, method: "applescript.execute")
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: data) as? [String: String],
+                       ["status": "error", "errorKind": "executeFailed", "message": "Can't open https://h.example/p?… (-1728)"])
     }
 
     /// The limit of 256 bytes comes last: a credential that it would cut in two is not known for one any more.
