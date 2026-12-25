@@ -15,8 +15,8 @@ struct NamedScript {
         init(_ text: String) { errorDescription = text }
     }
 
-    /// What a run starts with. `secrets` are the values that came from the environment or belong to a secret parameter.
-    struct Values: Equatable { var values: [String: String] = [:], secrets: [String] = [] }
+    /// What a run starts with. `secrets` are the values that came from the environment, and `secretNames` their parameters.
+    struct Values: Equatable { var values: [String: String] = [:], secrets: [String] = [], secretNames: Set<String> = [] }
 
     let description: String?
     let parameters: [Parameter]
@@ -72,6 +72,9 @@ struct NamedScript {
         func usesSecret(_ texts: [String]) -> Bool { !secret.isDisjoint(with: texts.flatMap(VariableStore.references)) }
         var known = Set(parameters.map(\.name))
         for (index, step) in steps.enumerated() {
+            guard !VariableStore.containsReference(step.cmd) else {
+                throw Problem("step \(index): no value is put into 'cmd', so what begins with $ there would stay as it is; write it into 'args'")
+            }
             guard CommandDispatch.isCommand(cmd: step.cmd, args: step.args) else {
                 throw Problem("step \(index): '\(TerminalText.escaped(step.cmd, limit: 80))' is no command that a script can use")
             }
@@ -96,11 +99,7 @@ struct NamedScript {
                 }
             }
             if usesSecret(step.args), !SecretStepDispatcher.canRunHere(cmd: step.cmd, args: step.args) { throw Self.cannotTakeSecret(index, step) }
-            for check in checks where usesSecret([check.js]) {
-                guard SecretStepDispatcher.canRunHere(cmd: "js", args: ["x"] + CommandDispatch.targetWords(cmd: step.cmd, args: step.args)) else {
-                    throw Problem("step \(index): with the target of this step, a check cannot take a secret; leave --first-match out, or give the step a target flag beside it")
-                }
-            }
+            for check in checks where usesSecret([check.js]) { try Self.checkTakesSecret(index, step) }
             if let name = step.varName {
                 guard !parameters.contains(where: { $0.name == name }) else { throw Problem("step \(index) captures into '\(name)', which is a parameter") }
                 known.insert(name)
@@ -109,31 +108,51 @@ struct NamedScript {
     }
 
     private static func cannotTakeSecret(_ index: Int, _ step: ScriptStep) -> Problem {
-        Problem("step \(index): `\(step.cmd)` cannot take a secret, because it runs in a process of its own and its arguments are visible there")
+        let words = step.cmd.split(separator: " ").map(String.init) + step.args, others = words.filter { $0 != "--first-match" }
+        if others.count < words.count, SecretStepDispatcher.canRunHere(cmd: others.first ?? "", args: Array(others.dropFirst())) {
+            return Problem("step \(index): this step cannot take a secret with --first-match and no target flag of its own; leave --first-match out, or give the step a target flag beside it")
+        }
+        return Problem("step \(index): `\(step.cmd)` cannot take a secret, because it runs in a process of its own and its arguments are visible there")
     }
 
-    /// What only the values show: one that a step would read as an option, and a secret in a step that needs a process of
-    /// its own, also a parameter that became one by `--arg-env`. Both would end the run in its middle.
+    /// A check is a `js` step with the target flags of its step.
+    private static func checkTakesSecret(_ index: Int, _ step: ScriptStep) throws {
+        guard SecretStepDispatcher.canRunHere(cmd: "js", args: ["x"] + CommandDispatch.targetWords(cmd: step.cmd, args: step.args)) else {
+            throw Problem("step \(index): with the target of this step, a check cannot take a secret; leave --first-match out, or give the step a target flag beside it")
+        }
+    }
+
+    /// What only the values show: one that a step would read as an option, and a secret in a step or a check that needs a
+    /// process of its own, also a parameter that became one by `--arg-env`. Both would end the run in its middle.
     func check(_ given: Values) async throws {
         let store = VariableStore(), secrets = ScriptSecrets(given.secrets), names = Set(parameters.map(\.name))
+        func usesSecret(_ text: String) -> Bool { !given.secretNames.isDisjoint(with: VariableStore.references(in: text)) }
+        /// Nil when a captured value is in the text: it is looked at when the step runs.
+        func known(_ text: String, _ index: Int, _ substitute: () async throws -> String) async throws -> String? {
+            guard names.isSuperset(of: VariableStore.references(in: text)) else { return nil }
+            do { return try await substitute() } catch let error as ScriptDispatchError { throw Problem("step \(index): \(error.message)") }
+        }
         for (name, value) in given.values { await store.bind(name: name, value: value) }
         for (index, step) in steps.enumerated() {
             if let condition = step.ifExpression, names.contains(try ExpressionEvaluator.parse(condition).name),
                try await !ExpressionEvaluator.evaluate(condition, store: store) { continue }
             let code = ScriptCode.positions(cmd: step.cmd, args: step.args)
-            var hasSecret = secrets.isIn(step.cmd)
-            // An argument with a captured value is looked at when the step runs.
-            for (position, arg) in step.args.enumerated() where names.isSuperset(of: VariableStore.references(in: arg)) {
-                let value: String
-                do {
-                    value = code[position] == nil ? try await store.substitute(arg) : try await store.substitute(inCode: String(arg.dropFirst(code[position]!)))
-                } catch let error as ScriptDispatchError { throw Problem("step \(index): \(error.message)") }
+            // By the names as well: an argument can have a secret beside a captured value.
+            var hasSecret = secrets.isIn(step.cmd) || step.args.contains(where: usesSecret)
+            for (position, arg) in step.args.enumerated() {
+                guard let value = try await known(arg, index, {
+                    code[position] == nil ? try await store.substitute(arg) : try await store.substitute(inCode: String(arg.dropFirst(code[position]!)))
+                }) else { continue }
                 if code[position] == nil, ScriptInterpreter.readsAsOption(value, at: position, of: step) {
                     throw Problem("step \(index): \(ScriptDispatchError.valueReadAsOption(arg).message)")
                 }
                 hasSecret = hasSecret || secrets.isIn(value)
             }
             if hasSecret, !SecretStepDispatcher.canRunHere(cmd: step.cmd, args: step.args) { throw Self.cannotTakeSecret(index, step) }
+            for check in [step.before, step.after].compactMap({ $0 }) {
+                let asked = try await known(check.js, index) { try await store.substitute(inCode: check.js) }
+                if usesSecret(check.js) || secrets.isIn(asked ?? check.js) { try Self.checkTakesSecret(index, step) }
+            }
         }
     }
 
@@ -164,7 +183,10 @@ struct NamedScript {
                 throw Problem("--arg-env \(parameter.name): there is no such environment variable. It takes the name of the variable without a `$`, not its value")
             }
             result.values[parameter.name] = value
-            if !value.isEmpty { result.secrets.append(value) }
+            if !value.isEmpty {
+                result.secrets.append(value)
+                result.secretNames.insert(parameter.name)
+            }
         }
         for parameter in parameters {
             let value = result.values[parameter.name] ?? ""

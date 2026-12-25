@@ -1,7 +1,8 @@
 import Foundation
 
-/// The secret values of one run (#493), as they can appear in a text: as they are, and as a
-/// string of JavaScript or of JSON.
+/// The secret values of one run (#493), as they can appear in a text: as they are, as a step or a page gives them back,
+/// and each of these as a string of JavaScript or of JSON. A form that a page makes itself, such as `%20` for a space, is
+/// not known here.
 struct ScriptSecrets: Sendable {
     static let mark = "(secret)"
     private let forms: [String]
@@ -9,10 +10,18 @@ struct ScriptSecrets: Sendable {
     init(_ values: [String]) {
         // The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with
         // the JSON of a text that has JSON in it.
-        var forms = Set(values)
+        var forms = Set(values.flatMap(Self.asGivenBack))
         for _ in 0..<2 { forms.formUnion(forms.flatMap { [Self.literal($0, []), Self.literal($0, .withoutEscapingSlashes)] }) }
         // The longest first: one secret can be a part of another.
-        self.forms = forms.filter { !$0.isEmpty }.sorted { $0.count > $1.count }
+        self.forms = forms.filter { !$0.isEmpty }.sorted { $0.utf16.count > $1.utf16.count }
+    }
+
+    /// The value of a step has no line breaks at its ends, and the message of one no spaces either. An input of a page takes
+    /// line breaks out, and a text area makes each of them `\n`. A variable that was read from a file often ends with one.
+    private static func asGivenBack(_ value: String) -> [String] {
+        let area = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        return [value, area].flatMap { [$0, $0.trimmingCharacters(in: .newlines), $0.trimmingCharacters(in: .whitespacesAndNewlines)] }
+            + [area.replacingOccurrences(of: "\n", with: "")]
     }
 
     private static func literal(_ value: String, _ options: JSONEncoder.OutputFormatting) -> String {
@@ -61,7 +70,6 @@ struct SecretStepDispatcher: StepDispatcher {
     var processes = ScriptProcesses()
     var note: ScriptProcesses.Note = { FileHandle.standardError.write(Data($0.utf8)) }
     let environment: [String: String]
-    private let here = InProcessStepDispatcher(tellsOfSeveralMatches: true)
 
     init(secrets: ScriptSecrets, processes: ScriptProcesses = ScriptProcesses(), note: ScriptProcesses.Note? = nil,
          environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -77,12 +85,17 @@ struct SecretStepDispatcher: StepDispatcher {
         return InProcessStepDispatcher.runsInProcess(cmd: step.cmd, args: step.args, text: step.text)
     }
 
-    /// A step with what is behind its `--` apart. No parser reads it here, so it is text whatever it begins with.
+    /// A step as its command reads it. The words of `cmd` and of `args` are one command line: a subcommand can be in either
+    /// (`storage local` and `set`), and `--url=x` is `--url x`. What is behind the `--` is apart: no parser reads it here, so
+    /// it is text whatever it begins with.
     private static func parts(cmd: String, args: [String]) -> (cmd: String, args: [String], text: [String]) {
-        let words = cmd.split(separator: " ").map(String.init)
-        if let end = words.firstIndex(of: "--") { return (words[..<end].joined(separator: " "), [], words[(end + 1)...] + args) }
-        guard let end = args.firstIndex(of: "--") else { return (cmd, args, []) }
-        return (cmd, Array(args[..<end]), Array(args[(end + 1)...]))
+        let words = cmd.split(separator: " ").map(String.init) + args, end = words.firstIndex(of: "--") ?? words.endIndex
+        let front = words[..<end].flatMap { word -> [String] in
+            let pair = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            return pair.count == 2 && TargetOptions.targetFlagNames.contains(pair[0]) && !pair[1].hasPrefix("-") ? pair : [word]
+        }
+        let size = (1...3).last { InProcessStepDispatcher.supportedCommands.contains(front.prefix($0).joined(separator: " ")) } ?? 1
+        return (front.prefix(size).joined(separator: " "), Array(front.dropFirst(size)), Array(words[end...].dropFirst()))
     }
 
     func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
@@ -93,6 +106,8 @@ struct SecretStepDispatcher: StepDispatcher {
         }
         let step = Self.parts(cmd: cmd, args: args)
         guard InProcessStepDispatcher.runsInProcess(cmd: step.cmd, args: step.args, text: step.text) else { throw ScriptDispatchError.secretInAnArgument(cmd) }
+        // A new one for each step, as each has a process of its own otherwise: it looks for its tab and says what it finds.
+        let here = InProcessStepDispatcher(tellsOfSeveralMatches: true)
         let context = DaemonRequestContext(environment: environment), osascript = processes.osascript
         // What the step has to say comes when it is over, as from a process of its own.
         defer { context.diagnostics.forEach(write) }
@@ -117,8 +132,8 @@ struct SecretStepDispatcher: StepDispatcher {
 
 extension SafariBridge {
     /// Runs a script that `osascript` reads from its standard input (`-`), so that nothing of it is in an argument of a
-    /// process or in the message of a timeout (#493).
-    static func osascript(_ arguments: [String], input: String, timeout: TimeInterval = defaultProcessTimeout) async throws -> String {
-        try await runProcessWithTimeout("/usr/bin/osascript", arguments, timeout: timeout, input: Data(input.utf8))
+    /// process or in the message of a timeout (#493). It ends when the caller of `runAppleScript` wants the script to end.
+    static func osascript(_ arguments: [String], input: String, timeout: TimeInterval? = nil) async throws -> String {
+        try await runProcessWithTimeout("/usr/bin/osascript", arguments, timeout: timeout ?? scriptTimeLimit ?? defaultProcessTimeout, input: Data(input.utf8))
     }
 }

@@ -5825,8 +5825,8 @@ enum SafariBridge {
 
     // MARK: - AppleScript Runner
 
-    /// The limit that the caller of `runAppleScript` set, for a runner that is asked in place of `osascript`. The one of
-    /// the daemon's `exec` applies none.
+    /// The limit that the caller of `runAppleScript` or `runAppleScriptSourceForm` set, for a runner that is asked in place
+    /// of the process. The one of the daemon's `exec` applies none.
     @TaskLocal static var scriptTimeLimit: TimeInterval?
 
     @discardableResult
@@ -5892,7 +5892,9 @@ enum SafariBridge {
         warnWriter: ((String) -> Void)? = nil
     ) async throws -> String {
         if let runner = DaemonRequestContext.appleScriptSourceFormRunner ?? DaemonRequestContext.appleScriptRunner {
-            return try await PerformanceTrace.spanAsync(.appleScriptInProcess) { try await runner(script) }
+            return try await PerformanceTrace.spanAsync(.appleScriptInProcess) {
+                try await $scriptTimeLimit.withValue(timeout) { try await runner(script) }
+            }
         }
         return try await runViaRouter(
             source: script,

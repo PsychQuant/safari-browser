@@ -29,7 +29,7 @@ struct ScriptCommand: AsyncParsableCommand {
 
         @Argument(help: "Name of the script") var name: String
         @Option(name: .long, help: "Value of a parameter, as name=value (repeatable)") var arg: [String] = []
-        @Option(name: .long, help: "Value of a parameter from an environment variable, as name=VARIABLE (repeatable); it stays out of the output and of the arguments of every process")
+        @Option(name: .long, help: "Value of a parameter from an environment variable, as name=VARIABLE (repeatable); it is in no argument of a process, and the output has (secret) in its place")
         var argEnv: [String] = []
         @Option(name: .long, help: "Maximum number of steps allowed in one invocation") var maxSteps: Int = ScriptInterpreter.defaultMaxSteps
         @OptionGroup var folder: Folder
@@ -43,8 +43,13 @@ struct ScriptCommand: AsyncParsableCommand {
         }
 
         func run() async throws {
-            let (output, stopped) = try await execute(library: folder.library, environment: ProcessInfo.processInfo.environment)
-            print(output)
+            try await finish { try await execute(library: folder.library, environment: ProcessInfo.processInfo.environment) }
+        }
+
+        /// The results are printed also when a step ended the run, and then the exit code says so.
+        func finish(output: (String) -> Void = { print($0) }, _ run: () async throws -> (output: String, stopped: Bool)) async throws {
+            let (text, stopped) = try await run()
+            output(text)
             if stopped { throw ExitCode.failure }
         }
 
@@ -80,7 +85,7 @@ struct ScriptCommand: AsyncParsableCommand {
         @OptionGroup var folder: Folder
 
         func run() async throws {
-            let entries = folder.library.list()
+            let entries = try folder.library.list()
             if json { print(ScriptLibrary.json(entries)) } else { entries.forEach { print($0.line) } }
         }
     }

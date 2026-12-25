@@ -381,12 +381,13 @@ V1 dispatch 透過 subprocess 跑同個 binary（不是 design 原本的 daemon-
 `script run|list|show|save`：同一個步驟格式，外面可加 `description` 與 `params`。位置是封閉列舉：專案（git 頂層的 `.safari-browser/scripts/`）、個人（`~/.config/safari-browser/scripts/`），`--dir` 指定後只找那一個。
 
 - 參數在碰到頁面之前全部檢查完（`NamedScript.values`），以 `ScriptInterpreter(values:)` 綁進 `VariableStore`，所以在 `js` 裡是字串常值；`${raw:參數}` 在讀腳本時就拒絕。
-- **機密值不可成為任何行程的參數**：`SecretStepDispatcher` 讓用到它的步驟在本行程執行（`InProcessStepDispatcher`），AppleScript 由 `SafariBridge.runOnStandardInput` 從標準輸入交給 `osascript`，也不送 daemon（它把請求寫進 log）。新增會另開行程的步驟種類時，要確認它走 `runsInProcess` 的檢查。帶機密的 `js` 走 `JSCommand.value(of:)`，不走 `InProcessStepDispatcher` 的裸 `do JavaScript`（後者吞掉例外與語法錯誤）；註記與警告收進這一步的 `DaemonRequestContext`，遮蔽後才寫出。
+- **機密值不可成為任何行程的參數**：`SecretStepDispatcher` 讓用到它的步驟在本行程執行（`InProcessStepDispatcher`），AppleScript 由 `SafariBridge.osascript(_:input:)` 從標準輸入交給 `osascript`，也不送 daemon（它把請求寫進 log）。新增會另開行程的步驟種類時，要確認它走 `runsInProcess` 的檢查。帶機密的 `js` 走 `JSCommand.value(of:)`，不走 `InProcessStepDispatcher` 的裸 `do JavaScript`（後者吞掉例外與語法錯誤）；註記與警告收進這一步的 `DaemonRequestContext`，遮蔽後才寫出。
 - **先遮蔽，再截斷或跳脫**：檢查的訊息引用頁面或腳本的文字，經 `ScriptInterpreter.redact` 處理原文之後才加工；順序相反時，截斷或跳脫過的機密比對不到。
 - 只有參數值才看得出來的錯（以 `-` 開頭會被讀成選項、`--arg-env` 的值進了要另開行程的步驟）由 `NamedScript.check` 在第一步之前拒絕。訊息不印使用者給的任何文字。
 - 測試走 `ScriptCommand.Run.execute`，兩個啟動行程的地方由 `ScriptProcesses` 注入；接線（遮蔽、註記、`osascript` 的標準輸入）只有這樣才測得到。
 - `script run` 不把整份腳本送 daemon（每一步仍可用 daemon）；`before`／`after` 是步驟的鍵，`exec` 也有，帶著它的腳本不送 daemon（舊版不認得）。檢查不過就結束，不受 `onError: continue` 影響；沒辦法問的檢查（名稱沒有值、引用在字串裡）也一樣。檢查用哪個分頁，由 `CommandDispatch.targetWords` 與派送步驟的同一套判斷決定，不另寫一份。
-- 還沒做：腳本裡按原生確認框（驗收第 5 點，等 #387 的目標旗標合併）。
+- 遮蔽只認得 `ScriptSecrets.asGivenBack` 列的形式（頭尾換行與空白、換行被拿掉或統一）與它們的 JSON／JavaScript 字串。頁面自己轉的形式（`%20`）與值的一部分認不得：對話框的文字由各指令自己截斷（`TerminalText`），截斷過的機密會留下一段。新增會改動文字再輸出的地方時，把那個形式加進去。
+- 還沒做：腳本裡按原生確認框（驗收第 5 點，等 #387 的目標旗標合併）；`safari-browser` skill 說明何時存成腳本（驗收第 7 點，在 plugin 的 repo，跟著有這個指令的版本發布）。
 
 ### 相關 specs
 

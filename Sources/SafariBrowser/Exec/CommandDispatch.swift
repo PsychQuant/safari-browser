@@ -99,7 +99,7 @@ enum CommandDispatch {
     }
 
     /// Whether the words of a step begin with a command that a script can use, down to its subcommand (`storage local
-    /// get`). A word that is a reference is not known before the run (#493).
+    /// get`). A word of `args` that is a reference is not known before the run (#493); `cmd` has none.
     static func isCommand(cmd: String, args: [String]) -> Bool {
         var words = (cmd.split(separator: " ").map(String.init) + args)[...]
         guard let head = words.first, phase1Commands.contains(head) else { return false }

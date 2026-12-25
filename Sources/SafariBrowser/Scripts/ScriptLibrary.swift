@@ -63,10 +63,16 @@ struct ScriptLibrary {
         return Entry(name: name, location: first.0, url: first.1, alsoAt: found.dropFirst().map(\.0))
     }
 
-    /// Every script of every place. One that cannot be read is in the list, with the reason.
-    func list() -> [Entry] {
-        places.flatMap { place in
-            let files = (try? FileManager.default.contentsOfDirectory(at: place.folder, includingPropertiesForKeys: nil)) ?? []
+    /// Every script of every place. One that cannot be read is in the list, with the reason. A folder that is not there has
+    /// none; one that is there and cannot be read is an error, and not an empty list.
+    func list() throws -> [Entry] {
+        try places.flatMap { place -> [Entry] in
+            guard FileManager.default.fileExists(atPath: place.folder.path) else { return [] }
+            let files: [URL]
+            // By its path, and not by its URL: a folder that is a symbolic link cannot be listed by that.
+            do { files = try FileManager.default.contentsOfDirectory(atPath: place.folder.path).map { place.folder.appendingPathComponent($0) } } catch {
+                throw NamedScript.Problem("the folder \(place.folder.path) cannot be read: \(error.localizedDescription)")
+            }
             return files.filter { $0.pathExtension == "json" }.map { ($0.deletingPathExtension().lastPathComponent, $0) }
                 .filter { (try? Self.file($0.0, in: place.folder)) != nil }.sorted { $0.0 < $1.0 }.map { name, url in
                     var entry = Entry(name: name, location: place.location, url: url)
