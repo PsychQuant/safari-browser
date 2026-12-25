@@ -13,13 +13,56 @@ final class DialogTreeScannerTests: XCTestCase {
         var title: String?
         var editable: Bool? = false
     }
+    /// Holds a read of the provider. How long it takes is up to the test, and not to how busy the machine is (#556).
+    final class Gate: @unchecked Sendable {
+        private let opened = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var reached = false
+        var isReached: Bool { lock.withLock { reached } }
+        /// A caller that waits for its worker gets the real answer after 30 s, and the test fails instead of hanging.
+        func pass() {
+            lock.withLock { reached = true }
+            _ = opened.wait(timeout: .now() + 30)
+            opened.signal()
+        }
+        func open() { opened.signal() }
+    }
+    /// Asks a probe whose worker stays at `operation`. `ask` gets the probe and the budget, `then` runs while the worker is
+    /// still there. A busy machine can use up a budget before the worker gets to the read, and can make any wait longer, so
+    /// this asks again, with a new probe, until the worker got there and one wait with the short budget was short. A caller
+    /// that does not keep to its budget is slow every time, and one that lets go of the worker fails in `then`.
+    static func askWhileHeld(at operation: String, file: StaticString = #filePath, line: UInt = #line,
+                             _ ask: (GlobalDialogProbe, TimeInterval) -> Void, then: (GlobalDialogProbe) -> Void) {
+        var shortest = TimeInterval.infinity
+        var reached = false
+        let end = ProcessInfo.processInfo.systemUptime + 30
+        for attempt in 1...20 where attempt == 1 || (!reached || shortest >= 0.4) && ProcessInfo.processInfo.systemUptime < end {
+            let gate = Gate(), worker = BoundedAXWorker()
+            var held = dialog
+            held.held = (operation, gate)
+            let provider = held
+            let global = GlobalDialogProbe(worker: worker) { provider }
+            let budget = attempt % 2 == 1 ? 0.02 : 0.8
+            let start = ProcessInfo.processInfo.systemUptime
+            ask(global, budget)
+            if budget < 0.1 { shortest = min(shortest, ProcessInfo.processInfo.systemUptime - start) }
+            if gate.isReached {
+                reached = true
+                XCTAssertFalse(worker.isQuiescent, "\(operation): the worker is still at the read", file: file, line: line)
+                then(global)
+            }
+            gate.open()
+        }
+        XCTAssertTrue(reached, "\(operation): the worker never got to the read", file: file, line: line)
+        XCTAssertLessThan(shortest, 0.4, "\(operation): the caller waited longer than its budget", file: file, line: line)
+    }
     struct Provider: DialogProbeProvider {
         var roots: [Int] = [1]
         var nodes: [Int: DialogTreeScannerTests.Node] = [1: .init(role: "AXWindow", id: 42)]
         var fail: String?
         var deny = false
-        var delayedOperation: String?
-        var delay: TimeInterval = 0
+        /// The read that stays until the test lets it go on.
+        var held: (operation: String, gate: Gate)?
         var minimumRoleTimeout: Float = 0
         var unreadableNodes: Set<Int> = []
         var slowNodes: Set<Int> = []
@@ -39,7 +82,7 @@ final class DialogTreeScannerTests: XCTestCase {
         var firstChildrenOfRoot: [Int]?
         let listings = CurrentWindowDialogProbeTests.Reads()
         func check(_ op: String) throws {
-            if delayedOperation == op { Thread.sleep(forTimeInterval: delay) }
+            if let held, held.operation == op { held.gate.pass() }
             if fail == op { throw DialogProbeReadError.unavailable }
         }
         func windows(timeout: Float) throws -> [Int] {

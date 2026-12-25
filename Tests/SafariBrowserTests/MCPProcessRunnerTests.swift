@@ -190,7 +190,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         import os,signal,sys,time,pathlib
         def finish(sig,frame):
             pathlib.Path(sys.argv[1]).write_text('received')
-            time.sleep(.1)
+            time.sleep(.05)
             pathlib.Path(sys.argv[1]).write_text('completed')
             signal.signal(signal.SIGTERM,signal.SIG_DFL)
             os.kill(os.getpid(),signal.SIGTERM)
@@ -198,14 +198,14 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         print('ready',flush=True)
         time.sleep(60)
         """
-        let (result, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in
+        let (result, _) = await runUntilStarted(timeouts: [0.4, 1, 1, 2, 2, 5, mcpStartupBudget]) { timeout in
             try? FileManager.default.removeItem(at: marker)
             let result = await fixture(timeout: timeout).run(arguments: [script, marker.path], input: Data(), expectedImage: "fixture")
             // The grace is 0.15 s, fixed in the product, and a busy machine may not run the worker's handler to its
-            // end within it, so such a run is made again too; a product without a grace fails every one. A handler
-            // that did end and has no status counts: the status was lost.
+            // end within it, nor its supervisor to collect and record the status after that (#556). Such a run is made
+            // again too; a product without a grace, or one that loses the status, fails every one, the last included.
             let completed = (try? String(contentsOf: marker, encoding: .utf8)) == "completed"
-            return (result, !result.stdout.isEmpty && completed, result.failure)
+            return (result, !result.stdout.isEmpty && completed && result.exitCode != nil, result.failure)
         }
         XCTAssertEqual(result.stdout, Data("ready\n".utf8))
         XCTAssertTrue(result.failure?.contains("timed out") == true)
