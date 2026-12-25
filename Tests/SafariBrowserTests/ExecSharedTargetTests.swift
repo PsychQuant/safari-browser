@@ -73,6 +73,8 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
                     ? "SB_TARGET_CHANGED" : "execution error: SB_TARGET_CHANGED (9001)")
             }
             if script.contains("return \"ok\"") { return "ok" }
+            // A `js` step says that its code ran, as the command does (#283).
+            if script.contains("'SB1:OK:'") { return (script.contains("_u & (character id 29) & _r") ? url + "\u{1D}" : "") + "SB1:OK:1:2\u{1E}" }
             if script.contains("URL of") { return url }
             return "ok"
         }
