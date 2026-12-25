@@ -28,33 +28,33 @@ final class DialogTreeScannerTests: XCTestCase {
         func open() { opened.signal() }
     }
     /// Asks a probe whose worker stays at `operation`. `ask` gets the probe and the budget, `then` runs while the worker is
-    /// still there. A busy machine can use up a budget before the worker gets to the read, and can make any wait longer, so
-    /// this asks again, with a new probe, until the worker got there and one wait with the short budget was short. A caller
-    /// that does not keep to its budget is slow every time, and one that lets go of the worker fails in `then`.
+    /// still there. A busy machine can use up the budget before the worker gets to the read, and can make any wait longer.
+    /// Such an attempt says nothing, so this asks again, with a new probe, until the worker was at the read and the caller
+    /// was back in time. A caller that does not keep to its budget is late every time, and one that lets go of the worker
+    /// fails in `then`.
     static func askWhileHeld(at operation: String, file: StaticString = #filePath, line: UInt = #line,
                              _ ask: (GlobalDialogProbe, TimeInterval) -> Void, then: (GlobalDialogProbe) -> Void) {
-        var shortest = TimeInterval.infinity
-        var reached = false
+        let budget = 0.05, limit = 0.15
+        var waits: [TimeInterval] = []   // of the attempts whose worker was at the read when the caller came back
         let end = ProcessInfo.processInfo.systemUptime + 30
-        for attempt in 1...20 where attempt == 1 || (!reached || shortest >= 0.4) && ProcessInfo.processInfo.systemUptime < end {
+        repeat {
             let gate = Gate(), worker = BoundedAXWorker()
             var held = dialog
             held.held = (operation, gate)
             let provider = held
             let global = GlobalDialogProbe(worker: worker) { provider }
-            let budget = attempt % 2 == 1 ? 0.02 : 0.8
             let start = ProcessInfo.processInfo.systemUptime
             ask(global, budget)
-            if budget < 0.1 { shortest = min(shortest, ProcessInfo.processInfo.systemUptime - start) }
+            let wait = ProcessInfo.processInfo.systemUptime - start
             if gate.isReached {
-                reached = true
+                waits.append(wait)
                 XCTAssertFalse(worker.isQuiescent, "\(operation): the worker is still at the read", file: file, line: line)
                 then(global)
             }
             gate.open()
-        }
-        XCTAssertTrue(reached, "\(operation): the worker never got to the read", file: file, line: line)
-        XCTAssertLessThan(shortest, 0.4, "\(operation): the caller waited longer than its budget", file: file, line: line)
+        } while !waits.contains { $0 < limit } && waits.count < 10 && ProcessInfo.processInfo.systemUptime < end
+        XCTAssertFalse(waits.isEmpty, "\(operation): the worker never got to the read", file: file, line: line)
+        XCTAssertLessThan(waits.min() ?? 0, limit, "\(operation): the caller waited longer than its budget", file: file, line: line)
     }
     struct Provider: DialogProbeProvider {
         var roots: [Int] = [1]
