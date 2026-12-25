@@ -9,6 +9,9 @@ struct ExecCommand: AsyncParsableCommand {
         Reads a JSON array of step objects from --script <path> or stdin and runs
         them serially with shared target resolution and variable capture.
 
+        Prints one JSON array with an entry for each step. The exit code is not 0
+        when a step failed, also when "onError": "continue" let the script go on.
+
         See the script-exec capability spec for the full schema.
         """
     )
@@ -86,8 +89,7 @@ struct ExecCommand: AsyncParsableCommand {
         if case .daemon(let parsed) = Self.route(
             source: source, maxSteps: maxSteps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn),
            let results = try await viaDaemon(command, parsed) {
-            print(results)
-            return
+            return try Self.finish(results)
         }
         pinNotes.forEach(note)
 
@@ -103,7 +105,14 @@ struct ExecCommand: AsyncParsableCommand {
         }
         let interpreter = ScriptInterpreter(maxSteps: maxSteps, dispatcher: stepDispatcher)
         let results = try await interpreter.run(source: source, target: target)
-        printResults(results)
+        try Self.finish(StepResult.encodeArray(results))
+    }
+
+    /// Prints the result array, and ends with an exit code that is not 0 when a step failed, whatever its `onError` said
+    /// (#558). The array has the reason, so nothing is said on stderr.
+    private static func finish(_ results: String) throws {
+        print(results)
+        if StepResult.hasError(in: results) { throw ExitCode.failure }
     }
 
     /// #354: whether anything in the run reads the exec-level target — the marker around a daemon run, or a step
@@ -241,10 +250,5 @@ struct ExecCommand: AsyncParsableCommand {
             collected.append(chunk)
         }
         return String(data: collected, encoding: .utf8) ?? ""
-    }
-
-    private func printResults(_ results: [StepResult]) {
-        let json = StepResult.encodeArray(results)
-        print(json)
     }
 }

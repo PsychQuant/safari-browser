@@ -194,6 +194,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         // Two names never print the same, and a selector with an escape in it prints as it was typed.
         XCTAssertEqual(UploadFrame.oneLine(#"a\u{a}b"#), #"a\\u{a}b"#)
         XCTAssertEqual(UploadFrame.oneLine(#"#a\:b, \\d"#), #"#a\:b, \\d"#)
+        for same in [#"a\ub"#, #"\u0041{"#, #"\u"#, #"\\u x"#] { XCTAssertEqual(UploadFrame.oneLine(same), same, "no brace after the u") }
         let names = ["\n", #"\u{a}"#, "\\\n", #"\\u{a}"#, #"\\\u{a}"#, "\\\\\n", "\n\n", #"\u{a}"# + "\n", "u{a}"]
         XCTAssertEqual(Set(names.map(UploadFrame.oneLine)).count, names.count, "\(names.map(UploadFrame.oneLine))")
     }
@@ -270,6 +271,25 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             XCTAssertTrue("\($0)".contains("--native cannot reach a field inside a frame") && !"\($0)".contains("safari-browser upload --native"), "\($0)")
         }
         XCTAssertThrowsError(try inPage.jsSizeNotice(size: 11 * 1_048_576)) { XCTAssertTrue("\($0)".contains("safari-browser upload --native"), "\($0)") }
+    }
+
+    /// The command that the error suggests is copied into a shell, with whatever the file is called.
+    // spectra-scenario: file-upload / A command that an error suggests / a name with quotes and a command in it
+    func testTheSuggestedCommandNamesTheFileAndNothingElse() async throws {
+        func suggested(_ selector: String, _ path: String) throws -> String {
+            var text = ""
+            XCTAssertThrowsError(try UploadCommand.parse(["--", selector, path]).jsSizeNotice(size: 11 * 1_048_576)) { text = "\($0)" }
+            return try XCTUnwrap(text.split(separator: "\n").first { $0.contains("safari-browser upload --native") }).trimmingCharacters(in: .whitespaces)
+        }
+        let selector = #"input[name="f"]"#
+        for path in ["/no/such/a b.bin", #"/no/such/$(printf x)`printf y`"z"'\.bin"#, "/no/such/'", "/no/such/報告.bin"] {
+            let line = try suggested(selector, path)
+            XCTAssertTrue(line.hasSuffix(" --url <pattern>"), line)
+            let words = line.dropFirst("safari-browser ".count).dropLast(" --url <pattern>".count)
+            let read = try await SafariBridge.runShell("/bin/sh", ["-c", "for w in \(words); do printf '%s\\n' \"$w\"; done"])
+            XCTAssertEqual(read.components(separatedBy: "\n"), ["upload", "--native", selector, path], line)
+        }
+        XCTAssertEqual(try suggested("input", "/no/such/a\nb.bin"), "safari-browser upload --native 'input' <file> --url <pattern>")
     }
 
     /// The size is that of the file that is read. A link can be pointed at another one after it was checked.

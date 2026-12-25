@@ -260,12 +260,15 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         guard case .windowIndex(1) = UploadCommand.page(window: 1, named: true) else { return XCTFail("window 1") }
         guard case .frontWindow = UploadCommand.page(window: nil, named: true) else { return XCTFail("no window known") }
         // Window 1 has a page, window 99 is not there: it stops before it says that it takes the keyboard.
-        let (sent, thrown) = try await dialogCommand("upload", ["--window", "99"]) { script in
+        let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
+        let ran = try? await dialogCommand("upload", ["--window", "99"]) { script in
             if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://w.example/"])]) }
             if script.contains("window 99") || script.contains("System Events") { throw SafariBrowserError.appleScriptFailed("execution error: x (-1719)") }
             return "https://w.example/"
         }
+        let said = err.stop(), (sent, thrown) = try XCTUnwrap(ran)
         guard case SafariBrowserError.documentNotFound? = thrown as? SafariBrowserError else { return XCTFail(String(describing: thrown)) }
+        XCTAssertFalse(said.contains(UploadCommand.keyboardControlWarning), said)
         XCTAssertFalse(sent.contains { $0.contains("System Events") || $0.contains("do JavaScript") }, "\(sent)")
         // The page goes away between the look and the click, and the question about it has no answer.
         for (target, lists) in [([], false), (["--window", "1"], true)] {
@@ -307,7 +310,8 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         XCTAssertTrue(sent.all.contains(SafariBridge.frontTabCountScript))
     }
 
-    /// Runs one of the two that drive a dialog. Neither gets to the dialog: every answer for a page is an error.
+    /// Runs one of the two that drive a dialog. Neither gets to the dialog: every answer for a page is an error. If one
+    /// did, its script would be in `sent` and nothing would happen on the Mac (#544).
     private func dialogCommand(_ command: String, _ target: [String], answer: @escaping @Sendable (String) throws -> String) async throws -> (sent: [String], thrown: Error?) {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("no-tab-\(UUID().uuidString).txt")
         try Data("x".utf8).write(to: file)
@@ -317,8 +321,10 @@ final class ZeroTabWindowGuardTests: XCTestCase {
             try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ script in sent.add(script); return try answer(script) }) {
                     try await SafariBridge.$systemEventsAnswer.withValue({}) {
-                        if command == "pdf" { try await PdfCommand.parse(["--allow-hid", "x.pdf"] + target).exportNative(to: file.path, deadline: .init(timeout: 5)) }
-                        else { try await UploadCommand.parse(["--native", "input", file.path] + target).run() }
+                        try await SafariBridge.$fileDialogStandIn.withValue({ script in sent.add(script); return "" }) {
+                            if command == "pdf" { try await PdfCommand.parse(["--allow-hid", "x.pdf"] + target).exportNative(to: file.path, deadline: .init(timeout: 5)) }
+                            else { try await UploadCommand.parse(["--native", "input", file.path] + target).run() }
+                        }
                     }
                 }
             }

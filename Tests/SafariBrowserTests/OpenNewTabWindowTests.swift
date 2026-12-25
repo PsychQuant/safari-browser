@@ -3,6 +3,17 @@ import Foundation
 import XCTest
 @testable import SafariBrowser
 
+/// The Spaces of a test: the one that the person looks at is `current`, and `space` says where each window is. The Mac that
+/// runs the test is not asked, so it may change its Space meanwhile (#550).
+enum Spaces {
+    static let current: UInt64 = 7
+    static func run<T>(_ space: @escaping @Sendable (Int, Int?) -> UInt64?, _ body: () async throws -> T) async rethrows -> T {
+        try await SafariBridge.$currentSpace.withValue({ current }) {
+            try await SafariBridge.$windowSpace.withValue(space, operation: body)
+        }
+    }
+}
+
 /// #351 (folded into #352): `open --new-tab` created the tab in another window.
 ///
 /// - `--window N`: the script ran `activate` and then `tell window N`. `window N` is a z-order position, and activating
@@ -257,11 +268,10 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: human-emulation / Cross-window same-Space raise emits warning
     /// Without `--profile`: the page is open only behind the front window, in another Space.
     func testAPageOpenOnlyInAnotherSpaceGetsANewTabInFront() async throws {
-        guard let current = SafariBridge.getCurrentSpace() else { throw XCTSkip("the current Space cannot be read here") }
         let page = "https://work.example/2"
-        for (space, elsewhere) in [(UInt64.max, true), (current, false)] {
+        for (space, elsewhere) in [(UInt64.max, true), (Spaces.current, false)] {
             let fake = Fake()
-            let printed = try await said { try await SafariBridge.$windowSpace.withValue({ _, id in id == 202 ? space : current }) { try await open([page, "--foreground"], on: fake) } }
+            let printed = try await said { try await Spaces.run({ _, id in id == 202 ? space : Spaces.current }) { try await open([page, "--foreground"], on: fake) } }
             XCTAssertTrue(printed.hasPrefix(elsewhere ? "note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed"
                                                       : "warning: open --focus-existing raised window 2 to front"), printed)
             XCTAssertEqual(navigations(fake), [])
@@ -309,9 +319,8 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
 
     /// Work has two windows, 202 in front of 303, and the window in front of both is another profile's.
     private func openInWork(_ url: String, inAnotherSpace: Set<Int>, _ tabs: (front: [String], back: [String])) async throws -> Fake {
-        guard let current = SafariBridge.getCurrentSpace() else { throw XCTSkip("the current Space cannot be read here") }
         let fake = Fake(windows: [(101, "個人", ["https://own.example/1"]), (202, "Work", tabs.front), (303, "Work", tabs.back)])
-        try await SafariBridge.$windowSpace.withValue({ _, id in id.map(inAnotherSpace.contains) == true ? .max : current }) {
+        try await Spaces.run({ _, id in id.map(inAnotherSpace.contains) == true ? .max : Spaces.current }) {
             try await open([url, "--profile", "Work", "--foreground"], on: fake)
         }
         XCTAssertEqual(navigations(fake), [])
@@ -349,17 +358,16 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     /// Without `--profile` the new tab would go to the front window. When that is in another Space, `open` says so; in
     /// this Space it is silent.
     func testAPageOfAFrontWindowInAnotherSpaceIsNotPassedOverInSilence() async throws {
-        guard let current = SafariBridge.getCurrentSpace() else { throw XCTSkip("the current Space cannot be read here") }
         for (page, switched) in [("https://own.example/1", false), ("https://own.example/2", true)] {
-            for space in [UInt64.max, current] {
+            for space in [UInt64.max, Spaces.current] {
                 let fake = Fake()
-                let printed = try await said { try await SafariBridge.$windowSpace.withValue({ _, _ in space }) { try await open([page, "--foreground"], on: fake) } }
+                let printed = try await said { try await Spaces.run({ _, _ in space }) { try await open([page, "--foreground"], on: fake) } }
                 XCTAssertEqual(tabsMade(fake), 0)
                 let sets = fake.scripts.filter { $0.contains("set current tab") }
-                XCTAssertEqual(sets.count, switched || space == current ? 1 : 0, "\(sets)")
+                XCTAssertEqual(sets.count, switched || space == Spaces.current ? 1 : 0, "\(sets)")
                 XCTAssertTrue(sets.allSatisfy { $0.contains("set current tab of window id 101 to tab \(switched ? 2 : 1)") }, "\(sets)")
-                XCTAssertEqual(fake.scripts.contains { $0.contains("set index") && $0.contains("activate") }, space == current, "only what is in this Space comes forward")
-                XCTAssertEqual(printed, space == current ? "" : """
+                XCTAssertEqual(fake.scripts.contains { $0.contains("set index") && $0.contains("activate") }, space == Spaces.current, "only what is in this Space comes forward")
+                XCTAssertEqual(printed, space == Spaces.current ? "" : """
                     note: open --focus-existing found the page in window 1, in a different macOS Space — \
                     its tab is the current one there, and the window was not raised.\n
                     """, page)
@@ -370,10 +378,10 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
     /// The Space is asked by the id of the window: the position may be another window's by then.
     func testTheSpaceIsAskedByTheWindowsID() async throws {
         let asked = ExecSubprocessOutputTests.Output(), fake = Fake()
-        try await SafariBridge.$windowSpace.withValue({ asked.append("\($0) \($1 ?? 0);"); return nil }) {
+        try await Spaces.run({ asked.append("\($0) \($1 ?? 0);"); return nil }) {
             try await open(["https://work.example/2", "--foreground"], on: fake)
         }
-        XCTAssertEqual(asked.text, SafariBridge.getCurrentSpace() == nil ? "" : "2 202;")
+        XCTAssertEqual(asked.text, "2 202;")
     }
 
     /// The page is open twice in one window, and the second of them is the tab that is shown.
