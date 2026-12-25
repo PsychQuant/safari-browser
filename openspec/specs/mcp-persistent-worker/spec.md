@@ -58,6 +58,15 @@ The host SHALL launch its supervisor as a new process-group leader and the actua
 #### Scenario: Actual CLI completes during TERM grace
 - **WHEN** a one-shot CLI handles TERM and completes its cleanup within the 150 ms grace period
 - **THEN** the supervisor SHALL remain alive long enough to record the actual CLI status rather than shortening grace by terminating itself
+- **AND** when 150 ms after the TERM only the supervisor is left of the group, the host SHALL give it until 1 second after the TERM to write that status down before the KILL (#559); a group with any other member left gets the KILL after the 150 ms
+
+##### Example: the supervisor is alone
+
+| Left of the group 150 ms after the TERM | The supervisor ends | How it ended |
+| --- | --- | --- |
+| the supervisor | with status 7, 0.4 s after the TERM | status 7 |
+| the supervisor and a process that it started | not by itself | the KILL |
+| a program that was not started as a supervisor | with status 7, 0.4 s after the TERM | the KILL |
 
 #### Scenario: An explicitly started daemon detaches
 - **WHEN** a public daemon start command deliberately creates its separate service group
