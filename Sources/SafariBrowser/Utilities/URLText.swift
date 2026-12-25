@@ -8,8 +8,8 @@ import Foundation
 /// they show, with a marker where something was removed. `documents` is different — it is what a
 /// person runs on purpose to see the URLs — and prints them in full.
 ///
-/// This is applied where the strings are BUILT, not where they are rendered: a daemon's wire
-/// error and log line print the error's payload (`"\(error)"`), not its `errorDescription`, so a
+/// This is applied where the strings are BUILT, not where they are rendered: the log line of a
+/// daemon prints the error's payload (`"\(error)"`), not its `errorDescription`, so a
 /// redaction in the rendering would leave the payload — and everything that prints it — carrying
 /// the full URL. It is idempotent, so applying it again at a rendering is harmless.
 enum URLText {

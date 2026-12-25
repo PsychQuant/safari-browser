@@ -419,6 +419,13 @@ The daemon SHALL rely on filesystem permissions as its sole authentication mecha
 - **WHEN** an operator attempts to bind on `@safari-browser-default` (Linux abstract namespace) via `--socket-path`
 - **THEN** the daemon rejects the path; only filesystem-backed paths are permitted, because abstract sockets bypass the filesystem permission model that this spec relies on
 
+
+<!-- @trace
+source: persistent-daemon
+updated: 2026-04-25
+code:
+-->
+
 ---
 ### Requirement: Daemon log redaction
 
@@ -426,7 +433,7 @@ The daemon SHALL redact or truncate sensitive payloads in its log file at `${TMP
 
 1. For `applescript.execute` / `Safari.js` / any method whose params include arbitrary user-provided code or text, the `params.code` / `params.source` field SHALL be replaced with the literal string `<redacted N bytes>` in the log (where N is the original byte length). The raw code SHALL NEVER be written to the log. For `exec.runScript`, the request is logged whether or not the handler accepts it, so the replacement SHALL apply to every value of a step under a key other than `cmd`, `var` and `onError`, whatever its type (a string by its byte count, a number, a boolean or null by the bare marker, an array or object element by element), and to a `steps` value, or a step, that is not the expected shape, whole: a step carries what a person typed (`fill`, `type`, `storage ... set`), a stored value, the code of a `js` step, or the literals of an `if` expression, and a typo'd key or an `args` that is not an array must not turn a password into a logged value. The step's command name, its `var` name and its `onError` value, and the envelope's `targetArgs`, SHALL be kept, since they show which step failed (a `--url` inside a step's own `args` is redacted with the rest).
 2. For methods whose `result` returns DOM content, cookies, storage values, page source, or text extraction, the result SHALL be truncated to at most 256 bytes in the log with a trailing `…(truncated)` marker. Metadata about the result (byte count, content type) MAY be logged in full. For `exec.runScript`, whose result carries what each step returned and error messages that can quote a selector or typed text, each step's `value` and `error.message` SHALL be replaced by their size (`<redacted N bytes>`) instead; the step number, status, variable name, skip reason and error code SHALL be kept, and a result that is not that shape SHALL be replaced whole.
-   An address in a result, and in what is left of the params (the target of `exec.runScript`, for example), SHALL lose its query, fragment, credentials and path parameters, each replaced by `…` (#230), and for a result that SHALL happen before it is cut, because credentials that are cut in two are not known for what they are. An address is a scheme followed by a colon and two slashes, up to the next white space, control character (below U+0020, or U+007F), double quote or angle bracket, or to a `data:` or `javascript:` before that. A backslash counts as a slash, because JSON can write `https:\/\/`; so `x:\\srv\share?a` is shortened as well, and in `file:///a@b.pdf` the text before the `@` reads as credentials (see document-targeting). `data:` or `javascript:` with something behind it is an address up to the end of the line, because what follows can hold white space, quotes and angle brackets; when a double quote stands right before it, it ends at the next double quote that no backslash stands before. It can stand right behind other text, such as a comma, a bracket or a line break as JSON writes it (`\n`), but not behind an ASCII letter, or behind a digit, `+`, `-` or `.` that follows one: `metadata:x` is text. `data:` with white space, a double quote or an angle bracket behind it (`data: none`) is text; a single quote does not make it one, because it can begin what the address holds. A large result is read back in pieces, each a request of its own: a piece after the first can begin in the middle of an address and SHALL be replaced by its size (`<redacted N bytes>`). The visibility of the tabs in front, which `documents --json` asks for, is no such piece, whatever the ids of the windows are. The scheme, host and path SHALL NOT be shortened for their length; only the limit of 256 bytes applies to them. An address without a scheme (`/p?token=…`) or without the slashes (`about:blank#…`, `mailto:…`), and a secret that is part of a path, are not told from other text and stay. The `error` field of a line is not touched: it can have the address that the caller gave (`--url-exact …`) as it is, and an error of a script can quote a piece of the code in the `result`. A message inside a result (`errorKind` and `message` of `applescript.execute`) loses the same parts of an address as any other result, and nothing else is taken from it but by the limit. What the caller receives SHALL NOT change.
+   An address in a result, and in what is left of the params (the target of `exec.runScript`, for example), SHALL lose its query, fragment, credentials and path parameters, each replaced by `…` (#230), and for a result that SHALL happen before it is cut, because credentials that are cut in two are not known for what they are. An address is a scheme followed by a colon and two slashes, up to the next white space, control character (below U+0020, or U+007F), double quote or angle bracket, or to a `data:` or `javascript:` before that. A backslash counts as a slash, because JSON can write `https:\/\/`; so `x:\\srv\share?a` is shortened as well, and in `file:///a@b.pdf` the text before the `@` reads as credentials (see document-targeting). `data:` or `javascript:` with something behind it is an address up to the end of the line, because what follows can hold white space, quotes and angle brackets; when a double quote stands right before it, it ends at the next double quote that no backslash stands before. It can stand right behind other text, such as a comma, a bracket or a line break as JSON writes it (`\n`), but not behind an ASCII letter, or behind a digit, `+`, `-` or `.` that follows one: `metadata:x` is text. `data:` with white space, a double quote or an angle bracket behind it (`data: none`) is text; a single quote does not make it one, because it can begin what the address holds. Of a long result only the start SHALL be searched, 65,536 characters (Unicode scalars) and what follows them up to the next character that ends an address, and what is behind that SHALL NOT be logged, also when the start is far below the limit once its addresses are shortened. A large result is read back in pieces, each a request of its own: a piece after the first can begin in the middle of an address and SHALL be replaced by its size (`<redacted N bytes>`). The visibility of the tabs in front, which `documents --json` asks for, is no such piece, whatever the ids of the windows are. The scheme, host and path SHALL NOT be shortened for their length; only the limit of 256 bytes applies to them. An address without a scheme (`/p?token=…`) or without the slashes (`about:blank#…`, `mailto:…`), and a secret that is part of a path, are not told from other text and stay. The `error` field of a line is not touched: it can have the address that the caller gave (`--url-exact …`) as it is, and an error of a script can quote a piece of the code in the `result`. A message inside a result (`errorKind` and `message` of `applescript.execute`) loses the same parts of an address as any other result, and nothing else is taken from it but by the limit. What the caller receives SHALL NOT change.
 3. Metadata about every request SHALL be preserved in the log: method name, `requestId`, client-visible error codes, wall-clock timestamps, and duration. This metadata SHALL NOT be redacted because it is the primary debugging surface.
 4. An operator-controlled environment variable `SAFARI_BROWSER_DAEMON_LOG_FULL=1` MAY disable redaction for local-debugging sessions. When disabled, the daemon SHALL emit a single startup warning line to stderr stating that sensitive content is being logged verbatim.
 
@@ -462,6 +469,8 @@ The daemon SHALL redact or truncate sensitive payloads in its log file at `${TMP
 | `https://h.example/p?x=SECRET<br>text` | `https://h.example/p?…<br>text` |
 | `{"next":"https:\/\/h.example\/p?sig=SECRET","n":1}` | `{"next":"https:\/\/h.example\/p?…","n":1}` |
 | `x:\\srv\share?SECRET rest` | `x:\\srv\share?… rest` |
+| `https://h.example/p?a=SECRET`, U+3000 or U+00A0, `hello` | `https://h.example/p?…`, that character and `hello` |
+| `https://h.example/p?a=SECRET`, U+007F, `hello` | `https://h.example/p?…\x7Fhello` |
 | `https://h.example/` with a folder name of 200 characters and `/report.pdf` | the same |
 | `Can't open https://h.example/p?page=SECRET (-1728)` | `Can't open https://h.example/p?… (-1728)` |
 | a list of windows with `"https://a.example/x?k=SECRET"` in it | the same list with `"https://a.example/x?…"` |
@@ -948,7 +957,7 @@ Every new request event SHALL use the writer captured when its work was admitted
 
 ---
 ### Requirement: Captured file log writers retain their owned append sink
-A Run SHALL release its own file-sink ownership during teardown without closing a sink still owned by captured request or diagnostic writers and without awaiting those writers. The final owner SHALL close the descriptor. File sinks SHALL append through O_APPEND and use close-on-exec descriptors, preserving existing contents across late old-run and new-run writes without reopening the current pathname for old events. Files newly created by this sink SHALL use mode 0600 subject to the process umask. Existing files, including files pre-created by the CLI spawner, SHALL retain their permissions. This ownership SHALL prevent deterministic teardown-induced loss of late records while retaining best-effort behavior for I/O errors and process termination; it SHALL NOT guarantee durable storage or peer receipt.
+A Run SHALL release its own file-sink ownership during teardown without closing a sink still owned by captured request or diagnostic writers and without awaiting those writers. The final owner SHALL close the descriptor. File sinks SHALL append through O_APPEND and use close-on-exec descriptors, preserving existing contents across late old-run and new-run writes without reopening the current pathname for old events. The log SHALL be for its owner alone (#564), because it can hold text of pages and an address as it was given, and the folder can be one that others may enter (`--allow-unsafe-socket-dir`): `daemon start`, which makes the file before the daemon runs, and the daemon SHALL create it with mode 0600, and SHALL take from a regular file of the user that is there what its group and others may do with it. In both cases they SHALL take its access list away, which a folder can hand down and which counts whatever the mode is. What the owner may do, and what the file holds, SHALL stay. A log that belongs to another user, or whose mode or list cannot be changed, is used as it is. When there is a link at the place of the log, what it leads to SHALL be written to, and its mode and its access list SHALL stay: it can be a file that has nothing to do with the daemon. This ownership SHALL prevent deterministic teardown-induced loss of late records while retaining best-effort behavior for I/O errors and process termination; it SHALL NOT guarantee durable storage or peer receipt.
 
 #### Scenario: Normal production file logger records the handoff
 - **WHEN** an in-process production Server using a writable owned log file completes daemon.shutdown and the process remains alive
@@ -963,6 +972,39 @@ A Run SHALL release its own file-sink ownership during teardown without closing 
 #### Scenario: Rotation preserves the old sink identity
 - **WHEN** the old log path is renamed and replaced while an old writer remains captured
 - **THEN** its late records SHALL target its original descriptor rather than the replacement path
+
+#### Scenario: The log is for its owner alone
+
+- **WHEN** `daemon start` or the daemon opens the log
+- **THEN** only its owner can read or write it
+
+##### Example: a log that others may read
+
+| Mode of the log that is there | After a line was written |
+| ----------------------------- | ------------------------ |
+| 0644 | 0600 |
+| 0666 | 0600 |
+| 0755 | 0700 |
+| 0600 | 0600 |
+
+##### Example: daemon start
+
+- **GIVEN** a socket folder that others may enter, with `--allow-unsafe-socket-dir`
+- **WHEN** `daemon start` runs without a log there, and with one of mode 0644
+- **THEN** the log has mode 0600 both times, and in both cases also when the daemon ends before it opens the log itself
+
+##### Example: an access list of the folder
+
+- **GIVEN** a folder with an access list that lets everyone read the files made in it, and a log that is there and has it
+- **WHEN** the log is opened, there or under a new name
+- **THEN** it has no access list
+
+##### Example: a link
+
+- **GIVEN** a link at the place of the log, to a file of the same user with mode 0664 and an access list
+- **WHEN** the log is opened and a line is written
+- **THEN** the line is in that file, and its mode and its access list are as they were
+- **AND** when the link leads to no file yet, the file that is made has mode 0600
 
 ---
 ### Requirement: Absolute request deadline

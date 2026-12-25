@@ -346,6 +346,26 @@ for LAYER in PERL_UNICODE=SDA PERLIO=:utf8 PERL5OPT=-CSD; do
   assert_eq "a run with $LAYER gets the lock" '0 enum BuildVersion { static let value = "v1.2.3" }' "$CODE $OUT"
 done
 
+# 21. a run that ends puts the placeholder back first and releases the lock after that (#561). `cp` takes 2 seconds here,
+# only for the restore of the first run, and the second run starts during it. In case 13 that moment is too short to meet.
+# spectra-scenario: build-and-install / Two builds at once in one tree take turns
+for END in "ends" "gets a TERM"; do
+  R="$TMPROOT/order-${END%% *}"; new_repo "$R"; M="$TMPROOT/order-${END%% *}-marks"; mkdir -p "$M/bin"
+  printf '#!/bin/bash\nif [ -f "%s" ]; then touch "%s"; sleep 2; fi\nexec /bin/cp "$@"\n' "$M/ends" "$M/restores" > "$M/bin/cp"; chmod 755 "$M/bin/cp"
+  ( cd "$R" && PATH="$M/bin:$PATH" exec "$SCRIPT" "$FILE" -- /bin/bash -c "touch '$M/started'; while [ ! -f '$M/go' ]; do sleep 0.05; done; touch '$M/ends'" ) &
+  PID=$!
+  N=0; while [ $N -lt 400 ] && [ ! -f "$M/started" ]; do sleep 0.05; N=$((N + 1)); done
+  if [ "$END" = ends ]; then touch "$M/go"; else touch "$M/ends"; kill -TERM "$PID"; fi
+  N=0; while [ $N -lt 400 ] && [ ! -f "$M/restores" ]; do sleep 0.05; N=$((N + 1)); done
+  OUT="$(cd "$R" && ends_soon "$SCRIPT" "$FILE" -- cat "$FILE" 2>"$M/stderr")"
+  wait "$PID"; CODE=$?
+  assert_eq "the first run that $END has its own status" "$([ "$END" = ends ] && echo 0 || echo 143)" "$CODE"
+  assert_eq "a run that starts while one that $END restores the file sees the clean version" 'enum BuildVersion { static let value = "v1.2.3" }' "$OUT"
+  grep -q "waiting for" "$M/stderr" && ok "it waited for the one that $END" || fail "it waited for the one that $END" "$(cat "$M/stderr")"
+  grep -q "left behind" "$M/stderr" && fail "it found no stamp of the one that $END" "$(cat "$M/stderr")" || ok "it found no stamp of the one that $END"
+  placeholder_back "$R" && ok "placeholder restored after the one that $END" || fail "placeholder restored after the one that $END" "$(cat "$R/$FILE")"
+done
+
 # 16. no case left a backup behind. Cases 6, 9, 12 and 14 use a TMPDIR of their own and check it
 # themselves (12 keeps its backup on purpose); every other case used the suite's TMPDIR.
 LEFT="$(ls "$TMPDIR" 2>/dev/null | grep -c '^stamp-version\.')"

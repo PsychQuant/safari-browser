@@ -10,11 +10,11 @@ final class DaemonMessagesTests: XCTestCase {
         var all: [String] { lock.withLock { items } }
     }
 
-    private func failure(_ stderr: String) async -> (message: String, written: String) {
+    private func failure(_ stderr: String, printing stdout: String = "") async -> (message: String, written: String) {
         final class Seen: @unchecked Sendable { let lock = NSLock(); var text = "" }
         let seen = Seen()
         do {
-            _ = try await CommandDispatch.runSubprocess(executable: "/bin/sh", arguments: ["-c", "printf '%s' \"$0\" >&2; exit 1", stderr],
+            _ = try await CommandDispatch.runSubprocess(executable: "/bin/sh", arguments: ["-c", "printf '%s' \"$1\"; printf '%s' \"$0\" >&2; exit 1", stderr, stdout],
                                                         stderrWriter: { text in seen.lock.withLock { seen.text += text } })
             return ("no error", seen.text)
         } catch SafariBrowserError.appleScriptFailed(let message) { return (message, seen.text) }
@@ -45,6 +45,9 @@ final class DaemonMessagesTests: XCTestCase {
             XCTAssertEqual(steps.map(\.errorMessage), ["AppleScript error: " + message])
             XCTAssertEqual(result.written, stderr, "all of it still goes to stderr")
         }
+        // A command that wrote nothing there says what it printed, and one that wrote something does not.
+        let printed = await failure("", printing: "not marked\n"), both = await failure("Error: no window\n", printing: "not marked\n")
+        XCTAssertEqual([printed.message, both.message], ["not marked", "Error: no window"])
     }
 
     // spectra-scenario: persistent-daemon / An error of a handler / what the client reads

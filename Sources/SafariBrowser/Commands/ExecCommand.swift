@@ -82,10 +82,11 @@ struct ExecCommand: AsyncParsableCommand {
         let steps = try ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)
         try Self.checkPacing(of: steps, environment: environment)
         var pinned = self
-        // No note about a read that failed: the daemon makes one more attempt, and step by step each command makes its
-        // own. Whoever cannot read the id then says so; a note from here could be untrue by then (#377).
+        // The note about a read that failed is not written: the daemon makes one more attempt, and step by step each
+        // command makes its own. Whoever cannot read the id then says so; that note could be untrue by then (#377).
+        var readFailed = false
         if Self.usesExecLevelTarget(steps, marked: target.markTabResolved(env: environment) != .off) {
-            pinned.target = try await target.pinWindowAtStart(for: .stepsDecide, note: { _ in })
+            pinned.target = try await target.pinWindowAtStart(for: .stepsDecide, note: { _ in readFailed = true })
         }
         let command = pinned
         let target = command.target
@@ -93,6 +94,11 @@ struct ExecCommand: AsyncParsableCommand {
             source: source, maxSteps: maxSteps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn),
            let results = try await viaDaemon(command, parsed) {
             return try Self.finish(results)
+        }
+
+        // What stays true when the attempt of a step succeeds: the steps do not share it (#563).
+        if readFailed, let n = target.window, steps.filter(Self.looksUpTheWindow).count > 1 {
+            note("note: the id of window \(n) could not be read before the first step (no such window or tab, or Safari did not answer in time), so each step that uses it looks up which window is number \(n) then. When another window comes to the front between two of them, they can act in different windows. `--window-id` names one window for all steps; `\(ProgramName.running) documents --json` shows the ids, as window_id.\n")
         }
 
         // Only the daemon wraps a whole run in the tab-ownership marker. A script that runs step by
@@ -122,6 +128,17 @@ struct ExecCommand: AsyncParsableCommand {
     private static func finish(_ results: String) throws {
         print(results)
         if StepResult.hasError(in: results) { throw ExitCode.failure }
+    }
+
+    /// Of the steps with the exec-level target, `documents` lists every tab, a `wait` for a time alone asks Safari for
+    /// nothing, and a command that `exec` does not run fails before it starts. `cmd` can have arguments of the command.
+    private static func looksUpTheWindow(_ step: ScriptStep) -> Bool {
+        let words = step.cmd.split(separator: " ").map(String.init) + step.args
+        guard let command = words.first, CommandDispatch.phase1Commands.contains(command), command != "documents" else { return false }
+        let waitsForATime = command == "wait" && !words.contains { word in
+            ["--js", "--for-url"].contains { word == $0 || word.hasPrefix($0 + "=") }
+        }
+        return !waitsForATime && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
     }
 
     /// #354: whether anything in the run reads the exec-level target — the marker around a daemon run, or a step
