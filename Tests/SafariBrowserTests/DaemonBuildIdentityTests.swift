@@ -7,7 +7,8 @@ import XCTest
 final class DaemonBuildIdentityTests: XCTestCase {
 
     private func identity(_ build: String) -> DaemonProtocol.Version {
-        DaemonProtocol.resolveCurrentVersion(env: [:], buildVersion: build)
+        // Without an image: these tests are about the stamp, which decides when a side does not name its binary (#320).
+        DaemonProtocol.resolveCurrentVersion(env: [:], buildVersion: build, image: { throw MCPWorkerContext.imageChangedError })
     }
 
     func testStampedBuildVersionsMapToIdentities() {
@@ -73,7 +74,7 @@ final class DaemonBuildIdentityTests: XCTestCase {
             ("v2.8.0-rc1-dirty", "v2.8.0-rc1-dirty", false),
             ("v2.7.0", "unknown", false),                  // a stamped daemon against an unstamped client
             ("unknown", "v2.8.0-rc1", false),              // an unstamped daemon against a stamped client
-            ("unknown", "unknown", true),                  // unstamped builds still cannot be told apart
+            ("unknown", "unknown", true),                  // the stamp cannot tell unstamped builds apart; the image does
         ]
         for (server, client, match) in pairs {
             XCTAssertEqual(DaemonProtocol.versionsMatch(server: identity(server), client: identity(client)), match,
@@ -85,7 +86,7 @@ final class DaemonBuildIdentityTests: XCTestCase {
     /// other fields still come from the stamp.
     func testEachVariableOverridesOnlyItsOwnField() {
         func resolve(_ env: [String: String]) -> DaemonProtocol.Version {
-            DaemonProtocol.resolveCurrentVersion(env: env, buildVersion: "v2.7.0-5-gabc1234")
+            DaemonProtocol.resolveCurrentVersion(env: env, buildVersion: "v2.7.0-5-gabc1234", image: { throw MCPWorkerContext.imageChangedError })
         }
         XCTAssertEqual(resolve(["SAFARI_BROWSER_BUILD_COMMIT": "feedface"]),
                        .init(semver: "2.7.0", commit: "feedface", dirty: false, vendor: .git))

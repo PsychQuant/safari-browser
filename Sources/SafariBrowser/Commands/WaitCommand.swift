@@ -245,8 +245,10 @@ struct WaitCommand: AsyncParsableCommand {
             let drawn = try drawJitterMilliseconds(from: distribution)
             try await sleep(range.nanoseconds(for: drawn))
         } else if let forUrl {
+            try await BackgroundTabs.check(target, for: .reads)
             try await waitForURL(pattern: forUrl, sleep: sleep, now: now)
         } else if let js {
+            try await BackgroundTabs.check(target, for: .changes) // it runs the caller's code, as `js` does
             try await PageVisibilityWatch.reading { try await waitForJS(expression: js, sleep: sleep, now: now) }
         } else if let milliseconds {
             let duration = try Self.nanoseconds(forMilliseconds: milliseconds)
@@ -333,6 +335,8 @@ struct WaitCommand: AsyncParsableCommand {
         var tab: (windowID: Int, anchor: WaitURLAnchor)?
         /// Whether a poll read the target.
         var wasRead = false
+        /// The address that was read last.
+        var address: String?
 
         var changed: SafariBrowserError { .anchoredTargetChanged(target: WaitCommand.describe(original, target)) }
 
@@ -359,6 +363,7 @@ struct WaitCommand: AsyncParsableCommand {
             do {
                 let url = try tab.anchor.url(in: await SafariBridge.tabURLs(windowID: tab.windowID))
                 self.tab = tab
+                address = url
                 return url
             } catch is WaitURLAnchor.Changed {
                 throw changed
@@ -377,7 +382,7 @@ struct WaitCommand: AsyncParsableCommand {
         // read with the current-tab check.
         var watched = try await resolveOnce()
         // #321: the address does not depend on drawing, but what changes it may: a page that goes on once it is drawn.
-        try await pollUntilDeadline(deadline, sleep: sleep, now: now, state: { await Self.visibility(of: watched.place) }) {
+        try await pollUntilDeadline(deadline, sleep: sleep, now: now, state: { await Self.visibility(of: watched) }) {
             if let url = try await watched.currentURL() { return url.contains(pattern) }
             do {
                 // The default target and `--window N` come here: the current-tab
@@ -387,6 +392,7 @@ struct WaitCommand: AsyncParsableCommand {
                 let url = try await SafariBridge.getCurrentURL(
                     target: watched.target, warnWriter: nil, profile: watched.profile)
                 watched.wasRead = true
+                watched.address = url == "missing value" ? "" : url // what `osascript` prints for a tab without an address
                 return url.contains(pattern)
             } catch let error as SafariBrowserError {
                 throw watched.failure(error)
@@ -432,15 +438,18 @@ struct WaitCommand: AsyncParsableCommand {
             seconds: Double(timeout) / 1000.0, pageHidden: await state() == .hidden)
     }
 
-    /// Asked once, when a wait runs out of time without having read a state (#321): at most 2 seconds.
-    private static func visibility(of target: SafariBridge.TargetDocument) async -> PageVisibility {
-        let ref: String?
+    /// Asked once, when a wait runs out of time without having read a state (#321): at most 2 seconds. A wait that read
+    /// an address takes the answer only from a page that has it: another tab can have come to that place (#467).
+    private static func visibility(of watched: Watched) async -> PageVisibility {
+        let ref: String?, target = watched.place
         switch target {
         case .resolvedTab(let window, let tab, _, _), .anchoredCurrentTab(let window, let tab, _): ref = "tab \(tab) of window id \(window)"
         default: ref = try? await SafariBridge.resolveToAppleScript(target)
         }
         guard let ref else { return .unknown }
-        return await SafariBridge.readVisibility(in: ref)
+        let answer = await SafariBridge.readVisibility(in: ref)
+        guard watched.address == nil || watched.address == answer.url else { return .unknown }
+        return PageVisibility(state: answer.state)
     }
 
     /// The target as the user named it, for a target-changed error.
@@ -472,7 +481,7 @@ struct WaitCommand: AsyncParsableCommand {
             try await pollUntilDeadline(deadline, sleep: sleep, now: now, state: {
                 guard let watch = PageVisibilityWatch.current else { return .unknown }
                 // A condition that does not parse answers nothing, a state neither.
-                if watch.last == .unknown { watch.note(await Self.visibility(of: watched.place)) }
+                if watch.last == .unknown { watch.note(await Self.visibility(of: watched)) }
                 return watch.last
             }) {
                 // #321: the page adds its visibility to the answer itself; the bridge does not ask again.

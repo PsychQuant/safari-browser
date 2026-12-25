@@ -77,7 +77,7 @@ struct ExecCommand: AsyncParsableCommand {
         // No note about a read that failed: the daemon makes one more attempt, and step by step each command makes its
         // own. Whoever cannot read the id then says so; a note from here could be untrue by then (#377).
         if Self.usesExecLevelTarget(steps, marked: target.markTabResolved(env: environment) != .off) {
-            pinned.target = try await target.pinWindowAtStart(note: { _ in })
+            pinned.target = try await target.pinWindowAtStart(for: .stepsDecide, note: { _ in })
         }
         let command = pinned
         let target = command.target
@@ -168,7 +168,12 @@ struct ExecCommand: AsyncParsableCommand {
     /// runs the script. `note` is a seam for the fallback line.
     func runViaDaemon(
         steps: [ScriptStep],
-        note: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
+        note: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) },
+        send: (Data, DaemonProtocol.Capability) async throws -> Data = {
+            try await DaemonClient.sendRequest(
+                name: DaemonClient.resolveName(flag: nil), method: "exec.runScript", params: $0,
+                requestId: Int.random(in: 1...Int.max), timeout: 60.0, requiredCapability: $1)
+        }
     ) async throws -> String? {
         // Re-encode steps + target as the envelope the handler expects.
         // Section 7 of tab-ownership-marker v2: forward the resolved
@@ -182,22 +187,16 @@ struct ExecCommand: AsyncParsableCommand {
             return nil
         }
 
-        let name = DaemonClient.resolveName(flag: nil)
         do {
-            let resultData = try await DaemonClient.sendRequest(
-                name: name,
-                method: "exec.runScript",
-                params: envelopeData,
-                requestId: Int.random(in: 1...Int.max),
-                timeout: 60.0,
-                // An older daemon would insert a captured value into the code of a `js` step as it is (#286).
-                requiredCapability: Self.hasReferenceInCode(steps) ? .valuesInCode : .sourceForm
-            )
+            // An older daemon would insert a captured value into the code of a `js` step as it is (#286).
+            let resultData = try await send(envelopeData, Self.hasReferenceInCode(steps) ? .valuesInCode : .sourceForm)
             return try Self.daemonResults(from: resultData)
         } catch let err as DaemonClient.Error {
             // Only pre-execution failures permit local fallback. A lost reply
             // after transmission cannot establish that the script did not run.
             if err.fallbackReason == nil {
+                // #489: which window the step that waits is for is not known here. A dialog in any of them can hold it.
+                if err.isTimeout, let line = BlockingDialogGate.shared.otherWindowLine(than: nil, after: .unprobed) { note(line + "\n") }
                 throw err
             }
             note("[daemon fallback: \(err.fallbackReason ?? "")]\n")

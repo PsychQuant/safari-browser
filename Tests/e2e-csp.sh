@@ -34,9 +34,9 @@ echo ""
 
 # Setup — retry once: `open` right after a prior `close` can hit the
 # resolve/settle race (#78).
-if ! $SB open "$TEST_PAGE" 2>/dev/null; then
+if ! $SB open "$TEST_PAGE" --foreground 2>/dev/null; then
     sleep 2
-    $SB open "$TEST_PAGE" 2>/dev/null || { echo "FATAL: could not open test page"; exit 1; }
+    $SB open "$TEST_PAGE" --foreground 2>/dev/null || { echo "FATAL: could not open test page"; exit 1; }
 fi
 sleep 2
 

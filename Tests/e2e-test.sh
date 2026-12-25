@@ -32,7 +32,7 @@ echo "Test page: $TEST_PAGE"
 echo ""
 
 # Setup: open test page
-$SB open "$TEST_PAGE" 2>/dev/null
+$SB open "$TEST_PAGE" --foreground 2>/dev/null
 sleep 2
 
 # 1. Navigation
@@ -113,7 +113,7 @@ fi
 
 # 7. Element interaction (fill + get value)
 echo "## Element Interaction"
-$SB open "$TEST_PAGE" 2>/dev/null
+$SB open "$TEST_PAGE" --foreground 2>/dev/null
 sleep 1
 $SB fill "input#name" "TestUser" 2>/dev/null
 VAL=$($SB get value "input#name" 2>/dev/null)
@@ -128,7 +128,7 @@ echo "## URL Matching Pipeline"
 
 # Open the test page in a second tab (deliberate duplicate) to create
 # a multi-match scenario for --first-match and --url-endswith.
-$SB open "$TEST_PAGE" --new-tab 2>/dev/null
+$SB open "$TEST_PAGE" --new-tab --foreground 2>/dev/null
 sleep 1
 
 # 8a. --first-match recovers from multi-match (#33 plumb-through)

@@ -20,7 +20,7 @@ struct OpenCommand: AsyncParsableCommand {
         name: .long,
         help: ArgumentHelp(
             "With --new-window and --profile: open the window anyway, in whichever profile Safari picks.",
-            discussion: "Safari's new-window command has no profile selector, so `open --new-window --profile P` fails without opening anything unless this flag or --allow-hid is given (#383, #321). To open the page in an existing window of profile P, use `open <url> --new-tab --profile P`."
+            discussion: "Safari's new-window command has no profile selector, so `open --new-window --profile P` fails without opening anything unless this flag or --allow-hid is given (#383, #321). --allow-hid brings the window to the front, so an agent should ask the person first. To open the page in an existing window of profile P, use `open <url> --new-tab --profile P`."
         )
     )
     var allowUnscopedWindow = false
@@ -28,8 +28,8 @@ struct OpenCommand: AsyncParsableCommand {
     @Flag(
         name: .long,
         help: ArgumentHelp(
-            "With --new-window and --profile: open the window in that profile through Safari's menu.",
-            discussion: "Presses File > New Window > New <profile> Window with System Events, which needs Accessibility and brings the new window to the front (#321). English and Traditional Chinese menus."
+            "With --new-window and --profile: open the window in that profile through Safari's menu, in front.",
+            discussion: "Presses File > New Window > New <profile> Window with System Events, which needs Accessibility and brings the new window to the front, so an agent should ask the person first (#321). English and Traditional Chinese menus."
         )
     )
     var allowHid = false
@@ -42,6 +42,15 @@ struct OpenCommand: AsyncParsableCommand {
         )
     )
     var replaceTab = false
+
+    @Flag(
+        name: .long,
+        help: ArgumentHelp(
+            "Bring the page to the front: its tab becomes the current one, its window is raised, and Safari comes forward.",
+            discussion: "Without it nothing comes forward (#494): a new tab or window is made behind, and the flags that name it are printed. --replace-tab, or a flag that names the tab the person is looking at, still puts the page there. An agent should ask the person before it uses this flag."
+        )
+    )
+    var foreground = false
 
     @OptionGroup var target: TargetOptions
 
@@ -71,7 +80,7 @@ struct OpenCommand: AsyncParsableCommand {
         if newWindow, let profile = target.resolveProfile(), !allowUnscopedWindow, !allowHid {
             throw ValidationError(
                 "--new-window cannot honor --profile \"\(profile)\": Safari opens a new window in whichever profile it picks, so nothing was opened. "
-                    + "To open a new window of that profile through Safari's menu, add --allow-hid. "
+                    + "To open a new window of that profile through Safari's menu, add --allow-hid; it brings that window to the front, so an agent should ask the person first. "
                     + "To open the page in an existing window of that profile, use `open <url> --new-tab --profile \"\(profile)\"`. "
                     + "To open a new window in whichever profile Safari picks, add --allow-unscoped-window."
             )
@@ -98,8 +107,8 @@ struct OpenCommand: AsyncParsableCommand {
     func run() async throws {
         let profile = target.resolveProfile()
         if newWindow, allowHid, let profile {
-            try await ProfileWindow.open(url, profile: profile)
-            return
+            let window = try await ProfileWindow.open(url, profile: profile)
+            return OpenedTab.report(.init(window: window, tab: 1), foreground: true)
         }
         if newWindow {
             // #51: Safari's new-window API has no profile selector, so
@@ -110,22 +119,23 @@ struct OpenCommand: AsyncParsableCommand {
                     "note: --profile is ignored with --new-window (Safari opens new windows without profile selection)\n".utf8
                 ))
             }
-            try await SafariBridge.openURLInNewWindow(url)
+            report(try await SafariBridge.openURLInNewWindow(url, foreground: foreground))
             return
         }
         if newTab {
             // #51: open the new tab in the requested profile's window. #351 / #352: by its id, never by a position
             // read after Safari is activated.
-            try await SafariBridge.openURLInNewTab(url, window: newTabWindow())
+            report(try await SafariBridge.openURLInNewTab(url, window: newTabWindow(), foreground: foreground))
             return
         }
         if replaceTab {
             // Opt-out of focus-existing: navigate the (profile-scoped) target
             // document via `do JavaScript window.location.href`.
             // #354: --window N becomes the id of that window, once; `openURL` then reads the reference,
-            // navigates, and activates last, as for --window-id. `--new-tab` keeps its own pre-`activate` read.
-            let scoped = try await target.pinWindowAtStart().resolveProfileScoped()
-            try await SafariBridge.openURL(url, target: scoped, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
+            // and navigates, as for --window-id. `--new-tab` reads the id in its own script.
+            let scoped = try await target.pinWindowAtStart(for: .changes).resolveProfileScoped()
+            try await SafariBridge.openURL(url, target: scoped, firstMatch: target.firstMatch, foreground: foreground, warnWriter: TargetOptions.stderrWarnWriter)
+            if foreground { await BackgroundTabs.shownInFront() }
             return
         }
 
@@ -141,14 +151,23 @@ struct OpenCommand: AsyncParsableCommand {
 
         if hasExplicitTarget {
             // #354: --window N becomes the id of that window, once; `openURL` then reads the reference,
-            // navigates, and activates last, as for --window-id. `--new-tab` keeps its own pre-`activate` read.
-            let scoped = try await target.pinWindowAtStart().resolveProfileScoped()
-            try await SafariBridge.openURL(url, target: scoped, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
+            // and navigates, as for --window-id. `--new-tab` reads the id in its own script.
+            let scoped = try await target.pinWindowAtStart(for: .stepsDecide).resolveProfileScoped()
+            try await SafariBridge.openURL(url, target: scoped, firstMatch: target.firstMatch, foreground: foreground, warnWriter: TargetOptions.stderrWarnWriter)
+            if foreground { await BackgroundTabs.shownInFront() }
             return
         }
 
+        guard foreground else {
+            let match = SafariBridge.findExactMatch(url: url, in: try await SafariBridge.listAllWindows(), profile: profile)
+            guard let match else {
+                return report(try await SafariBridge.openURLInNewTab(url, window: newTabWindow()))
+            }
+            FileHandle.standardError.write(Data(try await SafariBridge.useExistingTab(match).utf8))
+            return report(match.windowID.map { .init(window: $0, tab: match.tabInWindow) }, isNew: false)
+        }
         if let found = try await SafariBridge.findExactMatchingTab(url: url, profile: profile) {
-            try await SafariBridge.focusExistingTab(
+            let place = try await SafariBridge.focusExistingTab(
                 found.match,
                 action: found.action,
                 url: url,
@@ -158,20 +177,27 @@ struct OpenCommand: AsyncParsableCommand {
                     FileHandle.standardError.write(Data(msg.utf8))
                 }
             )
-            return
+            // A page in another Space became the current one there, and is not what the person sees.
+            return OpenedTab.report(place, foreground: found.action != .crossSpaceTabSwitch, isNew: false)
         }
 
         // No existing tab matches — open a new tab in the front window (of the profile).
-        try await SafariBridge.openURLInNewTab(url, window: newTabWindow())
+        report(try await SafariBridge.openURLInNewTab(url, window: newTabWindow(), foreground: true))
+    }
+
+    /// Prints the flags that name the page, for the next command, and leaves the note that stops a command which names
+    /// no tab (#494).
+    private func report(_ place: SafariBridge.TabPlace?, isNew: Bool = true) {
+        OpenedTab.report(place, foreground: foreground, isNew: isNew)
     }
 
     /// The window `--new-tab` creates the tab in (#351, #352):
-    /// - `--window-id W`: that window, without `activate`; with `--profile` the
+    /// - `--window-id W`: that window; with `--profile` the
     ///   enumeration first checks W belongs to the profile (fails closed otherwise).
     /// - `--profile P [--window k]`: the id the profile-scoped enumeration read
-    ///   for that window (`activate` kept); a record without an id (`missing value`) falls
-    ///   back to its position, which the script pins before `activate`.
-    /// - `--window N`: the position, pinned by id before `activate` in the script.
+    ///   for that window; a record without an id (`missing value`) falls
+    ///   back to its position, which the script pins first.
+    /// - `--window N`: the position, pinned by id in the script.
     /// - nothing: the front window.
     private func newTabWindow() async throws -> SafariBridge.NewTabWindow {
         let profile = target.resolveProfile()
@@ -179,7 +205,7 @@ struct OpenCommand: AsyncParsableCommand {
             // Checked before anything is sent, with or without --profile, so a
             // missing id is a targeting miss rather than a raw AppleScript error.
             try SafariBridge.checkWindowID(windowID, profile: profile, in: await SafariBridge.listAllWindows())
-            return .id(windowID, activate: false)
+            return .id(windowID)
         }
         guard let profile else { return target.window.map { .index($0) } ?? .front }
         let base: SafariBridge.TargetDocument = target.window.map { .windowIndex($0) } ?? .frontWindow
@@ -190,5 +216,23 @@ struct OpenCommand: AsyncParsableCommand {
             profile: profile
         )
         return resolved.windowID.map { .id($0) } ?? .index(resolved.windowIndex)
+    }
+}
+
+/// What `open` and `tab new` say about the tab they made (#494): on stdout only the flags that name it, so that a script
+/// can take them as they are, and the sentence on stderr.
+enum OpenedTab {
+    static func report(_ place: SafariBridge.TabPlace?, foreground: Bool, isNew: Bool = true) {
+        guard let place else {
+            guard !foreground else { return BackgroundTabs.shown(in: nil) }
+            TargetOptions.stderrWarnWriter("note: Safari did not say which tab it is; find it with `safari-browser documents`. A later command that names no tab is not stopped because of this page, and acts on the tab in front.\n")
+            return
+        }
+        print(place.flags)
+        guard !foreground else { return BackgroundTabs.shown(in: place.window) }
+        if isNew { TargetOptions.stderrWarnWriter("note: opened in the background. Give the flags above to the next command. --foreground shows the page; an agent should ask the person first.\n") }
+        if !BackgroundTabs.add(place) {
+            TargetOptions.stderrWarnWriter("note: this could not be noted, so a later command that names no tab is not stopped and acts on the tab in front. Give it the flags above.\n")
+        }
     }
 }

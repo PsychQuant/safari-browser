@@ -1,11 +1,10 @@
 import XCTest
 @testable import SafariBrowser
 
-/// #104 — the `non-interference` spec normally requires an explicit opt-in flag
-/// before any interference. `upload` has one named exemption: with the macOS
-/// Accessibility grant present it may take the native path with no flag. The
-/// exemption's first condition is that the user is still warned, on stderr,
-/// *before* the interference begins.
+/// #104 — `upload --native` takes the keyboard. Whoever gave the flag may not be the person at
+/// the keyboard, so the `non-interference` spec asks for a warning on stderr *before* the
+/// interference begins. (Since #494 the dialog never opens without the flag; `ForegroundTests`
+/// checks that.)
 ///
 /// An earlier version of this file asserted only on the warning's wording and
 /// on a routing predicate. That was too weak to be worth much: deleting the
@@ -16,8 +15,7 @@ import XCTest
 /// A second review round found the first fix still too weak: it described the
 /// sequence as data and tested the description, so an interpreter that ignored
 /// the plan would have passed. The side effects are now injected, and these
-/// tests run the real `runNativeUploadEffects` and `resolveNativeRouting` and
-/// watch what they do.
+/// tests run the real `runNativeUploadEffects` and watch what it does.
 ///
 /// **The boundary of what these tests can see.** Two earlier attempts at this
 /// note enumerated the gaps and were incomplete both times — and a list that
@@ -25,16 +23,15 @@ import XCTest
 /// reader to stop checking. So this states the boundary instead of itemising
 /// what falls outside it:
 ///
-/// > These tests execute `nativeUploadEffects`, `runNativeUploadEffects` and
-/// > `resolveNativeRouting` directly. **Nothing about how `UploadCommand.run()`
+/// > These tests execute `nativeUploadEffects` and `runNativeUploadEffects`
+/// > directly. **Nothing about how `UploadCommand.run()`
 /// > and `uploadViaNativeDialog` use them is tested at all** — not whether they
 /// > call these functions, not what they pass, not what they bind the closures
 /// > to, not what they do with the results.
 ///
 /// Concretely, that means the production path could still filter `.warnOnStderr`
 /// out of the plan before handing it over, bind `warn` to stdout, build the plan
-/// from the wrong selector, pass an eagerly-evaluated `{ granted }` instead of
-/// the probe itself, or ignore the routing result — and everything here would
+/// from the wrong selector — and everything here would
 /// stay green. Closing that needs `run()` itself executed with every dependency
 /// injected, which is a larger seam than this issue warranted.
 ///
@@ -126,13 +123,17 @@ final class InterferenceWarningTests: XCTestCase {
     // MARK: - The real interpreter, not a description of it
 
     func testInterpreterWarnsBeforeItInterferes() async throws {
-        let r = Recorder()
-        try await UploadCommand.runNativeUploadEffects(
-            effects(),
-            jsTarget: .frontWindow,
-            warn: { _ in r.log("warn") },
-            runJS: { _, _ in r.log("open-chooser"); return "OK" },
-            runScript: { _ in r.log("keystrokes") })
+        let r = Recorder(), err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
+        err.start()
+        do {
+            defer { XCTAssertTrue(err.stop().contains(UploadCommand.keyboardControlWarning), "it is on stderr") }
+            try await UploadCommand.runNativeUploadEffects(
+                effects(),
+                jsTarget: .frontWindow,
+                warn: { UploadCommand.warnOnStderr($0); r.log("warn") },
+                runJS: { _, _ in r.log("open-chooser"); return "OK" },
+                runScript: { _ in r.log("keystrokes") })
+        }
         XCTAssertEqual(r.events, ["warn", "open-chooser", "keystrokes"],
                        "the warning must precede BOTH interfering effects, not just the keystrokes")
     }
@@ -254,52 +255,5 @@ final class InterferenceWarningTests: XCTestCase {
             jsTarget: .frontWindow,
             warn: { r2.log($0) }, runJS: { _, _ in "OK" }, runScript: { _ in })
         XCTAssertEqual(r2.events, ["a", "b"], "each effect must be interpreted, including repeats")
-    }
-
-    // MARK: - Routing: truth table and short-circuit
-
-    /// All eight combinations. The earlier version tested four and left the
-    /// flag-plus-grant cases open, so an implementation that inverted on
-    /// `native && granted` would have passed.
-    func testRoutingTruthTableIsComplete() {
-        let cases: [(native: Bool, allowHid: Bool, granted: Bool, wantsNative: Bool, why: String)] = [
-            (false, false, false, false, "no flag, no grant → the non-interfering JS path"),
-            (false, false, true,  true,  "no flag, grant present → the #104 exemption"),
-            (false, true,  false, true,  "--allow-hid alone forces native"),
-            (false, true,  true,  true,  "--allow-hid with a grant is still native"),
-            (true,  false, false, true,  "--native alone forces native"),
-            (true,  false, true,  true,  "--native with a grant is still native"),
-            (true,  true,  false, true,  "both flags, no grant → native"),
-            (true,  true,  true,  true,  "both flags and a grant → native"),
-        ]
-        for c in cases {
-            XCTAssertEqual(
-                UploadCommand.resolveNativeRouting(
-                    native: c.native, allowHid: c.allowHid, accessibilityProbe: { c.granted }),
-                c.wantsNative,
-                "native=\(c.native) allowHid=\(c.allowHid) granted=\(c.granted): \(c.why)")
-        }
-    }
-
-    /// An explicit flag decides on its own, so the TCC permission API must not
-    /// be consulted at all. Folding the probe into an argument list once made it
-    /// eager — same truth table, different number of system calls.
-    func testExplicitFlagShortCircuitsThePermissionProbe() {
-        for (native, allowHid) in [(true, false), (false, true), (true, true)] {
-            var probes = 0
-            _ = UploadCommand.resolveNativeRouting(
-                native: native, allowHid: allowHid,
-                accessibilityProbe: { probes += 1; return false })
-            XCTAssertEqual(probes, 0,
-                           "native=\(native) allowHid=\(allowHid): the flag already decided")
-        }
-    }
-
-    func testProbeIsConsultedExactlyOnceWhenNoFlagIsGiven() {
-        var probes = 0
-        _ = UploadCommand.resolveNativeRouting(
-            native: false, allowHid: false,
-            accessibilityProbe: { probes += 1; return true })
-        XCTAssertEqual(probes, 1, "the grant decides the flagless case, and one check is enough")
     }
 }

@@ -43,6 +43,8 @@ final class WindowEnumerationDecoderTests: XCTestCase {
     // spectra-scenario: window-enumeration / unequal URL and name lists / rejected shapes
     func testRejectedShapes() {
         let rejected: [(String, String)] = [
+            ("", "empty text"),
+            (#"{{1, true, "w", 1, {"u"}, {"t"}}}"#, "window id is a boolean"),
             (#"{{1, 7, "w", 1, {"u"}, {"t"}, 9}}"#, "seven elements"),
             (#"{{1, 7, "w", 1, {"u"}}}"#, "five elements"),
             (#"{{2, 7, "w", 1, {"u"}, {"t"}}}"#, "first window numbered 2"),
@@ -167,6 +169,7 @@ final class WindowEnumerationDecoderTests: XCTestCase {
     /// id happen when a window opens or is raised mid-read, so running the command again helps; a
     /// window id that is not an AppleScript integer (an id of 2^29 or more arrives as a real) will
     /// not go away on a rerun; anything else is a list the script cannot produce.
+    // spectra-scenario: window-enumeration / unequal URL and name lists / rejected shapes
     func testTheMessageMatchesTheReason() {
         func message(_ text: String) -> String {
             do {
