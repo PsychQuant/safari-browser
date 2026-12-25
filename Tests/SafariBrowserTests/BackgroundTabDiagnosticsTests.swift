@@ -132,7 +132,7 @@ final class BackgroundTabDiagnosticsTests: XCTestCase {
             "Warning: a script of the command ran out of time, and its target was a background tab when checked. "
             + "Safari may have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; "
             + "this observation does not prove any of them. Before you follow a Console.app hint, recheck the target, run "
-            + "`safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`. If the "
+            + "`safari-browser tab focus` with the same target flags (it changes the tab that the window shows, so an agent should ask the person first), then run `safari-browser dialog list`. If the "
             + "command failed, try it again only if it is safe to repeat: it may have taken effect.")
     }
 

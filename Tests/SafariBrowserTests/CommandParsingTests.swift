@@ -305,7 +305,7 @@ final class CommandParsingTests: XCTestCase {
         ) { error in
             let desc = String(describing: error)
             XCTAssertTrue(
-                desc.contains("--js mode is capped at 10 MB"),
+                desc.contains("Without --native an upload is capped at 10 MB"),
                 "Expected 10 MB cap message, got: \(desc)"
             )
             XCTAssertTrue(
@@ -336,14 +336,8 @@ final class CommandParsingTests: XCTestCase {
     }
 
     func testUploadCommand_smartDefaultWithUrlTargetAllowsLargeFileAtValidate() throws {
-        // #26 updates the smart-default routing: --url with no explicit
-        // --js/--native now routes through the native-path resolver when
-        // Accessibility permission is granted, so validate() can no
-        // longer assume a large file + --url means JS. The 10 MB cap
-        // only fires at validate() for explicit --js, and at run() for
-        // the no-AX-perm JS fallback. Here we just assert validate()
-        // does NOT throw for the targeting+large-file combo — the
-        // runtime will decide the path.
+        // The 10 MB cap fires at validate() for an explicit --js, and at
+        // run() when no path is named (#494: that is JavaScript too).
         let tmpFile = try Self.createTempFile(sizeBytes: 11 * 1_048_576)
         defer { try? FileManager.default.removeItem(atPath: tmpFile) }
 
@@ -364,7 +358,7 @@ final class CommandParsingTests: XCTestCase {
             try UploadCommand.parse(["--js", "input", tmpFile, "--url", "plaud"]).validate()
         ) { error in
             let desc = String(describing: error)
-            XCTAssertTrue(desc.contains("--js mode is capped"), "Got: \(desc)")
+            XCTAssertTrue(desc.contains("an upload is capped"), "Got: \(desc)")
             XCTAssertTrue(desc.contains("--native"), "Error should point to --native, got: \(desc)")
         }
     }
