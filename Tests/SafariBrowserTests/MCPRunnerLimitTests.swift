@@ -25,4 +25,39 @@ final class MCPRunnerLimitTests: XCTestCase {
             }
         }
     }
+
+    /// #535: the same through the command itself. A `wait` of 3 seconds cannot end within the half second that it gets,
+    /// however busy the machine is; with a longer limit it would. The text of the error depends on how far the call came.
+    func testTheLimitOfTheCommandEndsACall() throws {
+        for mode in ["persistent", "isolated"] {
+            let (result, reply) = try Self.waitThroughTheCommand(milliseconds: 3000, ["--worker-mode", mode, "--timeout", "0.5"])
+            XCTAssertEqual(result?["isError"], .bool(true), "\(mode): \(reply)")
+            XCTAssertNotEqual(result?["structuredContent"]?["exit_code"], .int(0), mode)
+        }
+    }
+
+    /// The result of one call of `safari.wait` through the real `safari-browser mcp`, and the reply as it came.
+    static func waitThroughTheCommand(milliseconds: Int, _ options: [String], environment: [String: String]? = nil) throws -> (JSONValue?, String) {
+        let child = Process(), input = Pipe(), output = Pipe()
+        child.executableURL = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser")
+        child.arguments = ["mcp"] + options
+        if let environment { child.environment = environment }
+        (child.standardInput, child.standardOutput, child.standardError) = (input, output, FileHandle.nullDevice)
+        try child.run()
+        let request: JSONValue = .object([
+            "jsonrpc": .string("2.0"), "id": .int(1), "method": .string("tools/call"),
+            "params": .object(["name": .string("safari.wait"), "arguments": .object(["positionals": .object(["milliseconds": .string("\(milliseconds)")])]),
+                "_meta": .object([MCPSession.versionKey: .string(MCPSession.modernVersion), MCPSession.capabilitiesKey: .object([:])])])
+        ])
+        try input.fileHandleForWriting.write(contentsOf: request.encoded() + Data("\n".utf8))
+        var reply = Data()
+        while !reply.contains(0x0A) {   // the call has an answer, or the program has ended
+            let more = output.fileHandleForReading.availableData
+            if more.isEmpty { break }
+            reply += more
+        }
+        try input.fileHandleForWriting.close()
+        child.waitUntilExit()
+        return (try? JSONDecoder().decode(JSONValue.self, from: reply)["result"], String(decoding: reply, as: UTF8.self))
+    }
 }

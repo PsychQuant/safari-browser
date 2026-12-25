@@ -16,17 +16,21 @@ final class WindowPinRound1Tests: XCTestCase {
     // MARK: cancellation and failures in the pin (F10, F18)
 
     func testACancelledPinThrowsInsteadOfFallingBack() async throws {
-        let fake = PinFakeSafari()
-        let options = try TargetOptions.parse(["--window", "2"])
-        let task = Task {
-            while !Task.isCancelled { await Task.yield() }   // start only once cancelled (#478)
-            return try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
+        // The id was read all the same, or the cancellation cut the query off and there is none (#535).
+        for cutOff in [nil, CancellationError()] {
+            let fake = PinFakeSafari()
+            fake.anchorError = cutOff
+            let options = try TargetOptions.parse(["--window", "2"])
+            let task = Task {
+                while !Task.isCancelled { await Task.yield() }   // start only once cancelled (#478)
+                return try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
+            }
+            task.cancel()
+            do {
+                let pinned = try await task.value
+                XCTFail("a cancelled pin must throw, got window \(String(describing: pinned.window)) id \(String(describing: pinned.windowID)), cut off: \(cutOff != nil)")
+            } catch is CancellationError {}
         }
-        task.cancel()
-        do {
-            let pinned = try await task.value
-            XCTFail("a cancelled pin must throw, got window \(String(describing: pinned.window)) id \(String(describing: pinned.windowID))")
-        } catch is CancellationError {}
     }
 
     /// Under `--profile` only a not-found answer falls back; a cancellation raised by the enumeration is thrown.

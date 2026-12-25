@@ -84,16 +84,19 @@ final class WindowProfileTests: XCTestCase {
 
     /// The script itself, run by `osascript`, with Safari's answers in place of its reads. Each answer list is used from
     /// the front, and its last one again; the titles go on when the tabs are counted again. The name "!" is a window that is gone (-1728), and an empty list one without tabs.
-    private func enumerate(names: [String], current: [Int], titles: [[String]], byPosition: Bool = false) async throws -> (window: SafariBridge.WindowInfo, nameReads: Int, counts: Int) {
+    /// Then the windows behind it move up, and the last place is empty (-1719). `reads` has a letter for each read, in their
+    /// order: c for a count of the tabs, n for the name, i for the number of the current tab, u for the addresses, t for the titles.
+    private func enumerate(names: [String], current: [Int], titles: [[String]], byPosition: Bool = false, windows: Int = 1)
+        async throws -> (window: SafariBridge.WindowInfo, nameReads: Int, counts: Int, reads: String) {
         func list(_ values: [String]) -> String { "{" + values.joined(separator: ", ") + "}" }
         func text(_ value: String) -> String { "\"" + value + "\"" }
         var script = SafariBridge.listAllWindowsScript
         for (read, answer) in [
-            ("tell application \"Safari\"\n", "tell me\n"), ("count of windows", "1"), ("id of window w", byPosition ? "missing value" : "7"),
+            ("tell application \"Safari\"\n", "tell me\n"), ("count of windows", "\(windows)"), ("id of window w", "my idAt(w)"),
         ] + ["window w", "window id winID"].flatMap({ ref in [
             ("URL of every tab of \(ref)", "my takeURLs()"), ("name of every tab of \(ref)", "my takeTitles()"),
             ("URL of tab t of \(ref)", "\"\""), ("name of tab t of \(ref)", "\"\""),
-            ("count of tabs of \(ref)", "my tabsNow()"), ("index of current tab of \(ref)", "my takeIndex()"), ("name of \(ref)", "my takeName()"),
+            ("count of tabs of \(ref)", ref == "window w" ? "my tabsAt(w)" : "my tabsNow()"), ("index of current tab of \(ref)", "my takeIndex()"), ("name of \(ref)", "my takeName()"),
         ] }) {
             XCTAssertTrue(script.contains(read), read)
             script = script.replacingOccurrences(of: read, with: answer)
@@ -102,26 +105,39 @@ final class WindowProfileTests: XCTestCase {
             property nameList : \(list(names.map(text)))
             property indexList : \(list(current.map(String.init)))
             property titleLists : \(list(titles.map { list($0.map(text)) }))
-            property nameReads : 0
-            property tabCounts : 0
+            property readsDone : ""
+            property windowsLeft : \(windows)
+            on idAt(w)
+                if w > windowsLeft then error "Can’t get window " & w & ". Invalid index." number -1719
+                return \(byPosition ? "missing value" : "6 + w")
+            end idAt
+            on tabsAt(w)
+                if w > windowsLeft then error "Can’t get window " & w & ". Invalid index." number -1719
+                return my tabsNow()
+            end tabsAt
             on takeName()
-                set nameReads to nameReads + 1
+                set readsDone to readsDone & "n"
                 set answer to item 1 of nameList
                 if (count of nameList) > 1 then set nameList to rest of nameList
-                if answer is "!" then error "Can’t get window id 7." number -1728
+                if answer is "!" then
+                    set windowsLeft to windowsLeft - 1
+                    error "Can’t get window id 7." number -1728
+                end if
                 return answer
             end takeName
             on takeIndex()
+                set readsDone to readsDone & "i"
                 set answer to item 1 of indexList
                 if (count of indexList) > 1 then set indexList to rest of indexList
                 return answer
             end takeIndex
             on tabsNow()
-                set tabCounts to tabCounts + 1
-                if tabCounts > 1 and (count of titleLists) > 1 then set titleLists to rest of titleLists
+                set readsDone to readsDone & "c"
+                if readsDone is not "c" and (count of titleLists) > 1 then set titleLists to rest of titleLists
                 return count of item 1 of titleLists
             end tabsNow
             on takeURLs()
+                set readsDone to readsDone & "u"
                 set answer to {}
                 repeat (count of item 1 of titleLists) times
                     set end of answer to "https://a.example/"
@@ -129,16 +145,17 @@ final class WindowProfileTests: XCTestCase {
                 return answer
             end takeURLs
             on takeTitles()
+                set readsDone to readsDone & "t"
                 return item 1 of titleLists
             end takeTitles
 
-            """ + script.replacingOccurrences(of: "return output", with: "return {output, nameReads, tabCounts}")
+            """ + script.replacingOccurrences(of: "return output", with: "return {output, readsDone}")
         let out = try await SafariBridge.runShell("/usr/bin/osascript", ["-s", "s", "-e", script], timeout: 20)
         let reply = out.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cut = try XCTUnwrap(reply.range(of: "}, ", options: .backwards), reply)
+        let cut = try XCTUnwrap(reply.range(of: "}, \"", options: .backwards), reply)
         let window = try XCTUnwrap(SafariBridge.decodeWindowEnumeration(String(reply[reply.index(after: reply.startIndex)..<reply.index(after: cut.lowerBound)])).first)
-        let numbers = reply[cut.upperBound...].dropLast().split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-        return (window, try XCTUnwrap(numbers.first, reply), try XCTUnwrap(numbers.last, reply))
+        let reads = String(reply[cut.upperBound...].dropLast(2))
+        return (window, reads.filter { $0 == "n" }.count, reads.filter { $0 == "c" }.count, reads)
     }
 
     // spectra-scenario: window-enumeration / A title does not decide the profile / the title or the tab changes while it is read
@@ -203,14 +220,29 @@ final class WindowProfileTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: window-enumeration / A title does not decide the profile / a window that is not the last one closes
+    /// The windows behind it move up. The listing fails, as it does when a window closes at any other moment: one that went
+    /// on would have to leave a window out (#537).
+    func testAWindowBeforeTheLastOneThatClosesFailsTheListing() async throws {
+        for byPosition in [false, true] {
+            do {
+                let got = try await enumerate(names: ["Work — a", "!"], current: [1], titles: [["a"]], byPosition: byPosition, windows: 2)
+                XCTFail("listed \(got)")
+            } catch { XCTAssertTrue("\(error)".contains("Can’t get window 2. Invalid index. (-1719)"), "\(error)") }
+        }
+    }
+
     // spectra-scenario: window-enumeration / one reading and the next / names and counts
     /// A title that never stands still ends after three readings, and the rule for a name that does not fit counts.
     func testATitleThatNeverStandsStillIsReadThreeTimes() async throws {
         for byPosition in [false, true] {
             let still = try await enumerate(names: ["Work — Inbox"], current: [1], titles: [["Inbox"]], byPosition: byPosition)
             XCTAssertEqual([still.nameReads, still.counts], [2, 1])
+            // The number of the current tab is read again after the titles: a tab dragged away in between changes it (#537).
+            XCTAssertEqual(still.reads, "cniutuni")
             let again = try await enumerate(names: ["Work — a", "Work — b"], current: [1], titles: [["b"]], byPosition: byPosition)
             XCTAssertEqual([again.nameReads, again.counts], [4, 2])
+            XCTAssertEqual(again.reads, "cniutunicniutuni")
             let got = try await enumerate(names: (1...9).map { "Work — (\($0)) Inbox" }, current: [1], titles: [["Inbox"]], byPosition: byPosition)
             XCTAssertEqual([got.nameReads, got.counts], [6, 3], "no count follows the last reading")
             XCTAssertEqual(got.window.profile, "Work")

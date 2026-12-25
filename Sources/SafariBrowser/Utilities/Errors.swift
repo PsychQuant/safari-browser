@@ -1083,8 +1083,9 @@ extension SafariBrowserError {
     /// window as `window N (window id W) [P]`, where `P` is the window's profile, or `(no profile)` for a window
     /// that has none, which no `--profile` selects.
     ///
-    /// #374: `P` is parsed from the window name, which for a window without a profile prefix is the page title,
-    /// so it can hold any text, `] (window id 999): ` and line separators included. Whether an entry carries a
+    /// #374: `P` is what stands in front of the title of the current tab in the window name (`WindowInfo.profile`), and
+    /// when the two do not fit, part of a page title can be taken for it: so it can hold any text,
+    /// `] (window id 999): ` and line separators included. Whether an entry carries a
     /// window id is therefore read only from the text before the bracket, `window N (window id W) [` or
     /// `window N (no window id) [`, which `SafariBridge.pickNativeTarget` writes from numbers alone.
     private static func profileMissHint(_ listing: [String]) -> String {

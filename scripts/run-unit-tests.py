@@ -8,6 +8,7 @@ import os
 import queue
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -129,6 +130,60 @@ def process_tree(root):
     return tree
 
 
+# #528: what a silent run was doing is gone with its processes. A test that hangs often waits for one it started.
+TEST_PROCESSES = ('xctest', 'swiftpm-testing-helper')
+SAMPLE = '/usr/bin/sample'
+MOST_STACKS = 8   # processes whose call stacks are read
+LOOK_LIMIT = 60   # seconds for all of it
+
+
+def describe(root, said):
+    """Appends to `said` which processes run, and where the call stacks of the test process and of those below it are."""
+    try:
+        numbers = ','.join(map(str, process_tree(root)))
+        def ps(columns):
+            return subprocess.run(['/bin/ps', '-o', columns, '-p', numbers], capture_output=True, text=True,
+                                  errors='replace', timeout=30).stdout.splitlines()
+        said.append('Its processes (number, parent, running for, command):\n'
+                    + ''.join(f'  {line[:200]}\n' for line in ps('pid=,ppid=,etime=,command=')))
+        named = (line.split(None, 1) for line in ps('pid=,comm='))
+        stuck = []
+        for pid in [int(name[0]) for name in named if len(name) == 2 and os.path.basename(name[1]) in TEST_PROCESSES]:
+            stuck += [below for below in process_tree(pid) if below not in stuck]
+        if not stuck:
+            return
+        folder, stacks = tempfile.mkdtemp(), ''
+        try:
+            for pid in stuck[:MOST_STACKS]:
+                part = os.path.join(folder, str(pid))
+                subprocess.run([SAMPLE, str(pid), '1', '-mayDie', '-file', part], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=LOOK_LIMIT)
+                if os.path.exists(part):
+                    with open(part, errors='replace') as file:
+                        stacks += file.read() + '\n'
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        if not stacks:
+            raise ValueError(f'{SAMPLE} gave none')
+        descriptor, path = tempfile.mkstemp(prefix='run-unit-tests-', suffix='-stacks.txt')
+        with open(descriptor, 'w') as file:
+            file.write(stacks)
+        said.append(f'The call stacks of the test process and of those below it are in {path}.\n')
+    except Exception as error:
+        said.append(f'What its processes were doing could not all be read ({type(error).__name__}: {error}).\n')
+
+
+def look_at(root):
+    """Evidence only: it takes a limited time, and whether it works decides nothing."""
+    said = []
+    thread = threading.Thread(target=describe, args=(root, said), daemon=True)
+    thread.start()
+    thread.join(LOOK_LIMIT)
+    if thread.is_alive():
+        said.append(f'What its processes were doing could not all be read in {LOOK_LIMIT} s.\n')
+    return ''.join(said)
+
+
 class Output(threading.Thread):
     """Reads what the run writes, as fast as it comes. How fast the lines are passed on, or whether anybody reads them,
     says nothing about the run, so it is only here that output is timed."""
@@ -151,6 +206,7 @@ class Output(threading.Thread):
             self.pieces.put(None)
 
 
+NOT_PASSED_ON_NOW = 'what the run writes cannot be passed on ({}); the run is ended'
 GRACE = 15  # seconds that the output has to end in once `swift` has ended
 PAUSE = 1   # between two looks at a silent run
 
@@ -177,14 +233,14 @@ def follow(child, limit, line, look=lambda: None):
                 lost, left = error, output.pieces.qsize()  # what was read by now belongs to the output that is kept
         if lost is not None:
             if left == 0:
-                return f'what the run writes cannot be passed on ({lost}); the run is ended', as_text(rest)
+                return NOT_PASSED_ON_NOW.format(lost), as_text(rest)
             left -= 1
         try:
             piece = output.pieces.get(timeout=min(limit / 4, PAUSE))
         except queue.Empty:
             piece = b''
             now = time.monotonic()
-            if child.returncode is None and now - output.last_heard >= limit:
+            if child.poll() is None and now - output.last_heard >= limit:
                 return f'no output for {limit:g} s; the run is ended', as_text(rest)
         if piece is None:
             break
@@ -205,10 +261,18 @@ def follow(child, limit, line, look=lambda: None):
             return f'swift has ended, but a process it left behind still holds its output after {grace:g} s', as_text(rest)
     if rest:
         line(as_text(rest))
-    try:
-        child.wait(timeout=max(0, output.last_heard + limit - time.monotonic()))
-    except subprocess.TimeoutExpired:
-        return f'swift closed its output and did not end for {limit:g} s; the run is ended', ''
+    while child.poll() is None:
+        try:
+            look()
+        except OSError as error:
+            return NOT_PASSED_ON_NOW.format(error), ''
+        left = output.last_heard + limit - time.monotonic()
+        if left <= 0:
+            return f'swift closed its output and did not end for {limit:g} s; the run is ended', ''
+        try:
+            child.wait(timeout=min(left, PAUSE))
+        except subprocess.TimeoutExpired:
+            pass
     return None
 
 
@@ -235,17 +299,19 @@ def end_processes(child):
 STARTED_OR_ENDED = re.compile(r"Test Case '(.+?)' (started\.|(?:passed|failed|skipped) \()")
 # Swift Testing, as Swift 6.4.4 writes it: a symbol, `Test`, the function or the name in quotes. The run and the cases of
 # a test with arguments have lines of the same form; a test that is skipped has no `started`. A name can hold any words,
-# so what comes behind it is told by the end of the line.
+# so what comes behind it is told by the end of the line. An issue (✘) and a comment (↳) can hold any words as well, so
+# only a line with the symbol of a start (◇) is one, and a comment is no end (#538).
 OF_SWIFT_TESTING = re.compile(
-    r'[^\x00-\x7f] +Test (?!run |case )(.+?)(?: with \d+ test cases?)? '
-    r'(started\.|(?:passed|failed) after [\d.]+ seconds(?: with \d+ [^"]*)?\.|was cancelled after [\d.]+ seconds(?:\.|: .*)?)$')
+    r'(?:◇ +Test (?!run |case )(.+?) (started\.)|[^\x00-\x7f↳] +Test (?!run |case )(.+?)(?: with \d+ test cases?)? '
+    r'((?:passed|failed) after [\d.]+ seconds(?: with \d+ [^"]*)?\.|was cancelled after [\d.]+ seconds(?:\.|: .*)?))$')
 
 
 def not_ended(lines):
     """What the lines say about the test that hangs."""
     running = {}
     for line in lines:
-        for name, what in STARTED_OR_ENDED.findall(line) + OF_SWIFT_TESTING.findall(line.rstrip('\n')):
+        of_swift_testing = [(a + c, b + d) for a, b, c, d in OF_SWIFT_TESTING.findall(line.rstrip('\n'))]
+        for name, what in STARTED_OR_ENDED.findall(line) + of_swift_testing:
             # Counted: two tests of Swift Testing can have one name, and run at the same time.
             running[name] = running.get(name, 0) + (1 if what == 'started.' else -1)
     running = [name for name, count in running.items() if count > 0]
@@ -272,13 +338,15 @@ def keep(output):
 
 
 def end_run(child, why, lines, rest, passer):
+    # Nobody can see how a run without a reader goes on, so that one is ended at once.
+    doing = look_at(child.pid) if child.poll() is None and passer.failure is None else ''
     # First the processes, then the words: writing can fail or block.
     left = '' if end_processes(child) else ' The processes could not be listed, so some of them may still run.'
     last = ''.join(lines[-5:]) + rest or '(nothing at all)'
     passer.lines.put(rest)
     passer.lines.put(None)
     passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
-    say(f"FAIL: {why}.{left} {not_ended([*lines, rest])}\n{keep(''.join(lines) + rest)}\nThe last lines:\n{last.rstrip()}")
+    say(f"FAIL: {why}.{left} {not_ended([*lines, rest])}\n{doing}{keep(''.join(lines) + rest)}\nThe last lines:\n{last.rstrip()}")
     passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
     if passer.failure is not None:
         say(NOT_PASSED_ON.format(passer.failure))
