@@ -115,7 +115,7 @@ rm -f "$DIR/Sources/Lib/stray.txt"
 
 # what a line says first decides what it is
 eval "$(sed -n '/^warnings() {/,/^}/p' "$DIR/scripts/strict-build.sh")"
-GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '2 | say("x:3: warning: not one")' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:5:6: note: expanded code originates here' '3 | #m' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' '/x.swift:1:2: error: a: warning: b' '/x.swift:1:2: note: see warning: c' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'error: see /x.swift:1:2: warning: not one' 'warning: six' '' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven' 'ld: note: warning: not one' | warnings)"
+GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '2 | say("x:3: warning: not one")' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:5:6: note: expanded code originates here' '3 | #m' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' ' 7 | #m' '   +--- macro expansion #m ---' '   |1 | it' '   +---' '10 | }' '/x.swift:1:2: error: a: warning: b' '/x.swift:1:2: note: see warning: c' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'error: see /x.swift:1:2: warning: not one' 'warning: six' '' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven' 'ld: note: warning: not one' | warnings)"
 WANT="$(printf '%s\n' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' '/x.swift:1:2: warning: two' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:5:6: note: expanded code originates here' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven')"
 printf '%s\n' "$GOT" > "$DIR/log"
 check "warnings are told from errors, keep their lines and are listed once" [ "$GOT" = "$WANT" ]
@@ -185,22 +185,23 @@ check "and the second build of a killed run is cleared away" [ ! -e "$DIR/.build
 # two runs at once, also when git replaces the script in between, and when somebody deletes .build
 # spectra-scenario: build-and-install / Two strict builds at once / the script is replaced, or .build is deleted
 mkdir "$DIR/bin" # a first run that stays in its build until it is told to go on
-printf '%s\n' '#!/bin/bash' '[ "$1" != build ] || while [ ! -e "$GO" ]; do sleep 0.1; done' 'echo "warning: one"' > "$DIR/bin/swift"
+printf '%s\n' '#!/bin/bash' '[ "$1" = build ] || exit 0; echo begins >> "$RUNS"; while [ ! -e "$GO" ]; do sleep 0.1; done; sleep 1; echo ends >> "$RUNS"' 'echo "warning: one"' > "$DIR/bin/swift"
 chmod +x "$DIR/bin/swift"
 for BETWEEN in 'mv -f "$DIR/scripts/new" "$DIR/scripts/strict-build.sh"' 'rm -rf "$DIR/.build"'; do
-  rm -f "$DIR/go"; cp "$DIR/scripts/strict-build.sh" "$DIR/scripts/new"
-  GO="$DIR/go" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/first" 2>&1 & FIRST=$!
+  rm -f "$DIR/go" "$DIR/first" "$DIR/log" "$DIR/runs"; cp "$DIR/scripts/strict-build.sh" "$DIR/scripts/new"
+  RUNS="$DIR/runs" GO="$DIR/go" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/first" 2>&1 & FIRST=$!
   # It says so when it has the lock. One that ends without it is a failure below, and not a test that never ends.
   until grep -q "swift build" "$DIR/first" 2>/dev/null || ! kill -0 "$FIRST" 2>/dev/null; do sleep 0.1; done
   eval "$BETWEEN"
-  GO="$DIR/go" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1 & SECOND=$!
+  RUNS="$DIR/runs" GO="$DIR/go" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1 & SECOND=$!
   WAITED=no; for _ in $(seq 100); do grep -q "waiting for another run" "$DIR/log" 2>/dev/null && { WAITED=yes; break; }; sleep 0.1; done
   : > "$DIR/go"
   wait "$FIRST"; FIRST=$?; wait "$SECOND"; SECOND=$?
-  check "the second of two runs waits for the first ($BETWEEN)" [ "$WAITED" = yes ]
+  check "the second of two runs says that it waits ($BETWEEN)" [ "$WAITED" = yes ]
+  check "and builds when the first has ended ($BETWEEN)" [ "$(tr '\n' ' ' < "$DIR/runs")" = "begins ends begins ends " ]
   check "and both say the warning ($BETWEEN)" [ "$FIRST$SECOND$(cat "$DIR/log" "$DIR/first" | grep -c '^strict-build: .*with these warnings')" = 112 ]
 done
-rm -rf "$DIR/bin" "$DIR/scripts/new"; mkdir -p "$DIR/.build"; echo kept > "$DIR/.build/marker"
+rm -rf "$DIR/bin" "$DIR/scripts/new" "$DIR/runs"; mkdir -p "$DIR/.build"; echo kept > "$DIR/.build/marker"
 
 # a program whose linker warning is said while something else fails the build is not done with: it warns again
 # after the other thing is put right
