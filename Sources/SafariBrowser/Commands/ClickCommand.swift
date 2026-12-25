@@ -23,7 +23,7 @@ struct ClickCommand: AsyncParsableCommand {
         if let marked {
             result = try await SafariBridge.doJavaScript(body, in: marked)
         } else {
-            result = try await SafariBridge.doJavaScript(
+            result = try await SafariBridge.act(
                 "(function(){ \(body) })()", target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
         }
         if result == "NOT_FOUND" {

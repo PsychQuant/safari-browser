@@ -87,8 +87,8 @@ struct GetText: AsyncParsableCommand {
             }
             // Check if empty is genuine or truncation
             if result.isEmpty {
-                let lenStr = try await SafariBridge.doJavaScript(
-                    "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.textContent.length) : '\\0NOT_FOUND'; })()",
+                let lenStr = try await SafariBridge.answer(
+                    to: "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.textContent.length) : '\\0NOT_FOUND'; })()",
                     following: &documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
                 )
                 // The tab may be another one by now (#233), and that one may have no such element.
@@ -164,8 +164,8 @@ struct GetHTML: AsyncParsableCommand {
         }
         if result.isEmpty {
             // May be truncated — check length and use chunked read
-            let lenStr = try await SafariBridge.doJavaScript(
-                "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.innerHTML.length) : '\\0NOT_FOUND'; })()",
+            let lenStr = try await SafariBridge.answer(
+                to: "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.innerHTML.length) : '\\0NOT_FOUND'; })()",
                 following: &documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
             )
             if lenStr == "\0NOT_FOUND" { throw SafariBrowserError.elementNotFound(selector) }
@@ -199,8 +199,8 @@ struct GetValue: AsyncParsableCommand {
     private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .reads)
-        let result = try await SafariBridge.doJavaScript(
-            "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; var v = el.value || ''; if (typeof v !== 'string') { \(PageVisibilityWatch.leaveMark) } return v; })()",
+        let result = try await SafariBridge.value(
+            of: "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; var v = el.value || ''; if (typeof v !== 'string') { \(PageVisibilityWatch.leaveMark) } return v; })()",
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
         if result == "\0NOT_FOUND" {
@@ -231,8 +231,8 @@ struct GetAttr: AsyncParsableCommand {
     private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .reads)
-        let result = try await SafariBridge.doJavaScript(
-            "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; return el.getAttribute('\(name.escapedForJS)') || ''; })()",
+        let result = try await SafariBridge.value(
+            of: "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; return el.getAttribute('\(name.escapedForJS)') || ''; })()",
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
         if result == "\0NOT_FOUND" {
@@ -259,8 +259,8 @@ struct GetCount: AsyncParsableCommand {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .reads)
         PageVisibilityWatch.current?.asksApartOnly()
-        let result = try await SafariBridge.doJavaScript(
-            "(function(){ try { return document.querySelectorAll('\(selector.escapedForJS)').length; } finally { \(PageVisibilityWatch.leaveMark) } })()",
+        let result = try await SafariBridge.answer(
+            to: "(function(){ try { return document.querySelectorAll('\(selector.escapedForJS)').length; } finally { \(PageVisibilityWatch.leaveMark) } })()",
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
         print(result)
@@ -284,8 +284,8 @@ struct GetBox: AsyncParsableCommand {
     private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .reads)
-        let result = try await SafariBridge.doJavaScript(
-            "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; var r = el.getBoundingClientRect(); return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)}); })()",
+        let result = try await SafariBridge.answer(
+            to: "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; var r = el.getBoundingClientRect(); return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)}); })()",
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
         if result == "\0NOT_FOUND" {

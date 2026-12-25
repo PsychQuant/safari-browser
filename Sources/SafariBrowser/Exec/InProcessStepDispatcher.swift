@@ -356,9 +356,12 @@ struct InProcessStepDispatcher: StepDispatcher {
             case ("clear", 0): script = StorageScripts.clear(area)
             default: throw ScriptDispatchError.unsupportedArguments(cmd)
             }
-            let result = try await SafariBridge.doJavaScript(
-                script, target: resolved, firstMatch: target.firstMatch, warnWriter: nil, profile: target.resolveProfile())
-            return parts[2] == "get" ? result : ""
+            guard parts[2] == "get" else {
+                try await SafariBridge.carryOut(script, target: resolved, firstMatch: target.firstMatch, warnWriter: nil, profile: target.resolveProfile())
+                return ""
+            }
+            return try await SafariBridge.value(
+                of: script, target: resolved, firstMatch: target.firstMatch, warnWriter: nil, profile: target.resolveProfile())
 
         case "get url":
             return try await SafariBridge.getCurrentURL(
