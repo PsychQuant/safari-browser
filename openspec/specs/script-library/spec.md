@@ -8,7 +8,7 @@ Scripts with a name: where they are kept, how one is saved, listed, shown and ru
 
 ### Requirement: Finding a script
 
-`safari-browser script` SHALL find a script by its name, which is the name of a `.json` file without its ending: letters, digits, `.`, `_` and `-`, beginning with a letter or a digit. The places are a closed list, looked at in this order: `project`, the folder `.safari-browser/scripts` at the top of the repository of the working directory (the nearest folder upwards that has a `.git`; without one there is no project), and `global`, the folder `~/.config/safari-browser/scripts`. With `--dir <folder>`, which is meant for the scripts of a plugin, only that folder SHALL be used (#493). When a name is in two places, `run` SHALL say on stderr which file it uses. A link that leads nowhere is there: when the first place that has the name, or the folder of a place, is one, `run` and `show` SHALL fail and name it, and SHALL NOT use the script of another place.
+`safari-browser script` SHALL find a script by its name, which is the name of a `.json` file without its ending: letters, digits, `.`, `_` and `-`, beginning with a letter or a digit. The places are a closed list, looked at in this order: `project`, the folder `.safari-browser/scripts` at the top of the repository of the working directory (the nearest folder upwards that has a `.git`; without one there is no project), and `global`, the folder `~/.config/safari-browser/scripts`. With `--dir <folder>`, which is meant for the scripts of a plugin, only that folder SHALL be used (#493). When a name is in two places, `run` SHALL say on stderr which file it uses. A link that leads nowhere is there: when the first place that has the name, or the folder of a place, is one, `run` and `show` SHALL fail and name it, and SHALL NOT use the script of another place. The same holds when it cannot be told whether a place has the name: its folder may not be read, a file is in the place of the folder, or a folder on the way to it is a link that leads nowhere. An empty `--dir`, as a variable that is not set gives it, SHALL be a usage error.
 
 #### Scenario: where a script comes from
 
@@ -25,6 +25,17 @@ Scripts with a name: where they are kept, how one is saved, listed, shown and ru
 | global | any | `--dir` of another folder | none, an error |
 | any | any | the name `../both` | none, an error |
 | project, as a link that leads nowhere, and global | a folder inside of the repository | none | none, an error that names the link |
+
+##### Example: a place that cannot be looked into
+
+- **GIVEN** a script with this name in the personal folder
+
+| In the repository | `run` and `show` |
+| ----------------- | ---------------- |
+| no `.safari-browser`, or one without `scripts` | use the personal one |
+| `.safari-browser/scripts` that may not be read, or that is a file | an error that names it |
+| `.safari-browser` as a link that leads nowhere | an error that names it |
+| any, with `--dir ""` | a usage error |
 
 ---
 ### Requirement: Saving, listing and showing scripts
@@ -63,13 +74,13 @@ Scripts with a name: where they are kept, how one is saved, listed, shown and ru
 | ------ | ------------- |
 | a link to a folder with `form.json` | `form` |
 | not there | no line of it |
-| a link that leads nowhere | an error |
+| a link that leads nowhere, or a folder inside of such a link | an error |
 | a file in its place | an error that names it |
 
 ---
 ### Requirement: Parameters of a script
 
-A script SHALL be the JSON array of steps that `exec` takes, or an object with `steps` and, if wanted, `description` and `params`; no other key is accepted. A parameter SHALL have a name of letters, digits and `_` that does not begin with a digit, and can have `description`, `required` (true unless it says otherwise), `pattern`, a regular expression that the whole value has to match, and `secret`. `script run` SHALL take values as `--arg name=value` and `--arg-env name=VARIABLE`. Before the first request to Safari it SHALL refuse a required parameter that is missing or empty, a value that does not match, a name that the script does not have, and one that is given twice. An empty value is none: a parameter that can be left out is then left out, whatever its pattern is. It SHALL also refuse there what only the values show, for a step whose `if` does not rule it out: a value that begins with `-` where the command of the step would read it as an option (script-exec, "Variable capture and substitution"), and a secret in a step, or in a check of one, that cannot take it, also when a captured value stands beside the secret. No such message SHALL contain a value, nor what was given in the place of a name, because a shell can have put a password there; it says which of the arguments it is, and which names there are (#493).
+A script SHALL be the JSON array of steps that `exec` takes, or an object with `steps` and, if wanted, `description` and `params`; no other key is accepted. A parameter SHALL have a name of letters, digits and `_` that does not begin with a digit, and can have `description`, `required` (true unless it says otherwise), `pattern`, a regular expression that the whole value has to match, and `secret`. A pattern that cannot be used for a whole value, because it ends in a comment without a line break, SHALL be refused with the script. `script run` SHALL take values as `--arg name=value` and `--arg-env name=VARIABLE`. Before the first request to Safari it SHALL refuse a required parameter that is missing or empty, a value that does not match, a name that the script does not have, and one that is given twice. An empty value is none: a parameter that can be left out is then left out, whatever its pattern is. It SHALL also refuse there what only the values show, for a step whose `if` does not rule it out: a value that begins with `-` where the command of the step would read it as an option (script-exec, "Variable capture and substitution"), and a secret in a step, or in a check of one, that cannot take it, also when a captured value stands beside the secret. No such message SHALL contain a value, nor what was given in the place of a name, because a shell can have put a password there; it says which of the arguments it is, and which names there are (#493).
 
 In a step, `$name` SHALL be the value of the parameter as a captured value is one (see script-exec, "Variable capture and substitution"): a string in code, the text itself in any other argument. A parameter that can be left out and is left out SHALL be the empty text. The script itself SHALL be refused when a step uses a name, also in `if`, that is neither a parameter nor captured by an earlier step, when a step captures into the name of a parameter, and when a step has `${raw:name}` for a parameter, wherever it stands. No value is put into `cmd`, so a script with a reference there, `$name` or `${raw:name}`, SHALL be refused as well. In code, that of a step or of a check, a `$name` that stands where no value can stand (script-exec, "Variable capture and substitution") SHALL be refused too, for a parameter and for a captured value: that does not depend on the value. `exec` finds it when the step runs. Code with `${raw:name}` is looked at when its step runs, because what is put in is part of the code.
 
@@ -113,6 +124,8 @@ In a step, `$name` SHALL be the value of the parameter as a captured value is on
 | a `js` step `'T: $n'`, or a check `title === 'Form $n'` | `$n` is inside a string |
 | a `wait` step with `return document.title === $n` | the condition is no expression |
 | a parameter `a` and a step that captures into `a` | the name is taken |
+| a step that captures `u` and has `$u` in its `before`, also when its `after` is the same | an unknown name: it is there for `after` only |
+| the pattern `(?x) [0-9]+ # the id` | a comment at its end |
 
 ##### Example: a value with quotes and dollars
 
@@ -123,7 +136,7 @@ In a step, `$name` SHALL be the value of the parameter as a captured value is on
 ---
 ### Requirement: Secrets of a script
 
-A value that comes from `--arg-env` SHALL be a secret, and a parameter with `secret` SHALL refuse `--arg`. Every process shows its arguments to all others, so a secret SHALL NOT be in one: a step that has a secret in its arguments SHALL run in the process of `script run`, its AppleScript SHALL reach `osascript` on the standard input, and the daemon SHALL NOT get it, because it writes requests to its log. Such a step SHALL do what its command does: code of `js` that throws or does not parse is an error, `--first-match` says on stderr when several tabs match, at each step, each AppleScript has the time that its command gives it, the words of the step mean the same in `cmd` and in `args`, `--url=x` is `--url x`, and what stands behind `--` is text whatever it begins with, and with command pacing it waits as its command does. The marker that `SAFARI_BROWSER_MARK_TAB` asks for is the one thing it does not do: a `click` with a secret marks nothing. A step with `--first-match` and no target flag of its own cannot take one, and the message SHALL say so. A step that cannot run there (`wait` and `snapshot`, for example) SHALL be refused, by the script when it names the secret itself, before the first step when a value of the run brings it in, and at the step when a captured value contains it. The target of the run is in the arguments of `script run` already and is not looked at. In the results, in errors and in what the processes of the steps write to stderr, the value SHALL be replaced by `(secret)`, also where it is written as a string of JavaScript or of JSON, and where it lost what a step or a page takes from it: the line breaks and spaces at its ends, or its line breaks, or their kind (#493). A message that quotes a text of the page or of the script SHALL replace it before the text is cut or escaped. Two things are not found: a form that a page makes itself, such as `%20` for a space, and a part of the value. The error about a JavaScript dialog has a part when the page put the value into the dialog, because each command cuts such a text itself. A page that got the value can show it, and a file that a step writes is not searched.
+A value that comes from `--arg-env` SHALL be a secret, and a parameter with `secret` SHALL refuse `--arg`. Every process shows its arguments to all others, so a secret SHALL NOT be in one: a step that has a secret in its arguments SHALL run in the process of `script run`, its AppleScript SHALL reach `osascript` on the standard input, and the daemon SHALL NOT get it, because it writes requests to its log. Such a step SHALL do what its command does: code of `js` that throws or does not parse is an error, `--first-match` says on stderr when several tabs match, at each step, each AppleScript has the time that its command gives it, the words of the step mean the same in `cmd` and in `args`, `--url=x` is `--url x`, and what stands behind `--` is text whatever it begins with, and with command pacing it waits as its command does. The marker that `SAFARI_BROWSER_MARK_TAB` asks for is the one thing it does not do: a `click` with a secret marks nothing. A step with `--first-match` and no target flag of its own cannot take one, and the message SHALL say so. A step that cannot run there (`wait` and `snapshot`, for example) SHALL be refused, by the script when it names the secret itself, before the first step when a value of the run brings it in, and at the step when a captured value contains it. The target of the run is in the arguments of `script run` already and is not looked at. In the results, in errors and in what the processes of the steps write to stderr, the value SHALL be replaced by `(secret)`, also where it is written as a string of JavaScript or of JSON, and where it lost what a step or a page takes from it: the line breaks and spaces at its ends, or its line breaks, or their kind (#493). A message that quotes a text of the page or of the script SHALL replace it before the text is cut or escaped. Two things are not found: a form that a page makes itself, such as `%20` for a space, and a part of the value. The error about a JavaScript dialog has a part when the page put the value into the dialog, because each command cuts such a text itself. A page that got the value can show it, and a file that a step writes is not searched. Whoever can start `script run`, an MCP client too, can name any environment variable of its process and give its value to a page. What is written behind the name of the script without `--arg` or `--arg-env` is refused by the reader of the command line, whose message shows it.
 
 #### Scenario: Secrets
 
@@ -166,7 +179,7 @@ A value that comes from `--arg-env` SHALL be a secret, and a parameter with `sec
 | `js` with `missing.value = $pw` on a page without `missing` | an error, and the next step does not run |
 | `fill` or `js` with `--url` and `--first-match`, two tabs match | the first tab, and one line on stderr |
 | two such steps | one line for each |
-| `fill --url=y #p $pw`, `fill --url y` in `cmd`, or `storage local` in `cmd` and `set k $pw` in `args` | runs, in the tab `y` where it is named |
+| `fill --url=y #p $pw`, `fill --url y` in `cmd`, or `storage local` in `cmd` and `set k $pw` in `args` | runs, in the tab `y` where it is named, also when it is not the first tab of its window |
 | `fill -- #p $pw`, also with `--` in `cmd`, for the password `-7up` | the field gets it |
 
 ---
