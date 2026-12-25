@@ -252,7 +252,8 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         return err.stop()
     }
 
-    /// The page is in window 202 behind the front one. The person sees Space 7 on one display and 8 on the other.
+    /// The page is in window 202 behind the front one, 101, which is here. The person sees Space 7 on one display and 8 on
+    /// the other.
     // spectra-scenario: human-emulation / The Space of a window is read / which windows count as being here
     // spectra-scenario: human-emulation / Space detection unavailable falls back to same-Space behavior / not known
     func testAWindowIsHereWhenOneOfItsSpacesIsShown() async throws {
@@ -262,12 +263,27 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
             let fake = Fake(), what = "\(String(describing: shown)) \(String(describing: of))"
             let printed = try await said {
                 try await SafariBridge.$shownSpaces.withValue({ shown }) {
-                    try await SafariBridge.$windowSpaces.withValue({ _, _ in of }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
+                    try await SafariBridge.$windowSpaces.withValue({ _, id in id == 202 ? of : [7] }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
                 }
             }
             XCTAssertEqual(printed.contains(raised), isRaised, "\(what): \(printed)")
             XCTAssertEqual(printed.contains(note), isUnknown, "\(what): \(printed)")
             XCTAssertEqual(newTabScripts(fake), isRaised ? [] : [SafariBridge.openURLInNewTabScript("https://work.example/2", window: .front, foreground: true)], what)
+        }
+        // With the front window in another Space as well a new tab would not be here either, so the page is used where it is.
+        // When its Space is not known, the tab is made, and that is said.
+        for (front, isMade) in [([9], false), ([7], true), (nil, true)] as [(Set<UInt64>?, Bool)] {
+            let fake = Fake(), what = String(describing: front)
+            let printed = try await said {
+                try await SafariBridge.$shownSpaces.withValue({ [7, 8] }) {
+                    try await SafariBridge.$windowSpaces.withValue({ _, id in id == 202 ? [9] : front }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
+                }
+            }
+            XCTAssertEqual(newTabScripts(fake).count, isMade ? 1 : 0, what)
+            XCTAssertEqual(fake.scripts.filter { $0.contains("set current tab of window id 202 to tab 2 of window id 202") }.count, isMade ? 0 : 1, what)
+            if !isMade { XCTAssertFalse(fake.scripts.contains { $0.contains("activate") || $0.contains("set index") }, "\(fake.scripts)") }
+            XCTAssertTrue(printed.contains(isMade ? "opening a new tab in the current Space" : "found the page in window 2, in a different macOS Space"), "\(what): \(printed)")
+            XCTAssertEqual(printed.contains("note: open could not tell in which macOS Space window 1 is"), front == nil, "\(what): \(printed)")
         }
         // In the front window nothing is raised over another one, so nothing is said.
         let front = try await said { try await SafariBridge.$windowSpaces.withValue({ _, _ in nil }) { try await open(["https://own.example/2", "--foreground"], on: Fake()) } }
@@ -384,6 +400,15 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(tabsMade(fake), 0)
         XCTAssertEqual(fake.scripts.filter { $0.contains("set current tab of window id 202 to tab 2") }.count, 1, "\(fake.scripts)")
         XCTAssertFalse(fake.scripts.contains { $0.contains("set index") || $0.contains("activate") }, "a window in another Space is not raised")
+    }
+
+    // spectra-scenario: navigation / Open URL with only a profile keeps the profile's current tab / no window of the profile is here
+    func testAPageIsUsedWhereItIsWhenNoWindowOfTheProfileIsHere() async throws {
+        let page = "https://work.example/2"
+        let fake = try await openInWork(page, inAnotherSpace: [202, 303], (["https://work.example/1"], [page]))
+        XCTAssertEqual(tabsMade(fake), 0)
+        XCTAssertEqual(fake.scripts.filter { $0.contains("set current tab") }.count, 0, "it is the current one there already: \(fake.scripts)")
+        XCTAssertFalse(fake.scripts.contains { $0.contains("set index") || $0.contains("activate") }, "\(fake.scripts)")
     }
 
     // spectra-scenario: navigation / The front window is in another Space and has the page / the current tab and another one

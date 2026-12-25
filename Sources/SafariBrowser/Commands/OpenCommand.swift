@@ -167,8 +167,8 @@ struct OpenCommand: AsyncParsableCommand {
             return report(match.windowID.map { .init(window: $0, tab: match.tabInWindow) }, isNew: false)
         }
         if let found = try await SafariBridge.findExactMatchingTab(url: url, profile: profile) {
-            if !found.isSpaceKnown {
-                FileHandle.standardError.write(Data("note: open could not tell in which macOS Space window \(found.match.window) is, so it is taken for one in this Space.\n".utf8))
+            if let window = found.notKnown {
+                FileHandle.standardError.write(Data("note: open could not tell in which macOS Space window \(window) is, so it is taken for one in this Space.\n".utf8))
             }
             let place = try await SafariBridge.focusExistingTab(
                 found.match,

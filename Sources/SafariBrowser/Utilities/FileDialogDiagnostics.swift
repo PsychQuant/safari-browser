@@ -16,8 +16,13 @@ enum FileDialogDiagnostics {
         return "The script that used the file dialog was stopped while the path of the file was in the clipboard. What was in the clipboard before is lost.\n"
     }
 
+    /// The two lines about the clipboard are for this program, not for the person.
+    static func withoutMarks(_ raw: String) -> String {
+        raw.split(separator: "\n", omittingEmptySubsequences: false).filter { $0 != clipboardTaken && $0 != clipboardBack }.joined(separator: "\n")
+    }
+
     static func trace(_ all: String) -> String? {
-        let raw = all.split(separator: "\n", omittingEmptySubsequences: false).filter { $0 != clipboardTaken && $0 != clipboardBack }.joined(separator: "\n")
+        let raw = withoutMarks(all)
         guard !raw.isEmpty else { return nil }
         let prefix = "file dialog trace: "
         return prefix + TerminalText.escaped(raw, limit: renderedLimit - prefix.unicodeScalars.count - 1) + "\n"

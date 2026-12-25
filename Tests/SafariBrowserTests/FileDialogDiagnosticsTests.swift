@@ -64,6 +64,19 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         }
     }
 
+    /// The error of `osascript` is all that it wrote, so what the script says to this program would be in it.
+    // spectra-scenario: file-upload / Clipboard preserved during upload / when a step after that fails
+    func testTheErrorOfAFailedScriptHasNothingAboutTheClipboard() async throws {
+        let script = withoutADialog(confirm: "error \"no button\"").replacingOccurrences(of: "log \"failed \" & e", with: "error e")
+        do {
+            try await reallyRun(script, warnWriter: { _ in })
+            XCTFail("the script fails")
+        } catch SafariBrowserError.appleScriptFailed(let message) {
+            XCTAssertTrue(message.contains("no button"), message)
+            XCTAssertFalse(message.contains(FileDialogDiagnostics.clipboardTaken) || message.contains(FileDialogDiagnostics.clipboardBack), message)
+        }
+    }
+
     // spectra-scenario: file-upload / Clipboard preserved during upload / when the time is over
     func testAScriptThatIsStoppedWithThePathInTheClipboardIsSaid() async throws {
         let script = withoutADialog(panelCloses: false, confirm: "")

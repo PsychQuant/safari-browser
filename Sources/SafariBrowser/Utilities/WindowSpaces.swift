@@ -27,11 +27,14 @@ enum WindowSpaces {
         return spaces.isEmpty || spaces.count < displays.count ? nil : Set(spaces)
     }
 
+    /// Which Spaces are asked for: the one in front (1), the others (2), and those of a full screen (4). Without the 2 a
+    /// window in another Space has none, and `open` would raise it again (#473).
+    static let everyKind: Int32 = 1 | 2 | 4
+
     /// The Spaces of a window; one that is on all desktops has several. nil when the window server names none.
     static func of(_ window: CGWindowID) -> Set<UInt64>? {
         guard let connection = symbol("CGSMainConnectionID", as: Connection.self),
               let read = symbol("CGSCopySpacesForWindows", as: OfWindows.self) else { return nil }
-        let everyKind: Int32 = 7  // the Space in front, the others, and those of a full screen
         let spaces = read(connection(), everyKind, [NSNumber(value: window)] as CFArray)?.takeRetainedValue() as? [NSNumber] ?? []
         return spaces.isEmpty ? nil : Set(spaces.map(\.uint64Value))
     }

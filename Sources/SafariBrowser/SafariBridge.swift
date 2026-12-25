@@ -862,29 +862,38 @@ enum SafariBridge {
     /// decide between revealing the existing tab and opening a new one.
     /// With `profile` (#360) only that profile's windows are searched.
     ///
-    /// A match that is not in another Space comes first. When all of them are, the one in the window that would get the
-    /// new tab, which is the first that was searched, is made current there, and the window stays where it is: a new tab
-    /// next to it would only be a second one. Else the answer is `crossSpaceNewTab`.
+    /// A match that is not in another Space comes first. When all of them are, the answer is `crossSpaceNewTab`, for a
+    /// new tab in a window that is here. When the window that would get it is in another Space as well, the first match
+    /// is made current where it is: a new tab would not be here either, and only be a second one.
     ///
-    /// `isSpaceKnown` is false when the window is raised although it could not be told whether it is in this Space (#473).
-    static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (match: TabMatch, action: FocusAction, isSpaceKnown: Bool)? {
-        let matches = findExactMatches(url: url, in: try await listAllWindows(), profile: profile)
+    /// `notKnown` is the window that is raised, or gets the new tab, although it could not be told whether it is in this
+    /// Space (#473).
+    static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (match: TabMatch, action: FocusAction, notKnown: Int?)? {
+        let windows = try await listAllWindows()
+        let matches = findExactMatches(url: url, in: windows, profile: profile)
         guard let first = matches.first else { return nil }
         let shown = shownSpaces()
         /// nil when it is not known; such a window counts as being here.
-        func isElsewhere(_ match: TabMatch) -> Bool? {
-            guard let shown, let spaces = windowSpaces(match.window, match.windowID) else { return nil }
+        func isElsewhere(_ window: Int, _ id: Int?) -> Bool? {
+            guard let shown, let spaces = windowSpaces(window, id) else { return nil }
             return spaces.isDisjoint(with: shown)
         }
         var elsewhere: Bool? = true, match = first
         for candidate in matches where elsewhere == true {
-            elsewhere = isElsewhere(candidate)
+            elsewhere = isElsewhere(candidate.window, candidate.windowID)
             if elsewhere != true { match = candidate }
         }
         // Also for the front window, which `selectFocusAction` decides without a look at its Space.
-        if elsewhere == true, match.wouldGetTheNewTab { return (match, .crossSpaceTabSwitch, true) }
-        let action = selectFocusAction(targetWindow: match.window, targetIsCurrent: match.isCurrent, isInAnotherSpace: elsewhere == true)
-        return (match, action, elsewhere != nil || action != .sameSpaceRaise)
+        if elsewhere == true {
+            // The window that `newTabWindow` of `open` names: the front one, or that of the profile.
+            let getsTheTab = windows.first { profile == nil || $0.profile == profile }
+            let isThere = match.wouldGetTheNewTab ? true : getsTheTab.flatMap { isElsewhere($0.windowIndex, $0.windowID) }
+            if isThere == true { return (match, .crossSpaceTabSwitch, nil) }
+            let action = selectFocusAction(targetWindow: match.window, targetIsCurrent: match.isCurrent, isInAnotherSpace: true)
+            return (match, action, isThere == nil ? getsTheTab?.windowIndex : nil)
+        }
+        let action = selectFocusAction(targetWindow: match.window, targetIsCurrent: match.isCurrent)
+        return (match, action, elsewhere == nil && action == .sameSpaceRaise ? match.window : nil)
     }
 
     /// One of four spatial-gradient outcomes for `open` focus-existing
@@ -898,7 +907,7 @@ enum SafariBridge {
     /// | `sameSpaceRaise` | Target is in a different window on the current Space | passively interfering (stderr warning) |
     /// | `crossSpaceNewTab` | Target is on a different macOS Space | non-interfering (new tab in current Space) |
     ///
-    /// | `crossSpaceTabSwitch` | The same, in the window the new tab would go to | passively interfering (stderr note, not raised) |
+    /// | `crossSpaceTabSwitch` | The same, and the window the new tab would go to is not in this Space either | passively interfering (stderr note, not raised) |
     ///
     /// `selectFocusAction` does not choose the last one; `findExactMatchingTab` does (#360).
     enum FocusAction: Sendable, Equatable {
@@ -967,7 +976,15 @@ enum SafariBridge {
 
     /// The Spaces of a window by its id, or by its position when the listing gave none. A test seam too.
     @TaskLocal static var windowSpaces: @Sendable (_ position: Int, _ id: Int?) -> Set<UInt64>? = { position, id in
-        id.flatMap { CGWindowID(exactly: $0) }.flatMap { WindowSpaces.of($0) } ?? spaces(ofWindowAt: position)
+        spaces(ofWindow: id, at: position)
+    }
+
+    /// A window that has an id is asked for by that alone, also when the window server knows no Space of it: at its
+    /// position there can be another window.
+    static func spaces(ofWindow id: Int?, at position: Int, byID: (CGWindowID) -> Set<UInt64>? = { WindowSpaces.of($0) },
+                       byPosition: (Int) -> Set<UInt64>? = { spaces(ofWindowAt: $0) }) -> Set<UInt64>? {
+        guard let id else { return byPosition(position) }
+        return CGWindowID(exactly: id).flatMap(byID)
     }
 
     /// Makes a tab the current one of its window and, with `raise`, brings that window and Safari to the front
@@ -5324,11 +5341,16 @@ enum SafariBridge {
         return try await PerformanceTrace.spanAsync(.fileDialog) {
             if let fileDialogStandIn { return try await fileDialogStandIn(script) }
             let writer = FileDialogDiagnostics.writer(warnWriter)
-            return try await runShell("/usr/bin/osascript", ["-e", script], timeout: timeout,
-                                      stderrWriter: { raw in
-                if let line = FileDialogDiagnostics.trace(raw) { writer(line) }
-                if let line = FileDialogDiagnostics.lostClipboard(raw) { writer(line) }
-            })
+            do {
+                return try await runShell("/usr/bin/osascript", ["-e", script], timeout: timeout,
+                                          stderrWriter: { raw in
+                    if let line = FileDialogDiagnostics.trace(raw) { writer(line) }
+                    if let line = FileDialogDiagnostics.lostClipboard(raw) { writer(line) }
+                })
+            } catch SafariBrowserError.appleScriptFailed(let message) {
+                // The error is all that `osascript` wrote, what the script logged for this program included.
+                throw SafariBrowserError.appleScriptFailed(FileDialogDiagnostics.withoutMarks(message))
+            }
         }
     }
 

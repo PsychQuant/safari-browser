@@ -18,6 +18,17 @@ final class WindowSpacesTests: XCTestCase {
         XCTAssertTrue(ids.contains { SafariBridge.windowSpaces(1, Int($0)) != nil })
         XCTAssertNotNil(SafariBridge.shownSpaces())
         XCTAssertNil(WindowSpaces.of(CGWindowID.max), "no window has this number")
+        // A window on the screen has a Space with less, and one in another Space does not. No test can make such a window.
+        XCTAssertEqual(WindowSpaces.everyKind, 7)
+    }
+
+    // spectra-scenario: human-emulation / The Space of a window is read / which window is asked for
+    func testAWindowWithAnIdIsNotLookedForAtItsPosition() {
+        for (id, known, expected, asked) in [(42, [7], [7], []), (42, nil, nil, []), (-1, [7], nil, []), (nil, [7], [9], [2])] as [(Int?, Set<UInt64>?, Set<UInt64>?, [Int])] {
+            var positions: [Int] = []
+            let spaces = SafariBridge.spaces(ofWindow: id, at: 2, byID: { $0 == 42 ? known : nil }, byPosition: { positions.append($0); return [9] })
+            XCTAssertEqual(spaces, expected, "\(String(describing: id)) \(String(describing: known))"); XCTAssertEqual(positions, asked, "\(String(describing: id))")
+        }
     }
 
     // spectra-scenario: human-emulation / The Space of a window is read / two displays
