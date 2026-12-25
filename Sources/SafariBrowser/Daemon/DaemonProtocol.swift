@@ -4,9 +4,9 @@ import Foundation
 ///
 /// Section 5 of `daemon-security-hardening` evolves the version
 /// representation from a bare semver string to a structured
-/// `(semver, commit, dirty, vendor)` quadruple. The handshake
-/// emitted as the first line on every new connection now carries
-/// all four fields so the comparison can refuse to match when:
+/// `(semver, commit, dirty, vendor)` quadruple, and #320 adds the binary
+/// itself (`image`). When both sides name their binary, that alone decides.
+/// Where one does not, the four fields do, and refuse to match when:
 ///
 /// - **Either side reports `dirty: true`** (uncommitted changes on the
 ///   build that produced the binary). This prevents a WIP daemon from
@@ -40,6 +40,38 @@ enum DaemonProtocol {
         let commit: String
         let dirty: Bool
         let vendor: Vendor
+        /// The `LC_UUID` of the running binary (#320): 32 lowercase hexadecimal digits. The four fields above describe
+        /// the git tree; this describes what was built from it. nil from a daemon of before, or when a field above was
+        /// set by hand. Only ever ADD fields here: a CLI from #304 on must be able to read them to stop this daemon.
+        let image: String?
+
+        init(semver: String, commit: String, dirty: Bool, vendor: Vendor, image: String? = nil) {
+            self.semver = semver
+            self.commit = commit
+            self.dirty = dirty
+            self.vendor = vendor
+            self.image = image
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            semver = try fields.decode(String.self, forKey: .semver)
+            commit = try fields.decode(String.self, forKey: .commit)
+            dirty = try fields.decode(Bool.self, forKey: .dirty)
+            vendor = try fields.decode(Vendor.self, forKey: .vendor)
+            guard fields.contains(.image) else { image = nil; return }
+            let text = try fields.decode(String.self, forKey: .image)
+            guard text.utf8.count == 32, text.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                throw DecodingError.dataCorruptedError(forKey: .image, in: fields, debugDescription: "Image must be 32 lowercase hexadecimal digits")
+            }
+            image = text
+        }
+
+        /// `description`, and the start of the image when the stamp alone does not tell the two sides apart.
+        func description(besides other: Version) -> String {
+            guard description == other.description, let image else { return description }
+            return "\(description) binary \(image.prefix(8))"
+        }
 
         /// Human-readable rendering used in error messages and stderr
         /// fallback warnings. Format mirrors `git describe --dirty`
@@ -77,8 +109,13 @@ enum DaemonProtocol {
     /// Before #304 the variables were the only source; nothing set them, every
     /// process reported `1.0.0+unknown(source)` and an old daemon silently
     /// served a new CLI. An unstamped build (`unknown`) still starts from that
-    /// default, so unstamped builds cannot be told apart (#320).
-    static func resolveCurrentVersion(env: [String: String], buildVersion: String = BuildVersion.value) -> Version {
+    /// default; the image tells unstamped builds apart (#320).
+    ///
+    /// A variable names an identity by hand, so it leaves the image out: with it the binary would decide and the
+    /// variable would do nothing. An image that cannot be read is left out as well, never replaced by a value that two
+    /// builds could share.
+    static func resolveCurrentVersion(env: [String: String], buildVersion: String = BuildVersion.value,
+                                      image: () throws -> String = MCPWorkerContext.currentImageIdentifier) -> Version {
         // The stamp is the base; each non-empty variable overrides its own field
         // only (verify round 1: an all-or-nothing override discarded the stamp).
         let base = identity(fromBuildVersion: buildVersion)
@@ -99,7 +136,10 @@ enum DaemonProtocol {
         } else {
             vendor = base.vendor
         }
-        return Version(semver: semver, commit: commit, dirty: dirty, vendor: vendor)
+        // A `DIRTY` that changes nothing names no identity.
+        let named = ["SEMVER", "COMMIT", "VENDOR"].contains { env["SAFARI_BROWSER_BUILD_\($0)"]?.nonEmpty != nil }
+            || ["1", "0"].contains(env["SAFARI_BROWSER_BUILD_DIRTY"])
+        return Version(semver: semver, commit: commit, dirty: dirty, vendor: vendor, image: named ? nil : try? image())
     }
 
     /// A stamped `BuildVersion` (`git describe --tags --match 'v[0-9]*' --always
@@ -148,16 +188,16 @@ enum DaemonProtocol {
     }
 
     /// The stderr note `daemon status` prints when the daemon's identity does
-    /// not match this CLI's, or nil when they match. A dirty CLI runs every
-    /// command except `daemon stop` and `daemon status` stateless, so
-    /// restarting the daemon cannot help it; say so instead (verify round 2).
+    /// not match this CLI's, or nil when they match. A dirty CLI without an
+    /// image matches no daemon, so restarting one cannot help it; say so
+    /// instead (verify round 2).
     static func mismatchNote(daemon: Version, client: Version) -> String? {
         guard !versionsMatch(server: daemon, client: client) else { return nil }
-        let both = "daemon \(daemon.description), this CLI \(client.description)"
-        if client.dirty {
+        let both = "daemon \(daemon.description(besides: client)), this CLI \(client.description(besides: daemon))"
+        if client.dirty, client.image == nil {
             return "note: this CLI is a dirty build (\(both)); a dirty build runs every command stateless except daemon stop and daemon status, so restarting the daemon does not help"
         }
-        if daemon.dirty {
+        if daemon.dirty, daemon.image == nil {
             return "note: this daemon was started by a dirty build (\(both)); commands fall back to stateless until it is restarted with daemon stop and daemon start"
         }
         return "note: this daemon runs another build (\(both)); commands fall back to stateless until it is restarted with daemon stop and daemon start"
@@ -170,12 +210,14 @@ enum DaemonProtocol {
         env: ProcessInfo.processInfo.environment
     )
 
-    /// Spec rule: matched iff (a) semver and commit equal, AND (b)
+    /// Spec rule (#320): when both sides name their binary, they match iff it
+    /// is the same one. Otherwise (a) semver and commit equal, AND (b)
     /// neither side dirty, AND (c) vendor equal. Any single failure
     /// surfaces as mismatch. The dirty rule is asymmetric in spirit
     /// but symmetric in implementation — the rule about WIP daemons
     /// applies regardless of which side carries the local mods.
     static func versionsMatch(server: Version, client: Version) -> Bool {
+        if let one = server.image, let other = client.image { return one == other }
         if server.dirty || client.dirty { return false }
         if server.vendor != client.vendor { return false }
         return server.semver == client.semver && server.commit == client.commit
@@ -243,15 +285,14 @@ enum DaemonProtocol {
     /// instances supply their reader limit; nil preserves legacy fixtures.
     static func encodeHandshake(version: Version = currentVersion, maxRequestLineBytes: Int? = nil,
                                 capabilities: [String] = []) -> Data {
-        var proto: [String: Any] = [
-            "name": "persistent-daemon",
-            "version": [
-                "semver": version.semver,
-                "commit": version.commit,
-                "dirty": version.dirty,
-                "vendor": version.vendor.rawValue,
-            ] as [String: Any],
+        var identity: [String: Any] = [
+            "semver": version.semver,
+            "commit": version.commit,
+            "dirty": version.dirty,
+            "vendor": version.vendor.rawValue,
         ]
+        if let image = version.image { identity["image"] = image }
+        var proto: [String: Any] = ["name": "persistent-daemon", "version": identity]
         if let maxRequestLineBytes {
             precondition(maxRequestLineBytes > 0)
             proto["maxRequestLineBytes"] = String(maxRequestLineBytes)
@@ -269,19 +310,7 @@ enum DaemonProtocol {
     /// vendor all return nil so the client treats the daemon as
     /// incompatible and falls back).
     static func decodeHandshakeVersion(_ line: Data) -> Version? {
-        guard
-            let obj = try? JSONSerialization.jsonObject(with: line, options: []) as? [String: Any],
-            let proto = obj["protocol"] as? [String: Any],
-            let versionDict = proto["version"] as? [String: Any],
-            let semver = versionDict["semver"] as? String,
-            let commit = versionDict["commit"] as? String,
-            let dirty = versionDict["dirty"] as? Bool,
-            let vendorRaw = versionDict["vendor"] as? String,
-            let vendor = Vendor(rawValue: vendorRaw)
-        else {
-            return nil
-        }
-        return Version(semver: semver, commit: commit, dirty: dirty, vendor: vendor)
+        decodeHandshake(line)?.version
     }
 }
 
