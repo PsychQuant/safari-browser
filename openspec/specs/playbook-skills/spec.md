@@ -2,9 +2,9 @@
 
 ## Purpose
 
-Define the naming convention, frontmatter schema, and discovery contract for **site-specific playbook skills** that extend the main `safari-browser` skill with domain knowledge (e.g., "how to upload audio to Plaud via Safari", "how to star a GitHub repo when logged in vs logged out").
+Define the naming convention, frontmatter schema, and discovery contract for **playbook skills** that extend the main `safari-browser` skill with domain knowledge (e.g., "how to upload audio to Plaud via Safari", "how to star a GitHub repo when logged in vs logged out"). Most are about one site; a few are about a kind of page that many sites have, such as a form.
 
-Playbook skills are siblings of the main `safari-browser` skill inside the same plugin (or `~/.claude/skills/` for user-local overrides) and follow the `safari-<site>-<action>` naming pattern so Claude Code's native skill loader auto-surfaces them on organic natural-language intent. This capability codifies the convention as normative requirements; the main `safari-browser` skill serves as the default playbook-free fallback, and each playbook skill narrows scope to a single site + flow.
+Playbook skills are siblings of the main `safari-browser` skill inside the same plugin (or `~/.claude/skills/` for user-local overrides) and follow the naming pattern `safari-<site>-<action>`, or `<kind>-<action>` for a kind of page, so Claude Code's native skill loader auto-surfaces them on organic natural-language intent. This capability codifies the convention as normative requirements; the main `safari-browser` skill serves as the default playbook-free fallback, and each playbook skill narrows scope to one flow, on a single site or on one kind of page.
 
 Design context: originally proposed as `domain-skills-structure` (inspired by `browser-use/browser-harness`'s `domain-skills/<site>/*.md` layout) under tracking issue #32 Wave 1 G1; renamed during propose phase to `playbook-skills-convention` to emphasize the convention nature rather than a directory structure. During apply, the `description` constraint was relaxed from "single sentence" to "≤200 chars with optional trigger/use-case phrases" to match Claude Code community conventions — see Requirement: Frontmatter contract below for the normative statement.
 
@@ -12,7 +12,25 @@ Design context: originally proposed as `domain-skills-structure` (inspired by `b
 
 ### Requirement: Playbook skill directory naming
 
-Each site-specific playbook SHALL be a Claude Code skill living in `psychquant-claude-plugins/plugins/safari-browser/skills/` as a sibling of the main `safari-browser` skill. The directory name SHALL follow the pattern `safari-<site>-<action>`, where `<site>` is the lowercase kebab-case fragment of the target website's domain and `<action>` is a lowercase verb describing the operation.
+Each playbook SHALL be a Claude Code skill living in `psychquant-claude-plugins/plugins/safari-browser/skills/` as a sibling of the main `safari-browser` skill. The directory name of a playbook about one site SHALL follow the pattern `safari-<site>-<action>`, where `<site>` is the lowercase kebab-case fragment of the target website's domain and `<action>` is a lowercase verb describing the operation.
+
+A playbook about a kind of page that many sites have SHALL be named `<kind>-<action>`, where `<kind>` is a lowercase plural noun (#290). Its steps are for any site that has such a page; where one service needs steps of its own, the playbook has them beside the others. These playbooks are a closed list, not to be extended by similarity; another one needs a change of this specification. The list is: `forms-fill`. Such a name needs no `safari-` prefix, because a skill of a plugin is also known by the name of the plugin (`safari-browser:forms-fill`) and its description names its backend.
+
+No executable check: the skills are not in this repository. In the plugin repository, `test_each_playbook_has_a_name_that_the_convention_has` of `tests/safari-browser/test_guidance.py` fails for a name that is neither of the first pattern nor on the list.
+
+#### Scenario: A playbook for a kind of page
+
+- **WHEN** a contributor submits a playbook without the `safari-` prefix
+- **THEN** reviewers SHALL accept the name only if the list above has it
+
+The names that follow show it:
+
+| Directory | Accepted |
+| --------- | -------- |
+| `forms-fill` | yes, on the list |
+| `safari-plaud-upload` | yes, one site |
+| `tables-export` | no, not on the list |
+| `plaud-upload` | no, one site without the prefix |
 
 #### Scenario: Valid playbook directory name
 
@@ -163,7 +181,9 @@ code:
 ---
 ### Requirement: User-local playbook override via native Claude Code mechanism
 
-A user SHALL be able to place a personal playbook at `~/.claude/skills/safari-<site>-<action>/SKILL.md` that conforms to the same naming, frontmatter, and structure requirements as plugin-hosted playbooks. The system SHALL NOT implement any custom override, merging, or precedence logic beyond what Claude Code natively provides.
+A user SHALL be able to place a personal playbook at `~/.claude/skills/safari-<site>-<action>/SKILL.md` that conforms to the same naming, frontmatter, and structure requirements as plugin-hosted playbooks. One about a kind of page can be named `<kind>-<action>`; the closed list of these names is for the plugin (#290). The system SHALL NOT implement any custom override, merging, or precedence logic beyond what Claude Code natively provides.
+
+No executable check: a personal playbook is in neither repository, and Claude Code's skill loader decides what is loaded. The sentence about `<kind>-<action>` only says what a user is free to do.
 
 #### Scenario: User creates a private playbook for an internal site
 
@@ -185,20 +205,45 @@ code:
 ---
 ### Requirement: Main safari-browser skill references playbooks
 
-The main `psychquant-claude-plugins/plugins/safari-browser/skills/safari-browser/SKILL.md` SHALL include a `## Playbooks` section that: (a) describes the `safari-<site>-<action>` naming convention in one sentence, (b) lists the current seed playbook names, and (c) documents the user-local override path at `~/.claude/skills/safari-<site>-<action>/SKILL.md`.
+The main `psychquant-claude-plugins/plugins/safari-browser/skills/safari-browser/SKILL.md` SHALL include a `## Playbooks` section that: (a) describes the `safari-<site>-<action>` and `<kind>-<action>` naming convention in one sentence, (b) lists the current playbook names, and (c) documents the user-local override path at `~/.claude/skills/safari-<site>-<action>/SKILL.md`.
+
+No executable check: the skills are not in this repository. In the plugin repository, `test_the_main_skill_lists_every_playbook` of `tests/safari-browser/test_guidance.py` checks the two patterns, the name of every playbook and the override path.
 
 #### Scenario: Main skill exposes playbook entry point
 
 - **WHEN** a user reads the main `safari-browser` skill
-- **THEN** the `## Playbooks` section is visible near the end of the document and contains the naming convention, seed list, and override path
+- **THEN** the `## Playbooks` section is visible near the end of the document and contains the naming convention, the name of every current playbook, and the override path
 
 #### Scenario: Main skill does not duplicate the full convention
 
 - **WHEN** a reviewer compares the main skill's `## Playbooks` section with `openspec/specs/playbook-skills/spec.md`
 - **THEN** the main skill contains only the summary described above; the full convention lives in the spec
 
+
 <!-- @trace
 source: playbook-skills-convention
 updated: 2026-04-21
 code:
 -->
+
+---
+### Requirement: The playbook for forms
+
+The playbook `forms-fill` SHALL have steps of its own for Google Forms and for an ordinary HTML form, because a choice is made, read back and confirmed in different ways (#290). For each answer it SHALL read the whole value back from the field itself; the page snapshot shows no text of a paragraph question and only the beginning of a long answer. In both kinds of forms it SHALL look for a CAPTCHA before the form is sent, in the HTML of the form and by a count of elements that belong to one, because the snapshot prints no names, pictures or frames. After sending, it SHALL read the result in the tab that has it, and not in whichever tab the window shows: for an ordinary form that tab is named by its window and its position there, because the answer often has another address, and the text of the page is read too, because the snapshot leaves out a text of 200 characters and more; a Google Form keeps the form ID in its address and is named by that. A control for which no way is known, such as a dropdown of Google Forms, SHALL be left to the user. A CAPTCHA, or another check that a person is there, SHALL be left to the user together with the sending that it belongs to, also when the code stands on the page as text.
+
+No executable check: the skills are in the plugin repository, where `test_the_form_playbook_covers_both_kinds_and_leaves_captchas_to_the_user` of `tests/safari-browser/test_guidance.py` checks the two sets of steps, how a CAPTCHA is looked for before the filling in, that the field and the button are handed over together, and which tab the result is read in; `test_the_form_playbook_leaves_to_the_user_what_is_theirs` checks that both kinds of forms have the same search for a CAPTCHA before the button; and `test_an_answer_is_read_back_from_the_field_that_it_went_into` checks the command that reads each answer back.
+
+#### Scenario: A form with a CAPTCHA
+
+- **WHEN** the form has a field for a CAPTCHA
+- **THEN** the playbook fills in and checks the other fields, and hands that field and the button to the user
+
+Who does what:
+
+| Part of the form | Done by |
+| ---------------- | ------- |
+| name, session, country | the playbook, each read back |
+| the code that the page shows as text | the user |
+| a check in a frame, or a field that only its name in the HTML tells to be one | the user |
+| the button of a form with such a code | the user |
+| the button of a form without one | the playbook, if the request authorizes the sending |
