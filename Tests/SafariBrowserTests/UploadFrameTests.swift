@@ -257,7 +257,41 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(UploadFrame.read(upTo: 100, from: piece), Data((7..<10).map { UInt8($0) }))
     }
 
+    /// The files are there and go through the command. What cannot be read tells when it is said: the size is refused before
+    /// the file is read, and the warning comes after it was.
     // spectra-scenario: file-upload / A field in a same-origin frame / a file above 5 MB
+    func testFilesOf5And6And11MB() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for megabytes in [5, 6, 11] {
+            let file = folder.appendingPathComponent("\(megabytes)")
+            try Data(count: megabytes * 1_048_576).write(to: file)
+            for readable in [true, false] {
+                try FileManager.default.setAttributes([.posixPermissions: readable ? 0o600 : 0], ofItemAtPath: file.path)
+                for options in [["--js", "--frame", "#gone"], ["--js"], []] {
+                    let page = page(), err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO), what = "\(megabytes) MB, readable: \(readable), \(options)"
+                    page.forced = { _ in "" } // nothing the command can go on with
+                    var failure = "", asked = 0
+                    page.beforeRun = { if $0.contains("do JavaScript") { asked += 1 } }
+                    err.start()
+                    do {
+                        // With --js the size is refused when the command is parsed.
+                        let command = try UploadCommand.parse(["#top", file.path] + options)
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) { try await command.run() }
+                        XCTFail(what)
+                    } catch { failure = UploadCommand.message(for: error) }
+                    let said = err.stop()
+                    XCTAssertEqual(asked > 0, megabytes < 11 && readable, "\(what): \(failure)")
+                    XCTAssertEqual(said.contains("File is 6.0 MB"), megabytes == 6 && readable, "\(what): \(said)")
+                    XCTAssertFalse(said.contains("--native"), "\(what): \(said)")
+                    XCTAssertEqual(failure.contains("capped at 10 MB (file is 11.0 MB)"), megabytes == 11, "\(what): \(failure)")
+                    XCTAssertEqual(failure.contains("safari-browser upload --native"), megabytes == 11 && !options.contains("--frame"), "\(what): \(failure)")
+                }
+            }
+        }
+    }
+
     /// 5 to 10 MB is slow and more is refused, and `--native` is no way out inside a frame.
     func testTheAdviceAboutABigFileFitsTheFrame() throws {
         let inFrame = try UploadCommand.parse(["input", "/no/such/file", "--js", "--frame", "iframe"])
@@ -282,14 +316,16 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
             return try XCTUnwrap(text.split(separator: "\n").first { $0.contains("safari-browser upload --native") }).trimmingCharacters(in: .whitespaces)
         }
         let selector = #"input[name="f"]"#
-        for path in ["/no/such/a b.bin", #"/no/such/$(printf x)`printf y`"z"'\.bin"#, "/no/such/'", "/no/such/報告.bin"] {
+        for path in ["/no/such/a b.bin", #"/no/such/$(printf x)`printf y`"z"'\.bin"#, "/no/such/'", "/no/such/報告.bin", "-big.bin", "/no/such/x'\u{301};echo INJECTED;'", "/no/such/'\u{FF9E}"] {
             let line = try suggested(selector, path)
-            XCTAssertTrue(line.hasSuffix(" --url <pattern>"), line)
-            let words = line.dropFirst("safari-browser ".count).dropLast(" --url <pattern>".count)
-            let read = try await SafariBridge.runShell("/bin/sh", ["-c", "for w in \(words); do printf '%s\\n' \"$w\"; done"])
-            XCTAssertEqual(read.components(separatedBy: "\n"), ["upload", "--native", selector, path], line)
+            let words = line.replacingOccurrences(of: "<pattern>", with: "example.com").dropFirst("safari-browser ".count)
+            let read = try await SafariBridge.runShell("/bin/sh", ["-c", "for w in \(words); do printf '%s\\n' \"$w\"; done"]).components(separatedBy: "\n")
+            XCTAssertEqual(read.map { Array($0.utf8) }, ["upload", "--native", "--url", "example.com", "--", selector, path].map { Array($0.utf8) }, line)
+            // The command takes them for what they are, also a name that looks like an option.
+            let again = try UploadCommand.parse(Array(read.dropFirst()))
+            XCTAssertEqual([again.selector, again.filePath], [selector, path])
         }
-        XCTAssertEqual(try suggested("input", "/no/such/a\nb.bin"), "safari-browser upload --native 'input' <file> --url <pattern>")
+        XCTAssertEqual(try suggested("input", "/no/such/a\nb.bin"), "safari-browser upload --native --url <pattern> -- 'input' <file>")
     }
 
     /// The size is that of the file that is read. A link can be pointed at another one after it was checked.

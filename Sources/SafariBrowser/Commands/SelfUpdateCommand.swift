@@ -133,7 +133,7 @@ enum SelfUpdateRunner {
         let safe = !flat.isEmpty && flat.unicodeScalars.allSatisfy {
             $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._-/".unicodeScalars.contains($0))
         }
-        return safe ? flat : "'" + flat.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return safe ? flat : flat.singleQuotedForShell
     }
 
     static func humanLine(_ r: SelfUpdateCheckResult) -> String? {

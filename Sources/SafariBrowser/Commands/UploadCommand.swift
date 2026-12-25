@@ -190,7 +190,7 @@ struct UploadCommand: AsyncParsableCommand {
 
                 For larger files use --native (which now accepts --url / --tab / --document via the \
                 native-path resolver, #26):
-                  safari-browser upload --native \(Self.shellQuoted(selector) ?? "<selector>") \(Self.shellQuoted(filePath) ?? "<file>") --url <pattern>
+                  safari-browser upload --native --url <pattern> -- \(Self.shellQuoted(selector) ?? "<selector>") \(Self.shellQuoted(filePath) ?? "<file>")
 
                 --native needs the Accessibility permission. It brings Safari to the front and takes the keyboard
                 for about a second, so an agent should ask the person first.
@@ -204,7 +204,7 @@ struct UploadCommand: AsyncParsableCommand {
     /// nil for a text with a line break or another control character, which a line that is printed cannot show.
     static func shellQuoted(_ text: String) -> String? {
         guard !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
-        return "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return text.singleQuotedForShell
     }
 
     /// #494: the file goes in through JavaScript, whatever permissions there are. The file dialog brings Safari to the
