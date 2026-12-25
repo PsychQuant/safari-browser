@@ -46,6 +46,11 @@ The system SHALL provide a Makefile with a `build` target that runs `swift build
 - **AND** the second run stamps the version of the tree without the first run's stamp, so not `-dirty` because of it
 - **AND** when both have ended, `Sources/SafariBrowser/BuildVersion.swift` has its tracked placeholder content again
 
+#### Scenario: No lock can be taken
+
+- **WHEN** the lock file cannot be opened, or a lock cannot be taken on it for another reason than that another run has it (a file system without such locks, no `perl`)
+- **THEN** the stamping run says so and exits non-zero, does not change `Sources/SafariBrowser/BuildVersion.swift`, and does not run the build
+
 #### Scenario: A stamp left by a killed build does not outlive the next build
 
 - **GIVEN** a stamping run that was killed with SIGKILL, which no trap sees, so its stamp was left in the tree
