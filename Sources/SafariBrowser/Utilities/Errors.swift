@@ -39,7 +39,7 @@ enum SafariBrowserError: LocalizedError {
     case systemEventsNotResponding(underlying: String)
     case documentNotFound(pattern: String, availableDocuments: [String])
     /// `url` is already redacted by whoever builds the error (#227): the payload is what a daemon's
-    /// wire error and log line print, and they do not go through `errorDescription`.
+    /// log line prints, which does not go through `errorDescription`.
     /// #370: `windowIDs` is nil when the candidates were not narrowed by `--profile`. Under `--profile` it holds
     /// one element per match, in the order of `matches`: the id of that match's window, or nil for an enumeration
     /// record without one. `windowIndex` stays Safari's own number, which `--window N` does not take under

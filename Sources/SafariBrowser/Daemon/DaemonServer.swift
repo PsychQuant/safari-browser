@@ -1352,7 +1352,10 @@ enum DaemonServer {
                 emitLog(work, result: result, error: nil)
                 return Reply(bytes: response, outcome: .result)
             } catch {
-                let response = encodeError(requestId: requestId, code: .handlerError, message: "\(error)",
+                // An error that has a text for people is sent as that text, the one that the command prints without
+                // the daemon (#379). The log keeps the error itself.
+                let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                let response = encodeError(requestId: requestId, code: .handlerError, message: text,
                                            diagnostics: context.diagnostics, timing: context.errorTiming)
                 emitLog(work, result: nil, error: "\(error)")
                 return Reply(bytes: response, outcome: .handlerError)
