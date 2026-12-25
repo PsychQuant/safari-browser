@@ -176,6 +176,8 @@ code:
 
 A user SHALL be able to place a personal playbook at `~/.claude/skills/safari-<site>-<action>/SKILL.md` that conforms to the same naming, frontmatter, and structure requirements as plugin-hosted playbooks. One about a kind of page can be named `<kind>-<action>`; the closed list of these names is for the plugin (#290). The system SHALL NOT implement any custom override, merging, or precedence logic beyond what Claude Code natively provides.
 
+No executable check: a personal playbook is in neither repository, and Claude Code's skill loader decides what is loaded. The sentence about `<kind>-<action>` only says what a user is free to do.
+
 #### Scenario: User creates a private playbook for an internal site
 
 - **WHEN** a user writes `~/.claude/skills/safari-internal-wiki-login/SKILL.md` for a company-internal wiki not present in the plugin
