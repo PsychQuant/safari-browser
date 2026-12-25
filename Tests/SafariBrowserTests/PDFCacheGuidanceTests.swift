@@ -151,6 +151,7 @@ final class PDFCacheGuidanceTests: XCTestCase {
     func testAFileMissPointsAtTheListingOfThoseFiles() {
         let text = message { try PDFCacheSelection.select(fileName: "a.pdf", from: []) }
         XCTAssertTrue(text.contains("pdf-cache list --source webkit-pdfs"), text)
+        XCTAssertTrue(text.contains("the newest 50 unless --limit N is given"), text)
         XCTAssertFalse(text.contains("A tab is matched"), text)
     }
 

@@ -204,6 +204,7 @@ for a in "$@"; do
 done
 # FAKE_TOOLCHAIN_HOOK runs when the version is asked for, which is first done between the clone and the build.
 if [ "$1" = --version ]; then
+  echo "version-dir $(pwd -P)" >> "$FAKE_LOG"
   [ -n "${FAKE_TOOLCHAIN_HOOK:-}" ] && { LIVE="$(dirname "$FAKE_LOG")/repo" /bin/bash -c "$FAKE_TOOLCHAIN_HOOK" || exit 1; }
   V="${FAKE_SWIFT_VERSION:-9.9}"; [ -n "${FAKE_SWIFT_VERSION_AFTER:-}" ] && [ -d "$FAKE_BIN_PATH" ] && V="$FAKE_SWIFT_VERSION_AFTER"
   printf 'Apple Swift version %s\nTarget: arm64-apple-macosx\n' "$V"; exit 0
@@ -321,7 +322,7 @@ EOF
   cat > "$1/xcrun" <<'EOF'
 #!/bin/bash
 echo "xcrun $*" >> "$FAKE_LOG"
-[ "$*" = "--sdk macosx --show-sdk-version" ] && { [ -d "$FAKE_BIN_PATH" ] && echo "${FAKE_SDK_AFTER:-27.0}" || echo 27.0; exit 0; }
+[ "$*" = "--sdk macosx --show-sdk-version" ] && { echo "version-dir $(pwd -P)" >> "$FAKE_LOG"; [ -d "$FAKE_BIN_PATH" ] && echo "${FAKE_SDK_AFTER:-27.0}" || echo 27.0; exit 0; }
 [ "$1" = notarytool ] || exit 64
 case "$2" in
   history)
@@ -1417,6 +1418,12 @@ assert_has "29l the refusal shows both" "Apple Swift version 9.9" "$C/stderr"
 assert_has "29l the refusal shows both (after)" "Apple Swift version 10.0" "$C/stderr"
 assert_lacks "29l nothing was signed" "codesign --force" "$C/calls.log"
 
+# ... and it is asked for where the build runs: a tool can choose the toolchain by the folder
+C="$(new_case toolchain-of-the-clone)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_eq "29l the compiler and the SDK are asked for twice" 4 "$(grep -c '^version-dir ' "$C/calls.log")"
+assert_eq "29l and in the folder of the build" "$(sed -n 's/^build-dir //p' "$C/calls.log")" "$(sed -n 's/^version-dir //p' "$C/calls.log" | sort -u)"
+
 C="$(new_case sdk-switched)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" FAKE_SDK_AFTER=28.0
 assert_refused "29l another SDK after the build is refused" "$RC"
@@ -1458,6 +1465,11 @@ C="$(new_case dist-in-checkout)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.build/release-checkout/dist
 assert_refused "29b a DIST_DIR inside the release checkout is refused" "$RC"
 assert_has "29b the refusal names DIST_DIR" "DIST_DIR is inside" "$C/stderr"
+C="$(new_case dist-in-build)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.build/out
+assert_refused "29b a DIST_DIR that a clean build takes away is refused" "$RC"
+assert_has "29b the refusal says why" "DIST_DIR is inside .build" "$C/stderr"
+nothing_built "29b (.build)" "$C"
 
 # ... also under another spelling, on a file system that takes both for the same
 C="$(new_case dist-in-checkout-case)"
@@ -1765,24 +1777,38 @@ for ORIGIN in /x/ghq/github.com/o/r https://example.com/github.com/o/r github.co
   assert_lacks "32d and names no repository ($ORIGIN)" "--repo o/r" "$C/stdout"
 done
 N=0
-for ORIGIN in https://github.com/o/r ssh://git@github.com/o/r.git github.com:o/r https://user@github.com/o/r/; do
+for ORIGIN in https://github.com/o/r ssh://git@github.com/o/r.git github.com:o/r https://user@github.com/o/r/ \
+              https://GitHub.com/o/r git@GitHub.com:o/r.git ssh://git@github.com:22/o/r.git https://github.com:443/o/r; do
   N=$((N + 1)); C="$(new_case "origin-github-$N")"
   "$REAL_GIT" -C "$C/repo" remote add origin "$ORIGIN"
   run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
   assert_has "32d $ORIGIN is the repository o/r" "--repo o/r" "$C/stdout"
 done
+# ... whose name keeps its letters, and a port that is none is not one
+C="$(new_case origin-letters)"
+"$REAL_GIT" -C "$C/repo" remote add origin https://github.com/Owner/Repo
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+grep -Fq -- "--repo Owner/Repo" "$C/stdout" && ok "32d the name of the repository keeps its letters" || fail "32d the name of the repository keeps its letters" "$(grep 'gh release' "$C/stdout")"
+C="$(new_case origin-port)"
+"$REAL_GIT" -C "$C/repo" remote add origin https://github.com:x/o/r
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" NOTARIZE=1
+grep 'gh release create' "$C/stdout" > "$C/gh-line"
+assert_has "32d the command that makes the release is printed" "gh release create" "$C/gh-line"
+assert_lacks "32d https://github.com:x/o/r names no repository" "--repo" "$C/gh-line"
 assert_has "32d the look at the keychain profile, which asks Apple, is said" "keychain profile" "$C/stdout"
 
-# 33. a guard binary older than the policy it is built from (the script run without make)
-C="$(new_case stale-guard)"
-mkdir -p "$C/repo/Sources/SafariBrowser/Utilities"
-echo 'let p = 1' > "$C/repo/Sources/SafariBrowser/Utilities/SignatureAssessment.swift"
-(cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m policy && "$REAL_GIT" tag -d v1.2.3 >/dev/null && "$REAL_GIT" tag v1.2.3)
-touch -t 200001010000 "$C/shims/fake-verify"
-run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
-assert_refused "33 an out-of-date signature guard is refused" "$RC"
-assert_has "33 the refusal says so" "older than" "$C/stderr"
-nothing_built "33" "$C"
+# 33. a guard binary older than one of the three files it is built from (the script run without make)
+for GUARD_SOURCE in Sources/SafariBrowser/Utilities/SignatureAssessment.swift scripts/verify-install-signature.swift scripts/build-signature-guard.py; do
+  C="$(new_case "stale-guard-${#GUARD_SOURCE}")"
+  mkdir -p "$C/repo/$(dirname "$GUARD_SOURCE")"
+  echo 'let p = 1' > "$C/repo/$GUARD_SOURCE"
+  (cd "$C/repo" && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m policy && "$REAL_GIT" tag -d v1.2.3 >/dev/null && "$REAL_GIT" tag v1.2.3)
+  touch -t 200001010000 "$C/shims/fake-verify"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+  assert_refused "33 a signature guard older than $GUARD_SOURCE is refused" "$RC"
+  assert_has "33 the refusal says so ($GUARD_SOURCE)" "is older than $GUARD_SOURCE" "$C/stderr"
+  nothing_built "33 ($GUARD_SOURCE)" "$C"
+done
 
 # 23 needs this tree to be a git checkout; a source archive has no .git (the same case
 # Tests/repository-tracking-test.py skips on purpose)

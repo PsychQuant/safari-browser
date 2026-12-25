@@ -16,9 +16,10 @@ command -v perl > /dev/null || { echo "strict-build: needs perl to read the outp
 cd "$(dirname "$0")/.." || exit 2
 STRICT=.build/strict
 LISTING=
-# One run at a time in a checkout: they share the folder. The lock is on this file and ends with the process,
-# however it ends; the builds do not inherit it (9<&- below).
-exec 9< scripts/strict-build.sh || exit 2
+# One run at a time in a checkout: they share the folder. The lock is on the folder of the checkout: git replaces this
+# file when it changes, and `make clean` deletes .build. It ends with the process, however it ends; the builds do not
+# inherit it (9<&- below).
+exec 9< . || exit 2
 perl -e 'use Fcntl ":flock"; open(my $f, "<&=", 9) or exit 1; exit 0 if flock($f, LOCK_EX | LOCK_NB);
   print STDERR "strict-build: waiting for another run in this checkout\n"; flock($f, LOCK_EX) or exit 1' \
   || { echo "strict-build: could not take the lock" >&2; exit 2; }
@@ -36,12 +37,16 @@ build() { local folder="$1"; shift; swift build --build-tests --manifest-cache n
 plain() { perl -pe 's/\e\[[0-9;]*m//g; s/\e\]8;;.*?(\e\\|\a)//g'; }
 # What stands first in a line, or after what it begins with, says what the line is: a place in the code, or
 # names ("/x/Package.swift: LibTests-product: ld: "). So an error or a note that speaks of a "warning: " is
-# none. The indented lines after a warning belong to it (SwiftPM names files there), except those that quote
-# the source, which begin with a line number and a bar. The same warning is listed once.
+# none. The indented lines after a warning belong to it (SwiftPM names files there), and so does the line that says
+# where the macro is used that the warning is in. The first that quotes the source, which begins with a line number
+# and a bar, ends the warning, whatever it says: the frame around the code of a macro has no number. The same warning is
+# listed once.
 warnings() {
   perl -ne 'sub out { print $w if $w ne "" && !$seen{$w}++; $w = "" }
     next if /^\s*$/;
-    if (/^\s/) { $w .= $_ if $w ne "" && !/^\s*\d*\s*\|/; next }
+    if (/^`- /) { $w .= $_ if $w ne ""; next }
+    if (/^\s*\d*\s*\|/) { out(); next }
+    if (/^\s/) { $w .= $_ if $w ne ""; next }
     out(); $w = $_ if /^(?:(?!(?:warning|error|note): )(?:.*?:\d+(?::\d+)?: |(?:(?!(?:warning|error|note): )(?:\/[^:]*|[^\s:]+): )+))?(warning|error): / && $1 eq "warning";
     END { out() }'
 }
@@ -76,7 +81,8 @@ if [ "$LISTED_STATUS" != 0 ]; then
   echo "strict-build: that was the second build, which failed too; its warnings are:" >&2
 fi
 [ -z "$WARNINGS" ] || printf '%s\n' "$WARNINGS" >&2
-echo "strict-build: $(printf '%s' "$WARNINGS" | grep -c '^[^[:space:]]') warning(s) in that build (exit status $LISTED_STATUS)" >&2
+# The lines that belong to a warning are indented, or begin with "`- " (where the macro is used).
+echo "strict-build: $(printf '%s' "$WARNINGS" | grep -v '^`- ' | grep -c '^[^[:space:]]') warning(s) in that build (exit status $LISTED_STATUS)" >&2
 [ "$LISTED_STATUS" = 0 ] || echo "  It failed and stopped early: warnings of any file it had not compiled by then are missing from the list, in the same module too." >&2
 echo "  A newer toolchain can bring new warnings; they are fixed like any other." >&2
 exit 1

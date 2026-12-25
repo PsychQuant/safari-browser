@@ -214,7 +214,7 @@ The query and fragment SHALL be located among Unicode scalars, so that a combini
 #### Scenario: an address holds a secret outside the query
 
 - **WHEN** a cached record's request URL has credentials or path parameters
-- **THEN** rows, candidates and JSON do not show them, and a tab is still matched by its whole URL
+- **THEN** rows, candidates, JSON, what `get` prints and its error for a tab without a record do not show them, and a tab is still matched by its whole URL
 
 ##### Example: a session id and a password
 
@@ -365,7 +365,7 @@ A row of `pdf-cache list` is not tied to any tab, and its URL has no query, so a
 3. the help of `get`;
 4. the errors of `get` for no selection, for a `--key` that is too short or matches nothing, for a `--file` that matches nothing, and for a tab without a record.
 
-The caution and the legend SHALL describe the rows of their source: rows of the cache have an address without its query, and rows of the `WebKitPDFs` folders have a file name, which different PDFs can share. The error for no selection SHALL name `save-pdf` as well. The error for a `--file` that matches nothing SHALL name `pdf-cache list --source webkit-pdfs`. A tab selection that finds no record, or several, SHALL name `save-pdf`, which saves what the tab holds. A key prefix that matches several SHALL ask for a longer prefix. The note about bodies that were not considered SHALL say that `pdf-cache list` does not show them.
+The caution and the legend SHALL describe the rows of their source: rows of the cache have an address without its query, and rows of the `WebKitPDFs` folders have a file name, which different PDFs can share. The error for no selection SHALL name `save-pdf` as well. The error for a `--file` that matches nothing SHALL name `pdf-cache list --source webkit-pdfs`, and that it shows the newest 50 files unless `--limit` is given. A tab selection that finds no record, or several, SHALL name `save-pdf`, which saves what the tab holds. A key prefix that matches several SHALL ask for a longer prefix. The note about bodies that were not considered SHALL say that `pdf-cache list` does not show them.
 
 #### Scenario: a tab selection that cannot decide
 

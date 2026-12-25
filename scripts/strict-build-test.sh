@@ -32,6 +32,22 @@ package '' ''
 run
 check "code without warnings passes" [ "$RC" = 0 ]
 
+# the same warning in the same macro, at two places
+# spectra-scenario: build-and-install / A warning in a macro / two classes with the same deprecated type
+package '}
+@available(*, deprecated) public struct Old { public init() {} }
+@available(macOS 14, *) @Observable public final class A { var x: Old? }
+@available(macOS 14, *) @Observable public final class B { var x: Old? }
+func rest() {' ''
+perl -pi -e 's/^public func lib/import Observation\npublic func lib/' "$DIR/Sources/Lib/Lib.swift"
+run
+# The first build prints what the compiler says as it is; the list comes after the second one.
+sed '1,/building again without the flag/d' "$DIR/log" > "$DIR/list"
+check "a warning in a macro is listed with each place where the macro is used" \
+  sh -c '[ "$(grep -A1 "^macro expansion .*Old. is deprecated" "$1" | grep -o "Lib.swift:[56]:[0-9]*: note" | cut -d: -f2 | sort -u | tr "\n" " ")" = "5 6 " ]' - "$DIR/list"
+check "in a build that ends well" grep -q "in that build (exit status 0)" "$DIR/list"
+check "and each is counted once" grep -q ": $(grep -c '^[^[:space:]].*warning: .*Old. is deprecated' "$DIR/list") warning(s) in that build" "$DIR/list"
+
 package 'let inLibrary = 1' 'let inTests = 1'
 run
 check "warnings fail" [ "$RC" = 1 ]
@@ -99,8 +115,8 @@ rm -f "$DIR/Sources/Lib/stray.txt"
 
 # what a line says first decides what it is
 eval "$(sed -n '/^warnings() {/,/^}/p' "$DIR/scripts/strict-build.sh")"
-GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '/x.swift:1:2: error: a: warning: b' '/x.swift:1:2: note: see warning: c' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'error: see /x.swift:1:2: warning: not one' 'warning: six' '' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven' 'ld: note: warning: not one' | warnings)"
-WANT="$(printf '%s\n' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' '/x.swift:1:2: warning: two' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven')"
+GOT="$(printf '%s\n' 'error: warning: not one' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' 'warning: files' '    /b' '/x.swift:1:2: warning: two' ' 1 | code' '   |  `- warning: two' '2 | say("x:3: warning: not one")' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:5:6: note: expanded code originates here' '3 | #m' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' ' 7 | #m' '   +--- macro expansion #m ---' '   |1 | it' '   +---' '10 | }' '/x.swift:1:2: error: a: warning: b' '/x.swift:1:2: note: see warning: c' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'error: see /x.swift:1:2: warning: not one' 'warning: six' '' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven' 'ld: note: warning: not one' | warnings)"
+WANT="$(printf '%s\n' 'warning: error: one' 'warning: files' '    /a' 'warning: files' '    /b' '/x.swift:1:2: warning: two' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:5:6: note: expanded code originates here' 'macro expansion #m:1:2: warning: in it' '`- /x.swift:7:6: note: expanded code originates here' 'warning: files' '    /a|b' '/t: error: u/x.swift:3:4: warning: three' 'ld: warning: four' 'warning: see /x.swift:1:2: error: five' 'warning: six' '/a b/Package.swift: T-product: ld: warning: seven')"
 printf '%s\n' "$GOT" > "$DIR/log"
 check "warnings are told from errors, keep their lines and are listed once" [ "$GOT" = "$WANT" ]
 
@@ -121,6 +137,16 @@ for OPTION in pe ne; do
   PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
   check "output that perl -$OPTION could not read is not taken for no warnings" [ "$RC" = 2 ]
   check "and it is said ($OPTION)" grep -q "could not be read" "$DIR/log"
+done
+# ... and that of the second build: its first reader is the second -pe of the run, and the list is made of it
+printf '%s\n' '#!/bin/bash' 'case " $* " in *" -warnings-as-errors "*) exit 1 ;; esac; echo "warning: one"' > "$DIR/bin/swift"
+for OPTION in pe ne; do
+  printf '%s\n' '#!/bin/bash' "if [ \"\$1\" = -$OPTION ]; then echo >> \"\$COUNT\"; [ $OPTION = pe ] && [ \"\$(wc -l < \"\$COUNT\")\" -lt 2 ] || exit 1; fi" \
+    "exec \"$(PATH="${PATH#"$DIR/bin:"}" command -v perl)\" \"\$@\"" > "$DIR/bin/perl"
+  rm -f "$DIR/count"
+  COUNT="$DIR/count" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1; RC=$?
+  check "output of the second build that perl -$OPTION could not read ends the run" [ "$RC" = 2 ]
+  check "after that build ($OPTION)" sh -c 'grep -q "building again" "$1" && grep -q "could not be read" "$1"' - "$DIR/log"
 done
 rm -r "$DIR/bin"
 package 'let inLibrary = 1' ''
@@ -156,13 +182,26 @@ check "a warning of the linker is seen after it" [ "$RC" = 1 ]
 check "and is listed" grep -q "ld: warning:.*no/such/directory" "$DIR/log"
 check "and the second build of a killed run is cleared away" [ ! -e "$DIR/.build/strict-listing.killed" ]
 
-# two runs at once
-bash "$DIR/scripts/strict-build.sh" > "$DIR/first" 2>&1 & FIRST=$!
-sleep 1
-run
-wait "$FIRST"; FIRST=$?
-check "one of two runs at once waits for the other" grep -q "waiting for another run" "$DIR/log" "$DIR/first"
-check "and both list the warning" [ "$RC$FIRST$(cat "$DIR/log" "$DIR/first" | grep -c '^strict-build: .*with these warnings')" = 112 ]
+# two runs at once, also when git replaces the script in between, and when somebody deletes .build
+# spectra-scenario: build-and-install / Two strict builds at once / the script is replaced, or .build is deleted
+mkdir "$DIR/bin" # a first run that stays in its build until it is told to go on
+printf '%s\n' '#!/bin/bash' '[ "$1" = build ] || exit 0; echo begins >> "$RUNS"; while [ ! -e "$GO" ]; do sleep 0.1; done; sleep 1; echo ends >> "$RUNS"' 'echo "warning: one"' > "$DIR/bin/swift"
+chmod +x "$DIR/bin/swift"
+for BETWEEN in 'mv -f "$DIR/scripts/new" "$DIR/scripts/strict-build.sh"' 'rm -rf "$DIR/.build"'; do
+  rm -f "$DIR/go" "$DIR/first" "$DIR/log" "$DIR/runs"; cp "$DIR/scripts/strict-build.sh" "$DIR/scripts/new"
+  RUNS="$DIR/runs" GO="$DIR/go" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/first" 2>&1 & FIRST=$!
+  # It says so when it has the lock. One that ends without it is a failure below, and not a test that never ends.
+  until grep -q "swift build" "$DIR/first" 2>/dev/null || ! kill -0 "$FIRST" 2>/dev/null; do sleep 0.1; done
+  eval "$BETWEEN"
+  RUNS="$DIR/runs" GO="$DIR/go" PATH="$DIR/bin:$PATH" bash "$DIR/scripts/strict-build.sh" > "$DIR/log" 2>&1 & SECOND=$!
+  WAITED=no; for _ in $(seq 100); do grep -q "waiting for another run" "$DIR/log" 2>/dev/null && { WAITED=yes; break; }; sleep 0.1; done
+  : > "$DIR/go"
+  wait "$FIRST"; FIRST=$?; wait "$SECOND"; SECOND=$?
+  check "the second of two runs says that it waits ($BETWEEN)" [ "$WAITED" = yes ]
+  check "and builds when the first has ended ($BETWEEN)" [ "$(tr '\n' ' ' < "$DIR/runs")" = "begins ends begins ends " ]
+  check "and both say the warning ($BETWEEN)" [ "$FIRST$SECOND$(cat "$DIR/log" "$DIR/first" | grep -c '^strict-build: .*with these warnings')" = 112 ]
+done
+rm -rf "$DIR/bin" "$DIR/scripts/new" "$DIR/runs"; mkdir -p "$DIR/.build"; echo kept > "$DIR/.build/marker"
 
 # a program whose linker warning is said while something else fails the build is not done with: it warns again
 # after the other thing is put right
