@@ -216,6 +216,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
     /// `wait --for-url` reads no page, and a condition that does not parse gives no state: both ask once, at the end,
     /// in the tab the wait looked at last.
     // spectra-scenario: page-visibility / wait times out on a hidden page / asked at the end
+    // spectra-scenario: page-visibility / The state cannot be tied to the page that was read / the question by itself
     func testAWaitThatHasNoStateAsksForItAtItsTimeout() async throws {
         for args in [["--for-url", "never"], ["--js", "window.ready;"]] {
             for state in ["hidden", "visible", ""] {
@@ -438,6 +439,23 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
         ] {
             XCTAssertEqual(try run(plain, state: "\"hidden\"", reply: "\"abc\"", before: before, after: after, seconds: seconds), " SBV:\(seen)\u{1D}abc", "\(before) \(after) \(seconds)")
         }
+        // Safari can take the time to give the address as well: 9 seconds go by in that question here, and none in the read.
+        XCTAssertTrue(plain.contains(PageVisibilityWatch.clockStatement + "\n") && plain.contains("(current date) - _s"))
+        let slow = plain.replacingOccurrences(of: PageVisibilityWatch.clockStatement, with: "set _s to my clock()")
+            .replacingOccurrences(of: "(current date) - _s", with: "(my clock()) - _s") + """
+
+            property _t : 0
+            on clock()
+                return _t
+            end clock
+            on address_(seconds_)
+                set _t to _t + seconds_
+                return "https://a.example/x"
+            end address_
+            """
+        for (seconds, seen) in [(9, ""), (8, "hidden")] {
+            XCTAssertEqual(try run(slow, state: "\"hidden\"", reply: "\"abc\"", before: "my address_(\(seconds))", after: "\"https://a.example/x\""), " SBV:\(seen)\u{1D}abc", "\(seconds)")
+        }
         // After a long read the page is not asked at all, nor behind a number: this would wait past the test.
         let begun = Date()
         XCTAssertEqual(try run(plain, state: "(do shell script \"sleep 5\")", reply: "3.0"), "3")
@@ -453,15 +471,15 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             ("(\"hidden\" & (character id 29) & \"forged\")", "\"https://a.example/x\"", "", ""), ("missing value", "\"https://a.example/x\"", "", ""),
             ("\"HIDDEN2\"", "\"https://a.example/x\"", "", ""),
         ] {
-            for address in [true, false] {
+            for (question, address) in [("document.visibilityState", true), ("document.visibilityState", false), (PageVisibilityWatch.markedQuestion, false)] {
                 let answer = await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                     try await SafariBridge.runShell("/usr/bin/osascript", ["-e", script
                         .replacingOccurrences(of: "tell application \"Safari\"", with: "tell me")
-                        .replacingOccurrences(of: "do JavaScript \"document.visibilityState\" in x", with: state)
+                        .replacingOccurrences(of: "do JavaScript \"\(question.escapedForAppleScript)\" in x", with: state)
                         .replacingOccurrences(of: "URL of x", with: url)], timeout: 60)
-                }) { await SafariBridge.readVisibility(in: "x", address: address) }
-                XCTAssertEqual(answer.state, seen, "\(state) \(address)")
-                XCTAssertEqual(answer.url, address ? at : "", "\(state) \(address)")
+                }) { await SafariBridge.readVisibility(in: "x", asking: question, address: address) }
+                XCTAssertEqual(answer.state, seen, "\(state) \(question)")
+                XCTAssertEqual(answer.url, address ? at : "", "\(state) \(question)")
             }
         }
     }

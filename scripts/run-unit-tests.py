@@ -113,20 +113,28 @@ def refuse(message):
     return 2
 
 
-def process_tree(root):
-    """The process and everything started below it: SwiftPM may run the tests in a process group of their own."""
-    output = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=30,
+def processes(timeout=30):
+    """Every process, with its parent and when it was started: a number alone can be that of another one by now."""
+    output = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid=,lstart='], capture_output=True, text=True, timeout=timeout,
                             check=True).stdout
-    children, seen = {}, set()
+    table = {}
     for line in output.splitlines():
-        pid, parent = map(int, line.split())
-        children.setdefault(parent, []).append(pid)
-        seen.add(pid)
-    if root not in seen:
+        pid, parent, begun = line.split(None, 2)
+        table[int(pid)] = int(parent), begun
+    if os.getpid() not in table:
         raise ValueError('the list of processes is not complete')
-    tree = [root]
+    return table
+
+
+def below(roots, table):
+    """These processes and everything started below them: SwiftPM may run the tests in a process group of their own."""
+    if not all(root in table for root in roots):
+        raise ValueError('the list of processes is not complete')
+    children, tree = {}, list(roots)
+    for pid, (parent, _) in table.items():
+        children.setdefault(parent, []).append(pid)
     for pid in tree:
-        tree.extend(children.get(pid, []))
+        tree.extend(child for child in children.get(pid, []) if child not in tree)
     return tree
 
 
@@ -137,51 +145,95 @@ MOST_STACKS = 8   # processes whose call stacks are read
 LOOK_LIMIT = 60   # seconds for all of it
 
 
-def describe(root, said):
-    """Appends to `said` which processes run, and where the call stacks of the test process and of those below it are."""
-    try:
-        numbers = ','.join(map(str, process_tree(root)))
-        def ps(columns):
-            return subprocess.run(['/bin/ps', '-o', columns, '-p', numbers], capture_output=True, text=True,
-                                  errors='replace', timeout=30).stdout.splitlines()
-        said.append('Its processes (number, parent, running for, command):\n'
-                    + ''.join(f'  {line[:200]}\n' for line in ps('pid=,ppid=,etime=,command=')))
-        named = (line.split(None, 1) for line in ps('pid=,comm='))
-        stuck = []
-        for pid in [int(name[0]) for name in named if len(name) == 2 and os.path.basename(name[1]) in TEST_PROCESSES]:
-            stuck += [below for below in process_tree(pid) if below not in stuck]
-        if not stuck:
-            return
-        folder, stacks = tempfile.mkdtemp(), ''
+class Look(threading.Thread):
+    """Which processes run, and the call stacks of the test process and of those below it. What was read by the time that
+    the limit has passed is kept."""
+
+    def __init__(self, root):
+        super().__init__(daemon=True)
+        self.root = root
+        self.until = time.monotonic() + .9 * LOOK_LIMIT  # the rest is for the end of the last program, and to clean up
+        self.begun = {}      # when each process of the run was started
+        self.listed = []     # the lines of `ps` about them
+        self.stacks = None   # the file with the call stacks
+        self.unread = {}     # why there is no call stack of a process in it
+        self.folder = None
+        self.error = None
+
+    def run(self):
         try:
-            for pid in stuck[:MOST_STACKS]:
-                part = os.path.join(folder, str(pid))
+            self.read()
+        except Exception as error:
+            self.error = f'{type(error).__name__}: {error}'
+
+    def left(self):
+        return max(self.until - time.monotonic(), .01)
+
+    def ps(self, columns):
+        lines = subprocess.run(['/bin/ps', '-o', columns, '-p', ','.join(map(str, self.begun))], capture_output=True,
+                               text=True, errors='replace', timeout=self.left()).stdout.splitlines()
+        if not lines:
+            raise ValueError('ps says nothing about them')
+        return lines
+
+    def read(self):
+        table = processes(self.left())
+        self.begun = {pid: table[pid][1] for pid in below([self.root], table)}
+        self.listed = self.ps('pid=,ppid=,etime=,command=')
+        named = (line.split(None, 1) for line in self.ps('pid=,comm='))
+        stuck = below([int(name[0]) for name in named
+                       if len(name) == 2 and os.path.basename(name[1]) in TEST_PROCESSES], table)
+        self.unread = {pid: f'not in {LOOK_LIMIT} s' if place < MOST_STACKS else f'only {MOST_STACKS} are read'
+                       for place, pid in enumerate(stuck)}
+        if stuck:
+            self.folder = tempfile.mkdtemp()
+        for place, pid in enumerate(stuck[:MOST_STACKS]):
+            part = os.path.join(self.folder, str(pid))
+            # Half of what is left, so that one that takes too long does not cost the others theirs.
+            most = self.left() if place == len(stuck[:MOST_STACKS]) - 1 else self.left() / 2
+            try:
                 subprocess.run([SAMPLE, str(pid), '1', '-mayDie', '-file', part], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=LOOK_LIMIT)
-                if os.path.exists(part):
-                    with open(part, errors='replace') as file:
-                        stacks += file.read() + '\n'
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
-        if not stacks:
-            raise ValueError(f'{SAMPLE} gave none')
-        descriptor, path = tempfile.mkstemp(prefix='run-unit-tests-', suffix='-stacks.txt')
-        with open(descriptor, 'w') as file:
-            file.write(stacks)
-        said.append(f'The call stacks of the test process and of those below it are in {path}.\n')
-    except Exception as error:
-        said.append(f'What its processes were doing could not all be read ({type(error).__name__}: {error}).\n')
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=most)
+            except subprocess.TimeoutExpired:
+                self.unread[pid] = f'not in {most:.0f} s'
+                continue
+            if not os.path.exists(part):
+                self.unread[pid] = f'{SAMPLE} gave none'
+                continue
+            with open(part, errors='replace') as file:
+                text = file.read()
+            if self.stacks is None:
+                descriptor, self.stacks = tempfile.mkstemp(prefix='run-unit-tests-', suffix='-stacks.txt')
+                os.close(descriptor)
+            with open(self.stacks, 'a') as file:
+                file.write(text + '\n')
+            del self.unread[pid]
+
+    def words(self):
+        said, missing = '', []
+        if self.listed:
+            said += 'Its processes (number, parent, running for, command):\n' + ''.join(f'  {line[:200]}\n' for line in self.listed)
+        if self.stacks is not None:
+            said += f'The call stacks of the test process and of those below it are in {self.stacks}.\n'
+        if self.unread:
+            missing.append('no call stack of ' + ', '.join(f'{pid} ({why})' for pid, why in list(self.unread.items())))
+        if self.error is not None:
+            missing.append(self.error)
+        elif self.is_alive():
+            missing.append(f'not in {LOOK_LIMIT} s')
+        if missing:
+            said += f'What its processes were doing could not all be read: {"; ".join(missing)}.\n'
+        return said
 
 
 def look_at(root):
     """Evidence only: it takes a limited time, and whether it works decides nothing."""
-    said = []
-    thread = threading.Thread(target=describe, args=(root, said), daemon=True)
-    thread.start()
-    thread.join(LOOK_LIMIT)
-    if thread.is_alive():
-        said.append(f'What its processes were doing could not all be read in {LOOK_LIMIT} s.\n')
-    return ''.join(said)
+    look = Look(root)
+    look.start()
+    look.join(LOOK_LIMIT)
+    if look.folder is not None:
+        shutil.rmtree(look.folder, ignore_errors=True)
+    return look
 
 
 class Output(threading.Thread):
@@ -194,6 +246,7 @@ class Output(threading.Thread):
         self.pieces = queue.SimpleQueue()  # None is the end
         self.last_heard = time.monotonic()
         self.ended = False
+        self.rest = b''  # the start of a line that has no end yet, of what was taken from `pieces`
 
     def run(self):
         try:
@@ -205,10 +258,38 @@ class Output(threading.Thread):
             self.ended = True
             self.pieces.put(None)
 
+    def take(self, piece):
+        """The lines that end with this piece. No byte of a character of UTF-8 looks like a line end, so the bytes can be
+        cut. A CR at the end may be half of a CR LF."""
+        data = self.rest + piece
+        cut = data.rfind(b'\n') + 1
+        whole, rest = data[:cut], data[cut:]
+        if b'\r' in rest[:-1]:
+            cut = rest[:-1].rfind(b'\r') + 1
+            whole, rest = whole + rest[:cut], rest[cut:]
+        self.rest = rest
+        return [text + '\n' for text in as_text(whole).split('\n')[:-1]]  # `splitlines` would cut at other characters as well
+
+    def finish(self, line, seconds):
+        """What came after `follow` had stopped. The end of the output is near when the processes of the run have ended;
+        one that has left the tree can hold it open, so this waits for `seconds` at most."""
+        until, there = time.monotonic() + seconds, self.pieces.qsize()
+        while not (self.ended and self.pieces.empty()) and (there > 0 or time.monotonic() < until):
+            there -= 1
+            try:
+                piece = self.pieces.get(timeout=max(until - time.monotonic(), 0) + .01)
+            except queue.Empty:
+                return
+            if piece is None:
+                return
+            for text in self.take(piece):
+                line(text)
+
 
 NOT_PASSED_ON_NOW = 'what the run writes cannot be passed on ({}); the run is ended'
 GRACE = 15  # seconds that the output has to end in once `swift` has ended
 PAUSE = 1   # between two looks at a silent run
+SOON = 5    # seconds that the output has to end in once the processes of the run are ended
 
 
 def as_text(data):
@@ -217,50 +298,38 @@ def as_text(data):
     return data.replace(b'\r\n', b'\n').replace(b'\r', b'\n').decode('utf-8', 'surrogateescape')
 
 
-def follow(child, limit, line, look=lambda: None):
+def follow(child, limit, line, look=lambda: None, output=None):
     """Hands each line of the run to `line` until `swift` and its output have ended. Returns None then, or why the run
     has to be ended, with the start of a line that was not finished. `look` is called again and again meanwhile, and ends
     this with an `OSError` when what the run writes cannot be passed on."""
-    output = Output(child.stdout)
+    output = output or Output(child.stdout)
     output.start()
-    swift_ended, rest = None, b''
-    lost, left = None, 0
+    swift_ended = None
     while True:
-        if lost is None:
-            try:
-                look()
-            except OSError as error:
-                lost, left = error, output.pieces.qsize()  # what was read by now belongs to the output that is kept
-        if lost is not None:
-            if left == 0:
-                return NOT_PASSED_ON_NOW.format(lost), as_text(rest)
-            left -= 1
+        try:
+            look()
+        except OSError as error:
+            return NOT_PASSED_ON_NOW.format(error), as_text(output.rest)  # `finish` takes what was read by now
         try:
             piece = output.pieces.get(timeout=min(limit / 4, PAUSE))
         except queue.Empty:
             piece = b''
             now = time.monotonic()
             if child.poll() is None and now - output.last_heard >= limit:
-                return f'no output for {limit:g} s; the run is ended', as_text(rest)
+                return f'no output for {limit:g} s; the run is ended', as_text(output.rest)
         if piece is None:
             break
-        # No byte of a character of UTF-8 looks like a line end, so the bytes can be cut. A CR at the end may be half of
-        # a CR LF.
-        cut = (rest + piece).rfind(b'\n') + 1
-        whole, rest = (rest + piece)[:cut], (rest + piece)[cut:]
-        if b'\r' in rest[:-1]:
-            cut = rest[:-1].rfind(b'\r') + 1
-            whole, rest = whole + rest[:cut], rest[cut:]
-        for text in as_text(whole).split('\n')[:-1]:  # `splitlines` would cut at other characters as well
-            line(text + '\n')
+        for text in output.take(piece):
+            line(text)
         if swift_ended is None and child.poll() is not None:
             swift_ended = time.monotonic()
         # What still writes once `swift` has ended is not the run any more.
         grace = min(GRACE, limit)
         if swift_ended is not None and not output.ended and time.monotonic() - swift_ended >= grace:
-            return f'swift has ended, but a process it left behind still holds its output after {grace:g} s', as_text(rest)
-    if rest:
-        line(as_text(rest))
+            return f'swift has ended, but a process it left behind still holds its output after {grace:g} s', as_text(output.rest)
+    if output.rest:
+        line(as_text(output.rest))
+        output.rest = b''
     while child.poll() is None:
         try:
             look()
@@ -276,17 +345,19 @@ def follow(child, limit, line, look=lambda: None):
     return None
 
 
-def end_processes(child):
-    """False when only `swift` itself could be named."""
-    if child.poll() is not None:
-        return True  # its number may be another process's by now, and nothing is below it any more
-    tree, listed = [child.pid], False
+def end_processes(child, begun):
+    """False when not all of them could be named. `begun` has the processes that were there before; `swift` can have ended
+    since, and then nothing says that they are of this run but their number and when they were started."""
     for _ in range(3):
+        alive = child.poll() is None  # else its number may be another process's by now
         try:
-            tree, listed = process_tree(child.pid), True
+            table = processes()
+            tree = below(([child.pid] if alive else [])
+                         + [pid for pid, when in begun.items() if pid != child.pid and table.get(pid, (0, ''))[1] == when], table)
+            listed = True
             break
         except (OSError, subprocess.SubprocessError, ValueError):
-            pass
+            tree, listed = [child.pid] if alive else [], not alive and not begun
     for pid in tree:
         try:
             os.kill(pid, signal.SIGKILL)
@@ -299,19 +370,25 @@ def end_processes(child):
 STARTED_OR_ENDED = re.compile(r"Test Case '(.+?)' (started\.|(?:passed|failed|skipped) \()")
 # Swift Testing, as Swift 6.4.4 writes it: a symbol, `Test`, the function or the name in quotes. The run and the cases of
 # a test with arguments have lines of the same form; a test that is skipped has no `started`. A name can hold any words,
-# so what comes behind it is told by the end of the line. An issue (✘) and a comment (↳) can hold any words as well, so
-# only a line with the symbol of a start (◇) is one, and a comment is no end (#538).
+# so what comes behind it is told by the end of the line. Other lines have words of a test in them, which can be any as
+# well (#538): an issue (✘, or ━ when it is known), a comment (↳), an attachment (⎙), a skipped test (➜), a case of a test
+# with arguments, and the second line of an issue or a comment, which begins with two spaces. They are taken whole, by the
+# last alternative, so that nothing in them is looked at. The symbols are those of SWT_SF_SYMBOLS_ENABLED=0.
 OF_SWIFT_TESTING = re.compile(
-    r'(?:◇ +Test (?!run |case )(.+?) (started\.)|[^\x00-\x7f↳] +Test (?!run |case )(.+?)(?: with \d+ test cases?)? '
-    r'((?:passed|failed) after [\d.]+ seconds(?: with \d+ [^"]*)?\.|was cancelled after [\d.]+ seconds(?:\.|: .*)?))$')
+    r'◇ +Test (?!run |case )(.+?) (started\.)$|[^\x00-\x7f↳⎙] +Test (?!run |case )(.+?)(?: with \d+ test cases?)? '
+    r'((?:passed|failed) after [\d.]+ seconds(?: with \d+ [^"]*)?\.|was cancelled after [\d.]+ seconds(?:\.|: .*)?)$'
+    r'|([↳⎙➜] .*|[✘━] +Test .*|◇ +Test (?:run|case) .*)$')
 
 
 def not_ended(lines):
     """What the lines say about the test that hangs."""
     running = {}
     for line in lines:
-        of_swift_testing = [(a + c, b + d) for a, b, c, d in OF_SWIFT_TESTING.findall(line.rstrip('\n'))]
-        for name, what in STARTED_OR_ENDED.findall(line) + of_swift_testing:
+        line = line.rstrip('\n')
+        of_swift_testing = OF_SWIFT_TESTING.findall(line)
+        if re.match(r' {2,}[^\x00-\x7f] ', line) or any(words for *_, words in of_swift_testing):
+            continue
+        for name, what in STARTED_OR_ENDED.findall(line) + [(a + c, b + d) for a, b, c, d, _ in of_swift_testing]:
             # Counted: two tests of Swift Testing can have one name, and run at the same time.
             running[name] = running.get(name, 0) + (1 if what == 'started.' else -1)
     running = [name for name, count in running.items() if count > 0]
@@ -337,11 +414,22 @@ def keep(output):
         return f'The whole output could not be kept ({error}).'
 
 
-def end_run(child, why, lines, rest, passer):
+def end_run(child, why, lines, rest, passer, output=None):
+    alive = child.poll() is None
     # Nobody can see how a run without a reader goes on, so that one is ended at once.
-    doing = look_at(child.pid) if child.poll() is None and passer.failure is None else ''
+    look = look_at(child.pid) if alive and passer.failure is None else None
     # First the processes, then the words: writing can fail or block.
-    left = '' if end_processes(child) else ' The processes could not be listed, so some of them may still run.'
+    left = '' if end_processes(child, look.begun if look else {}) else ' The processes could not be listed, so some of them may still run.'
+    doing = look.words() if look else ''
+    if output is not None:
+        def more(line):
+            lines.append(line)
+            passer.lines.put(line)
+        before = len(lines), rest
+        output.finish(more, SOON if alive else 0)
+        rest = as_text(output.rest)
+        if doing and (len(lines), rest) != before:
+            doing += 'It wrote more while this was read.\n'
     last = ''.join(lines[-5:]) + rest or '(nothing at all)'
     passer.lines.put(rest)
     passer.lines.put(None)
@@ -411,9 +499,10 @@ def run(child, limit, passer):
                 pass
         passer.lines.put(line)
 
-    stopped = follow(child, limit, heard, passer.look)
+    output = Output(child.stdout)
+    stopped = follow(child, limit, heard, passer.look, output)
     if stopped is not None:
-        return end_run(child, stopped[0], lines, stopped[1], passer)
+        return end_run(child, stopped[0], lines, stopped[1], passer, output)
     passer.drain()
     if capture is not None and capture.ident is not None:
         capture.join(timeout=120)
@@ -461,7 +550,9 @@ def main():
         ['swift', 'test', *sys.argv[1:]],
         # #343: into a pipe XCTest writes in blocks, and the last line that comes names a test of long ago; with this
         # it writes each line at once (measured with Swift 6.4.4: a test hung after 60 quick ones is the last line).
-        env=dict(os.environ, SKIP_E2E='1', NSUnbufferedIO='YES'),
+        # Swift Testing marks its lines with symbols that only Apple's fonts have when it finds SF Pro; without that, a
+        # start is told from a comment by its symbol (#538).
+        env=dict(os.environ, SKIP_E2E='1', NSUnbufferedIO='YES', SWT_SF_SYMBOLS_ENABLED='0'),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     passer = Passer(sys.stdout.fileno())
