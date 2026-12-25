@@ -21,7 +21,7 @@ After a timeout the hint SHALL also say that a script of the command ran out of 
 - **THEN** one warning line is written, and the error reads `Process timed out after 30 seconds: …` followed by its Console.app hint, as before
 
 #### Scenario: A clean-up step times out
-- **WHEN** a command has its result, and one of the steps that put the page back as it was times out in a background tab: the removal of a result slot (`js`), the title that `--mark-tab` changed, or the scroll position after `screenshot --full`
+- **WHEN** a command has its result, and one of the steps that put the page back as it was times out in a background tab: the removal of a result slot (`js`), or the title that `--mark-tab` changed
 - **THEN** the command succeeds with its result, and the hint does not say that the command ran out of time or failed
 
 ##### Example: the slot of a large result

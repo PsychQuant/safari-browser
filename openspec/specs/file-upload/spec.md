@@ -81,7 +81,7 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **WHEN** the check that follows sees that dialog
 - **THEN** the error is the timeout, or that of the daemon, which does not know whether the click was carried out
 - **AND** stderr has one line that names the dialog and its text, and says that the file dialog may be open
-- **AND** when the check sees no dialog, stderr says only the second
+- **AND** when the check sees no dialog, or could not look at the whole window, no line gives the text of one, and stderr says that the file dialog may be open; the look at all windows of `blocking-dialog-probe` follows, and a dialog in another window has its line too
 - **AND** when the command had named another dialog before the click, which was closed, the line is written all the same
 
 #### Scenario: Clipboard preserved during upload
