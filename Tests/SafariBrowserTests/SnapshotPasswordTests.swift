@@ -35,7 +35,7 @@ final class SnapshotPasswordTests: XCTestCase {
             XCTAssertFalse(said.contains("hunter2"), "\(args): \(said)")
             XCTAssertEqual(said.components(separatedBy: "@e").count - 1, 4, "\(args): \(said)")
             guard args != ["--json"] else { continue }   // it has no values at all
-            XCTAssertTrue(said.contains("plain"), "\(args): \(said)")
+            XCTAssertEqual(said.components(separatedBy: "plain").count - 1, 1, "\(args): \(said)")
             XCTAssertEqual(said.components(separatedBy: "value=(hidden)").count - 1, 1, "the filled one without another label: \(args) \(said)")
         }
     }

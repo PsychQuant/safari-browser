@@ -390,6 +390,17 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(asked.text, "2 202;")
     }
 
+    /// When the Space in front cannot be read there is nothing to compare with: no window is asked, and the page counts as
+    /// one that is here.
+    func testWithoutTheSpaceInFrontNoWindowIsAskedForItsOwn() async throws {
+        let asked = ExecSubprocessOutputTests.Output(), fake = Fake()
+        try await Spaces.run({ asked.append("\($0) \($1 ?? 0);"); return 8 }) {
+            try await SafariBridge.$currentSpace.withValue({ nil }) { try await open(["https://work.example/2", "--foreground"], on: fake) }
+        }
+        XCTAssertEqual(asked.text, "")
+        XCTAssertTrue(fake.scripts.contains { $0.contains("set index") && $0.contains("activate") })
+    }
+
     /// The page is open twice in one window, and the second of them is the tab that is shown.
     func testTheTabThatIsShownComesBeforeAnEarlierOne() {
         let windows = [SafariBridge.WindowInfo(windowIndex: 1, currentTabIndex: 2, tabs: [
