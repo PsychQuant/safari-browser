@@ -27,7 +27,7 @@ struct FillCommand: AsyncParsableCommand {
         selector: String, text: String, target: SafariBridge.TargetDocument, firstMatch: Bool,
         warnWriter: ((String) -> Void)?, profile: String?
     ) async throws {
-        let result = try await SafariBridge.doJavaScript(
+        let result = try await SafariBridge.act(
             "(function(){ var el = \(selector.resolveRefJS); if (!el) return 'NOT_FOUND'; var v = '\(text.escapedForJS)'; \(setValueThroughPrototype) el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); return 'OK'; })()",
             target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
         )
