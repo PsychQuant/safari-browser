@@ -85,7 +85,7 @@ final class UploadGuidanceTests: XCTestCase {
         let others = DialogHintWithoutAccessibilityTests().windows(withDialog: [202], listed: [101, 202])
         let seen = BlockingDialogState.present(.init(message: "Which kind of file?", buttons: ["OK"]))
         for (failure, after, before) in [(limit, seen, false), (limit, .clear, false), (limit, .unprobed, false), (daemon, seen, false), (daemon, .clear, false),
-                                         (daemon, .unprobed, false), (limit, seen, true)] as [(any Error, BlockingDialogState, Bool)] {
+                                         (daemon, .unprobed, false), (limit, seen, true), (daemon, seen, true)] as [(any Error, BlockingDialogState, Bool)] {
             let sees = after == seen
             let looks = Looks()
             var printed: [String] = []

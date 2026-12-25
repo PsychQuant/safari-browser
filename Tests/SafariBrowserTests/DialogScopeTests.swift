@@ -166,7 +166,8 @@ final class DialogScopeTests: XCTestCase {
                              ([], "no blocking dialog was found any more — nothing was clicked")] {
             let refused = await run("dismiss", args, one, beforePress: gone)
             XCTAssertTrue(refused.error?.contains(says) == true, "\(args): \(refused)")
-            for text in ["now reads", "no readable message", "Source Body"] { XCTAssertFalse(refused.error?.contains(text) == true, "\(args): \(refused)") }
+            XCTAssertTrue(refused.error?.contains(DialogListCommand.undetectedDialogGuidance) == true, "\(args): \(refused)")
+            for text in ["now reads", "no readable message", "Source Body", "dialog list"] { XCTAssertFalse(refused.error?.contains(text) == true, "\(args): \(refused)") }
             XCTAssertEqual(refused.pressed, [], "\(args)")
         }
     }
@@ -285,7 +286,7 @@ final class DialogScopeTests: XCTestCase {
     /// What says to run `dialog list` again says to give the options again: without them it can find another dialog.
     func testTheAdviceToListAgainNamesTheOptionsOfTheScope() {
         for error in [SafariBrowserError.dialogButtonNotFound(titled: "a", available: ["b"]), .dialogChangedBeforePress(nowMessage: "a", nowButtons: ["b"]),
-                      .dialogGoneBeforePress(scope: nil), .dialogPressUnconfirmed(axError: -25204, certainlyNotDelivered: false)] {
+                      .dialogPressUnconfirmed(axError: -25204, certainlyNotDelivered: false)] {
             XCTAssertTrue(error.localizedDescription.contains("dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given"), error.localizedDescription)
         }
     }

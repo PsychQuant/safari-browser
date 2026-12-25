@@ -401,7 +401,7 @@ enum SafariBrowserError: LocalizedError {
         case .dialogGoneBeforePress(let scope):
             return """
                 just before the press no blocking dialog was found any more\(scope.map { " in \($0)" } ?? "") — nothing was clicked.
-                Safari does not expose every dialog, so look at Safari if you expected one. Run `dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given, to see what is there now.
+                \(DialogListCommand.undetectedDialogGuidance)
                 """
 
         case .dialogPressUnconfirmed(let axError, let certainlyNotDelivered):
