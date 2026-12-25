@@ -324,10 +324,11 @@ struct InProcessStepDispatcher: StepDispatcher {
             // As the command runs it (#283): Safari takes a bare script for a program, where `return` is an error, and it
             // answers an error with nothing. `resolved` was checked against a `--profile` when it was settled.
             let say: @Sendable (String) -> Void = { DaemonRequestContext.current?.emit($0) }
+            let named = target.resolve(), tellOfTheOther = tellsOfSeveralMatches ? say : nil
             let value = try await JSCommand.$note.withValue(say) {
                 try await PageVisibilityWatch.$warn.withValue(say) {
                     try await PageVisibilityWatch.reading {
-                        try await JSCommand.value(of: code, in: resolved, firstMatch: target.firstMatch, warnWriter: nil)
+                        try await JSCommand.value(of: code, in: resolved, named: named, firstMatch: target.firstMatch, warnWriter: tellOfTheOther)
                     }
                 }
             }

@@ -795,8 +795,8 @@ on a hidden page its error names that too. `documents --json` has `visibility`
 (`visible`, `hidden`, `unknown`) on every row, and with a targeting flag the text
 listing marks the rows `[hidden]`. The current tab of a window is asked only when the
 window is known to be free of a dialog, which takes the Accessibility permission and a
-session that is not locked; without them it is `unknown`. The steps of `exec` that a
-daemon runs itself give no warning.
+session that is not locked; without them it is `unknown`. Of the steps of
+`exec` that a daemon runs itself, only `js` gives the warning.
 
 For a long run on a site that needs drawing, give it a window of its own that
 stays uncovered (`open --new-window --foreground`, which brings it to the front; with profiles

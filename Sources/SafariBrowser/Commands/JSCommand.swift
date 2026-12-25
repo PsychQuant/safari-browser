@@ -79,8 +79,9 @@ struct JSCommand: AsyncParsableCommand {
 
     /// What the code gives, as `run` prints it; nil when the code took the page to another address. A `js` step that `exec`
     /// runs in its own process comes here as well (#283): there is one way to run code, so the same code has one answer.
+    /// Its target was settled before; `named` is the one that the user gave, for the error of a tab that is gone.
     static func value(
-        of jsCode: String, in initialTarget: SafariBridge.TargetDocument, firstMatch: Bool,
+        of jsCode: String, in initialTarget: SafariBridge.TargetDocument, named: SafariBridge.TargetDocument? = nil, firstMatch: Bool,
         warnWriter: ((String) -> Void)?, profile within: String? = nil, inChunks: Bool = false
     ) async throws -> String? {
         // Resolve once at the command boundary so (a) `--first-match`
@@ -120,7 +121,10 @@ struct JSCommand: AsyncParsableCommand {
                     warnWriter: warnWriter, profile: profile)
             }
         } catch let error as SafariBrowserError {
-            throw Self.anchoredFailure(error, original: initialTarget, anchored: documentTarget)
+            // A window id that was read for `--window N` knows that N, and what the user gave may not any more.
+            var original = named ?? initialTarget
+            if case .windowID(_, _, .some) = initialTarget { original = initialTarget }
+            throw Self.anchoredFailure(error, original: original, anchored: documentTarget)
         }
     }
 
@@ -163,7 +167,7 @@ struct JSCommand: AsyncParsableCommand {
             guard case .documentNotFound = error else { return error }
             switch original {
             case .windowTab(let w, let t):
-                return .anchoredTargetChanged(target: "window \(w) tab \(t) (window id \(windowID))")
+                return .anchoredTargetChanged(target: "window \(w) tab \(t) (window id \(windowID) at command start)")
             case .documentIndex(let n):
                 return .anchoredTargetChanged(target: "document \(n) (window id \(windowID) tab \(tab) at command start)")
             case .windowID(let w, let t?, let pinnedFrom):
