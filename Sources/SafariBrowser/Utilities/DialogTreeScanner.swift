@@ -49,6 +49,9 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     var maxDepth = 8
     var maxDetailNodes = 256
     var maxDetailDepth = 6
+    /// Whether a window that does not answer leaves time for the ones behind it. Then no read can use all that is left,
+    /// and the windows that were not read whole in their share are looked at once more with the time that is left.
+    var sharesTimeBetweenWindows = false
     func scan(provider: P, deadline: DispatchTime, roots: [P.Node]? = nil, targetWindowID: Int? = nil) -> DialogTreeSnapshot<P.Node> {
         var snapshot = DialogTreeSnapshot<P.Node>()
         do {
@@ -89,6 +92,10 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 return snapshot
             }
             if windows.count > limit { snapshot.isComplete = false }
+            if sharesTimeBetweenWindows {
+                scanInShares(Array(windows.prefix(limit)), provider: provider, deadline: deadline, snapshot: &snapshot)
+                return snapshot
+            }
             var identifiers = Set<Int>()
             var visited = Set<P.Node>()
             let reads = ReadOnce(provider)
@@ -111,6 +118,43 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             snapshot.isComplete = false
         } catch { snapshot.isComplete = false }
         return snapshot
+    }
+
+    /// #489: twenty windows leave 36 ms for each, and a window can need more. So this goes over them twice. The first
+    /// time each has the same share, also the last one, and what the others left is for the second time.
+    private func scanInShares(_ windows: [P.Node], provider: P, deadline: DispatchTime, snapshot: inout DialogTreeSnapshot<P.Node>) {
+        var found: [P.Node: DialogTreeSnapshot<P.Node>] = [:]
+        var todo = windows
+        let share = Double((try? remaining(deadline)) ?? 0) / Double(max(windows.count, 1))
+        for second in [false, true] {
+            for (index, window) in todo.enumerated() {
+                var seen = DialogTreeSnapshot<P.Node>()
+                do {
+                    let left = Double(try remaining(deadline))
+                    let end = DispatchTime.now() + (second ? left / Double(todo.count - index) : min(share, left))
+                    let id = try provider.windowID(window, timeout: remaining(end))
+                    guard id > 0 else { throw DialogProbeReadError.unavailable }
+                    seen.observedWindowIDs.insert(id)
+                    // A failed read is kept, so each time over has reads of its own.
+                    var visited = Set<P.Node>()
+                    inspectWindow(window, id: id, reads: ReadOnce(provider), deadline: end, snapshot: &seen, visited: &visited)
+                } catch { seen.isComplete = false }
+                // What was seen the first time stays when the second one sees less.
+                if seen.isComplete || (found[window]?.candidates.count ?? 0) <= seen.candidates.count { found[window] = seen }
+            }
+            todo = windows.filter { found[$0]?.isComplete != true }
+        }
+        var elements = Set<P.Node>()
+        for window in windows {
+            guard let seen = found[window] else { continue }
+            if !seen.isComplete || !snapshot.observedWindowIDs.isDisjoint(with: seen.observedWindowIDs) { snapshot.isComplete = false }
+            snapshot.observedWindowIDs.formUnion(seen.observedWindowIDs)
+            // One that two windows list counts once, and then it is not known which of them has it.
+            for candidate in seen.candidates {
+                if elements.insert(candidate.element).inserted { snapshot.candidates.append(candidate) } else { snapshot.isComplete = false }
+            }
+        }
+        if DispatchTime.now().uptimeNanoseconds >= deadline.uptimeNanoseconds { snapshot.isComplete = false }
     }
 
     private func remaining(_ deadline: DispatchTime) throws -> Float {

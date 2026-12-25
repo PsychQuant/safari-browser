@@ -37,9 +37,10 @@ final class DaemonRequestContext: @unchecked Sendable {
         if current?.clientIsGone() == true { throw CancellationError() }
     }
 
-    /// Runs what puts a page back as it was: a marked title, a slot with a result, the scroll position of a screenshot.
+    /// Runs what puts a page back as it was: a marked title, a slot with a result or with the file of an upload, the
+    /// scroll position of a screenshot.
     /// It is owed to the page, not to the client, so it also runs for a request that nobody waits for. A command that
-    /// sends its scripts to the daemon one by one says so in the request (`cleanup`).
+    /// sends its scripts to the daemon one by one says so in the request (`cleanup`), and the server sets it there.
     static func cleaningUp<T>(_ body: () async throws -> T) async rethrows -> T {
         try await $isCleaningUp.withValue(true, operation: body)
     }

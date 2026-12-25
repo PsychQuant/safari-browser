@@ -10,26 +10,12 @@ TBD - created by archiving change 'test-infrastructure'. Update Purpose after ar
 
 The system SHALL verify that `open` navigates to a URL and `get url` returns the correct URL.
 
+The check drives a real Safari, so it runs only when a person asks for it, with `RUN_E2E=1`.
+
 #### Scenario: Open and verify URL
 
-- **WHEN** E2E test runs `safari-browser open <test-page>` then `safari-browser get url`
+- **WHEN** E2E test runs `safari-browser open <test-page> --foreground` then `safari-browser get url`
 - **THEN** the returned URL contains the test page path
-
-
-<!-- @trace
-source: test-infrastructure
-updated: 2026-03-28
-code:
-  - README.md
-  - Tests/Fixtures/test-page.html
-  - Tests/e2e-test.sh
-  - Sources/SafariBrowser/SafariBridge.swift
-  - Tests/SafariBrowserTests/ErrorsTests.swift
-  - Makefile
-  - Tests/SafariBrowserTests/E2E/E2ETests.swift
-  - Tests/SafariBrowserTests/StringExtensionsTests.swift
-  - Tests/SafariBrowserTests/CommandParsingTests.swift
--->
 
 ---
 ### Requirement: E2E JavaScript execution test
