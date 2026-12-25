@@ -643,29 +643,22 @@ Two edge notes (#76 verify round):
   `js "function f(){}"` / `js "class A {}"` yield the source text instead of
   declaring anything.
 
-**The `exec` script `js` step and the CLI `js` command agree for the snippets
-below** — they move between the two unchanged (#80, measured). Beyond these cases
-the daemon path of `exec` is not promised to match the CLI: the error channel,
-results above 1MB and the CLI-only options (`--file`, `--large`, `--output`) are not
-covered, and known result differences are tracked in #220:
+**A `js` step of an `exec` script answers as the `js` command does** (#80,
+#283): the two run the code in the same way, so it moves between them unchanged,
+with its errors and with a large result. The options `--file`, `--large` and
+`--output` make a step run as a process of its own.
 
-| Snippet | CLI `js` | `exec` `js` step |
-|---|---|---|
-| `1 + 1` | `2` | `2` |
-| `document.title` | the title | the title |
-| `{}` | `[object Object]` | `[object Object]` |
-| `var a = 2; a + 3` | `undefined` | `undefined` |
-| `var a = 2; return a + 3` | `5` | `5` |
-
-They arrive there by different routes — the CLI wraps your code so it can
-carry results, errors and >1MB payloads across an AppleScript boundary that
-only returns strings, while an `exec` step hands the code to Safari's
-`do JavaScript` unwrapped — but Safari evaluates a script as a *function body*
-too, so both end up needing `return` for a multi-statement value.
+| Snippet | `js`, and a `js` step |
+|---|---|
+| `1 + 1` | `2` |
+| `document.title` | the title |
+| `{}` | `[object Object]` |
+| `var a = 2; a + 3` | `undefined` |
+| `var a = 2; return a + 3` | `5` |
 
 `#80` was filed expecting `exec` to keep completion-value semantics
-(`var a = 2; a + 3` → `5`). It does not, and the table above is the measured
-behavior on both surfaces.
+(`var a = 2; a + 3` → `5`). It does not: code of several statements needs a
+`return`.
 
 ### Screenshot, PDF & Upload
 

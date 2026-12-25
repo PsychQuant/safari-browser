@@ -203,7 +203,8 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 return answer
             }
             if script.contains("count of tabs of window id _id") {
-                guard let n = Self.firstInt(after: "set _id to id of window ", in: script),
+                // By the position of the window, or by its id when it was read before (#283).
+                guard let n = Self.firstInt(after: "set _id to id of window ", in: script) ?? Self.firstInt(after: "set _id to ", in: script).map({ $0 - idBase }),
                       n >= 1, n <= tabCounts.count else {
                     throw SafariBrowserError.appleScriptFailed("execution error: Invalid index. (-1719)")
                 }

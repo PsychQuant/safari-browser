@@ -4,8 +4,8 @@ import XCTest
 
 /// #226: a `js` command probes for a blocking dialog at most once and, when its JavaScript times
 /// out, reports the original timeout instead of running a second inspection (#181). A daemon exec
-/// step does not go through `JSCommand`, so the policy has to be applied to it by the in-process
-/// dispatcher. These tests run the real dispatcher against the fake Safari of the `js` round-trip
+/// step shares the way code is run with `JSCommand`, but not `run()`, so the policy has to be applied to it
+/// by the in-process dispatcher. These tests run the real dispatcher against the fake Safari of the `js` round-trip
 /// tests and count the probes the dialog gate really makes.
 final class ExecProbePolicyTests: XCTestCase, @unchecked Sendable {
     typealias FakeSafari = JSCommandRoundTripTests.FakeSafari

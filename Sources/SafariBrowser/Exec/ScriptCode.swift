@@ -67,8 +67,7 @@ struct ScriptCode {
         guard let first = names.first else { return text { _, _ in "" } }
         guard let context = JSGlobalContextCreate(nil) else { throw ScriptDispatchError.referenceIsNotAValue(first.name) }
         defer { JSGlobalContextRelease(context) }
-        // The CLI sends the code as an expression when it is one, and as a function body otherwise; the daemon always
-        // as a function body. A reference has to be a value in every form that parses.
+        // `js` sends the code as an expression when it is one, and as a function body otherwise. A reference has to be a value in every form that parses.
         let ordinary = text { _, _ in Self.ordinaryValue }
         let forms = [("(function(){return (\n", "\n)})"), ("(function(){\n", "\n})")].prefix(expressionOnly ? 1 : 2).filter {
             Self.parses($0.0 + ordinary + $0.1, in: context)
