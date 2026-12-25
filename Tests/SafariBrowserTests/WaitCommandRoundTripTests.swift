@@ -39,7 +39,7 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
 
     /// Runs the wait on a virtual clock and returns what it asked to sleep for. The error, if any,
     /// is the wait's own (a timeout, for a condition that never holds).
-    private func virtualRun(_ args: [String], on fake: FakeSafari, pollCost: UInt64 = 0) async -> (requests: [UInt64], error: Error?) {
+    private func virtualRun(_ args: [String], on fake: FakeSafari, pollCost: UInt64 = 0, lookupCost: UInt64 = 0) async -> (requests: [UInt64], error: Error?) {
         let requests = SleepRequests()
         let clock = VirtualClock()
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
@@ -49,6 +49,8 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ source in
                     // A poll that takes `pollCost` of the virtual clock: what a slow poll does to the deadline.
                     if pollCost > 0, source.contains("window.ready") { clock.advance(nanoseconds: pollCost) }
+                    // The same for the lookup of the target.
+                    if lookupCost > 0, source.contains("set windowCount to count of windows") { clock.advance(nanoseconds: lookupCost) }
                     return try fake.respond(source)
                 }) {
                     try await command.run(sleep: { requests.add($0); clock.advance(nanoseconds: $0) }, now: { clock.now })
@@ -484,14 +486,7 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
     /// `resolution time counts against --timeout` for a `--for-url` wait too: were the deadline taken
     /// after the resolution, this wait would run for the resolution PLUS the timeout.
     func testTheDeadlineStartsBeforeTheTargetIsResolvedForAURLWaitToo() async {
-        let fake = FakeSafari()
-        fake.enumerationDelay = 0.8
-        let result = await elapsed {
-            try await runWait(["--for-url", "never-matches", "--timeout", "1000", "--url", "w1.example/53"], on: fake)
-        }
-        guard case SafariBrowserError.timeout? = result.error else { return XCTFail("expected a timeout, got \(String(describing: result.error))") }
-        XCTAssertGreaterThanOrEqual(result.seconds, 0.95)
-        XCTAssertLessThan(result.seconds, 1.5, "0.8 s of resolution plus the 1 s timeout would be 1.8 s")
+        await assertTheLookupCounts(["--for-url", "never-matches"])
     }
 
     /// The sleeps the wait asks for, exactly, on a clock that moves only when it sleeps: after an
@@ -595,14 +590,18 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
     /// The deadline is taken before the target is resolved, so a slow resolution counts against
     /// `--timeout`. Were it taken afterwards, this wait would run for the resolution PLUS the timeout.
     func testTheDeadlineStartsBeforeTheTargetIsResolved() async {
+        await assertTheLookupCounts(["--js", "window.ready"])
+    }
+
+    /// On the virtual clock (#478): of 1 s, the lookup takes 750 ms, so 250 ms are left to sleep. A deadline taken after
+    /// the lookup would leave the whole second.
+    private func assertTheLookupCounts(_ condition: [String], file: StaticString = #filePath, line: UInt = #line) async {
         let fake = FakeSafari()
-        fake.enumerationDelay = 0.8
-        let result = await elapsed {
-            try await runWait(["--js", "window.ready", "--timeout", "1000", "--url", "w1.example/53"], on: fake)
+        let run = await virtualRun(condition + ["--timeout", "1000", "--url", "w1.example/53"], on: fake, lookupCost: 750_000_000)
+        guard case SafariBrowserError.timeout? = run.error else {
+            return XCTFail("expected a timeout, got \(String(describing: run.error))", file: file, line: line)
         }
-        guard case SafariBrowserError.timeout? = result.error else { return XCTFail("expected a timeout, got \(String(describing: result.error))") }
-        XCTAssertGreaterThanOrEqual(result.seconds, 0.95)
-        XCTAssertLessThan(result.seconds, 1.5, "0.8 s of resolution plus the 1 s timeout would be 1.8 s")
+        XCTAssertEqual(run.requests, [250_000_000], fake.transcript, file: file, line: line)
     }
 
     func testDefaultTargetWaitNeverEnumerates() async {

@@ -54,11 +54,30 @@ enum BlockingDialogWarning {
     /// #399: a call into the tab timed out and the probe could not look, because Accessibility is not
     /// granted. A page dialog (`alert` / `confirm` / `prompt`) holds the tab exactly like this, so say
     /// so before the timeout's own Console.app hint, which is the least likely cause here.
-    static func possibleDialogLine(windowKey: BlockingDialogGate.WindowKey) -> String {
-        "⚠ \(windowKey.humanDescription) did not answer, and the dialog probe is unavailable (Accessibility not granted):"
-            + " a page dialog (alert, confirm, prompt) may be blocking this tab; it cannot be confirmed without Accessibility."
+    /// Without a key it was a whole script of `exec` that a daemon ran: which step waits, and where, is not known.
+    static func possibleDialogLine(windowKey: BlockingDialogGate.WindowKey?) -> String {
+        "⚠ \(windowKey?.humanDescription ?? "the script") did not answer, and the dialog probe is unavailable (Accessibility not granted):"
+            + " a page dialog (alert, confirm, prompt) may be blocking \(windowKey == nil ? "a" : "this") tab, and one in another Safari window can do the same; it cannot be confirmed without Accessibility."
             + " Look at the Safari window (check other Spaces too), or grant Accessibility (run: safari-browser setup)."
             + " If the page was just submitting a form, check whether it went through before submitting again."
+    }
+
+    /// #489: a call into the tab timed out, and nothing in its own window explains it. While a dialog is open in one
+    /// window, `do JavaScript` gets no answer from the pages of the others. Ids only: the dialog can be in a window of
+    /// another profile. Nil when a complete look found no dialog, or there was no look.
+    static func otherWindowLine(windowKey: BlockingDialogGate.WindowKey?, observation: WindowDialogObservation) -> String? {
+        if windowKey == nil, observation.isDenied { return possibleDialogLine(windowKey: nil) }
+        let ids = observation.windowIDsWithDialog
+        guard !ids.isEmpty || observation.isIncomplete else { return nil }
+        // What an incomplete look saw can turn out to be a page window whose own nodes could not be read.
+        let seen = ids.isEmpty ? "not every Safari window could be read"
+            : "a dialog \(observation.isIncomplete ? "may be" : "is") open in " + ids.map { "window id \($0)" }.joined(separator: " and ")
+                + (observation.isIncomplete ? " (not every Safari window could be read)" : "")
+        var first = ids.first
+        if case .id(let own) = windowKey, ids.contains(own) { first = own } // the likeliest cause
+        return "⚠ \(windowKey?.humanDescription ?? "the script") did not answer, and \(seen): a dialog keeps the page of its own window from answering,"
+            + " and can keep the pages of all other Safari windows from it too. Nothing was pressed. Read it with:"
+            + " \(first.map { listCommand(.id($0)) } ?? listCommand(.front))"
     }
 
     /// Quoted dialog text, or an explicit stand-in. Saying nothing about an
@@ -176,6 +195,8 @@ final class BlockingDialogGate: @unchecked Sendable {
 
     private let lock = NSLock()
     private let probe: (WindowKey, TimeInterval) -> BlockingDialogState
+    /// A gate with a probe of its own (a test) never looks at the real windows.
+    private let hasOwnProbe: Bool
     private let stderr: (String) -> Void
     private let environment: [String: String]
     private let now: () -> TimeInterval
@@ -192,6 +213,7 @@ final class BlockingDialogGate: @unchecked Sendable {
     private var budgetCommitted: TimeInterval = 0
     private var budgetEpoch: UInt64 = 0
     private var warnedPresent = false
+    private var lookedAtOtherWindows = false
     private var warnedUnavailable = false
     /// #399: some check in this gate's scope came back `accessibilityDenied`. Kept after the verdict
     /// itself expires, because the check after a timeout comes 30 s later and may not be allowed
@@ -205,6 +227,7 @@ final class BlockingDialogGate: @unchecked Sendable {
         now: (() -> TimeInterval)? = nil,
         ttl: TimeInterval = 2
     ) {
+        hasOwnProbe = probe != nil
         if let probe { self.probe = { key, _ in probe(key) } }
         else { self.probe = { key, budget in SafariBridge.detectBlockingDialog(windowKey: key, budget: budget) } }
         self.stderr = stderr ?? { FileHandle.standardError.write(Data($0.utf8)) }
@@ -310,6 +333,16 @@ final class BlockingDialogGate: @unchecked Sendable {
         }
     }
 
+    /// #489: the line about a dialog in another window, after a timeout that nothing in the target's own window
+    /// explains. All windows are looked at once per command, outside the budget of the entry probes: the command has
+    /// just waited for the whole time limit.
+    func otherWindowLine(than key: WindowKey?, after: BlockingDialogState) -> String? {
+        guard after == .clear || after == .unprobed, environment[Self.optOutVariable] != "1",
+              !hasOwnProbe || WindowDialogObservation.provider != nil,
+              lock.withLock({ defer { lookedAtOtherWindows = true }; return !lookedAtOtherWindows }) else { return nil }
+        return BlockingDialogWarning.otherWindowLine(windowKey: key, observation: .capture { $0.lookForDialogs() })
+    }
+
     /// Refuse JavaScript only on current evidence for this exact target.
     func throwIfBlocked(_ key: WindowKey) throws {
         if case .present(let dialog) = state(for: key) {
@@ -336,6 +369,7 @@ final class BlockingDialogGate: @unchecked Sendable {
             budgetCommitted = 0
             budgetEpoch &+= 1
             warnedPresent = false
+            lookedAtOtherWindows = false
             warnedUnavailable = false
             sawAccessibilityDenied = false
         }

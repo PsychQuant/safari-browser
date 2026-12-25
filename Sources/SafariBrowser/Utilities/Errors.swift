@@ -302,15 +302,12 @@ enum SafariBrowserError: LocalizedError {
             return """
                 Screenshot target resolves to a background tab (window \(windowIndex), tab \(tabIndex))
                 but screenshot captures window-level visible pixels — it cannot render a tab that
-                isn't currently visible in its window. Either bring the target tab to the front
-                manually (Safari → click the tab, or `safari-browser tab \(tabIndex) --window \(windowIndex)`)
-                then re-run the screenshot, or use a document-scoped command that reads DOM content
+                isn't currently visible in its window. Use a command that reads the page itself
                 instead of visible pixels:
                   `safari-browser snapshot --url <pattern>` / `get source --url <pattern>`
-
-                Note: upload / pdf / close do switch tabs automatically because their keystroke
-                path is interfering anyway; screenshot intentionally preserves non-interference
-                and refuses to switch tabs for you (see #26 non-interference spec).
+                Or show the tab in its window (`safari-browser tab \(tabIndex) --window \(windowIndex)`) and run the
+                screenshot again. That changes what someone who is looking at that window sees: an
+                agent should ask the person first.
                 """
         case .ambiguousWindowMatch(let pattern, let matches, let windowIDs):
             let listing: String
@@ -691,7 +688,8 @@ enum SafariBrowserError: LocalizedError {
                 tab of the front window. With explicit --window /
                 --tab-in-window / --url targeting, bring the target to front
                 first (e.g. `safari-browser tab <N> --window <M>`) or drop the
-                crop flag.
+                crop flag. That changes what someone who is looking at that window
+                sees: an agent should ask the person first.
                 """
         case .webAreaNotFound(let reason):
             return """
@@ -724,10 +722,7 @@ enum SafariBrowserError: LocalizedError {
                 Without permission, a `screenshot` that has none of these flags, and
                 neither `--element` nor `--content-only`, still works
                 — it captures the current front Safari window via the legacy CG
-                name match path. `pdf --window N` and `upload --native --window N`
-                also still work because they intentionally raise window N before
-                their keystroke operations (keystrokes inherently target the
-                front window).
+                name match path.
                 """
         case .screenRecordingRequired(let postPreflight, let underlying):
             // Two structurally distinct messages (verify #70 rounds 1+2):

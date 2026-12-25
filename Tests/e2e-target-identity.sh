@@ -65,9 +65,9 @@ window_id_for() {
 # Pre-clean stale fixture tabs from earlier runs, then open two dedicated
 # windows so z-order churn never touches user windows.
 cleanup
-$SB open --new-window "$PAGE_A" 2>/dev/null || { echo "FATAL: cannot open window A"; exit 1; }
+$SB open --foreground --new-window "$PAGE_A" 2>/dev/null || { echo "FATAL: cannot open window A"; exit 1; }
 sleep 2
-$SB open --new-window "$PAGE_B" 2>/dev/null || { echo "FATAL: cannot open window B"; exit 1; }
+$SB open --foreground --new-window "$PAGE_B" 2>/dev/null || { echo "FATAL: cannot open window B"; exit 1; }
 sleep 2
 WID_A=$(window_id_for "Tests/Fixtures/test-page.html")
 WID_B=$(window_id_for "Tests/Fixtures/csp-strict-page.html")
@@ -133,7 +133,7 @@ echo "## dangle → bounded retry (#78 smoke)"
 # an escape-hatch retry here would mask a broken auto-retry). A failure on
 # the first invocation is a test failure.
 $SB close --url csp-strict-page 2>/dev/null
-$SB open "$PAGE_B" 2>/dev/null
+$SB open --foreground "$PAGE_B" 2>/dev/null
 R=$($SB js "1+1" --url csp-strict-page 2>&1); RC=$?
 if [ "$RC" -eq 0 ] && [ "$R" = "2" ]; then
     pass "open → immediate js on --url target (auto-retry, no manual fallback)"

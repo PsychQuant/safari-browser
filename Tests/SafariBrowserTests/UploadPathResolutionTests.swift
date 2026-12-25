@@ -101,23 +101,25 @@ final class UploadPathResolutionTests: XCTestCase {
 
     /// `run`'s existence check and its no-Accessibility fallback read the resolved path too: the command gets as
     /// far as the size cap (before any Safari call) instead of failing with "File not found".
+    // spectra-scenario: file-upload / A large file without --native is refused
     func testRunChecksTheResolvedPath() async throws {
         let (dir, name) = try sparseFile(bytes: 11 * 1_048_576)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let command = try UploadCommand.parse(["input[type=file]", name])
+        let command = try UploadCommand.parse(["input[type=file]", name, "--url", "plaud"])
         do {
             try await UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
-                try await command.run(accessibilityProbe: { false })
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ XCTFail("sent to Safari: \($0)"); return "" }) { try await command.run() }
             }
             XCTFail("expected the size cap")
         } catch {
             XCTAssertTrue(UploadCommand.message(for: error).contains("capped at 10 MB"), "\(error)")
+            XCTAssertTrue(UploadCommand.message(for: error).contains("--native"), "the error names the way for a larger file")
         }
         // And a name that is not in that folder is not found, whatever the process's own folder holds.
         let missing = try UploadCommand.parse(["input[type=file]", "absent-\(UUID().uuidString).bin"])
         do {
             try await UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
-                try await missing.run(accessibilityProbe: { false })
+                try await missing.run()
             }
             XCTFail("expected File not found")
         } catch SafariBrowserError.fileNotFound {
