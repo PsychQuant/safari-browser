@@ -1584,7 +1584,7 @@ When a command without a targeting flag and without `--profile` asks Safari for 
 
 ##### Example: a page of another profile in front
 
-- **GIVEN** a page of another profile in front, and window 2 as the first window of the profile `Work`
+- **GIVEN** a page of another profile in front, and windows 2 and 3 as the windows of the profile `Work`
 - **WHEN** user runs `upload --native "input" file --profile Work`
 - **THEN** the file field is clicked in window 2 and nowhere else, and window 2 is raised for the keys
 
