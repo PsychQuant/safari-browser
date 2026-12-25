@@ -169,7 +169,7 @@ A slot SHALL carry the time of its last use as a number of milliseconds in a pro
 - **GIVEN** `get text`, `get html`, `snapshot` or an `exec` step that parks its result in a slot it made
 - **WHEN** the length read answers that no length is set, and a read of the slot's progress then answers that the slot is gone (the page was replaced between the store and the length read, or the slot was reclaimed)
 - **THEN** the command SHALL fail with an incomplete-transfer error and SHALL NOT run the expression again (#272)
-- **AND** when the slot is there but holds no result (the expression threw), the command SHALL print an empty result and exit with status 0, as before
+- **AND** when the slot is there but holds no result, the expression threw, and the command SHALL fail with an error that says so and print nothing (#569)
 - **AND** an expression whose result is the empty string (length 0) SHALL print nothing and exit with status 0, with no read of the progress
 
 #### Scenario: The wrappers do not hide page globals
