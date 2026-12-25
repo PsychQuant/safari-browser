@@ -500,7 +500,7 @@ The two paths are not guaranteed to produce the same results outside what this r
 
 #### Scenario: the interaction and storage steps run in-process
 
-- **WHEN** a script is made of `click`, `fill`, `type`, `press`, `storage` subcommands and the read steps, each with a runnable shape and none with an argument that begins with a `$variable`, command pacing is off, and the daemon is available
+- **WHEN** a script is made of `click`, `fill`, `type`, `press`, `storage` subcommands and the read steps, each with a runnable shape and none with an argument that begins with a `$variable` or with `"pacing": "cauchy"`, command pacing is off, and the daemon is available
 - **THEN** the client SHALL send it to the daemon in one request
 - **AND** each such step SHALL send Safari the JavaScript the CLI command sends, return the value the CLI command prints (the stored value for `storage ... get`, an empty string for the others), and fail with `elementNotFound` for a missing element, as the CLI command does
 - **AND** the exec-level target SHALL be resolved and checked as for the read steps
@@ -517,7 +517,7 @@ The two paths are not guaranteed to produce the same results outside what this r
 
 #### Scenario: a variable after the first character
 
-- **WHEN** a script has `{"cmd":"js","args":["document.title + $u"]}` and every other step can run in-process
+- **WHEN** a script has `{"cmd":"js","args":["document.title + $u"]}`, every other step can run in-process, and no step has `"pacing": "cauchy"`
 - **THEN** the script is eligible for the daemon, because a reference that does not begin the argument cannot change its shape
 
 #### Scenario: a target flag whose value is an option
@@ -547,7 +547,7 @@ The two paths are not guaranteed to produce the same results outside what this r
 
 #### Scenario: daemon path shares one connection
 
-- **WHEN** command pacing is disabled, daemon mode is active and a 10-step script runs in which every step can run in-process
+- **WHEN** command pacing is disabled, daemon mode is active and a 10-step script runs in which every step can run in-process and none has `"pacing": "cauchy"`
 - **THEN** only one socket connection SHALL be opened for the lifetime of the `exec` invocation
 - **AND** no per-step connection overhead SHALL appear in telemetry
 
