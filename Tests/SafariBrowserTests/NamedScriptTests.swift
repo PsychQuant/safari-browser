@@ -211,8 +211,14 @@ final class NamedScriptTests: XCTestCase {
         try write("form", Self.form + "\n", to: project)
         let command = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script", "show", "form"]) as? ScriptCommand.Show)
         let printed = try await output { try command.show(in: library()) }
-        XCTAssertEqual(printed.stdout, Self.form.trimmingCharacters(in: .newlines) + "\n")
+        XCTAssertEqual(printed.stdout, Self.form + "\n")
         XCTAssertEqual(printed.stderr, "project: \(try library().find("form").file.path)\n")
+        // The bytes as they are, whatever the encoding, with the line ends that the file has.
+        let bytes = Data([0xFF, 0xFE]) + (#"[{"cmd": "js", "args": ["ü"]}]"# + "\n\n").data(using: .utf16LittleEndian)!
+        try bytes.write(to: project.appendingPathComponent("wide.json"))
+        let wide = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script", "show", "wide"]) as? ScriptCommand.Show)
+        var written = Data(); _ = try await output { try wide.show(in: library()) { written += $0 } }
+        XCTAssertEqual(written, bytes)
     }
 
     /// What a command really writes, and where. None of those asked here sends anything to Safari.

@@ -215,7 +215,8 @@ final class BlockingDialogGate: @unchecked Sendable {
     private static let singleProbeBudget: TimeInterval = 0.1
     private var budgetCommitted: TimeInterval = 0
     private var budgetEpoch: UInt64 = 0
-    private var warnedPresent = false
+    /// The dialog that was named last. Another one that is seen after a timeout is named too (#570).
+    private var named: SafariBridge.BlockingDialog?
     private var lookedAtOtherWindows = false
     private var warnedUnavailable = false
     /// #399: some check in this gate's scope came back `accessibilityDenied`. Kept after the verdict
@@ -301,8 +302,8 @@ final class BlockingDialogGate: @unchecked Sendable {
             var lines: [String] = []
             if result == .accessibilityDenied { sawAccessibilityDenied = true }
             switch result {
-            case .present(let dialog) where !warnedPresent || namesItAgain:
-                warnedPresent = true
+            case .present(let dialog) where named == nil || namesItAgain || (forceRefresh && named != dialog):
+                named = dialog
                 lines.append(BlockingDialogWarning.firstLine(windowKey: key, dialog: dialog) + "\n")
             case .accessibilityDenied where !warnedUnavailable:
                 warnedUnavailable = true
@@ -372,7 +373,7 @@ final class BlockingDialogGate: @unchecked Sendable {
             latestProbe.removeAll()
             budgetCommitted = 0
             budgetEpoch &+= 1
-            warnedPresent = false
+            named = nil
             lookedAtOtherWindows = false
             warnedUnavailable = false
             sawAccessibilityDenied = false

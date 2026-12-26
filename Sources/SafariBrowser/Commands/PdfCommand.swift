@@ -33,7 +33,7 @@ struct PdfCommand: AsyncParsableCommand {
             FileHandle.standardError.write(Data("""
                 PDF export requires System Events (keyboard/mouse simulation).
                 Re-run with --allow-hid:
-                  safari-browser pdf --allow-hid "\(path)"
+                  safari-browser pdf --allow-hid -- \(UploadCommand.shellQuoted(path) ?? "FILE")
                 ⚠️  --allow-hid brings Safari to the front and controls your keyboard. Do not type until it completes.
                 An agent should ask the person first.
 

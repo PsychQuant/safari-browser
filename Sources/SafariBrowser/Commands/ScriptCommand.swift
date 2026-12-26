@@ -111,11 +111,13 @@ struct ScriptCommand: AsyncParsableCommand {
 
         func run() async throws { try show(in: folder.library) }
 
-        /// The file goes to stdout, so that it can be saved from there, and where it is to stderr.
-        func show(in library: ScriptLibrary) throws {
+        /// The bytes of the file go to stdout as they are, so that it can be saved from there: a script can be in UTF-16
+        /// (#570). Where it is goes to stderr.
+        func show(in library: ScriptLibrary, output: (Data) -> Void = { FileHandle.standardOutput.write($0) }) throws {
             let entry = try library.find(name), file = try Data(contentsOf: entry.file)
             FileHandle.standardError.write(Data("\(entry.location.rawValue): \(entry.file.path)\n".utf8))
-            print(String(decoding: file, as: UTF8.self).trimmingCharacters(in: .newlines))
+            output(file)
+            if isatty(STDOUT_FILENO) != 0, file.last != UInt8(ascii: "\n") { output(Data("\n".utf8)) }   // the prompt gets a line of its own
         }
     }
 

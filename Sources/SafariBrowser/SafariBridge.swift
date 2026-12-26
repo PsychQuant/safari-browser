@@ -400,6 +400,15 @@ enum SafariBridge {
         return .index(resolved.windowIndex)
     }
 
+    /// The profile that a tab is still to be looked up in, once `given` was found to be `found`. A window that Safari gives
+    /// no id for is then a number of Safari's own: counted within the profile again, it is another window (#573).
+    static func profile(_ profile: String?, for found: TargetDocument, foundBy given: TargetDocument) -> String? {
+        switch found {
+        case .windowIndex, .windowTab: return found == given ? profile : nil
+        default: return profile
+        }
+    }
+
     /// Resolve a `TargetDocument` to a **concrete** (window, tab) target
     /// and return it as a `.windowTab` / `.windowIndex` / `.frontWindow`
     /// that downstream calls can reuse without re-resolving. Intended for
@@ -2589,7 +2598,7 @@ enum SafariBridge {
             target,
             firstMatch: firstMatch,
             warnWriter: warnWriter,
-            profile: profile
+            profile: Self.profile(profile, for: target, foundBy: followed)
         )
         do {
             let value = try await attempt(target, scriptTarget)
@@ -2887,8 +2896,9 @@ enum SafariBridge {
                 // stored, because the expression threw. Both are errors. Only this branch reads the progress, one more
                 // round trip; an empty result (length 0) does not.
                 if ownsSlot, lenStr.trimmingCharacters(in: .whitespacesAndNewlines) == JSWrapper.lenUnsetSentinel {
-                    guard try await doJavaScript(slot.progressScript, following: &target, firstMatch: firstMatch)
-                        .trimmingCharacters(in: .whitespacesAndNewlines) == "gone" else { throw PageAnswer.threwWhenRead }
+                    let progress = try await doJavaScript(slot.progressScript, following: &target, firstMatch: firstMatch)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard progress == "gone" else { throw progress.isEmpty ? PageAnswer.silentWhenRead : PageAnswer.threwWhenRead }
                     throw SafariBrowserError.appleScriptFailed(
                         "\(ResultSlot.incompleteTransferPrefix): the result slot was gone when its length was read "
                             + "(the page was replaced while the command ran, or the slot was removed after the call stalled). "
@@ -3197,10 +3207,10 @@ enum SafariBridge {
         /// what the mark left in it, so one that was loaded anew is another one.
         fileprivate var changed: SafariBrowserError {
             guard case .anchoredTargetChanged(let place) = placeChanged else { return placeChanged }
-            return .anchoredTargetChanged(target: place + ", or its page was loaded anew")
+            return .markedTabGone(target: place)
         }
         private var placeChanged: SafariBrowserError {
-            if let matcher = place?.matcher { return .anchoredTargetChanged(target: "the marked tab, which matched \(matcher.description)") }
+            if let matcher = place?.matcher { return .anchoredTargetChanged(target: "it matched \(matcher.description)") }
             // A number that was given names one tab, as if it had been looked up.
             var place = settled
             if case .windowID(let windowID, let tab?, _) = settled { place = .resolvedTab(windowID: windowID, tabInWindow: tab, rematch: nil, profile: nil) }

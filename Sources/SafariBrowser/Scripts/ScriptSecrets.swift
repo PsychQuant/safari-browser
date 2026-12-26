@@ -18,10 +18,11 @@ struct ScriptSecrets: Sendable {
 
     /// The value of a step has no line breaks at its ends, and the message of one no spaces either. An input of a page takes
     /// line breaks out, and a text area makes each of them `\n`. A variable that was read from a file often ends with one.
+    /// The text of a dialog is shown on one line, with one space for each run of them (#570).
     private static func asGivenBack(_ value: String) -> [String] {
         let area = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         return [value, area].flatMap { [$0, $0.trimmingCharacters(in: .newlines), $0.trimmingCharacters(in: .whitespacesAndNewlines)] }
-            + [area.replacingOccurrences(of: "\n", with: "")]
+            + [area.replacingOccurrences(of: "\n", with: ""), BlockingDialogWarning.oneLine(value)]
     }
 
     private static func literal(_ value: String, _ options: JSONEncoder.OutputFormatting) -> String {

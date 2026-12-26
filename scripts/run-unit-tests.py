@@ -168,10 +168,12 @@ class Look(threading.Thread):
         self.sample = None   # the program that reads one of them
         self.over = False    # nothing more is to be started
         self.late = False    # the limit has passed before it was done
+        self.interrupted = False
         self.error = None
 
     def take(self):
-        """Evidence only: it takes a limited time, and whether it works decides nothing."""
+        """Evidence only: it takes a limited time, and whether it works decides nothing. Ctrl-C ends it, and the run is
+        then ended as without it."""
         try:
             try:
                 self.folder = tempfile.mkdtemp()  # here, so that it is known when somebody interrupts this
@@ -182,10 +184,14 @@ class Look(threading.Thread):
             self.late = self.is_alive()
         except RuntimeError as error:  # no thread could be started
             self.error = f'{type(error).__name__}: {error}'
-        finally:  # also when somebody presses Ctrl-C meanwhile
+        except KeyboardInterrupt:
+            self.interrupted = True
+        finally:
             self.over = True
             if self.sample is not None and self.sample.poll() is None:
                 self.sample.kill()
+            if self.interrupted and self.ident is not None:
+                self.join(GRACE)  # it has nothing to wait for any more
             if self.folder is not None:
                 shutil.rmtree(self.folder, ignore_errors=True)
 
@@ -252,10 +258,12 @@ class Look(threading.Thread):
         if self.stacks is not None:
             said += f'The call stacks of the test process and of those below it are in {self.stacks}.\n'
         if self.unread:
-            unknown = f'not in {LOOK_LIMIT} s' if self.late else 'not read'
+            unknown = f'not in {LOOK_LIMIT} s' if self.late else 'interrupted' if self.interrupted else 'not read'
             missing.append('no call stack of ' + ', '.join(f'{pid} ({why or unknown})' for pid, why in list(self.unread.items())))
         if self.error is not None:
             missing.append(self.error)
+        elif self.interrupted:
+            missing.append('interrupted')
         elif self.late:
             missing.append(f'not in {LOOK_LIMIT} s')
         if missing:
@@ -474,13 +482,8 @@ def end_run(child, why, lines, rest, passer, output=None, events=None):
     alive = child.poll() is None
     # Nobody can see how a run without a reader goes on, so that one is ended at once.
     look = Look(child.pid) if alive and passer.failure is None else None
-    try:
-        if look:
-            look.take()
-    except KeyboardInterrupt:
-        end_processes(child, look.begun)
-        say(f"FAIL: {why}; it was interrupted before the rest could be said. {not_ended([*lines, rest], events)}\n{keep(''.join(lines) + rest)}")
-        raise
+    if look:
+        look.take()
     # First the processes, then the words: writing can fail or block.
     left = '' if end_processes(child, (look.begun or None) if look else {}) else ' The processes could not be listed, so some of them may still run.'
     doing = look.words() if look else ''
@@ -501,7 +504,7 @@ def end_run(child, why, lines, rest, passer, output=None, events=None):
     passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
     if passer.failure is not None:
         say(NOT_PASSED_ON.format(passer.failure))
-    return 1
+    return 130 if look and look.interrupted else 1
 
 
 NOT_PASSED_ON = 'FAIL: what the run wrote could not be passed on ({}).'

@@ -212,7 +212,7 @@ struct TargetOptions: ParsableArguments {
     /// run-time) so even parse-only tooling surfaces the warning.
     func validate() throws {
         if let msg = TargetOptions.deprecationMessage(tab: tab) {
-            FileHandle.standardError.write(Data(msg.utf8))
+            Self.emitPinNote(msg, to: nil)   // to the caller of a step that a daemon runs, not to the daemon's stderr (#570)
         }
 
         try validateMarkTabFlags()

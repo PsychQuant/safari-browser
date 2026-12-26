@@ -5,10 +5,11 @@ import Foundation
 /// the page always says something, so an empty answer is no success there; that of a command that reads can have an empty
 /// value to tell, so an empty answer is asked about once more.
 enum PageAnswer {
-    /// `code` is an expression. A text gets a mark in front, so that an empty one is an answer; anything else, such as the
-    /// number of `get count`, stays what it is, because Safari writes a number in its own way.
+    /// `code` is an expression. A text gets a mark in front, so that an empty one is an answer; so does an array, whose first
+    /// item can begin with one. Anything else, such as the number of `get count`, stays what it is, because Safari writes a
+    /// number in its own way.
     static func asking(_ code: String) -> String {
-        "(function(){ try { var v = (\(code)); return typeof v === 'string' ? '=' + v : v; } catch (e) { return '!' + e; } })()"
+        "(function(){ try { var v = (\(code)); if (Array.isArray(v)) v = v.join(', '); return typeof v === 'string' ? '=' + v : v; } catch (e) { return '!' + e; } })()"
     }
 
     /// What the code answered, or nil when the page said nothing. What it threw is the error of the command. By scalars: a
@@ -75,8 +76,7 @@ extension SafariBridge {
     ) async throws -> String {
         var tab = target
         if let answer = try await ask(code, following: &tab, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { return answer }
-        // A flag that was looked up is a place now, and the profile was applied to it (#372).
-        let within = tab == target ? profile : nil
+        let within = SafariBridge.profile(profile, for: tab, foundBy: target)
         let length = try await answer(to: "String(String(\(code)).length)", following: &tab, firstMatch: firstMatch, warnWriter: warnWriter, profile: within)
         guard length != "0" else { return "" }
         return try await doJavaScriptLarge(code, target: tab, firstMatch: firstMatch, warnWriter: warnWriter, profile: within)
