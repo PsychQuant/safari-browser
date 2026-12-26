@@ -143,10 +143,12 @@ final class ResultSlotIsolationTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(result, "ab\u{FFFD}cd")
     }
 
-    func testEmptyAndMissingResultsAreEmptyNotErrors() async throws {
+    func testAnEmptyResultIsNoErrorAndCodeThatThrewIsOne() async throws {
         let empty = try await large("''", FakePage())
         XCTAssertEqual(empty, "")
-        let thrown = try await large("(function(){ throw new Error('x') })()", FakePage())
-        XCTAssertEqual(thrown, "", "unchanged: a throwing internal expression has always read as empty here; JSCommand's wrappers catch their own")
+        do {
+            let thrown = try await large("(function(){ throw new Error('x') })()", FakePage())
+            XCTFail("the result is \(thrown.debugDescription)")
+        } catch { XCTAssertTrue("\(error)".contains("JavaScript error: "), "\(error)") }
     }
 }

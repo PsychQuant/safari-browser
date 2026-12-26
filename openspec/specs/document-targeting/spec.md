@@ -1173,7 +1173,7 @@ When the window whose id was read closes before a later step, or the tab `m` of 
 
 The commands are a closed list: `back`, `check`, `uncheck`, `click`, `console`, `cookies get`, `cookies set`, `cookies clear`, `dblclick`, `drag`, `errors`, `fill`, `find`, `focus`, `forward`, every `get` subcommand, `highlight`, `hover`, every `is` subcommand, every `mouse` subcommand, `open` when it navigates (not `--new-tab` or `--new-window`), `press`, `reload`, `save-image`, `scroll`, `scrollintoview`, `select`, `set media`, `snapshot`, every `storage` subcommand, `tab is-marked`, `tab unmark`, `type`, `upload` on its JavaScript path (`--js`, or neither `--native` nor `--allow-hid`), and `exec` (only when some step, or the tab-ownership marker, uses the exec-level target). The exceptions are also a closed list, each for its own reason: `js`, `wait` and `save-pdf` already resolve `--window <n>` once at command start and additionally require the current tab not to change; `tabs`, `tab focus`, `tab new` and `open --new-tab` read the window's id themselves before acting, and `exec` runs none of them (nor `tab <n>`, `open` or `close`) as a step, so none of them receives the id `exec` read (script-exec, Phase 1 command coverage; safari-browser#377); `tab <n>` with `--window <n>` and no `--profile` switches the tab in a single Apple event that names the window by its position (with `--profile` it uses the id the profile-scoped enumeration read); `pdf-cache get` reads one tab URL through a seam its tests inject, and nothing after it addresses the window; `close`, `screenshot`, `pdf`, and `upload` on its native paths are out of scope (safari-browser#353); `open --new-window`, `documents` and `wait <ms>` read or act on no existing tab; and a command given no targeting flag keeps the front window, looked up at each Apple event (safari-browser#287), except `open --replace-tab`, which reads the id of the front window once (navigation, "Open URL in current tab"). A command added later that composes the shared targeting options SHALL resolve `--window <n>` this way or be added to this list of exceptions.
 
-`click --mark-tab` (and `--mark-tab-persist`) SHALL resolve the id before it reads and rewrites the title, so the wrap, the click and the unwrap address the same window by id.
+`click --mark-tab` (and `--mark-tab-persist`) SHALL resolve the id before it reads and rewrites the title, so the wrap, the click and the unwrap address the same window by id. Five rules of this requirement do not hold for it, a closed list, because its click goes to the tab that was marked (tab-ownership-marker, "The click goes to the marked tab"): (1) `<m>` is a position only until the tab is marked, and the click follows the tab when it moves in its window and shows the address that it had or one that the URL flag matches; (2) the current tab is settled before the mark, and the click goes to it also when another tab is the current one by then; (3) when the tab or its window is gone, the error is that of a target that changed, not a document-not-found error; (4) without `--window`, the id of the window is read before the mark too, for a command without a target as for `--profile` or `--window-id`; (5) when the id cannot be read, the command does not go on with the position: nothing is marked and nothing is clicked (tab-ownership-marker, "Ephemeral marker default"), and the note about the position is written as for any command. The tab-ownership marker of `exec` settles its tab in the same way.
 
 `save-image` checks its target once before it reads the element. For `save-image --window <n>` without `--tab-in-window` and without `--profile`, that check SHALL be one query that names the window by the id read at command start and asks for its position, bounded at 2 seconds, and SHALL NOT enumerate the windows. A not-found answer to that query SHALL be the document-not-found error above, with the note of a window that is no longer open. Any other failure of it (a timeout, for instance) SHALL be the command's error, and the element SHALL NOT be read; before this requirement a failed id read at that point was ignored and the command went on.
 
@@ -1269,6 +1269,7 @@ The id read at command start is not carried to the next command: a second comman
 
 - **WHEN** user runs a listed command with `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--document`, `--tab`, `--window-id`, `--profile` alone, or no targeting flag
 - **THEN** no AppleScript is sent to resolve a window id before the command's own steps
+- **AND** with `--mark-tab` or `--mark-tab-persist` one is, before the mark, unless `--tab-in-window` is given too
 
 ---
 ### Requirement: A large JavaScript result under a profile resolves a positional target once
@@ -1520,7 +1521,7 @@ When a later read of a long element comes to a tab that has no such element, `ge
 ---
 ### Requirement: No tab in front
 
-When a command without a targeting flag and without `--profile` asks Safari for the page in front and Safari answers that it could not find it (the error numbers -1719 and -1728, and -10006 for `open --replace-tab`, which sets the page), the system SHALL ask how many windows there are and how many tabs the front window has. `pdf` and the file dialog of `upload` SHALL ask this before they announce or do anything. The file dialog of `upload` without a targeting flag and without `--profile` is for the page in front, at the look before it as well as for the click. Once a command knows that nothing is there, it SHALL NOT ask again. The title of a tab that `--mark-tab` had marked is put back without that question, in the window where it was marked (tab-ownership-marker, "Ephemeral marker default"). The look for a tab that an earlier command opened in the background comes before the command and can ask for itself. `exec --mark-tab` in the daemon is several commands in this sense: each step, and the title that is put back at the end, can ask once. When there is no window, the error SHALL say so and name `safari-browser open <url>`. When the front window has no tab, the error SHALL say so and name the ways on: opening a page, or naming a tab. When a tab is there, or Safari does not answer that question within 2 seconds, the error SHALL be the one Safari gave. The time is not limited for a step that runs inside the daemon's `exec` request, where no script has a limit of its own. The command SHALL NOT run in another window, and SHALL NOT read or list the tabs of another window. Commands that treat this state in their own way are not part of this requirement, only these: `open` makes a new document when there is no window, `tabs` lists none, `close` says that there is nothing to close, and `tab <N>` says that there is no such tab. With `--profile` the window is one of that profile, about which the front window says nothing: the error SHALL NOT be this one, but the one that the command gave before, the one of Safari or that the target was not found.
+When a command without a targeting flag and without `--profile` asks Safari for the page in front and Safari answers that it could not find it (the error numbers -1719 and -1728, and -10006 for `open --replace-tab`, which sets the page), the system SHALL ask how many windows there are and how many tabs the front window has. `pdf` and the file dialog of `upload` SHALL ask this before they announce or do anything. The file dialog of `upload` without a targeting flag and without `--profile` is for the page in front, at the look before it as well as for the click. Once a command knows that nothing is there, it SHALL NOT ask again. `click --mark-tab` looks for the tab in front before it marks the title; when none is there, that look is the one that asks, and nothing is marked. The look for a tab that an earlier command opened in the background comes before the command and can ask for itself. `exec --mark-tab` in the daemon is several commands in this sense: each step, and the title that is put back at the end, can ask once. When there is no window, the error SHALL say so and name `safari-browser open <url>`. When the front window has no tab, the error SHALL say so and name the ways on: opening a page, or naming a tab. When a tab is there, or Safari does not answer that question within 2 seconds, the error SHALL be the one Safari gave. The time is not limited for a step that runs inside the daemon's `exec` request, where no script has a limit of its own. The command SHALL NOT run in another window, and SHALL NOT read or list the tabs of another window. Commands that treat this state in their own way are not part of this requirement, only these: `open` makes a new document when there is no window, `tabs` lists none, `close` says that there is nothing to close, and `tab <N>` says that there is no such tab. With `--profile` the window is one of that profile, about which the front window says nothing: the error SHALL NOT be this one, but the one that the command gave before, the one of Safari or that the target was not found.
 
 #### Scenario: No tab in front
 
@@ -1571,11 +1572,11 @@ When a command without a targeting flag and without `--profile` asks Safari for 
 - **WHEN** user runs `get url`
 - **THEN** its page is asked for by that id, the question about its tabs has a limit of 2 seconds, and the error says that the front window has no tab
 
-##### Example: a marked tab that goes away
+##### Example: a click with a marker
 
-- **GIVEN** `click a --mark-tab`, and the tab in front goes away after its title was marked
-- **WHEN** the click finds no page
-- **THEN** the error says that the front window has no tab, and it was asked once what is in front
+- **GIVEN** `click a --mark-tab`, and a front window without a tab, or no window
+- **WHEN** the tab to mark is looked for
+- **THEN** the error says which of the two it is, it was asked once what is in front, and nothing was marked
 
 ---
 ### Requirement: The error of a program that ran out of time names no script
@@ -1594,3 +1595,20 @@ When a program that the CLI starts through its process runner (`SafariBridge.run
 - **WHEN** it is run
 - **THEN** the error begins with `Process timed out after 1 seconds: /usr/bin/osascript`, and the next line is the hint
 - **AND** it contains neither `SECRET`, `a.example` nor `delay`
+
+---
+### Requirement: A tab that changed under a profile
+
+When a command that is bound to the current tab of a window (`js`, `wait`) was given `--profile` and no other targeting flag, and that tab closed or another one became the current one, the error SHALL name the front window of that profile, and not the front window: a window of another profile can be in front of it (#534). The error SHALL NOT say that the page was loaded anew: that is said of a tab that was marked only, since these commands do not notice it.
+
+#### Scenario: A tab that changed under a profile
+
+- **WHEN** `js` or `wait` runs with `--profile` alone, and another tab becomes the current one before the script runs
+- **THEN** the command fails, and the error names the front window of the profile
+
+##### Example: another window in front
+
+- **GIVEN** a window of the profile `Home` in front of window 7 of the profile `Work`, whose first tab is the current one
+- **WHEN** `js "1" --profile Work`, `wait --js "true" --profile Work` or `wait --for-url a.example --profile Work` runs, and the second tab becomes the current one
+- **THEN** the error names "the current tab of the front window of profile "Work" (window id 7 tab 1 at command start)"
+- **AND** without `--profile`, and with window 7 in front, it names "the front window's current tab (window id 7 tab 1 at command start)"

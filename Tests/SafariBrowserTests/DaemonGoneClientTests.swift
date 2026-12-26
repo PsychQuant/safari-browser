@@ -145,7 +145,7 @@ final class DaemonGoneClientTests: XCTestCase {
         final class Page: @unchecked Sendable {
             private let lock = NSLock(), page = FakePage(); private var _gone = false
             var title: String? { get { page.evaluate("document.title") } set { _ = page.evaluate("var document = { title: '\(newValue ?? "")' };") } }
-            func respond(_ script: String) throws -> String { try page.respond(script) }
+            func respond(_ script: String) throws -> String { try script == SafariBridge.windowAnchorScript(windowID: 7) ? "7\u{1D}1" : page.respond(script) }
             var gone: Bool { get { lock.withLock { _gone } } set { lock.withLock { _gone = newValue } } }
         }
         let page = Page()

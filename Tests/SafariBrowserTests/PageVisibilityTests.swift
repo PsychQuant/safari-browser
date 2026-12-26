@@ -334,7 +334,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
         let question = PageVisibilityWatch.markedQuestion
         // What the commands send, run in a page: a number, a number that is a value, and a selector that throws.
         var reads: [(js: String, gives: String)] = []
-        for (command, gives) in [(["count", "li"], "3"), (["value", "li"], "7"), (["count", "["], "undefined")] {
+        for (command, gives) in [(["count", "li"], "3"), (["value", "li"], "7"), (["count", "["], "!Error: selector")] {
             let sent = Lines()
             _ = try? await warnings(state: "", {
                 let out = FDCapture(STDOUT_FILENO); out.start()

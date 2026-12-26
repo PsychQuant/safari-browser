@@ -20,7 +20,7 @@ struct ConsoleCommand: AsyncParsableCommand {
         let documentTarget = target.resolve()
         let profile = target.resolveProfile()
         if start {
-            _ = try await SafariBridge.doJavaScript("""
+            try await SafariBridge.carryOut("""
                 (function(){
                     if (!window.__sbConsoleInstalled) {
                         window.__sbConsole = window.__sbConsole || [];
@@ -41,10 +41,10 @@ struct ConsoleCommand: AsyncParsableCommand {
                 })()
                 """, target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
         } else if clear {
-            _ = try await SafariBridge.doJavaScript("window.__sbConsole = []", target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
+            try await SafariBridge.carryOut("window.__sbConsole = []", target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
         } else {
-            let result = try await SafariBridge.doJavaScript(
-                "(window.__sbConsole || []).join('\\n')",
+            let result = try await SafariBridge.value(
+                of: "(window.__sbConsole || []).join('\\n')",
                 target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile
             )
             if !result.isEmpty {
