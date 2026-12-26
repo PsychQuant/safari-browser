@@ -2724,7 +2724,8 @@ enum SafariBridge {
     ) -> String {
         func run(_ ref: String) -> String { doJavaScriptStatement(code, in: ref, captureURL: captureURL, visibility: visibility) }
         // Before the guard, like the capture: the guard and the read stay adjacent.
-        func begin(_ ref: String) -> String { visibility ? PageVisibilityWatch.beginStatement(in: ref, captured: captureURL) : "" }
+        func begin(_ ref: String) -> String { visibility ? PageVisibilityWatch.addressStatement(in: ref, captured: captureURL) : "" }
+        let clock = visibility ? PageVisibilityWatch.clockStatement : ""
         let body: [String]
         if case .anchoredCurrentTab(let windowID, let tab, _) = target {
             let ref = "tab \(tab) of _w"
@@ -2753,7 +2754,7 @@ enum SafariBridge {
         }
         // Empty entries (no `captureURL`) leave no blank line, so the stateless scripts stay
         // exactly what they were before #255.
-        let lines = body.filter { !$0.isEmpty }.map { "    " + $0 }
+        let lines = ([clock] + body).filter { !$0.isEmpty }.map { "    " + $0 }
         return (["tell application \"Safari\""] + lines + ["end tell"]).joined(separator: "\n")
     }
 
@@ -3383,7 +3384,7 @@ enum SafariBridge {
                 set _r to \(name) of \(check.isEmpty ? docRef : "_t")
                 \(PageVisibilityWatch.returnStatement(in: docRef))
             """ : "    get \(name) of \(check.isEmpty ? docRef : "_t")"
-        let begin = visibility ? "\n    " + PageVisibilityWatch.beginStatement(in: docRef, captured: false) : ""
+        let begin = visibility ? "\n    \(PageVisibilityWatch.clockStatement)\n    " + PageVisibilityWatch.addressStatement(in: docRef, captured: false) : ""
         return """
         tell application "Safari"\(begin)\(check)
         \(read)
@@ -4276,6 +4277,9 @@ enum SafariBridge {
                     -- and the title that is taken off the name could be another
                     -- one. Three readings at most. Once one is complete, it stays
                     -- when a later read fails: the window may be gone by then.
+                    -- When it was not the last one, the windows behind it moved
+                    -- up: one of them is left out, the read of the last position
+                    -- fails, and the listing with it (#537).
                     set got to missing value
                     repeat with reading from 1 to 3
                         try
@@ -4383,9 +4387,9 @@ enum SafariBridge {
 
     /// #389: `listAllWindows`, read again when the list changed while it was being read.
     ///
-    /// `listAllWindowsScript` reads a window's tab count once. A tab that closes after that leaves the count one
-    /// too high: both whole-window reads come back shorter than the count and are refused, and the per-tab
-    /// fallback then asks for a tab that is no longer there. Safari answers -1719 (an index past what is left)
+    /// `listAllWindowsScript` counts a window's tabs before each reading of it. A tab that closes after that leaves
+    /// the count one too high: both whole-window reads come back shorter than the count and are refused, and the
+    /// per-tab fallback then asks for a tab that is no longer there. Safari answers -1719 (an index past what is left)
     /// or -1728 (an object it cannot get). A second run reads a fresh count, so the answer is to read the whole
     /// list again, not to drop a row from a list whose other rows were read around the change. A list in which
     /// one window was read twice (`windowsChanged`: a window opened or was raised during the read) is read again

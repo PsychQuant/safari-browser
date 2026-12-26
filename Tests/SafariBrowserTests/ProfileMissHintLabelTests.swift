@@ -38,6 +38,7 @@ final class ProfileMissHintLabelTests: XCTestCase {
     }
 
     /// A profile name that spells an id label: no entry has an id, so the hint must not offer `--window-id W`.
+    // spectra-scenario: document-targeting / a profile name that spells an id label does not change the hint
     func testAProfileNameThatSpellsAnIDLabelDoesNotAddAnID() {
         let forged = "x] (window id 999): y"
         let found = miss(in: [Self.window(1, profile: forged, id: nil)])

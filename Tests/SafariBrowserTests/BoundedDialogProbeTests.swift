@@ -540,9 +540,10 @@ final class BoundedDialogProbeTests: XCTestCase {
                 calls.release.signal()
                 waits += [first, busy]
                 bounded = entered && first < 0.3 && busy < 0.03
-                if first > 30 { break }   // it waited for the provider: another try would only take as long again
+                if max(first, busy) > 30 { break }   // a call waited for the provider: another try would only take as long again
             }
             XCTAssertTrue(bounded, "\(operation): not bounded in any of the tries, or the machine was too slow for this test: \(waits)")
+            if !bounded, waits.contains(where: { $0 > 30 }) { return }   // each of the others would take as long
         }
     }
 

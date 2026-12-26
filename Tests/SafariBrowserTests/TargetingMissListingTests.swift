@@ -309,6 +309,7 @@ final class TargetingMissListingTests: XCTestCase, @unchecked Sendable {
 
     /// The listing names every other profile's windows by Safari's number and profile, and now by id too; the
     /// hint says what happened and points at the ids, not at the `--url` substring advice or at `--window N`.
+    // spectra-scenario: document-targeting / a profile with no open window lists the others with their ids
     func testAProfileWithNoWindowListsTheOtherProfilesWindowsWithTheirIDs() throws {
         let found = miss(.windowIndex(2), profile: "Wrok")
         XCTAssertEqual(found.pattern, "(profile: \"Wrok\")")

@@ -284,6 +284,13 @@ Limits: two builds of the same source can get different `LC_UUID`s, and a Univer
 - **WHEN** the user upgrades the `safari-browser` binary, to a clean stamped build that includes #304, while a daemon from the prior version is still running
 - **THEN** the first command from the new binary gets a version mismatch, falls back to stateless, and the user can run `safari-browser daemon stop` followed by `safari-browser daemon start` to bring the daemon up to date
 
+
+<!-- @trace
+source: persistent-daemon
+updated: 2026-04-25
+code:
+-->
+
 ---
 ### Requirement: Daemon subcommand group for lifecycle management
 
@@ -511,6 +518,13 @@ When a binary is built without git metadata (tarball install, Homebrew bottle, `
 
 - **WHEN** both daemon and client are the same Homebrew bottle of `safari-browser` 2.7.0 (same commit, same vendor, same bottle rebuild count)
 - **THEN** the handshake reports matched and the client uses the daemon path
+
+
+<!-- @trace
+source: persistent-daemon
+updated: 2026-04-25
+code:
+-->
 
 ---
 ### Requirement: Lifecycle commands bypass the main-request actor

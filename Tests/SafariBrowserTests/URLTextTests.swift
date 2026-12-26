@@ -656,7 +656,9 @@ final class URLTextTests: XCTestCase {
     func testEveryAddressThatIsTakenAlongWhereTheErrorsAreBuiltWasReviewed() throws {
         let reviewed = [
             // Compared, or kept in the value that a listing is made from: every place that shows it is above. The two
-            // `address:` go to a script that compares them with the tab before its next step.
+            // `address:` go to a script that compares them with the tab before its next step. The referer of the
+            // download that `save-image` makes comes from the address of the page (`page:`, `refererHeader`): it leaves
+            // the program, but not in a message.
             "SafariBridge.swift": [
                 "let tabs = window.tabs.filter { $0.url == url }",
                 #"return .url(src, page: SourcePage(url: obj["page"] as? String ?? "", userAgent: obj["agent"] as? String ?? ""))"#,

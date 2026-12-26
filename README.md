@@ -1243,7 +1243,11 @@ the strongest available anchor).
 disambiguate same-URL tabs across Safari profiles. **Detection mechanism**:
 Safari names the window of a named profile `<profile> — <page-title>`. The
 title of its current tab is taken off the end, and what is in front is the
-profile; a window that has no current tab is judged by its name alone. AppleScript has no `current profile`
+profile; a window that has no current tab is judged by its name alone. When the
+title is not at the end of the name (the page changed it in all three readings,
+or Safari cut one of the two), the profile is what is in front of the first
+` — `; a window whose title holds ` — ` itself then counts as one without a
+profile, so `--profile` does not select it. AppleScript has no `current profile`
 property (verified Safari 18), so this is the only reliable mechanism.
 Currently honored by `js`, `get url / title`, `screenshot`, `documents`;
 other commands accept the flag but the filter is a no-op (broader rollout
