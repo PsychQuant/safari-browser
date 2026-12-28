@@ -86,10 +86,11 @@ enum CLIExecution {
         } catch {
             let output = diagnostic(for: error)
             finish(output.exitCode)
-            if !output.bytes.isEmpty { diagnosticSink(output.stream, output.bytes) }
+            // In front, where a script leaves the notes of a step out of its error (`withoutLeadingNotes`).
             if let note = PreferredProfile.$setting.withValue(preferred, operation: { PreferredProfile.note(after: error, arguments: words) }) {
                 diagnosticSink(.stderr, Data(note.utf8))
             }
+            if !output.bytes.isEmpty { diagnosticSink(output.stream, output.bytes) }
             return output.exitCode
         }
     }

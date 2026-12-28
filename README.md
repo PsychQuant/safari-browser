@@ -1602,7 +1602,7 @@ safari-browser config                  # the profile that commands use without -
 
 #### A preferred profile (#554)
 
-When Safari has windows of more than one profile, a command without `--profile` acts on
+When Safari has windows of more than one profile, a command without a target acts on
 the window in front, whoever it belongs to. Set the profile once, and every command that
 accepts `--profile` uses it when the flag is not given:
 
