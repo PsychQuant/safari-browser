@@ -191,7 +191,7 @@ struct ScriptInterpreter {
         case .fileNotFound: return "fileNotFound"
         case .documentNotFound: return "documentNotFound"
         case .ambiguousWindowMatch: return "ambiguousWindowMatch"
-        case .elementNotFound: return "elementNotFound"
+        case .elementNotFound, .foundNothing: return "elementNotFound"
         case .timeout, .processTimedOut: return "timeout"
         default: return "appleScriptFailed"
         }

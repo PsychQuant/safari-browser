@@ -36,6 +36,17 @@ The runner SHALL retain bounded escaped action traces after the subprocess compl
 - **THEN** the command atomically replaces the validated destination entry
 - **AND** Safari does not write directly to the published inode
 
+#### Scenario: PDF export requires --allow-hid
+
+- **WHEN** `pdf` runs without `--allow-hid`
+- **THEN** it fails before anything is done, and stderr suggests the command with it
+
+##### Example: what is suggested
+
+- **GIVEN** `pdf --profile Work page.pdf`
+- **WHEN** it runs
+- **THEN** stderr says to run the same command again with `--allow-hid`, and prints no command without the flags that name the window (#570)
+
 ---
 ### Requirement: PDF export command accepts full TargetOptions
 

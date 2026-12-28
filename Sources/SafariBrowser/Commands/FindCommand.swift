@@ -74,38 +74,31 @@ struct FindCommand: AsyncParsableCommand {
             throw ValidationError("Locator must be text, role, label, or placeholder")
         }
 
+        func notFound(_ why: String) -> SafariBrowserError { .foundNothing("find \(locator) \(value.singleQuotedForShell): \(why).") }
+        guard !value.isEmpty else { throw notFound("an empty \(locator.lowercased()) is in every element, or in none") }
+
         // #354: --window N becomes the id of that window, once — after the arguments are checked (verify F12),
         // before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .changes)
         var (documentTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
-        let profile = target.resolveProfile()
+        var profile = target.resolveProfile(); let given = documentTarget
 
-        // #59: thread firstMatch/warnWriter through. Previously both were
-        // destructured but dropped, so `find` silently skipped the multi-match
-        // URL fallback warning every other read-path command emits, and the
-        // follow-up JS calls below could re-resolve a multi-match --url to a
-        // different document than findJS landed on. #233: they follow the tab
-        // findJS ran in, which is where `__sbFound` is.
-        let findResult = try await SafariBridge.doJavaScript(
-            findJS, following: &documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-        )
-        if findResult == "NOT_FOUND" {
-            throw SafariBrowserError.elementNotFound("\(locator)=\(value)")
-        }
-        // Code that fails in the page answers nothing. Then it is not known whether there is such an element.
-        guard findResult == "OK" else {
-            throw SafariBrowserError.appleScriptFailed("the page gave no answer to the search for \(locator)=\(value), so nothing was done in it")
-        }
+        // #59: `firstMatch` and `warnWriter` go along, or the first of several matches would be taken without a word.
+        // #233: the later steps follow the tab in which the element was found, which is where `__sbFound` is.
+        // #569: code that fails in the page is an error, and so is a page that says nothing.
+        let findResult = try await SafariBridge.answer(to: findJS, following: &documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+        profile = SafariBridge.profile(profile, for: documentTarget, foundBy: given)
+        guard findResult == "OK" else { throw notFound("no element has it on this page. A page that has not loaded, a frame and Shadow DOM are not searched") }
 
         let element = "var el = window.__sbFoundBy === '\(mark)' ? window.__sbFound : null; if (!el || !el.isConnected) return 'GONE';"
         func checkItIsThere(_ reply: String) throws {
             guard reply == "GONE" else { return }
-            throw SafariBrowserError.elementNotFound("\(locator)=\(value) (element found, but the page or the tab changed before the \(action.lowercased()), which was not done)")
+            throw notFound("the element was found, but the page or the tab changed before the \(action.lowercased()), which was not done")
         }
         switch action.lowercased() {
         case "click":
             // Check if element is visible and not obstructed by an overlay (#8)
-            let occlusionResult = try await SafariBridge.doJavaScript("""
+            let occlusionResult = try await SafariBridge.answer(to: """
                 (function(){
                     \(element)
                     var style = window.getComputedStyle(el);
@@ -126,24 +119,18 @@ struct FindCommand: AsyncParsableCommand {
                 })()
                 """, following: &documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             try checkItIsThere(occlusionResult)
-            if occlusionResult.isEmpty || occlusionResult == "HIDDEN" {
-                throw SafariBrowserError.elementNotFound("\(locator)=\(value) (element found but hidden)")
-            }
-            if occlusionResult.hasPrefix("OBSTRUCTED") {
-                let blocker = occlusionResult.replacingOccurrences(of: "OBSTRUCTED:", with: "")
-                throw SafariBrowserError.elementNotFound("\(locator)=\(value) (element obstructed by \(blocker))")
-            }
-            try checkItIsThere(try await SafariBridge.doJavaScript(
-                "(function(){ \(element) el.click(); })()",
-                following: &documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile))
+            if occlusionResult == "HIDDEN" { throw notFound("the element was found, but it is hidden") }
+            if occlusionResult.hasPrefix("OBSTRUCTED:") { throw notFound("the element was found, but a \(occlusionResult.dropFirst(11)) element is in front of it") }
+            try checkItIsThere(try await SafariBridge.act(
+                "(function(){ \(element) el.click(); return 'OK'; })()",
+                target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile))
         case "fill":
             guard let text = actionText else {
                 throw ValidationError("fill action requires text argument")
             }
-            try checkItIsThere(try await SafariBridge.doJavaScript(
-                "(function(){ \(element) el.value = '\(text.escapedForJS)'; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); })()",
-                following: &documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile
-            ))
+            try checkItIsThere(try await SafariBridge.act(
+                "(function(){ \(element) el.value = '\(text.escapedForJS)'; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return 'OK'; })()",
+                target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile))
         default:
             throw ValidationError("Action must be click or fill")
         }

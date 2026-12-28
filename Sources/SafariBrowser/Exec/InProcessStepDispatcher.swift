@@ -71,11 +71,11 @@ struct InProcessStepDispatcher: StepDispatcher {
 
         private static func key(_ args: [String]) -> [UInt8] { Array(args.joined(separator: "\u{0}").utf8) }
 
-        func options(for args: [String], _ target: TargetOptions) async throws -> TargetOptions {
+        func options(for args: [String], _ target: TargetOptions, note: ((String) -> Void)? = nil) async throws -> TargetOptions {
             let key = Self.key(args)
             if let hit = lock.withLock({ cached.flatMap { $0.key == key ? $0.options : nil } }) { return hit }
             guard target.window != nil || target.awaitsProfileCheckAtStart else { return target }
-            let result = try await target.pinWindowAtStart(for: .stepsDecide)
+            let result = try await target.pinWindowAtStart(for: .stepsDecide, note: note)
             lock.withLock { cached = (key, result) }
             return result
         }
@@ -308,7 +308,8 @@ struct InProcessStepDispatcher: StepDispatcher {
             // `js` looks its window up once, so the note that it is looked up at each step is not for it (#283).
             : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart(for: .stepsDecide, note: cmd == "js" ? { _ in } : nil)).target
             : try await sharedResolution.resolve(args: effectiveTargetArgs, firstMatchNote: target.firstMatch ? { DaemonRequestContext.current?.emit($0) } : nil, {
-                try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target))
+                // A dispatcher for one step (that of a step with a secret) settles it for this step alone.
+                try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target, note: cmd == "js" && tellsOfSeveralMatches ? { _ in } : nil))
             })
         // A step with its own target flags resolves outside the shared object, and a resolver that
         // finishes after the request was cancelled still returns a target: check again before the

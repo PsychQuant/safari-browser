@@ -31,6 +31,14 @@ final class BlockingDialogErrorTests: XCTestCase {
         XCTAssertTrue(text.contains("System Events"), text)
     }
 
+    /// The file dialog that an `upload --native` left open looks the same from here, and is no dialog of the page (#570).
+    // spectra-scenario: blocking-dialog-probe / A dialog is named / a file dialog that was left open
+    func testSaysThatItCanBeAFileDialogThatWasLeftOpen() {
+        let text = SafariBrowserError.javaScriptDialogBlocking(message: "x", buttons: ["Cancel"]).localizedDescription
+        XCTAssertTrue(text.hasPrefix("A dialog is open and blocking this tab"), text)
+        XCTAssertTrue(text.contains("It is a JavaScript dialog of the page, or one of Safari itself: an `upload --native`"), text)
+    }
+
     func testPointsAtOtherSpaces() {
         // The window holding the dialog is frequently on another Space, which
         // is why "look at the screen" was not enough during the incident.

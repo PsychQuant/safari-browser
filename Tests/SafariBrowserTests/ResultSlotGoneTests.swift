@@ -77,6 +77,18 @@ final class ResultSlotGoneTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.keys(withPrefix: "__sbr_"), [])
     }
 
+    /// The page says nothing when it is asked for the progress: that is no error that it threw (#570).
+    // spectra-scenario: page-info / An empty value is told from no answer / the page stops answering while a large value is read
+    func testAPageThatStopsAnsweringWhileTheProgressIsAskedIsSaid() async {
+        let page = FakePage()
+        page.forced = { $0.contains("'gone'") ? "" : nil }
+        do {
+            let result = try await withPage(page) { try await SafariBridge.doJavaScriptLarge("(function(){ throw 'boom' })()") }
+            XCTFail("the result is \(result.debugDescription)")
+        } catch { XCTAssertEqual((error as? LocalizedError)?.errorDescription, PageAnswer.silentWhenRead.errorDescription) }
+        XCTAssertEqual(progressReads(page), 1)
+    }
+
     /// A caller that passed its own slot (`js --large`) still gets "" and reads the progress itself.
     func testACallerWithItsOwnSlotStillGetsAnEmptyResult() async throws {
         let page = FakePage()

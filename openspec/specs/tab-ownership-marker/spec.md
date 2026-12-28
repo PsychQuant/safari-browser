@@ -68,7 +68,7 @@ When `--mark-tab` is opted in (without `--mark-tab-persist`), the system SHALL a
 
 - **WHEN** `--mark-tab` is invoked (ephemeral implicit)
 - **AND** the operation succeeds
-- **THEN** the title SHALL be byte-identical before and after the invocation
+- **THEN** the title SHALL be byte-identical before and after the invocation, unless the page changed it meanwhile (Requirement: Best-effort title-restore on race)
 
 #### Scenario: ephemeral cleanup runs even on operation failure
 
@@ -265,11 +265,11 @@ The title SHALL be read and marked in one step in the page, so that what is writ
 ---
 ### Requirement: The click goes to the marked tab
 
-With `--mark-tab` or `--mark-tab-persist`, `click` SHALL click in the tab that was marked, or nowhere (#545). The page SHALL be known by what the mark left in it, which is checked in the same step in the page as the click. The tab is looked for at the place where it was marked, and then among the tabs of the same window that the URL flag matches or, when none was given, that show the address it had when it was marked. With a URL flag its address SHALL still match, as without a marker. When it is not found, has left the pattern, or shows another page, also one with the same address, the command SHALL fail with the error of a target that changed, and nothing is clicked. A tab whose window Safari gives no id for, or that a list without ids names, is not marked (Requirement: Ephemeral marker default), and so not clicked.
+With `--mark-tab` or `--mark-tab-persist`, `click` SHALL click in the tab that was marked, or nowhere (#545). The page SHALL be known by what the mark left in it, which is checked in the same step in the page as the click. The tab is looked for at the place where it was marked, and then among the tabs of the same window that the URL flag matches or, when none was given, that show the address it had when it was marked. With a URL flag its address SHALL still match, as without a marker. When it is not found, has left the pattern, or shows another page, also one with the same address, the command SHALL fail with an error which says that the marked tab was not found again and that no other tab was clicked. A click that closes its tab can be answered by Safari with "no such tab", which looks the same; so the error SHALL say too that the marked tab can have been clicked, when the click closed it or took it away (#570). A tab whose window Safari gives no id for, or that a list without ids names, is not marked (Requirement: Ephemeral marker default), and so not clicked.
 
 An answer of nothing SHALL NOT count as a click: a tab that is still loading runs no script. When the tab gives no answer to the mark itself, nothing is marked, and the command SHALL fail with an error that says so. The search goes on after such a tab, and when the marked one is not found, the error SHALL say that a tab gave no answer and that it is not known whether the element was clicked. What the page throws, for a selector that is not valid for one, SHALL be the error of the command.
 
-The target SHALL be looked up once for the mark and the click together, so the warning of `--first-match` is written once. Only when the tab leaves the pattern between the look and the mark is it looked up once more, as for any command, and the warning written again; the tab that is found then is the marked one. With `--mark-tab-persist` a click that goes to the marked tab SHALL take away what the mark left in the page; when it goes nowhere, that stays until the page is left, or until a later call that makes a slot removes it (unused for ten minutes).
+The target SHALL be looked up once for the mark and the click together, so the warning of `--first-match` is written once. Only when the tab leaves the pattern, or moves within its window, between the look and the mark is it looked up once more, as for any command, and the warning is written again when several still match; the tab that is found then is the marked one. With `--mark-tab-persist` a click that goes to the marked tab SHALL take away what the mark left in the page; when it goes nowhere, that stays until the page is left, or until a later call that makes a slot removes it (unused for ten minutes).
 
 A step of `exec` that clicks resolves its target for itself.
 
@@ -280,7 +280,7 @@ A step of `exec` that clicks resolves its target for itself.
 
 ##### Example: where the click goes
 
-A window with the tabs `X` at `x.example`, `One` at `a.example/1`, the current one, and `Two` at `a.example/2`, and `click a` with `--url a.example --first-match`, with `--window-id 7 --tab-in-window 2`, with `--window-id 7`, or without a target:
+A window with the tabs `X` at `x.example`, `One` at `a.example/1`, the current one, and `Two` at `a.example/2`, and `click a` with `--url a.example --first-match`, with a number of the tab (`--window-id 7 --tab-in-window 2`, `--window 1 --tab-in-window 2` or `--document 2`), with `--window-id 7`, or without a target:
 
 | Between the mark and the click | The target | What is clicked |
 | ------------------------------ | ---------- | --------------- |
@@ -290,6 +290,7 @@ A window with the tabs `X` at `x.example`, `One` at `a.example/1`, the current o
 | `One` leaves the pattern | the URL | nothing, and the command fails |
 | `X` closes, and `One` changes its address to `a.example/other` | the number | nothing, and the command fails; `One` keeps the marker |
 | `One` closes | any with a window or a URL | nothing, and the command fails |
+| `One` closes, the only tab of the only window | `--window-id 7`, or none | nothing, and the command fails; no other window is read |
 | `One` loads its page anew | the URL | nothing, and the command fails; the error says that the page may have been loaded anew |
 
 ##### Example: a tab that gives no answer
@@ -309,6 +310,13 @@ A window with the tabs `X` at `x.example`, `One` at `a.example/1`, the current o
 
 - **WHEN** `click` runs with the selector `a[`
 - **THEN** the command fails with what the page said about it, and the title is put back
+- **AND** with `--mark-tab-persist` the marker stays
+
+##### Example: Safari answers the click with "no such tab"
+
+- **GIVEN** a click that closes its tab, which Safari answers with the error -1728
+- **WHEN** `click a` runs with `--mark-tab` or `--mark-tab-persist`
+- **THEN** the tab was clicked once, no other tab is clicked, and the command fails; the error says that the marked tab can have been clicked itself
 
 ##### Example: the tab leaves the pattern before it is marked
 

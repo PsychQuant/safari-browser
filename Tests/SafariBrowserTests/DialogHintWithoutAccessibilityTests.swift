@@ -387,6 +387,25 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         }
     }
 
+    /// Such a page window hides no dialog: one that calls itself a dialog and has no toolbar is still named (#570).
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / a page window that calls itself a dialog
+    func testADialogBesideAPageWindowThatCallsItselfOneIsNamed() {
+        /// Window 202 has a toolbar, window 303 has not.
+        struct Both: DialogProbeProvider {
+            func windows(timeout: Float) throws -> [Int] { [202, 303] }
+            func windowID(_ node: Int, timeout: Float) throws -> Int { node }
+            func role(_ node: Int, timeout: Float) throws -> String { node == 1 ? "AXToolbar" : node == 2 ? "AXButton" : "AXWindow" }
+            func subrole(_ node: Int, timeout: Float) throws -> String? { node > 200 ? "AXDialog" : nil }
+            func children(_ node: Int, timeout: Float) throws -> [Int] { node == 202 ? [1] : node == 303 ? [2] : [] }
+            func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { false }
+            func text(_ node: Int, timeout: Float) throws -> String? { nil }
+            func buttonTitle(_ node: Int, timeout: Float) throws -> String? { nil }
+        }
+        var seen = GlobalDialogProbe(worker: BoundedAXWorker()) { Both() }.lookForDialogs()
+        for _ in 0..<20 where seen.isIncomplete { seen = GlobalDialogProbe(worker: BoundedAXWorker()) { Both() }.lookForDialogs() }   // a busy machine
+        XCTAssertEqual(seen.windowIDsWithDialog, [303])
+    }
+
     /// The look ends by itself, while the check that was made before it still holds the reader.
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / a reader that stays busy
     func testTheLookEndsWhileTheReaderStaysBusy() {
