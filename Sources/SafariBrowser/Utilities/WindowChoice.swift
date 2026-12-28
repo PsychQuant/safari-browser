@@ -21,16 +21,21 @@ enum WindowChoice {
     /// answer, the error of the question is that of the command: nobody knows then which window is meant.
     static func check(_ target: TargetOptions, for use: Use = .page) async throws {
         guard isRequired, !target.hasExplicitTarget, target.tabInWindow == nil, target.resolveProfile()?.isEmpty != false else { return }
-        let count = try await SafariBridge.runAppleScript(countScript)
-        if let count = Int(count.trimmingCharacters(in: .whitespacesAndNewlines)), count < 2 { return }
-        let windows = try await SafariBridge.listAllWindows().filter { !$0.tabs.isEmpty }
-        guard windows.count > 1 else { return }
+        guard let count = Int(try await SafariBridge.runAppleScript(countScript).trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw SafariBrowserError.appleScriptFailed("Safari did not say how many windows it has, so nothing was done")
+        }
+        guard count > 1 else { return }
+        let all = try await SafariBridge.listAllWindows(), windows = all.filter { !$0.tabs.isEmpty }
+        // The others are windows without a tab. When there are fewer than there were, one has closed, and the one that is
+        // left may not be the one that was in front.
+        guard windows.count > 1 || all.count < count else { return }
         throw WindowNotNamed(use: use, windows: windows.map { .init(id: $0.windowID, index: $0.windowIndex, profile: $0.profile, tabs: $0.tabs.count) })
     }
 }
 
 struct WindowNotNamed: LocalizedError, CustomStringConvertible, Equatable {
-    /// No title and no address: a command that is to stay in one profile would get those of the others.
+    /// No title and no address: a command that is to stay in one profile would get those of the others. The profile is what
+    /// `documents` shows: when a title changes in each of the three readings, it can be the beginning of one.
     struct Window: Equatable, Sendable {
         let id: Int?, index: Int, profile: String?, tabs: Int
 
@@ -50,7 +55,7 @@ struct WindowNotNamed: LocalizedError, CustomStringConvertible, Equatable {
         case .window: "Name one of them, or a profile with --profile."
         // A flag that names a window, by itself, puts the page in the place of the one it shows.
         case .newPage: "Add --new-tab and the flag of one of them, or a profile with --profile."
-        case .newWindow: "Safari picks the profile of a new window. To open the page in one of these, use --new-tab and its flag, or --new-tab --profile; to open a window in whichever profile Safari picks, add --allow-unscoped-window."
+        case .newWindow: "Safari picks the profile of a new window. To open the page in one of these, give --new-tab in the place of --new-window, and its flag or --profile. For a new window, add --profile and --allow-hid, which brings it to the front, so an agent should ask the person first, or --allow-unscoped-window for whichever profile Safari picks."
         }
     }
 
@@ -59,10 +64,11 @@ struct WindowNotNamed: LocalizedError, CustomStringConvertible, Equatable {
 
     var message: String {
         let rest = windows.count - Self.shown
+        let several = windows.count > 1 ? "Safari has \(windows.count) windows" : "Safari had several windows, and one of them closed just now"
         return """
-            Safari has \(windows.count) windows, and this command does not say which one it is for, so nothing was done.
+            \(several), and this command does not say which one it is for, so nothing was done.
             \(windows.prefix(Self.shown).map(\.line).joined(separator: "\n"))\(rest > 0 ? "\n  and \(rest) more" : "")
-            \(advice) `safari-browser documents --profile <name>` lists the tabs of one profile. `safari-browser config` shows the profile that counts for every command, and where to set it.
+            \(advice) `safari-browser documents --profile <name>` lists the tabs of one profile. `safari-browser config` shows the profile that counts for the commands that accept --profile, and where to set it.
             """
     }
 

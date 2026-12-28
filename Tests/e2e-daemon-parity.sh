@@ -30,6 +30,7 @@ set -u
 # Binary under test: override with SAFARI_BROWSER_BIN=.build/debug/safari-browser
 # to exercise current source (the default ~/bin build can be weeks-stale).
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
+export SAFARI_BROWSER_PROFILE= # the window of the test is in whichever profile Safari picks (#554)
 NAME="parity-$$"
 FIXTURE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/test-page.html"
 
@@ -80,7 +81,9 @@ fi
 # Case 5 adds tab B (a distinct nonced URL) in the same window so that
 # `--url <nonce>` then matches two tabs.
 WIN=$("$SB" open "$URL_A" --new-window --allow-unscoped-window --foreground 2> /dev/null)
-WIN=${WIN%% --tab-in-window*} # with several windows open a command has to name one (#287)
+# Without these flags a command would be for whatever window is open, and with several it is refused (#287).
+[[ "$WIN" =~ ^--window-id\ [0-9]+\ --tab-in-window\ [0-9]+$ ]] || { echo "the test page did not open in a window of its own"; exit 1; }
+WIN=${WIN%% --tab-in-window*}
 sleep 1
 
 # Start the daemon in its own namespace so concurrent dev work on the
@@ -150,6 +153,9 @@ compare_parity "get url (its window)" get url $WIN
 
 # 3. get title (the current tab of the window)
 compare_parity "get title (its window)" get title $WIN
+
+# 3b. Without a target: the same refusal when several windows are open, the same page otherwise (#287).
+compare_parity "get url (no target)" get url
 
 # 4. --url hit — the run nonce matches exactly tab A right now (tab B isn't
 # open yet), so it's an unambiguous single-tab hit regardless of any leftover

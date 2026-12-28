@@ -13,6 +13,7 @@ set -u
 # Binary under test: override with SAFARI_BROWSER_BIN=.build/debug/safari-browser
 # to exercise current source (the default ~/bin build can be weeks-stale).
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
+export SAFARI_BROWSER_PROFILE= # the window of the test is in whichever profile Safari picks (#554)
 FIXTURE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/test-page.html"
 
 if ! pgrep -x Safari > /dev/null; then

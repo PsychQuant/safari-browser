@@ -66,6 +66,7 @@ struct OpenCommand: AsyncParsableCommand {
                 )
             }
         }
+        if newTab && newWindow { throw ValidationError("--new-tab conflicts with --new-window. Pick one behavior.") }
         // --new-window creates a brand-new window — no targeting makes sense.
         if newWindow {
             if target.hasExplicitTarget || target.tabInWindow != nil {
@@ -234,7 +235,7 @@ enum OpenedTab {
     static func report(_ place: SafariBridge.TabPlace?, foreground: Bool, isNew: Bool = true) {
         guard let place else {
             guard !foreground else { return BackgroundTabs.shown(in: nil) }
-            TargetOptions.stderrWarnWriter("note: Safari did not say which tab it is; find it with `safari-browser documents`. A later command that names no tab is not stopped because of this page, and acts on the tab in front.\n")
+            TargetOptions.stderrWarnWriter("note: Safari did not say which tab it is; find it with `safari-browser documents`. A later command that names no tab is not stopped because of this page.\n")
             return
         }
         print(place.flags)
@@ -245,7 +246,7 @@ enum OpenedTab {
                 : "note: opened in the background. Give the flags above to the next command. --foreground shows the page; an agent should ask the person first.\n")
         }
         if !BackgroundTabs.add(place) {
-            TargetOptions.stderrWarnWriter("note: this could not be noted, so a later command that names no tab is not stopped and acts on the tab in front. Give it the flags above.\n")
+            TargetOptions.stderrWarnWriter("note: this could not be noted, so a later command that names no tab is not stopped because of this page. Give it the flags above.\n")
         }
     }
 }

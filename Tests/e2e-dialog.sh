@@ -30,6 +30,7 @@
 set -u
 
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
+export SAFARI_BROWSER_PROFILE= # the window of the test is in whichever profile Safari picks (#554)
 # Isolate stateless checks from a caller's existing daemon namespace.
 export SAFARI_BROWSER_NAME="fixture-no-daemon-$$"
 unset SAFARI_BROWSER_DAEMON
@@ -183,7 +184,9 @@ if [[ "$DISMISS_HELP" != *"--expect-window-id"* || "$DISMISS_HELP" != *"--expect
     exit 1
 fi
 WIN=$("$SB" open "$URL" --new-window --allow-unscoped-window --foreground 2>/dev/null) || exit 1
-WIN=${WIN%% --tab-in-window*} # with several windows open a command has to name one (#287)
+# Without these flags a command would be for whatever window is open, and with several it is refused (#287).
+[[ "$WIN" =~ ^--window-id\ [0-9]+\ --tab-in-window\ [0-9]+$ ]] || { echo "the test page did not open in a window of its own"; exit 1; }
+WIN=${WIN%% --tab-in-window*}
 FIXTURE_OPENED=1
 sleep 2
 GOT=$("$SB" get url "${LOCK[@]}" 2>/dev/null)

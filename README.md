@@ -1292,13 +1292,13 @@ at the parent only).
 **With several windows open, a command has to say which one it is for** (#287). Without a
 target flag it does nothing, fails, and lists the windows with the flags that name them.
 Commands that only read are no exception. `--profile` is enough, and so is a
-[preferred profile](#a-preferred-profile-554), which counts for every command. For the window
+[preferred profile](#a-preferred-profile-554), which counts for the commands that accept `--profile`. For the window
 in front, whichever it is: `--window 1` (with a preferred profile, the first window of that profile). The examples of this file leave the target out.
 
 With one window, commands without a flag use `document 1`, its current tab. After `open` that is not the
 page that was opened, so for 30 minutes a command that would change the page in front, `js` among them, stops and says so, unless that page is the one that was opened last (#494). Read-only
 queries (`get url`, `get title`, `get source`, etc.) say on stderr which tab they read, and use document-scoped access, so
-they still return even when the front window has a modal file dialog sheet open (the
+with a target they still return even when the front window has a modal file dialog sheet open (the
 classic `#21` hang).
 
 ```bash
@@ -1863,7 +1863,9 @@ Marker is hardcoded zero-width characters (no caller-supplied content — securi
 | With several windows open, a command without a target used the one in front. | It fails, does nothing, and lists the windows. | Set a preferred profile once (`safari-browser config` shows where), or add `--profile`, `--url` or `--window-id` to each command. |
 | `open <url>`, with `--new-tab` or without, opened the page in the window in front. | It fails, also when the page is open already. | `open <url> --profile Work`, or `--new-tab --window-id <id>`. |
 | A script means the window in front, whichever it is. | It has to say so. | `--window 1`. With a preferred profile this is the first window of that profile. |
-| `open <url> --new-window` opened a window in the profile that Safari picks. | It fails. | Add `--allow-unscoped-window`, or use `--new-tab --profile Work`. |
+| `open <url> --new-window` opened a window in the profile that Safari picks. | It fails. | `--new-tab --profile Work`, `--new-window --profile Work --allow-hid` (it comes to the front), or `--new-window --allow-unscoped-window`. |
+| `open <url> --new-tab --new-window` opened a window. | It fails with a usage error. | Give one of them. |
+| With one window, a command without a target asked Safari only for what it needs. | It asks first how many windows there are, and fails when Safari does not answer that, as with a file sheet open. | Name a target. |
 
 ## Migrating to pages that open in the background (#494)
 

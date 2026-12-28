@@ -8,6 +8,7 @@
 set -e
 
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
+export SAFARI_BROWSER_PROFILE= # the window of the test is in whichever profile Safari picks (#554)
 TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/test-page.html"
 PASS=0
 FAIL=0
@@ -34,6 +35,9 @@ echo ""
 # Setup: open test page
 # A window of its own, because a command has to name one when several are open (#287).
 WIN=$($SB open "$TEST_PAGE" --new-window --allow-unscoped-window --foreground 2>/dev/null)
+# Without these flags a command would be for whatever window is open, and with several it is refused (#287).
+[[ "$WIN" =~ ^--window-id\ [0-9]+\ --tab-in-window\ [0-9]+$ ]] || { echo "the test page did not open in a window of its own"; exit 1; }
+TAB=$WIN
 WIN=${WIN%% --tab-in-window*}
 sleep 2
 
@@ -115,10 +119,10 @@ fi
 
 # 7. Element interaction (fill + get value)
 echo "## Element Interaction"
-$SB open "$TEST_PAGE" $WIN --foreground 2>/dev/null
+$SB open "$TEST_PAGE" $TAB --foreground 2>/dev/null
 sleep 1
-$SB fill "input#name" "TestUser" $WIN 2>/dev/null
-VAL=$($SB get value "input#name" $WIN 2>/dev/null)
+$SB fill "input#name" "TestUser" $TAB 2>/dev/null
+VAL=$($SB get value "input#name" $TAB 2>/dev/null)
 if echo "$VAL" | grep -q "TestUser"; then
     pass "fill + get value"
 else
