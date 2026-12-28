@@ -210,7 +210,7 @@ final class StepDialogTests: XCTestCase {
     func testTheHeadingCanBeInAnyLanguage() throws {
         let raw = AnyCodableTests.object(Self.meant)
         let meant = try StepDialog(raw, of: "click #a")
-        for (heading, fits) in [("From “https://forms.example”:", true), ("https://forms.example says", true), ("From:https://forms.example:", true), ("https://forms.example:：", true), ("From [https://forms.example]:", true), ("來自【https://forms.example】", true), ("來自：https://forms.example", true), ("１https://forms.example:", false), ("(https://forms.example)", true), ("From “https://forms.example)”:", false), ("From “https://forms.example”.other”:", false), ("(https://forms.example).other", false), ("https://forms.example):", false), ("來自「https://forms.example」」：", false), ("https://forms.example:", true), ("「https://forms.example」の内容:", true),
+        for (heading, fits) in [("From “https://forms.example”:", true), ("https://forms.example says", true), ("From:https://forms.example:", true), ("https://forms.example:：", true), ("From [https://forms.example]:", true), ("Witryna „https://forms.example” wyświetla komunikat:", true), ("Von „https://forms.example“:", true), ("Från ”https://forms.example”:", true), ("„https://forms.example”x“:", false), ("來自【https://forms.example】", true), ("來自：https://forms.example", true), ("１https://forms.example:", false), ("(https://forms.example)", true), ("From “https://forms.example)”:", false), ("From “https://forms.example”.other”:", false), ("(https://forms.example).other", false), ("https://forms.example):", false), ("來自「https://forms.example」」：", false), ("https://forms.example:", true), ("「https://forms.example」の内容:", true),
                                 ("來自https://forms.example：", true), ("https://forms.example:8443", false), ("https://forms.example例", false), ("https://forms.example/a", false),
                                 ("xhttps://forms.example", false), ("From “https://forms.example;other”:", false), ("From “https://forms.example).other.example”:", false), ("From “https://forms.example”: a", true), ("https://forms.example~other", false),
                                 ("From “https://forms.example?mode=delete”:", false), ("https://forms.example#a", false), ("https://forms.example:x", false), ("/https://forms.example", false), ("https://a.https://forms.example", false), ("", false)] {
@@ -462,7 +462,11 @@ final class StepDialogTests: XCTestCase {
         XCTAssertEqual(wrong.presses, [], "a dialog that comes meanwhile is not that of the command")
         let help = Page()
         help.opens = []
+        // A timer of the page brings the very dialog, which is not that of the command.
+        help.later = true
+        help.instead = [.init(), .init()]
         let told = try await help.run(Self.meant, ##""--help""##)
+        XCTAssertEqual(help.presses, [])
         XCTAssertEqual(told.map(\.errorCode), ["dialogNotPressed"], "it is no error, but there was no dialog either: \(told)")
         // What the step says of its target stays a word of the step: there, and only there, a secret in it is seen.
         let secret = Page()

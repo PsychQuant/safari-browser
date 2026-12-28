@@ -94,7 +94,7 @@ struct StepDialog: Equatable {
     /// neither a bracket of the heading counts as part of `from` nor a part of the address as a bracket.
     private func names(_ heading: String) -> Bool { Self.address(in: heading).map { $0.utf8.elementsEqual(from.utf8) } ?? false }
 
-    private static let pairs: [Unicode.Scalar: Unicode.Scalar] = ["“": "”", "„": "“", "‘": "’", "「": "」", "『": "』", "«": "»", "»": "«", "‹": "›", "\"": "\"", "'": "'", "[": "]", "【": "】", "〔": "〕", "〈": "〉", "《": "》", "(": ")", "（": "）", "<": ">"]
+    private static let pairs: [Unicode.Scalar: String] = ["“": "”", "„": "“”", "”": "”", "‘": "’", "‚": "‘’", "’": "’", "「": "」", "『": "』", "«": "»", "»": "«", "‹": "›", "\"": "\"", "'": "'", "[": "]", "【": "】", "〔": "〕", "〈": "〉", "《": "》", "(": ")", "（": "）", "<": ">"]
 
     /// The address in a heading; nil when there is none, or two, or when it is not known where it ends.
     static func address(in heading: String) -> String? {
@@ -106,11 +106,11 @@ struct StepDialog: Equatable {
         let scheme = front.reversed().prefix { $0.isASCII && ($0.properties.isAlphabetic || $0.properties.numericType != nil || "+.-".unicodeScalars.contains($0)) }.reversed()
         let before = front.dropLast(scheme.count).last
         var rest: ArraySlice<Unicode.Scalar>, host: ArraySlice<Unicode.Scalar>
-        if let before, let closing = pairs[before] {
-            // Between two marks. One more of the second could be a part of the address.
+        if let before, let closing = pairs[before]?.unicodeScalars {
+            // Between two marks, of which languages have the second in two shapes. One more of it could be a part of the address.
             // An address of version 6 has such marks of its own.
-            let start = closing == "]" && behind.first == "[" ? behind.firstIndex(of: "]").map { $0 + 1 } ?? 0 : 0
-            guard let end = behind[start...].firstIndex(of: closing), !behind[(end + 1)...].contains(closing) else { return nil }
+            let start = before == "[" && behind.first == "[" ? behind.firstIndex(of: "]").map { $0 + 1 } ?? 0 : 0
+            guard let end = behind[start...].firstIndex(where: closing.contains), !behind[(end + 1)...].contains(where: closing.contains) else { return nil }
             (host, rest) = (behind[..<end], behind[(end + 1)...].prefix { !isSpace($0) })
         } else {
             // In front, a language without spaces can have a letter of its own.
@@ -397,9 +397,10 @@ extension ScriptInterpreter {
         if let problem = meant.problem { throw StepDialogFault.notPressed("the step was not run: 'dialog' \(problem)") }
         // Without the words of its target a command can be right that was not. A wrong one fails by itself, as it is written,
         // and opens no dialog, so none is answered.
-        guard (try? SafariBrowser.parseAsRoot(CommandDispatch.invocation(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs))) != nil else {
+        let command = try? SafariBrowser.parseAsRoot(CommandDispatch.invocation(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs))
+        // `--help` is a command of the parser, with this name.
+        guard let command, type(of: command).configuration.commandName != "help" else {
             _ = try await dispatcher.dispatch(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs)
-            // As with `--help`, which is no error.
             throw StepDialogFault.notPressed("the command only told about itself, so no dialog came")
         }
         let own = CommandDispatch.targetWords(cmd: step.cmd, args: args)
