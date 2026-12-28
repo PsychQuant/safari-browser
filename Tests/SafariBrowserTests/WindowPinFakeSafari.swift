@@ -151,6 +151,10 @@ final class PinFakeSafari: @unchecked Sendable {
                tab > window.tabs.count {
                 throw SafariBrowserError.appleScriptFailed("execution error: Can’t get tab \(tab). Invalid index. (-1719)")
             }
+            // `tabListsScript`: the addresses and the titles.
+            if script.contains("return {urls, names}") {
+                return "{{" + window.tabs.map { "\"\($0)\"" }.joined(separator: ", ") + "}, {" + window.tabs.map { _ in "\"\"" }.joined(separator: ", ") + "}}"
+            }
             if script.contains("URL of") { return window.tabs.first ?? "" }
             // The page of a tab that `--mark-tab` marked says that it is that page, before what the step answers.
             if script.contains("return 'HERE' + ") { return "HERE" + answer }
