@@ -1769,7 +1769,7 @@ restart each existing daemon namespace with `daemon stop` followed by `daemon st
 before relying on these settings: a daemon still running the older executable
 ignores the new options.
 
-Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). The exit code is 1 when an entry has `"status": "error"`, whatever its `onError` says. Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`; no step with a `before` or an `after`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its position is reused while the tab there shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). The exit code is 1 when an entry has `"status": "error"`, whatever its `onError` says. Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`; no step with a `before`, an `after` or a `dialog`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its position is reused while the tab there shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
 
 A step can say what has to be true before it runs and after it ran, and the run ends when it is not (#493):
 
@@ -1780,6 +1780,15 @@ A step can say what has to be true before it runs and after it ran, and the run 
 ```
 
 The CLI asks for `after` again and again until its time, in milliseconds, is over. A timer inside of the page would run slowly in a tab that nobody sees. The code runs with the target flags of the step, looked up again at each question, and what it gives has to be the same text byte for byte; only line breaks at the ends are not compared. A check that cannot be asked ends the run as well, also with `"onError": "continue"`. When the step itself fails and `onError` is `continue`, `after` is asked all the same, and the run goes on only when it holds: a click that timed out can have done its work, or not.
+
+A step can also answer the dialog that its page opens, an `alert` or a `confirm` (#493). The page stands still until then, so no later step could do it:
+
+```json
+{"cmd": "click", "args": ["#send"],
+ "dialog": {"from": "https://forms.example", "message": "確定送出？", "button": "好", "within": 10000}}
+```
+
+The button is pressed only when all three are the same as on the screen: the address in the heading of the dialog, the whole text of the page, and one button with this title. `safari-browser dialog list` shows them. When something is different, when no dialog comes in time (`within`, in milliseconds), or when a second one follows, the run ends with `dialogNotPressed` or `dialogNotOver`, whatever `onError` says, and a dialog that is open stays open. It is for `click`, `fill`, `js`, `press` and `type`, needs the Accessibility permission, and the window has to show the tab of the step.
 
 ### Scripts with a name (`script`)
 

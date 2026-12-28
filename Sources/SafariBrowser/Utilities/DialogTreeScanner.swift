@@ -330,7 +330,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         if !pending.isEmpty { complete = false }
         let dialog = SafariBridge.BlockingDialog(
             message: messages.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
-            buttons: buttons.map(\.title))
+            buttons: buttons.map(\.title), parts: messages)
         return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons), nested, complete, browser)
     }
 }
