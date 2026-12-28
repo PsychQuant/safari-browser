@@ -238,6 +238,7 @@ extension ScriptInterpreter {
     /// The window that shows the tab of the step: the dialog of a tab that no window shows is not on the screen.
     private static func windowShowing(_ words: [String]) async throws -> Int {
         let target = try TargetOptions.parse(words)
+        try await WindowChoice.check(target)
         let found = try await SafariBridge.resolveNativeTarget(
             from: target.resolve(), firstMatch: target.firstMatch, warnWriter: nil, profile: target.resolveProfile(), probeDialog: false)
         guard found.tabIndexInWindow == nil else {
