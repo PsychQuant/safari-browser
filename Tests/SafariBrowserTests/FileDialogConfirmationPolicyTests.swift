@@ -84,7 +84,7 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         err.start()
         do { try await PdfCommand.parse(["--profile", "Work", "$(id).pdf"]).run(); XCTFail("without --allow-hid") } catch {}
         let said = err.stop()
-        XCTAssertTrue(said.contains("Run the same command again with --allow-hid"), said); XCTAssertFalse(said.contains(".pdf"), said)
+        XCTAssertTrue(said.contains("Run the same command again with --allow-hid"), said); XCTAssertFalse(said.contains("safari-browser pdf"), said)
     }
 
     func testPreflightCountsDanglingLinkAsExistingAndRejectsDirectoryOrNUL() throws {

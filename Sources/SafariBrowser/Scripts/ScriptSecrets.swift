@@ -18,19 +18,23 @@ struct ScriptSecrets: Sendable {
     init(_ values: [String], named: [String: String] = [:]) {
         self.named = named
         forms = Self.written(values.flatMap(Self.asGivenBack))
-        shown = Self.written(values.flatMap {
-            let all = Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)]
-            return all + all.map { String($0.singleQuotedForShell.dropFirst().dropLast()) }
-        })
+        let all = Self.written(values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] })
+        shown = Self.longestFirst(all + Self.written(all.map(\.escapedForSingleQuotes)))
     }
 
     /// The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with the
     /// JSON of a text that has JSON in it.
     private static func written(_ values: [String]) -> [String] {
-        var forms = Set(values)
-        for _ in 0..<2 { forms.formUnion(forms.flatMap { [literal($0, []), literal($0, .withoutEscapingSlashes)] }) }
-        // The longest first: one secret can be a part of another.
-        return forms.filter { !$0.isEmpty }.sorted { $0.utf16.count > $1.utf16.count }
+        var forms = values
+        for _ in 0..<2 { forms = longestFirst(forms + forms.flatMap { [literal($0, []), literal($0, .withoutEscapingSlashes)] }) }
+        return forms
+    }
+
+    /// Each once, and the longest first: one secret can be a part of another. Two that Swift takes for equal, such as an
+    /// accented letter and a letter with an accent behind it, are not the same bytes and both stay.
+    private static func longestFirst(_ forms: [String]) -> [String] {
+        var seen = Set<[UInt8]>()
+        return forms.filter { !$0.isEmpty && seen.insert(Array($0.utf8)).inserted }.sorted { $0.utf16.count > $1.utf16.count }
     }
 
     /// The value of a step has no line breaks at its ends, and the message of one no spaces either. An input of a page takes

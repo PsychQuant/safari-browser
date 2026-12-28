@@ -6112,9 +6112,8 @@ enum SafariBridge {
 extension String {
     /// In the single quotes of the shell, where nothing has a meaning. `.literal`, as below: a `'` with a combining mark
     /// behind it is one character for Swift, and would be passed over and end the quotes (#552).
-    var singleQuotedForShell: String {
-        "'" + replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
-    }
+    var singleQuotedForShell: String { "'" + escapedForSingleQuotes + "'" }
+    var escapedForSingleQuotes: String { replacingOccurrences(of: "'", with: "'\\''", options: .literal) }
 
     var escapedForAppleScript: String {
         self.replacingOccurrences(of: "\\", with: "\\\\", options: .literal)

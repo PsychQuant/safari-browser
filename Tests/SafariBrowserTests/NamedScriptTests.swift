@@ -654,8 +654,10 @@ final class NamedScriptTests: XCTestCase {
             XCTAssertEqual(results.dropFirst().map { $0["value"] as? String }, ["[(secret)", "(secret)"], "\(secret.debugDescription): \(run.output)")
         }
         // `find` quotes what it searched for, for a shell.
-        let quoted = "it's  not 'here'\n"
-        XCTAssertEqual(ScriptSecrets([quoted]).redacted("find text \(quoted.trimmingCharacters(in: .newlines).singleQuotedForShell): no element has it"), "find text '(secret)': no element has it")
+        for (secret, searched) in [("it's  not 'here'\n", "it's  not 'here'"), (#"a\b'c"#, #"a\\b'c"#), ("\u{0301}it's", "\u{0301}it's"), ("caf\u{E9}'s", "caf\u{E9}'s"), ("cafe\u{301}'s", "cafe\u{301}'s")] {
+            let said = ScriptSecrets([secret, "caf\u{E9}'s", "cafe\u{301}'s"]).redacted("find text \(searched.singleQuotedForShell): no element has it")
+            XCTAssertEqual(Array(said.unicodeScalars), Array("find text '(secret)': no element has it".unicodeScalars), "\(secret.debugDescription): \(said)")
+        }
     }
 
     /// A page can answer with the JSON of a text that has JSON in it (#570).

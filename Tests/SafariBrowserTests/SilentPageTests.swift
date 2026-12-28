@@ -222,6 +222,30 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.evaluate(PageAnswer.arrayAsText("1, 'a'")), "a", "one expression, whatever stands in it")
     }
 
+    /// Safari gives no id for the windows of the profile, so the tab that a flag found is a number of Safari's own. What is
+    /// asked afterwards goes there as well, and not to the window with that number within the profile (#573).
+    // spectra-scenario: js-execution / Safari gives no id for the windows of a profile / the later steps
+    func testTheLaterQuestionsGoToTheWindowThatWasFound() async throws {
+        final class Sent: @unchecked Sendable { var here = 0; var strayed: [String] = [] }
+        for args in [["get", "value", "#x"], ["get", "text", "#x"], ["find", "text", "abc", "click"], ["find", "text", "abc", "fill", "v"], ["snapshot"], ["snapshot", "--page"]] {
+            for place in [["--url", "a.example"], ["--document", "1"]] {
+                let page = makePage(), sent = Sent(), what = "\(args) \(place)"; page.url = "https://a.example/1"
+                if args[0] == "find" { _ = page.evaluate("field.children = []; field.isConnected = true; field.contains = function() { return true; }; field.offsetParent = field; document.querySelectorAll = function() { return [field]; }") }
+                if args[0] == "get" { page.maxAnswerUnits = 300_000; _ = page.evaluate("text = '='.repeat(300001)") }
+                let done = try await run(args, on: page, at: place + ["--profile", "Work"]) { script in
+                    if script == SafariBridge.listAllWindowsScript {
+                        return FakeEnumeration.sourceForm([("Home", "https://home.example/"), ("Work", "https://a.example/1"), ("Work", "https://behind.example/")].map { .titledTabs(id: nil, profile: $0.0, urls: [$0.1]) })
+                    }
+                    if script.contains("id of window") { return "missing value" }
+                    guard script.contains("window 2") else { sent.strayed.append(script); return "" }
+                    sent.here += 1; return nil
+                }
+                XCTAssertEqual(sent.strayed, [], what); XCTAssertGreaterThan(sent.here, 1, "\(what): it asks more than once")
+                if args[0] != "snapshot" { XCTAssertNil(done.error, "\(what): \(says(done.error))") }
+            }
+        }
+    }
+
     /// Safari answers nothing for a value that is too large as well. Such a one is read in parts now.
     // spectra-scenario: page-info / An empty value is told from no answer / a large value
     func testAValueThatIsTooLargeForOneAnswerIsReadInParts() async throws {

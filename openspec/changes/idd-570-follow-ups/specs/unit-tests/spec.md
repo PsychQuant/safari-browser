@@ -94,7 +94,7 @@ In each case the file holds what was written.
 
 - **GIVEN** the same run, whose call stacks were read
 - **WHEN** Ctrl-C comes while the folder that they were read into is deleted
-- **THEN** the processes of the run are ended, the whole output is kept, and the exit status is 130
+- **THEN** the processes of the run and the program that reads a call stack are ended, the folder is deleted, the whole output is kept, and the exit status is 130
 
 ##### Example: the processes cannot be listed, and swift ends
 

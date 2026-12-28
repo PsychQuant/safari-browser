@@ -1200,7 +1200,7 @@ stderr (the id of window N could not be read when the command started, so
 `--window N` is looked up by its position at each step; a window raised
 mid-command can take its place) and N stays a position (`exec` says instead that
 each step, and each check of a step, looks for window N itself, when the steps run one
-by one and it is looked for more than once); with `--profile`, a
+by one and the script, as it is written, has it looked for more than once); with `--profile`, a
 listing of the windows that times out or fails at that point is the command's
 error instead. Some commands handle
 the window themselves and are not pinned; the list is closed: `js`, `wait` and

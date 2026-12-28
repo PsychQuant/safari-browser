@@ -32,7 +32,7 @@ struct PdfCommand: AsyncParsableCommand {
         guard allowHid else {
             FileHandle.standardError.write(Data("""
                 PDF export requires System Events (keyboard/mouse simulation).
-                Run the same command again with --allow-hid: safari-browser pdf --allow-hid …
+                Run the same command again with --allow-hid.
                 ⚠️  --allow-hid brings Safari to the front and controls your keyboard. Do not type until it completes.
                 An agent should ask the person first.
 

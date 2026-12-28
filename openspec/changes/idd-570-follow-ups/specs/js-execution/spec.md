@@ -25,3 +25,9 @@ When Safari gives no id for a window (`missing value`) and `--profile P` is give
 - **GIVEN** window 1 of the profile `Home`, and the windows 2 and 3 of `Work`, none with an id, and `https://a.example/` only in window 2
 - **WHEN** user runs `safari-browser click a --url a.example --profile Work`
 - **THEN** the click goes to window 2, and nothing is sent to window 3 (#573)
+
+##### Example: the later steps
+
+- **GIVEN** the same windows
+- **WHEN** `get value` reads a value in parts there, `find text … click` acts on what it found, or `snapshot` asks once more
+- **THEN** every step goes to window 2

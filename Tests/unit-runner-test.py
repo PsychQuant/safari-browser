@@ -4,6 +4,7 @@ import contextlib
 import faulthandler
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -404,12 +405,20 @@ class UnitRunnerTests(unittest.TestCase):
 
     # spectra-scenario: unit-tests / A test never returns / Ctrl-C while the call stacks are cleaned up
     def test_an_interrupt_while_it_cleans_up_ends_the_run_too(self):
-        runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(child.kill)
-        passer=runner.Passer(os.open(os.devnull,os.O_WRONLY)); passer.start(); self.addCleanup(os.close,passer.descriptor); folder=self.temporary()
-        with unittest.mock.patch.object(runner.Look,'read'), unittest.mock.patch.object(runner.shutil,'rmtree',side_effect=KeyboardInterrupt), \
-             unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',folder):
-            self.assertEqual(runner.end_run(child,'no output for 1 s',['one\n'],'',passer),130)
-        self.assertEqual(child.wait(timeout=60),-signal.SIGKILL); self.assertIn('The whole output is in ',said.getvalue())
+        """Ctrl-C comes before the program that reads a call stack is ended, or before the folder is deleted."""
+        for place in ('poll','rmtree'):
+            with self.subTest(place=place):
+                runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(child.kill)
+                sampler=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(sampler.kill); folder=self.temporary(); delete=shutil.rmtree
+                passer=runner.Passer(os.open(os.devnull,os.O_WRONLY)); passer.start(); self.addCleanup(os.close,passer.descriptor)
+                def read(look): look.sample=sampler
+                once=lambda real: unittest.mock.Mock(side_effect=itertools.chain([KeyboardInterrupt],itertools.repeat(unittest.mock.DEFAULT)),wraps=real)
+                patch=unittest.mock.patch.object(*((sampler,'poll',once(sampler.poll)) if place=='poll' else (runner.shutil,'rmtree',once(delete))))
+                with unittest.mock.patch.object(runner.Look,'read',read), patch, \
+                     unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',folder):
+                    self.assertEqual(runner.end_run(child,'no output for 1 s',['one\n'],'',passer),130)
+                self.assertEqual(child.wait(timeout=60),-signal.SIGKILL); self.assertEqual(sampler.wait(timeout=60),-signal.SIGKILL)
+                self.assertIn('The whole output is in ',said.getvalue()); self.assertEqual([p for p in Path(folder).iterdir() if p.is_dir()],[],'no folder is left')
 
     # spectra-scenario: unit-tests / A test never returns / one of the call stacks cannot be read
     def test_the_call_stacks_that_could_be_read_are_kept(self):

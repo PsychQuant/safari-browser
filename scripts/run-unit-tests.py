@@ -187,16 +187,20 @@ class Look(threading.Thread):
         except KeyboardInterrupt:
             self.interrupted = True
         finally:
-            self.over = True
-            if self.sample is not None and self.sample.poll() is None:
-                self.sample.kill()
-            if self.interrupted:
-                try:
-                    self.join(GRACE)  # it has nothing to wait for any more
-                except RuntimeError:
-                    pass  # it was interrupted before the thread had begun
-            if self.folder is not None:
-                shutil.rmtree(self.folder, ignore_errors=True)
+            self.clean()
+
+    def clean(self):
+        """Ends the program that reads and deletes its folder. It can be interrupted, and called again."""
+        self.over = True
+        if self.sample is not None and self.sample.poll() is None:
+            self.sample.kill()
+        if self.interrupted:
+            try:
+                self.join(GRACE)  # it has nothing to wait for any more
+            except RuntimeError:
+                pass  # it was interrupted before the thread had begun
+        if self.folder is not None:
+            shutil.rmtree(self.folder, ignore_errors=True)
 
     def run(self):
         try:
@@ -490,6 +494,7 @@ def end_run(child, why, lines, rest, passer, output=None, events=None):
             look.take()
         except KeyboardInterrupt:  # a second one, or while it cleaned up
             look.interrupted = True
+            look.clean()
     # First the processes, then the words: writing can fail or block.
     left = '' if end_processes(child, (look.begun or None) if look else {}) else ' The processes could not be listed, so some of them may still run.'
     doing = look.words() if look else ''
