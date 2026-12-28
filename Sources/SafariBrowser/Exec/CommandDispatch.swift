@@ -81,8 +81,19 @@ enum CommandDispatch {
     /// The target flags of a step with their values and `--first-match`, each as a word of its own, for another command
     /// that is about the same tab (#493).
     static func targetWords(cmd: String, args: [String]) -> [String] {
-        let words = Array((cmd.split(separator: " ").map(String.init) + args).prefix { $0 != "--" })
-        var found: [String] = [], index = 0
+        targetSplit((cmd.split(separator: " ").map(String.init) + args)).target
+    }
+
+    /// The step without the words that `targetWords` gives.
+    static func withoutTarget(cmd: String, args: [String]) -> (cmd: String, args: [String]) {
+        // Together, because the value of a flag that ends `cmd` is the first of `args`.
+        let words = targetSplit(cmd.split(separator: " ").map(String.init) + args).rest
+        return (words.first ?? "", Array(words.dropFirst()))
+    }
+
+    private static func targetSplit(_ all: [String]) -> (target: [String], rest: [String]) {
+        let words = Array(all.prefix { $0 != "--" })
+        var found: [String] = [], rest: [String] = [], index = 0
         while index < words.count {
             let word = words[index], parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             if word == "--first-match" {
@@ -94,10 +105,12 @@ enum CommandDispatch {
                     found += words[index...].prefix(2)
                     index += 1
                 }
+            } else {
+                rest.append(word)
             }
             index += 1
         }
-        return found
+        return (found, rest + all.dropFirst(words.count))
     }
 
     /// Whether the words of a step begin with a command that a script can use, down to its subcommand (`storage local

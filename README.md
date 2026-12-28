@@ -1792,7 +1792,7 @@ A step can also answer the dialog that its page opens, an `alert` or a `confirm`
  "dialog": {"from": "https://forms.example", "message": "確定送出？", "button": "好", "within": 10000}}
 ```
 
-The button is pressed only when all three are the same as on the screen: the address in the heading of the dialog, the whole text of the page, and one button with this title. `safari-browser dialog list` shows them. When something is different, when no dialog comes in time (`within`, in milliseconds), or when a second one follows, the run ends with `dialogNotPressed` or `dialogNotOver`, whatever `onError` says, and a dialog that is open stays open. It is for `click`, `fill`, `js`, `press` and `type`, needs the Accessibility permission, and the window has to show the tab of the step.
+The button is pressed only when all three are the same as on the screen: the address in the heading of the dialog, the whole text of the page, and one button with this title. To see them, run the step once with a text that is not right: the error quotes the heading, the text and the buttons, each by itself. When something is different, when no dialog comes in time (`within`, in milliseconds), or when a second one follows, the run ends with `dialogNotPressed` or `dialogNotOver`, whatever `onError` says. No other dialog is answered; with `dialogNotOver` the first one was answered, or may have been, so look at the page before you run the script again. A `prompt` is never answered, because it has a field. It is for `click`, `fill`, `js`, `press` and `type`, needs the Accessibility permission, and the window has to show the tab of the step.
 
 ### Scripts with a name (`script`)
 

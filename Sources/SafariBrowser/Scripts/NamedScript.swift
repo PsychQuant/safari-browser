@@ -166,9 +166,9 @@ struct NamedScript {
             }
             if hasSecret, let why = SecretStepDispatcher.obstacle(cmd: step.cmd, args: step.args) { throw Problem("step \(index): \(why)") }
             if let dialog = step.dialog {
-                var texts: [String] = []
-                for text in dialog.texts { if let value = try await known(text, index, { try await store.substitute(text) }) { texts.append(value) } }
-                if texts.count == 3, let problem = StepDialog(from: texts[0], message: texts[1], button: texts[2]).problem { throw Problem("step \(index): 'dialog' \(problem)") }
+                var texts: [String?] = []
+                for text in dialog.texts { texts.append(try await known(text, index, { try await store.substitute(text) })) }
+                if let problem = StepDialog.problem(from: texts[0], message: texts[1], button: texts[2]) { throw Problem("step \(index): 'dialog' \(problem)") }
             }
             for check in [step.before, step.after].compactMap({ $0 }) {
                 let asked = try await known(check.js, index) { try await store.substitute(inCode: check.js) }

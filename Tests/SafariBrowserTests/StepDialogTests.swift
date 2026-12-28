@@ -9,7 +9,7 @@ final class StepDialogTests: XCTestCase {
 
     /// Safari with its windows, the dialogs that the step opens, and the step itself, which ends only when they are answered.
     private final class Page: StepDispatcher, @unchecked Sendable {
-        struct Dialog { var window = 4711, texts = [StepDialogTests.heading, StepDialogTests.question], buttons = ["取消", "好"], readable = true }
+        struct Dialog { var window = 4711, texts = [StepDialogTests.heading, StepDialogTests.question], buttons = ["取消", "好"], readable = true, field = false }
         private let lock = NSLock()
         private var open: [Dialog] = [], pressed: [String] = [], ran: [String] = [], looked = 0
         /// What the step opens, one after the other. The page stands still until each is answered.
@@ -19,6 +19,10 @@ final class StepDialogTests: XCTestCase {
         /// How many looks after the press still see the dialog.
         var lingers = 0
         var fails: SafariBrowserError?
+        /// Whether what the step opens is there when it fails.
+        var failsWithDialog = false
+        /// What the page has instead of the dialog, look by look; nil is no dialog.
+        var instead: [Dialog?] = []
         /// What the read just before the press finds instead.
         var beforePress: Dialog?
         var outcome = SafariBridge.DialogPressOutcome.pressed
@@ -41,6 +45,10 @@ final class StepDialogTests: XCTestCase {
                         inside.append(window + 10 + n)
                         nodes[window + 10 + n] = .init(role: "AXStaticText", text: text)
                     }
+                    if dialog.field {
+                        inside.append(window + 40)
+                        nodes[window + 40] = .init(role: "AXTextField")
+                    }
                     for (n, title) in dialog.buttons.enumerated() {
                         inside.append(window + 50 + n)
                         nodes[window + 50 + n] = .init(role: "AXButton", title: title)
@@ -57,6 +65,8 @@ final class StepDialogTests: XCTestCase {
         private func look() -> Provider {
             lock.withLock {
                 looked += 1
+                // The first look is the one before the step.
+                if looked > 1, !instead.isEmpty { return provider(instead.removeFirst()) }
                 return provider(open.first)
             }
         }
@@ -80,14 +90,17 @@ final class StepDialogTests: XCTestCase {
         func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
             lock.withLock { ran.append(([cmd] + args + sharedTargetArgs).joined(separator: " ")) }
             guard cmd.hasPrefix("click") else { return "x" }
-            if let fails { throw fails }
+            if let fails {
+                if failsWithDialog { opens.forEach(put) }
+                throw fails
+            }
             if later {
                 Task { try await Task.sleep(for: .milliseconds(60)); opens.forEach(put) }
                 return "clicked"
             }
             for dialog in opens {
-                put(dialog)
                 let count = presses.count
+                put(dialog)
                 while presses.count == count { try await Task.sleep(for: .milliseconds(5)) }
             }
             return "clicked"
@@ -146,6 +159,7 @@ final class StepDialogTests: XCTestCase {
             ("a third text", .init(texts: [Self.heading, Self.question, "另外"])),
             ("no such button", .init(buttons: ["取消", "好的"])),
             ("two of them", .init(buttons: ["好", "好"])),
+            ("a field to write in", .init(field: true)),
         ]
         for (name, dialog) in others {
             let page = Page()
@@ -167,7 +181,8 @@ final class StepDialogTests: XCTestCase {
         let meant = try StepDialog(raw, of: "click #a")
         for (heading, fits) in [("From “https://forms.example”:", true), ("https://forms.example says", true), ("https://forms.example:", true), ("「https://forms.example」の内容:", true),
                                 ("來自https://forms.example：", true), ("https://forms.example:8443", false), ("https://forms.example例", false), ("https://forms.example/a", false),
-                                ("xhttps://forms.example", false), ("https://a.https://forms.example", false), ("", false)] {
+                                ("xhttps://forms.example", false), ("From “https://forms.example;other”:", false), ("https://forms.example~other", false),
+                                ("From “https://forms.example?mode=delete”:", false), ("https://forms.example#a", false), ("https://forms.example:x", false), ("/https://forms.example", false), ("https://a.https://forms.example", false), ("", false)] {
             XCTAssertEqual(meant.button(on: .init(message: "", buttons: ["取消", "好"], parts: [heading, Self.question])), fits ? 1 : nil, heading)
         }
         // Two spellings of a letter are two texts, and only line breaks at the ends are not compared.
@@ -242,6 +257,20 @@ final class StepDialogTests: XCTestCase {
         XCTAssertEqual(lingering.map(\.status), [.ok, .ok], "\(lingering)")
         XCTAssertEqual(slow.presses, ["好"], "a dialog that is on its way out is not pressed twice")
 
+        // One that says something else is a second one, whenever it is seen.
+        let changed = Page()
+        changed.opens = [.init(), .init(texts: [Self.heading, "真的？"])]
+        let began = ContinuousClock.now
+        let second = try await changed.run()
+        XCTAssertEqual(second.map(\.errorCode), ["dialogNotOver"])
+        XCTAssertLessThan(ContinuousClock.now - began, .seconds(3), "it is not taken for the first one on its way out")
+
+        let refused = Page()
+        refused.outcome = .pressUnconfirmed(axError: -25202, certainlyNotDelivered: true)
+        let untaken = try await refused.run()
+        XCTAssertEqual(untaken.map(\.errorCode), ["dialogNotPressed"])
+        XCTAssertEqual(refused.presses, ["好"], "it is tried once")
+
         let silent = Page()
         silent.outcome = .pressUnconfirmed(axError: -25204, certainlyNotDelivered: false)
         let unsure = try await silent.run()
@@ -256,6 +285,59 @@ final class StepDialogTests: XCTestCase {
         let results = try await page.run(Self.dialog(within: 400))
         XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"])
         XCTAssertEqual(page.presses, [])
+    }
+
+    /// Another dialog that has all its parts ends the run, also when the right one stands there a moment later.
+    func testADialogThatIsAnotherEndsTheRunAtOnce() async throws {
+        let wrong = Page()
+        wrong.instead = [.init(texts: [Self.heading, "確定刪除？"])]
+        let results = try await wrong.run()
+        XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"])
+        XCTAssertEqual(wrong.presses, [])
+        // One that is only half there is looked at again.
+        let half = Page()
+        half.instead = [.init(texts: [Self.heading], buttons: [])]
+        let whole = try await half.run()
+        XCTAssertEqual(whole.map(\.status), [.ok, .ok], "\(whole)")
+        XCTAssertEqual(half.presses, ["好"])
+    }
+
+    // spectra-scenario: script-exec / A dialog of a step / a step that fails while a dialog is open
+    func testAStepThatFailsWithADialogOpenEndsTheRun() async throws {
+        for dialog in [Page.Dialog(), .init(texts: [Self.heading, "確定刪除？"])] {
+            let page = Page()
+            (page.fails, page.failsWithDialog, page.opens) = (.timeout(seconds: 30), true, [dialog])
+            let results = try await page.run()
+            XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"], "\(results)")
+            XCTAssertTrue(results.first?.errorMessage?.contains("the step failed") == true, "\(results)")
+            XCTAssertEqual(page.presses, [])
+        }
+    }
+
+    // spectra-scenario: script-exec / A dialog of a step / the same tab for both
+    func testTheCommandGetsTheTabThatIsLookedAt() async throws {
+        for (args, target, call) in [(##""#send""##, ["--window", "1"], "click #send --window-id 4711 --tab-in-window "),
+                                     (##""#send", "--url", "work.example/b1", "--first-match""##, [], "click #send --window-id 6933 --tab-in-window "),
+                                     (##""--profile", "Work", "#send""##, [], "click #send --window-id 5822 --tab-in-window ")] {
+            let page = Page()
+            page.opens = []
+            _ = try await page.run(Self.dialog(within: 1), args, target: target)
+            let first = try XCTUnwrap(page.calls.first)
+            XCTAssertTrue(first.hasPrefix(call), first)
+            XCTAssertEqual(first.hasSuffix(" --profile=Work"), args.contains("Work"), first)
+        }
+        let split = CommandDispatch.withoutTarget(cmd: "fill --url", args: ["a.example", "#a", "--window=2", "--", "--url", "x"])
+        XCTAssertEqual([split.cmd] + split.args, ["fill", "#a", "--", "--url", "x"])
+    }
+
+    // spectra-scenario: script-exec / A dialog of a step / a target that is not found
+    func testATargetThatIsNotFoundEndsTheRun() async throws {
+        for args in [##""#send", "--url", "nowhere.example""##, ##""#send", "--url", "example""##] {
+            let page = Page(), results = try await page.run(Self.meant, args)
+            XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"], "\(results)")
+            XCTAssertTrue(results.first?.errorMessage?.contains("was not run") == true, "\(results)")
+            XCTAssertEqual(page.calls, [])
+        }
     }
 
     // spectra-scenario: script-exec / A dialog of a step / a step that fails before its dialog
@@ -282,7 +364,7 @@ final class StepDialogTests: XCTestCase {
             XCTAssertTrue(refusal(click(Self.dialog(from: from)))?.contains("'from'") == true, from)
         }
         for (dialog, part) in [(Self.dialog(""), "'message'"), (Self.dialog("x", " "), "'button'"), (#"{"from": "https://a.example", "button": "OK"}"#, "needs 'from'"),
-                               (Self.dialog(within: -1), "'within'"), (#"{"from": "https://a.example", "message": "x", "button": "OK", "text": "y"}"#, "no key 'text'"), (#""OK""#, "an object")] {
+                               (Self.dialog(within: 0), "'within'"), (Self.dialog(from: "forms.example", "$text"), "'from'"), (Self.dialog(from: "$site", "x", " "), "'button'"), (#"{"from": "https://a.example", "message": "x", "button": "OK", "text": "y"}"#, "no key 'text'"), (#""OK""#, "an object")] {
             XCTAssertTrue(refusal(click(dialog))?.contains(part) == true, "\(dialog): \(refusal(click(dialog)) ?? "nil")")
         }
         for command in ["get url", "documents", "wait", "storage local clear", "snapshot"] {
@@ -317,6 +399,9 @@ final class StepDialogTests: XCTestCase {
         let bad = try named.values(arguments: ["site=forms.example"], fromEnvironment: [], environment: [:])
         do { try await named.check(bad); XCTFail("found only when the step runs") } catch { XCTAssertTrue("\(error)".contains("'from'"), "\(error)") }
         try await named.check(try named.values(arguments: ["site=https://forms.example"], fromEnvironment: [], environment: [:]))
+        // One that waits for the result of a step does not hide the others.
+        let captured = try NamedScript(Data(##"{"params": {"site": {}}, "steps": [{"cmd": "get title", "var": "t"}, {"cmd": "click", "args": ["#a"], "dialog": {"from": "$site", "message": "$t", "button": "OK"}}]}"##.utf8))
+        do { try await captured.check(try captured.values(arguments: ["site=forms.example"], fromEnvironment: [], environment: [:])); XCTFail("found only when the step runs") } catch { XCTAssertTrue("\(error)".contains("'from'"), "\(error)") }
         XCTAssertTrue(ScriptCommand.Run.stopped([.init(cmd: "click", onError: .continue)], [.error(step: 0, code: "dialogNotPressed", message: "")]))
         XCTAssertTrue(ScriptCommand.Run.stopped([.init(cmd: "click", onError: .continue)], [.error(step: 0, code: "dialogNotOver", message: "")]))
     }

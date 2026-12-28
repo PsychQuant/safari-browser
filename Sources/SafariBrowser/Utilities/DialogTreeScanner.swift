@@ -266,7 +266,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         var inspected = 0
         var complete = true, browser = false
         var nested: [CapturedDialog<P.Node>] = []
-        var messages: [String] = []
+        var messages: [String] = [], hasField = false
         var buttons: [(element: P.Node, title: String)] = []
         while !pending.isEmpty && inspected < max(0, maxDetailNodes) {
             let (node, depth) = pending.removeLast()
@@ -306,12 +306,11 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                             dialog: .init(message: "", buttons: []), buttons: []))
                     continue
                 }
-                if let message = try DialogMessageText.read(
-                    node, role: role, provider: reads.provider, remainingTimeout: { try remaining(deadline) }),
-                    !message.isEmpty
-                {
-                    messages.append(message)
-                }
+                let message = try DialogMessageText.read(
+                    node, role: role, provider: reads.provider, remainingTimeout: { try remaining(deadline) })
+                if let message, !message.isEmpty { messages.append(message) }
+                // A text area without a text of its own is one to write in (`DialogMessageText`).
+                if message == nil, ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) { hasField = true }
                 if role == "AXButton",
                     let title = try reads.provider.buttonTitle(node, timeout: remaining(deadline)), !title.isEmpty
                 {
@@ -330,7 +329,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         if !pending.isEmpty { complete = false }
         let dialog = SafariBridge.BlockingDialog(
             message: messages.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
-            buttons: buttons.map(\.title), parts: messages)
+            buttons: buttons.map(\.title), parts: messages, hasField: hasField)
         return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons), nested, complete, browser)
     }
 }
