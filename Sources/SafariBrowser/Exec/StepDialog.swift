@@ -214,7 +214,11 @@ struct StepDialogAnswer {
                 let since = failedAt ?? now
                 failedAt = since
                 switch seen {
-                case .nothing: throw error
+                case .nothing:
+                    // The page of a tab that is not shown can still stand still because of its dialog.
+                    let shown = await SafariBridge.readWindowAnchor(windowID: window)?.currentTabIndex
+                    if shown == tab { throw error }
+                    if shown != nil || now >= since + patience { throw StepDialogFault.notPressed("the step failed (\(redact(error.localizedDescription))), and its window does not show its tab any more; a dialog may be open in it") }
                 case .one(let current): throw failed(error, with: current)
                 case .notWhole:
                     if now >= since + patience { throw StepDialogFault.notPressed("the step failed (\(redact(error.localizedDescription))), and the window could not be looked at whole; a dialog may be open") }
@@ -233,6 +237,8 @@ struct StepDialogAnswer {
                     throw another(current)
                 }
             } else if late {
+                // It failed during the look: the next one is after that.
+                if case .failure? = end.value { continue }
                 throw StepDialogFault.notPressed(seen == .notWhole
                     ? "the window could not be looked at whole for \(dialog.within) ms after the step began, so nothing was pressed; a dialog may be open"
                     : "no dialog came within \(dialog.within) ms after the step began")
@@ -260,7 +266,7 @@ struct StepDialogAnswer {
         let outcome = SafariBridge.pressDialogButton(expectedWindowID: window, windowIDs: [window]) { current in
             pressed = current
             if case .failure(let error)? = end.value { failure = error }
-            return failure != nil || (try? DaemonRequestContext.checkStillWanted()) == nil ? nil : dialog.button(on: current)
+            return failure != nil || (try? DaemonRequestContext.checkStillWanted()) == nil || !Self.isSame(current, seen) ? nil : dialog.button(on: current)
         }
         let read = pressed.map { ": \(describe($0))" } ?? ""
         switch outcome {
@@ -298,6 +304,9 @@ struct StepDialogAnswer {
             if seen != .notWhole { unread = nil }
             switch seen {
             case .nothing:
+                if case .failure(let error)? = result, await SafariBridge.readWindowAnchor(windowID: window)?.currentTabIndex != tab {
+                    throw StepDialogFault.notOver("the button was pressed, but the step failed (\(redact(error.localizedDescription))), and its window does not show its tab any more; a dialog may be open in it")
+                }
                 if let result { return try result.get() }
                 gone = true
             case .one(let current):
@@ -314,12 +323,22 @@ struct StepDialogAnswer {
         }
     }
 
+    private static func isSame(_ one: SafariBridge.BlockingDialog, _ other: SafariBridge.BlockingDialog) -> Bool {
+        one.hasField == other.hasField && one.parts.elementsEqual(other.parts) { $0.utf8.elementsEqual($1.utf8) }
+            && one.buttons.elementsEqual(other.buttons) { $0.utf8.elementsEqual($1.utf8) }
+    }
+
     /// Whether it is the first dialog, or not all of a dialog and nothing that the first one does not have.
     private func isRest(_ current: SafariBridge.BlockingDialog, of first: SafariBridge.BlockingDialog) -> Bool {
-        func bytes(_ texts: [String]) -> [Data] { texts.map { Data($0.utf8) } }
-        let (texts, buttons) = (bytes(current.parts), bytes(current.buttons)), (allTexts, allButtons) = (bytes(first.parts), bytes(first.buttons))
-        return !current.hasField && (texts == allTexts && buttons == allButtons
-            || isUnfinished(current) && Set(texts).isSubset(of: allTexts) && Set(buttons).isSubset(of: allButtons))
+        func isPart(_ some: [String], of all: [String]) -> Bool {
+            var rest = all[...]
+            return some.allSatisfy { text in
+                guard let place = rest.firstIndex(where: { $0.utf8.elementsEqual(text.utf8) }) else { return false }
+                rest = rest[(place + 1)...]
+                return true
+            }
+        }
+        return Self.isSame(current, first) || isUnfinished(current) && isPart(current.parts, of: first.parts) && isPart(current.buttons, of: first.buttons)
     }
 
     private func describe(_ dialog: SafariBridge.BlockingDialog) -> String {
@@ -327,7 +346,7 @@ struct StepDialogAnswer {
             + ", buttons " + dialog.buttons.map(quoted).joined(separator: ", ")
     }
 
-    private func quoted(_ text: String) -> String { "\"" + TerminalText.escaped(redact(text), limit: 200) + "\"" }
+    private func quoted(_ text: String) -> String { "\"" + TerminalText.escaped(redact(text), limit: 2000) + "\"" }
 
     private final class Ended: @unchecked Sendable {
         private let lock = NSLock()

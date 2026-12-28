@@ -22,7 +22,13 @@ struct ConfigCommand: ParsableCommand {
     }
 
     static func text(_ preferred: PreferredProfile?, file: String?, json: Bool) throws -> String {
-        let source: String? = preferred.map { $0.source == .environment ? "environment" : "file" }
+        let source: String? = preferred.map {
+            switch $0.source {
+            case .environment: "environment"
+            case .file: "file"
+            case .run: "run"
+            }
+        }
         if json {
             let object: [String: Any] = ["profile": preferred?.name ?? NSNull(), "source": source ?? NSNull(), "file": file ?? NSNull()]
             return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
@@ -30,6 +36,6 @@ struct ConfigCommand: ParsableCommand {
         guard let preferred else {
             return "profile: none, so commands look at the windows of every profile" + (file.map { "\nfile: \($0)" } ?? "")
         }
-        return "profile: \(TerminalText.escaped(preferred.name, limit: 1024)) (from \(preferred.origin))"
+        return "profile: \(TerminalText.escaped(preferred.name, limit: 1024)) (from \(TerminalText.escaped(preferred.origin, limit: 1024)))"
     }
 }
