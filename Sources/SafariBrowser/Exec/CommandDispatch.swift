@@ -128,8 +128,8 @@ enum CommandDispatch {
             FileHandle.standardError.write(Data($0.utf8))
         }
     ) async throws -> String {
-        // What the run says of the pacing (#289), and that this command keeps away from the daemon (#493).
-        let own = CommandPacing.variables.merging(avoidsDaemon ? [MCPWorkerContext.directKey: "1"] : [:]) { $1 }
+        // What the run says of the pacing (#289) and of the profile (#554), and that this command keeps away from the daemon (#493).
+        let own = CommandPacing.variables.merging(PreferredProfile.variables) { $1 }.merging(avoidsDaemon ? [MCPWorkerContext.directKey: "1"] : [:]) { $1 }
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = MCPCommandProcess()

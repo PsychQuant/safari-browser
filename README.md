@@ -996,9 +996,8 @@ with or without `--force`. The destination is resolved the way `cp` resolves it
 (`link/../x.pdf` follows the link; a quoted `~` is a folder named `~`).
 
 Only the **default profile's** network cache is read: a named profile keeps its own
-store, so `pdf-cache get` refuses `--profile`. That flag is the only way the command is
-told about a profile whose cache to read (a preferred profile only says in whose windows
-the tab is looked for): a tab chosen with `--url` or `--window` can still be a tab of a
+store, so `pdf-cache get` refuses `--profile`, and a tab under a preferred profile. These are the
+only ways the command is told about a profile: without them, a tab chosen with `--url` or `--window` can still be a tab of a
 named profile, whose URL is then looked up in the default profile's cache. When the name
 of the tab's window begins as a named profile's does, the command warns on stderr and goes
 on: that name is no proof, because a page title can look the same (#243).
@@ -1621,8 +1620,8 @@ SAFARI_BROWSER_PROFILE= safari-browser documents     # an empty one: every profi
 - The steps of `exec` and `script run` keep to the profile, also those that name a tab of
   their own.
 - `open --new-window` stops as with `--profile`: Safari picks the profile of a new window.
-- `pdf-cache get` looks for the tab in that profile, and still reads the cache of the
-  default one.
+- `pdf-cache get` refuses a tab, as it refuses `--profile`: it reads the cache of the default
+  profile only. `save-pdf` saves what the tab shows.
 - Looking for the windows of a profile is one more question to Safari in most commands.
 - Without a setting nothing changes.
 

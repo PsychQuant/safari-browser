@@ -35,7 +35,7 @@ struct DialogScopeOptions: ParsableArguments {
         if let window, window <= 0 { throw ValidationError("--window must be a positive number") }
         if windowID != nil, window != nil { throw ValidationError("--window-id and --window exclude each other") }
         if profileFlag == nil { try PreferredProfile.requireUsable() }
-        if let profile, profile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let profile = profileFlag, profile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || profile.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
             throw ValidationError("--profile needs the name of a profile, without control characters")
         }

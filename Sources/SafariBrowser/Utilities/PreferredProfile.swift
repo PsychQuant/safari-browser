@@ -4,7 +4,11 @@ import Foundation
 /// The Safari profile that commands use when they are given no `--profile` (#554): the variable, else the file of the
 /// person. A closed list, in this order; the flag wins over both.
 struct PreferredProfile: Equatable, Sendable {
-    enum Source: Equatable, Sendable { case environment, file(String) }
+    enum Source: Equatable, Sendable {
+        case environment, file(String)
+        /// The `--profile` of the script that this command is a step of.
+        case run
+    }
 
     enum Setting: Equatable, Sendable {
         case none
@@ -18,6 +22,9 @@ struct PreferredProfile: Equatable, Sendable {
 
     static let key = "SAFARI_BROWSER_PROFILE"
     static let fileKey = "profile"
+    /// Where a script has the profile from that it hands to the process of a step: the path of the file, or `--profile`.
+    static let originKey = "SAFARI_BROWSER_PROFILE_ORIGIN"
+    private static let runFlag = "--profile", longest = 64 * 1024
 
     /// What counts for this run. Only `CLIExecution` sets it, from the environment of the command: a test reads nothing
     /// of the person, and the daemon and the MCP server do not put what they were started with on the commands of others.
@@ -43,19 +50,26 @@ struct PreferredProfile: Equatable, Sendable {
     static func read(environment: [String: String], home: URL? = Self.home) -> Setting {
         if let name = environment[key] {
             guard !name.isEmpty else { return .none }
-            if let problem = TargetOptions.problem(ofProfile: name) { return .unusable("\(key) \(problem)") }
-            return .named(.init(name: name, source: .environment))
+            if let problem = problem(of: name) { return .unusable("\(key) \(problem)") }
+            let origin = environment[originKey] ?? ""
+            return .named(.init(name: name, source: origin.isEmpty ? .environment : origin == runFlag ? .run : .file(origin)))
         }
         guard let home else { return .none }
         let path = file(in: home).path
         let instead = "Correct the file, or give --profile. With an empty \(key) a command does not read it."
         var info = stat()
-        // Also a link that leads nowhere is a file that someone put there.
-        guard lstat(path, &info) == 0 else {
+        if stat(path, &info) != 0 {
             let code = errno
-            return code == ENOENT || code == ENOTDIR ? .none
-                : .unusable("\(path) cannot be read: \(String(cString: strerror(code))). \(instead)")
+            // Nothing is there only when nobody put anything there: a link that leads nowhere, the file's own or that of
+            // its folder, and a file in the place of the folder are a setting that is broken.
+            var there = stat()
+            let broken = [path, URL(fileURLWithPath: path).deletingLastPathComponent().path, home.appendingPathComponent(".config").path]
+                .first { lstat($0, &there) == 0 && (stat($0, &info) != 0 || $0 != path && info.st_mode & S_IFMT != S_IFDIR) }
+            return code == ENOENT && broken == nil ? .none
+                : .unusable("\(path) cannot be read: \(String(cString: strerror(code)))\(broken.map { $0 == path ? "" : " (see \($0))" } ?? ""). \(instead)")
         }
+        // A pipe would be waited for, and a file of any length would be read by every command.
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_size <= longest else { return .unusable("\(path) is not a file of at most \(longest / 1024) KB. \(instead)") }
         guard let data = FileManager.default.contents(atPath: path) else { return .unusable("\(path) cannot be read. \(instead)") }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return .unusable("\(path) is not a JSON object such as {\"\(fileKey)\": \"Work\"}. \(instead)")
@@ -67,8 +81,12 @@ struct PreferredProfile: Equatable, Sendable {
         }
         guard let value = object[fileKey] else { return .none }
         guard let name = value as? String else { return .unusable("\"\(fileKey)\" in \(path) is not a text. \(instead)") }
-        if let problem = TargetOptions.problem(ofProfile: name) { return .unusable("\"\(fileKey)\" in \(path) \(problem) \(instead)") }
+        if let problem = problem(of: name) { return .unusable("\"\(fileKey)\" in \(path) \(problem) \(instead)") }
         return .named(.init(name: name, source: .file(path)))
+    }
+
+    private static func problem(of name: String) -> String? {
+        name.allSatisfy(\.isWhitespace) ? "requires a non-empty name (a blank profile matches nothing)." : TargetOptions.problem(ofProfile: name)
     }
 
     /// Where it comes from, for a message.
@@ -76,6 +94,7 @@ struct PreferredProfile: Equatable, Sendable {
         switch source {
         case .environment: return Self.key
         case .file(let path): return path
+        case .run: return Self.runFlag
         }
     }
 
@@ -85,13 +104,29 @@ struct PreferredProfile: Equatable, Sendable {
             + "--profile takes another one for this command, and an empty \(Self.key) takes all.\n"
     }
 
+    /// The line for a command that found nothing, unless a `--profile` was given to it or to its script.
+    static func noteOnNothing(flag: Bool) -> String? {
+        guard let current, current.source != .run, !flag else { return nil }
+        return current.note
+    }
+
     /// Whether `error` is one of a target that was not found, and the profile did not come from a flag.
     static func note(after error: Error, arguments: [String]) -> String? {
-        guard let current, !hasFlag(arguments) else { return nil }
         switch error {
-        case SafariBrowserError.documentNotFound, SafariBrowserError.dialogScopeNotFound: return current.note
+        case SafariBrowserError.documentNotFound, SafariBrowserError.dialogScopeNotFound: return noteOnNothing(flag: hasFlag(arguments))
         default: return nil
         }
+    }
+
+    /// The same for the steps that ran in one process, here or in the daemon. The process of a step says it itself.
+    static func note(afterResults json: String, of steps: [ScriptStep]) -> String? {
+        let results = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] ?? []
+        let missed = results.contains { result in
+            guard let index = result["step"] as? Int, steps.indices.contains(index),
+                  (result["error"] as? [String: Any])?["code"] as? String == "documentNotFound" else { return false }
+            return !hasFlag(steps[index].cmd.split(separator: " ").map(String.init) + steps[index].args)
+        }
+        return missed ? noteOnNothing(flag: false) : nil
     }
 
     /// Whether `--profile` is among the words of a command. After `--` everything is text.
@@ -99,16 +134,36 @@ struct PreferredProfile: Equatable, Sendable {
         words.prefix { $0 != "--" }.contains { $0 == "--profile" || $0.hasPrefix("--profile=") }
     }
 
-    /// The steps of a script that name a tab but no profile get the one of the run. Such a step gives up all target flags
-    /// of the run, and would look in every profile when it runs in the daemon, or in the preferred one when the run
-    /// was given another. Without a setting nothing changes.
-    static func scoped(_ steps: [ScriptStep], to target: TargetOptions) -> [ScriptStep] {
-        guard current != nil, let profile = target.profile else { return steps }
+    // MARK: Scripts
+
+    /// What counts for the steps of a script: the `--profile` of the run, else what counts for the run. A step that names a
+    /// tab gives up all target flags of the run, and would look in every profile, or in the preferred one when the run was
+    /// given another. Without a setting nothing changes.
+    ///
+    /// It is no word of the step. There it would be replaced like the script's own words, could be read as an option, and
+    /// would come before anybody knows which flags the step has when its values are in it.
+    static func forSteps(of target: TargetOptions) -> Setting {
+        guard setting != .none, let flag = target.profileFlag else { return setting }
+        return .named(.init(name: flag, source: .run))
+    }
+
+    /// The same for the process of a step. Also "none" is said: the file can have changed since the script began.
+    static var variables: [String: String] {
+        switch setting {
+        case .none: return [key: "", originKey: ""]
+        case .named(let preferred): return [key: preferred.name, originKey: preferred.source == .environment ? "" : preferred.origin]
+        case .unusable: return [:]
+        }
+    }
+
+    /// The steps for the daemon, which knows no setting: there the profile is a word. nil when it cannot be one.
+    static func forDaemon(_ steps: [ScriptStep], of target: TargetOptions) -> [ScriptStep]? {
+        guard case .named(let preferred) = forSteps(of: target) else { return steps }
+        guard !preferred.name.contains("$"), !preferred.name.hasPrefix("-") else { return nil }
         return steps.map { step in
-            let words = step.cmd.split(separator: " ").map(String.init) + step.args
-            guard CommandDispatch.namesTarget(cmd: step.cmd, args: step.args), !hasFlag(words) else { return step }
+            guard CommandDispatch.namesTarget(cmd: step.cmd, args: step.args), !hasFlag(step.args) else { return step }
             var scoped = step
-            scoped.args.insert(contentsOf: ["--profile", profile], at: step.args.firstIndex(of: "--") ?? step.args.endIndex)
+            scoped.args += [runFlag, preferred.name] // a step with `--` does not run there
             return scoped
         }
     }

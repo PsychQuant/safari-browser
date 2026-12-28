@@ -258,7 +258,8 @@ struct ScriptInterpreter {
         // #60: propagate --profile so exec sub-steps inherit the parent's
         // profile scope. Omitting it dropped the filter silently for honored
         // sub-commands (e.g. get url) in both the subprocess and daemon paths.
-        if let profile = options.profile { out.append(contentsOf: ["--profile", profile]) }
+        // Only the flag: a preferred profile (#554) is no word of a step, see `PreferredProfile.forSteps`.
+        if let profile = options.profileFlag { out += profile.hasPrefix("-") ? ["--profile=" + profile] : ["--profile", profile] }
         if let window = options.window { out.append(contentsOf: ["--window", String(window)]) }
         // #352: without it every subprocess step would fall back to the front window.
         if let windowID = options.windowID { out.append(contentsOf: ["--window-id", String(windowID)]) }

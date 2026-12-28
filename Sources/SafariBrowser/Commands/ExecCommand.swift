@@ -92,7 +92,8 @@ struct ExecCommand: AsyncParsableCommand {
         let target = command.target
         if case .daemon(let parsed) = Self.route(
             source: source, maxSteps: maxSteps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn),
-           let results = try await viaDaemon(command, PreferredProfile.scoped(parsed, to: target)) {
+           let scoped = PreferredProfile.forDaemon(parsed, of: target), let results = try await viaDaemon(command, scoped) {
+            if target.profileFlag == nil, let line = PreferredProfile.note(afterResults: results, of: parsed) { note(line) }
             return try Self.finish(results)
         }
 
@@ -112,7 +113,9 @@ struct ExecCommand: AsyncParsableCommand {
             note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process or has a `before`, an `after` or a `dialog`, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `\(ProgramName.running) daemon stop` and then `\(ProgramName.running) daemon start`), so no marker is applied around the run.\n")
         }
         let interpreter = ScriptInterpreter(maxSteps: maxSteps, dispatcher: stepDispatcher)
-        let results = try await interpreter.runSteps(PreferredProfile.scoped(steps, to: target), target: target)
+        let results = try await PreferredProfile.$setting.withValue(PreferredProfile.forSteps(of: target)) {
+            try await interpreter.runSteps(steps, target: target)
+        }
         try Self.finish(StepResult.encodeArray(results))
     }
 
@@ -253,6 +256,8 @@ struct ExecCommand: AsyncParsableCommand {
         steps: [ScriptStep],
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: Any] {
+        var target = target
+        target.profile = target.profile // the preferred one as a flag: the daemon knows no setting (#554)
         var envelope: [String: Any] = [
             "steps": steps.map { $0.toDictionary() },
             "targetArgs": ScriptInterpreter.encodeTargetArgs(target),

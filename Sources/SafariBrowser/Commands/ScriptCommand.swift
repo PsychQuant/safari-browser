@@ -76,12 +76,16 @@ struct ScriptCommand: AsyncParsableCommand {
             try await script.check(given)
             let secrets = ScriptSecrets(given.secrets)
             let target = ExecCommand.usesExecLevelTarget(script.steps, marked: false) ? try await self.target.pinWindowAtStart(for: .stepsDecide) : self.target
-            let results = try await URLText.$secretsOut.withValue(secrets.redactedInAddress) {
-                try await ScriptInterpreter(
-                    maxSteps: maxSteps, dispatcher: SecretStepDispatcher(secrets: secrets, processes: processes, note: note, environment: environment),
-                    values: given.values, redact: secrets.redacted).runSteps(PreferredProfile.scoped(script.steps, to: target), target: target)
+            return try await PreferredProfile.$setting.withValue(PreferredProfile.forSteps(of: target)) {
+                let results = try await URLText.$secretsOut.withValue(secrets.redactedInAddress) {
+                    try await ScriptInterpreter(
+                        maxSteps: maxSteps, dispatcher: SecretStepDispatcher(secrets: secrets, processes: processes, note: note, environment: environment),
+                        values: given.values, redact: secrets.redacted).runSteps(script.steps, target: target)
+                }
+                let output = StepResult.encodeArray(secrets.redacted(results))
+                if let line = PreferredProfile.note(afterResults: output, of: script.steps) { note(line) }
+                return (output, Self.stopped(script.steps, results))
             }
-            return (StepResult.encodeArray(secrets.redacted(results)), Self.stopped(script.steps, results))
         }
 
         /// Whether a step ended the run: its error with `onError: abort`, or a check of it that failed.

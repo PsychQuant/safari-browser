@@ -49,6 +49,8 @@ struct DocumentsCommand: AsyncParsableCommand {
         }
 
         guard !documents.isEmpty else {
+            // An empty list is an answer; whose windows were left out is not in it (#554).
+            if !allDocuments.isEmpty, let note = PreferredProfile.noteOnNothing(flag: target.profileFlag != nil) { TargetOptions.stderrWarnWriter(note) }
             if json { print("[]") }
             return
         }
