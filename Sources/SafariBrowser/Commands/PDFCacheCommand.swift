@@ -126,7 +126,7 @@ struct PDFCacheGet: AsyncParsableCommand {
         // that is read can be another person's. A row of the list, by --key or --file, was picked by a person.
         if target.hasExplicitTarget, let preferred = PreferredProfile.current {
             throw ValidationError(
-                "pdf-cache reads the default profile's network cache only, and \(preferred.origin) names the profile \"\(TerminalText.escaped(preferred.name, limit: 254))\". "
+                "pdf-cache reads the default profile's network cache only, and \(preferred.place) names the profile \"\(TerminalText.escaped(preferred.name, limit: 254))\". "
                     + "`save-pdf` saves what the tab shows. With an empty \(PreferredProfile.key) a tab of any window can be named, and the default profile's cache is read.")
         }
         do {

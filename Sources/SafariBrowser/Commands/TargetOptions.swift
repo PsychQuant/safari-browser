@@ -343,6 +343,7 @@ struct TargetOptions: ParsableArguments {
     static func problem(ofProfile name: String) -> String? {
         // #61: empty value expresses no intent — mirror --url-endswith "".
         if name.isEmpty { return "requires a non-empty name (an empty profile matches nothing)." }
+        if name.allSatisfy(\.isWhitespace) { return "requires a non-empty name (a blank profile matches nothing)." }
         // #65: cap length so a typo can't produce a 1MB stderr line.
         if name.count > 256 { return "name too long (\(name.count) chars; limit 256). Real Safari profile names are short." }
         // #63 + #65: reject control chars / ANSI escapes at the boundary.

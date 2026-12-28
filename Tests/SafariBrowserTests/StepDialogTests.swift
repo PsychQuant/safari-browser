@@ -21,6 +21,8 @@ final class StepDialogTests: XCTestCase {
         var fails: SafariBrowserError?
         /// Whether what the step opens is there when it fails.
         var failsWithDialog = false
+        /// How many times Safari does not say which tab the window shows, once the command runs.
+        var silences = 0
         /// What the page has instead of the dialog, look by look; nil is no dialog.
         var instead: [Dialog?] = []
         /// How the step ends after the press, and what the window shows then.
@@ -104,6 +106,7 @@ final class StepDialogTests: XCTestCase {
             }
             guard cmd.hasPrefix("click") else { return "x" }
             if let shownThen { pinned.shownTab = shownThen }
+            pinned.anchorSilences = silences
             if let anchorErrorThen { pinned.anchorError = anchorErrorThen }
             if let fails {
                 if failsWithDialog { opens.forEach(put) }
@@ -206,7 +209,7 @@ final class StepDialogTests: XCTestCase {
     func testTheHeadingCanBeInAnyLanguage() throws {
         let raw = AnyCodableTests.object(Self.meant)
         let meant = try StepDialog(raw, of: "click #a")
-        for (heading, fits) in [("From “https://forms.example”:", true), ("https://forms.example says", true), ("From:https://forms.example:", true), ("來自：https://forms.example", true), ("１https://forms.example:", false), ("(https://forms.example)", true), ("From “https://forms.example)”:", false), ("From “https://forms.example”.other”:", false), ("(https://forms.example).other", false), ("https://forms.example):", false), ("來自「https://forms.example」」：", false), ("https://forms.example:", true), ("「https://forms.example」の内容:", true),
+        for (heading, fits) in [("From “https://forms.example”:", true), ("https://forms.example says", true), ("From:https://forms.example:", true), ("https://forms.example:：", true), ("來自：https://forms.example", true), ("１https://forms.example:", false), ("(https://forms.example)", true), ("From “https://forms.example)”:", false), ("From “https://forms.example”.other”:", false), ("(https://forms.example).other", false), ("https://forms.example):", false), ("來自「https://forms.example」」：", false), ("https://forms.example:", true), ("「https://forms.example」の内容:", true),
                                 ("來自https://forms.example：", true), ("https://forms.example:8443", false), ("https://forms.example例", false), ("https://forms.example/a", false),
                                 ("xhttps://forms.example", false), ("From “https://forms.example;other”:", false), ("From “https://forms.example).other.example”:", false), ("From “https://forms.example”: a", true), ("https://forms.example~other", false),
                                 ("From “https://forms.example?mode=delete”:", false), ("https://forms.example#a", false), ("https://forms.example:x", false), ("/https://forms.example", false), ("https://a.https://forms.example", false), ("", false)] {
@@ -296,7 +299,7 @@ final class StepDialogTests: XCTestCase {
 
         // Half of another one is not the rest of the first, and neither is one with a field.
         for next in [Page.Dialog(texts: ["真的？"], buttons: ["取消"]), .init(field: true), .init(buttons: ["好"]), .init(texts: [Self.heading, Self.heading]),
-                     .init(texts: [Self.heading, Self.question, Self.question], buttons: []), .init(texts: [Self.heading], buttons: ["好", "好"])] {
+                     .init(texts: [Self.heading, Self.question, Self.question], buttons: []), .init(texts: [Self.heading], buttons: ["好", "好"]), .init(texts: [Self.heading], buttons: ["好"])] {
             let half = Page()
             half.opens = [.init(), next]
             let start = ContinuousClock.now, ended = try await half.run()
@@ -353,6 +356,23 @@ final class StepDialogTests: XCTestCase {
             XCTAssertTrue(results[0].errorMessage?.contains(part) == true && results[0].errorMessage?.contains("was not run") == true, "\(results)")
             XCTAssertEqual(page.calls, [])
         }
+    }
+
+    /// The dialog that is pressed is the first right one that was seen, also when the press has to wait.
+    func testAnotherDialogInTheMeantimeIsNotPressed() async throws {
+        for (then, part) in [(Optional(Page.Dialog(buttons: ["好"])), "not the one of the script"), (nil, "was gone")] {
+            let page = Page()
+            (page.instead, page.silences) = ([Page.Dialog(), then], 1)
+            let results = try await page.run()
+            XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"], "\(results)")
+            XCTAssertTrue(results[0].errorMessage?.contains(part) == true, "\(results)")
+            XCTAssertEqual(page.presses, [])
+        }
+        let same = Page()
+        same.silences = 1
+        let results = try await same.run()
+        XCTAssertEqual(results.map(\.status), [.ok, .ok], "\(results)")
+        XCTAssertEqual(same.presses, ["好"])
     }
 
     /// The step can fail between the look and the press.
