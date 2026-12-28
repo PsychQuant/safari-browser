@@ -1,0 +1,146 @@
+import ArgumentParser
+import XCTest
+@testable import SafariBrowser
+
+/// #287: with several windows, a command that names none of them does nothing.
+final class WindowChoiceTests: XCTestCase {
+    private static let one: [PinFakeSafari.Window] = [(4711, "Home", ["https://home.example/1"])]
+
+    @discardableResult
+    private func run(_ words: [String], windows: [PinFakeSafari.Window] = PinFakeSafari.threeWindows, preferred: String? = nil,
+                     required: Bool = true) async throws -> (error: String?, fake: PinFakeSafari) {
+        let fake = PinFakeSafari(windows: windows)
+        var said: String?
+        let setting = preferred.map { PreferredProfile.Setting.named(.init(name: $0, source: .environment)) } ?? .none
+        try await PreferredProfile.$setting.withValue(setting) {
+            var command = try SafariBrowser.parseAsRoot(words)
+            do {
+                try await WindowChoice.$isRequired.withValue(required) {
+                    try await fake.drive { if var command = command as? AsyncParsableCommand { try await command.run() } else { try command.run() } }
+                }
+            } catch { said = error is ExitCode ? "exit" : error.localizedDescription }
+        }
+        return (said, fake)
+    }
+
+    /// Only the questions how many windows there are, and which.
+    private static func askedOnlyForWindows(_ fake: PinFakeSafari) -> Bool {
+        fake.scripts.allSatisfy { $0 == WindowChoice.countScript || PinFakeSafari.isEnumeration($0) }
+    }
+
+    /// Each public command with arguments that it accepts, and what it is with several windows open.
+    private static let a = "#a", file = #filePath, png = NSTemporaryDirectory() + "sb287.png"
+    private static let stopped: [[String]] = [
+        ["back"], ["forward"], ["reload"], ["close"], ["click", a], ["dblclick", a], ["check", a], ["uncheck", a], ["drag", a, a], ["hover", a], ["focus", a],
+        ["mouse", "move", "1", "2"], ["mouse", "down"], ["mouse", "up"], ["mouse", "wheel", "5"], ["press", "Enter"], ["fill", a, "x"], ["type", a, "x"], ["select", a, "x"],
+        ["find", "text", "x", "click"], ["scroll", "down"], ["scrollintoview", a], ["highlight", a], ["set", "media", "dark"], ["js", "1"],
+        ["wait", "--js", "1"], ["wait", "--for-url", "x"], ["upload", "input", file], ["cookies", "get"], ["cookies", "set", "k", "v"], ["cookies", "clear"],
+        ["storage", "local", "get", "k"], ["storage", "local", "set", "k", "v"], ["storage", "local", "remove", "k"], ["storage", "local", "clear"],
+        ["storage", "session", "get", "k"], ["storage", "session", "set", "k", "v"], ["storage", "session", "remove", "k"], ["storage", "session", "clear"],
+        ["console"], ["errors"], ["get", "url"], ["get", "title"], ["get", "text"], ["get", "source"], ["get", "html", a], ["get", "value", a], ["get", "attr", a, "x"],
+        ["get", "count", a], ["get", "box", a], ["is", "visible", a], ["is", "exists", a], ["is", "enabled", a], ["is", "checked", a], ["snapshot"], ["screenshot", png],
+        ["pdf", "--allow-hid", png], ["save-image", a, png], ["tabs"], ["tab", "2"], ["tab", "new"], ["tab", "focus"], ["tab", "is-marked"], ["tab", "unmark"],
+        ["open", "https://a.example/"], ["open", "https://home.example/1"], ["open", "https://a.example/", "--new-tab"], ["open", "https://a.example/", "--replace-tab"],
+        ["open", "https://a.example/", "--foreground"],
+    ]
+    /// Those that do not work on the window in front, or have no flag to name one. A closed list.
+    private static let others: Set<String> = [
+        "bookmarks", "cloud-tabs", "config", "daemon.logs", "daemon.start", "daemon.status", "daemon.stop", "dialog.dismiss", "dialog.list", "documents", "downloads", "help",
+        "history", "is.dialog", "pdf-cache.get", "pdf-cache.list", "save-pdf", "script.list", "script.save", "script.show", "setup",
+        "exec", "script.run", // each step for itself
+    ]
+
+    // spectra-scenario: document-targeting / Several windows need a target / each command without a target
+    func testEachCommandWithoutATargetIsStopped() async throws {
+        for words in Self.stopped {
+            let (error, fake) = try await run(words)
+            XCTAssertNotNil(error, "\(words)")
+            XCTAssertTrue(Self.askedOnlyForWindows(fake), "\(words) \(fake.transcript)")
+            if error != "exit" { XCTAssertTrue(error?.contains("Safari has 3 windows, and this command does not say which one") == true, "\(words): \(error ?? "")") }
+        }
+    }
+
+    /// A new command has to be in one of the two lists.
+    func testEveryCommandIsInOneOfTheLists() throws {
+        let names = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/mcp-tool-names.txt"), encoding: .utf8).split(separator: "\n").map { $0.dropFirst("safari.".count) }
+        for name in names {
+            let words = name.split(separator: ".").map(String.init)
+            let isStopped = Self.stopped.contains { Array($0.prefix(words.count)) == words }
+            XCTAssertNotEqual(isStopped, Self.others.contains(String(name)), String(name))
+        }
+    }
+
+    // spectra-scenario: document-targeting / Several windows need a target / a target, or one window
+    func testATargetOrOneWindowIsEnough() async throws {
+        for flags in [["--window", "1"], ["--window-id", "5822"], ["--url", "work.example/b1"], ["--profile", "Work"], ["--document", "1"]] {
+            let (error, fake) = try await run(["click", "#a"] + flags)
+            XCTAssertNil(error, "\(flags)")
+            XCTAssertFalse(fake.scripts.contains(WindowChoice.countScript), "\(flags): not asked")
+        }
+        let preferred = try await run(["click", "#a"], preferred: "Work")
+        XCTAssertNil(preferred.error)
+        XCTAssertTrue(preferred.fake.scripts.contains { $0.contains("window id 5822") }, preferred.fake.transcript)
+        let single = try await run(["click", "#a"], windows: Self.one)
+        XCTAssertNil(single.error)
+        XCTAssertFalse(single.fake.scripts.contains(where: PinFakeSafari.isEnumeration), "one short question is all it costs")
+        // A window without a tab, as that of the settings, is none to choose.
+        let settings = try await run(["click", "#a"], windows: Self.one + [(9, "", [])])
+        XCTAssertNil(settings.error)
+        let new = try await run(["open", "https://a.example/", "--new-window"])
+        XCTAssertFalse(new.fake.scripts.contains(WindowChoice.countScript), "a new window is none of those that are open")
+        let list = try await run(["documents", "--json"])
+        XCTAssertNil(list.error)
+    }
+
+    // spectra-scenario: document-targeting / Several windows need a target / the list of windows in the error
+    func testTheErrorListsTheWindowsAndNothingOfTheirPages() async throws {
+        let message = try await run(["get", "url"]).error ?? ""
+        for part in ["--window-id 4711  (in front, profile \"Home\", 3 tabs)", "--window-id 6933  (profile \"Work\", 1 tab)", "--url", "--profile", "safari-browser config"] {
+            XCTAssertTrue(message.contains(part), "\(part): \(message)")
+        }
+        XCTAssertFalse(message.contains("example"), message)
+        let many = WindowNotNamed(windows: (1...15).map { .init(id: $0 == 2 ? nil : 100 + $0, index: $0, profile: nil, tabs: 2) }).message
+        XCTAssertTrue(many.contains("--window 2  (2 tabs)") && many.contains("and 3 more") && !many.contains("113"), many)
+    }
+
+    // spectra-scenario: document-targeting / Several windows need a target / Safari does not answer
+    func testWithoutAnAnswerNothingIsDone() async throws {
+        for script in [WindowChoice.countScript, "set windowCount to count of windows"] {
+            let fake = PinFakeSafari()
+            var sent: [String] = []
+            do {
+                try await WindowChoice.$isRequired.withValue(true) {
+                    try await fake.drive {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({
+                            sent.append($0)
+                            if $0.contains(script) { throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 5) }
+                            return try fake.respond($0)
+                        }) { try await WindowChoice.check(try TargetOptions.parse([])) }
+                    }
+                }
+                XCTFail(script)
+            } catch { XCTAssertFalse(error is WindowNotNamed, "\(error)") }
+        }
+    }
+
+    // spectra-scenario: document-targeting / Several windows need a target / the steps of a script
+    func testAStepIsStoppedForItself() async throws {
+        let steps = try ScriptInterpreter.parseScript(source: ##"[{"cmd": "click", "args": ["#a"], "onError": "continue"}, {"cmd": "click", "args": ["#a", "--window-id", "5822"]}, {"cmd": "documents"}]"##, maxSteps: 9)
+        let fake = PinFakeSafari()
+        let results = try await WindowChoice.$isRequired.withValue(true) {
+            try await fake.drive { try await ScriptInterpreter(dispatcher: InProcessStepDispatcher()).runSteps(steps, target: try TargetOptions.parse([])) }
+        }
+        XCTAssertEqual(results.map(\.errorCode), ["windowNotNamed", nil, nil], "\(results)")
+        let shared = try await WindowChoice.$isRequired.withValue(true) {
+            try await PinFakeSafari().drive { try await ScriptInterpreter(dispatcher: InProcessStepDispatcher()).runSteps(steps, target: try TargetOptions.parse(["--profile", "Home"])) }
+        }
+        XCTAssertEqual(shared.map(\.errorCode), [nil, nil, nil], "\(shared)")
+    }
+
+    func testTestsOfOtherThingsAreNotStopped() async throws {
+        XCTAssertFalse(WindowChoice.isRequired)
+        let (error, _) = try await run(["click", "#a"], required: false)
+        XCTAssertNil(error)
+    }
+}

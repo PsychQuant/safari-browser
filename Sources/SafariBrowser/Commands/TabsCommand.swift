@@ -62,6 +62,7 @@ struct TabsCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
+        try await WindowChoice.check(target)
         let tabs: [SafariBridge.TabInfo]
         let profile = target.resolveProfile()
         // #352 / #362: a named window (`--window-id`, `--window N`, `--profile`) goes through the resolver, which

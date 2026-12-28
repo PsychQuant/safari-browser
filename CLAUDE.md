@@ -119,8 +119,8 @@ safari-browser 預設行為應貼近人類用 Safari 的心智模型。**與 Non
 
 ## Multi-window / Multi-document targeting (#17 #18 #21 #23 #26 #79)
 
-多視窗環境下，**預設 target 是 `document 1`**（單視窗時等價於 `current tab of front window`）。
-當 Safari 有多個視窗時，**優先用 `--url`** 明確指定 document，避免 z-order 歧義。
+只有一個視窗時，沒給目標就是 `document 1`（等於 `current tab of front window`）。
+**有兩個以上的視窗時，沒給目標的指令一律拒絕（#287）**，讀取的也一樣，同一個 profile 的多個視窗也算。`WindowChoice.check` 先問視窗數（一個短問題），兩個以上才列舉；沒有分頁的視窗不算。頁面指令經由 `BackgroundTabs.check` 走到它，`open`、`tab`、`tab focus`、`tabs` 自己呼叫。`--profile` 或偏好的 profile（#554）就算有目標。錯誤訊息只列視窗 id、profile、分頁數，不列標題與網址，因為那可能是別人的。XCTest 底下預設關閉（`$isRequired`）；新指令要放進 `WindowChoiceTests` 的兩份清單之一。
 
 **偏好的 profile（#554）**：`PreferredProfile` 依序讀 `SAFARI_BROWSER_PROFILE`（空字串＝沒有，且不讀檔）、`~/.config/safari-browser/config.json` 的 `profile`。只在 `CLIExecution.execute` 讀一次，放進 `@TaskLocal`；預設是沒有，所以測試與 daemon、MCP 主程式不會用到（主程式執行時明確清成 `.none`，client 的請求自己帶 profile）。`TargetOptions.profile` 是計算屬性：`profileFlag`（`--profile`）優先，再來是偏好值；要分辨「旗標給的」就看 `profileFlag`，錯誤訊息要寫出偏好值來自哪裡。設定不能用時（`.unusable`）在 `validate()` 就停，不退回所有 profile。`exec`／`script run` 裡自帶目標旗標、沒有 `--profile` 的步驟也用這次執行的 profile（`PreferredProfile.forSteps`）：逐步執行時由環境變數交給子程序（`variables`，沒有設定時也明確給空字串），不寫進步驟的參數，因為參數還會經過變數代入與選項解析；送進 daemon 時才寫成 `--profile`（`forDaemon`），名稱以 `-` 開頭或含 `$` 就不送。`pdf-cache get` 有偏好 profile 時不接受用分頁選，因為它只讀預設 profile 的快取。
 

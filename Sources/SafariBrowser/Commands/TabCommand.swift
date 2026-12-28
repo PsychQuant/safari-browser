@@ -45,6 +45,7 @@ struct TabSwitchCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
+        try await WindowChoice.check(documentTarget)
         var window = try await targetWindow()
         if tabArg.lowercased() == "new" {
             OpenedTab.report(try await SafariBridge.openNewTab(in: window, foreground: foreground), foreground: foreground)
@@ -130,6 +131,7 @@ struct TabFocusCommand: AsyncParsableCommand {
     @OptionGroup var target: TargetOptions
 
     func run() async throws {
+        try await WindowChoice.check(target)
         let resolved = try await SafariBridge.resolveNativeTarget(
             from: target.resolve(),
             firstMatch: target.firstMatch,

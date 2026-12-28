@@ -123,6 +123,8 @@ struct OpenCommand: AsyncParsableCommand {
             report(try await SafariBridge.openURLInNewWindow(url, foreground: foreground))
             return
         }
+        // #287: also when a tab with this very address is open: it can be another person's.
+        try await WindowChoice.check(target)
         if newTab {
             // #51: open the new tab in the requested profile's window. #351 / #352: by its id, never by a position
             // read after Safari is activated.

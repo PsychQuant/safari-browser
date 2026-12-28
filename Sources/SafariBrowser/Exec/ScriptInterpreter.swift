@@ -155,6 +155,7 @@ struct ScriptInterpreter {
         case let error as ScriptDispatchError: (code, message) = (error.code, error.message)
         case let error as SafariBrowserError: (code, message) = (Self.errorCode(for: error), error.errorDescription ?? "\(error)")
         case let error as BackgroundTabNotNamed: (code, message) = ("tabNotNamed", error.message)
+        case let error as WindowNotNamed: (code, message) = ("windowNotNamed", error.message)
         default: (code, message) = ("internalError", "\(error)")
         }
         guard step.onError == .continue, let check = step.after,
