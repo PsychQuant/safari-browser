@@ -51,15 +51,31 @@ struct StepDialog: Equatable {
 
     /// Why no dialog can be the one that is meant; nil when one can. A text that is not known yet is nil.
     static func problem(from: String?, message: String?, button: String?) -> String? {
-        if let from, from.range(of: #"\A[a-z][a-z0-9+.-]*://(\[[0-9a-f:.]+\]|[^\s/\\:?#@\[\]]+)(:[0-9]{1,5})?\z"#, options: .regularExpression) == nil {
+        if let from, from.range(of: #"\A[a-z][a-z0-9+.-]*://(\[[0-9a-f:.]+\]|[^\s\p{C}/\\:?#@\[\]%<>^|]+)(:[0-9]{1,5})?\z"#, options: .regularExpression) == nil || !hasAddress(from) {
             return "takes scheme, host and, if it has one, port as 'from', such as https://forms.example, and nothing behind it"
         }
         if let from, let port = from.range(of: #":[0-9]+\z"#, options: .regularExpression), Int(from[port].dropFirst()).map({ $0 > 65535 }) != false {
             return "has a port in 'from' that there cannot be"
         }
-        if let message, message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "needs the text of the dialog as 'message'" }
-        if let button, button.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "needs the title of the button as 'button'" }
+        if let message, !canBeSeen(message) { return "needs the text of the dialog as 'message'" }
+        if let button, !canBeSeen(button) { return "needs the title of the button as 'button'" }
         return nil
+    }
+
+    private static func canBeSeen(_ text: String) -> Bool {
+        text.unicodeScalars.contains {
+            switch $0.properties.generalCategory {
+            case .control, .format, .surrogate, .unassigned, .spaceSeparator, .lineSeparator, .paragraphSeparator: false
+            default: !$0.properties.isDefaultIgnorableCodePoint
+            }
+        }
+    }
+
+    /// Whether what stands between square brackets, if anything does, is an address of version 6.
+    private static func hasAddress(_ from: String) -> Bool {
+        guard let open = from.firstIndex(of: "["), let close = from.firstIndex(of: "]") else { return true }
+        var address = in6_addr()
+        return inet_pton(AF_INET6, String(from[from.index(after: open)..<close]), &address) == 1
     }
 
     /// The button to press on `dialog`, by its place, or nil when it is not the dialog that is meant.
@@ -95,7 +111,7 @@ struct StepDialog: Equatable {
             (host, rest) = (behind[..<end], behind[(end + 1)...].prefix { !isSpace($0) })
         } else {
             // In front, a language without spaces can have a letter of its own.
-            if let before, before.isASCII, !isSpace(before), before != ":" { return nil }
+            if let before, !isSpace(before), before != ":", before != "：", before.isASCII || !before.properties.isAlphabetic { return nil }
             host = behind.prefix { !isSpace($0) && $0 != "：" }
             rest = behind[host.endIndex...].prefix { !isSpace($0) }
             if rest.isEmpty, host.last == ":" { host = host.dropLast() }
@@ -162,7 +178,11 @@ struct StepDialogAnswer {
             try DaemonRequestContext.checkStillWanted()
             do {
                 switch try look() {
-                case .nothing: return
+                case .nothing:
+                    let shown = await SafariBridge.readWindowAnchor(windowID: window)?.currentTabIndex
+                    if shown == tab { return }
+                    if shown != nil { throw StepDialogFault.notPressed("its window shows another tab by now") }
+                    if ContinuousClock.now >= end { throw StepDialogFault.notPressed("Safari did not say which tab its window shows") }
                 case .one(let other): throw StepDialogFault.notPressed("a dialog is open already: \(describe(other))")
                 case .notWhole: if ContinuousClock.now >= end { throw StepDialogFault.notPressed("the window could not be looked at whole") }
                 }
@@ -183,7 +203,7 @@ struct StepDialogAnswer {
         // A dialog that is there before the command runs is not that of the command.
         while end.begun == nil { try DaemonRequestContext.checkStillWanted(); try await Task.sleep(for: .milliseconds(1)) }
         let deadline = (end.begun ?? .now) + .milliseconds(dialog.within)
-        var unfinished: SafariBridge.BlockingDialog?, failedAt: ContinuousClock.Instant?
+        var failedAt: ContinuousClock.Instant?
         while true {
             try DaemonRequestContext.checkStillWanted()
             // Both before the look: what it sees was there when the step had ended, and in time.
@@ -208,10 +228,8 @@ struct StepDialogAnswer {
                     // Asked again: the dialog that is pressed has to be in time as well.
                     if ContinuousClock.now >= deadline { throw StepDialogFault.notPressed("the dialog could not be answered within \(dialog.within) ms after the step began, and is still open: \(describe(current))") }
                     // Not known which tab it shows: looked at again.
-                    if shown != nil, let pressed = try press(end) { return try await finish(end, after: pressed) }
-                } else if isUnfinished(current), unfinished != current, !late {
-                    unfinished = current
-                } else {
+                    if shown != nil, let pressed = try press(end, seen: current) { return try await finish(end, after: pressed) }
+                } else if late || !isUnfinished(current) {
                     throw another(current)
                 }
             } else if late {
@@ -237,7 +255,7 @@ struct StepDialogAnswer {
 
     /// The dialog whose button was pressed; nil when it could not be read whole for it, or when the step has failed by then.
     /// It is read once more, and judged again, and a run that has ended by then presses nothing.
-    private func press(_ end: Ended) throws -> SafariBridge.BlockingDialog? {
+    private func press(_ end: Ended, seen: SafariBridge.BlockingDialog) throws -> SafariBridge.BlockingDialog? {
         var pressed: SafariBridge.BlockingDialog?, failure: (any Error)?
         let outcome = SafariBridge.pressDialogButton(expectedWindowID: window, windowIDs: [window]) { current in
             pressed = current
@@ -254,7 +272,7 @@ struct StepDialogAnswer {
         case .noDialogFound:
             // The next look sees that too, and has the error of the step then.
             if case .failure? = end.value { return nil }
-            throw StepDialogFault.notPressed("the dialog was gone before its button was pressed")
+            throw StepDialogFault.notPressed("the dialog was gone before its button was pressed: \(describe(seen))")
         case .refused(let current):
             try DaemonRequestContext.checkStillWanted()
             if let failure { throw failed(failure, with: current) }
@@ -296,9 +314,12 @@ struct StepDialogAnswer {
         }
     }
 
-    /// Whether nothing is seen that the first dialog does not have.
+    /// Whether it is the first dialog, or not all of a dialog and nothing that the first one does not have.
     private func isRest(_ current: SafariBridge.BlockingDialog, of first: SafariBridge.BlockingDialog) -> Bool {
-        !current.hasField && Set(current.parts).isSubset(of: first.parts) && Set(current.buttons).isSubset(of: first.buttons)
+        func bytes(_ texts: [String]) -> [Data] { texts.map { Data($0.utf8) } }
+        let (texts, buttons) = (bytes(current.parts), bytes(current.buttons)), (allTexts, allButtons) = (bytes(first.parts), bytes(first.buttons))
+        return !current.hasField && (texts == allTexts && buttons == allButtons
+            || isUnfinished(current) && Set(texts).isSubset(of: allTexts) && Set(buttons).isSubset(of: allButtons))
     }
 
     private func describe(_ dialog: SafariBridge.BlockingDialog) -> String {
