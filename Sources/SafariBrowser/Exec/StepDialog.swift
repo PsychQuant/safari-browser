@@ -94,7 +94,7 @@ struct StepDialog: Equatable {
     /// neither a bracket of the heading counts as part of `from` nor a part of the address as a bracket.
     private func names(_ heading: String) -> Bool { Self.address(in: heading).map { $0.utf8.elementsEqual(from.utf8) } ?? false }
 
-    private static let pairs: [Unicode.Scalar: Unicode.Scalar] = ["“": "”", "„": "“", "‘": "’", "「": "」", "『": "』", "«": "»", "»": "«", "‹": "›", "\"": "\"", "'": "'", "(": ")", "（": "）", "<": ">"]
+    private static let pairs: [Unicode.Scalar: Unicode.Scalar] = ["“": "”", "„": "“", "‘": "’", "「": "」", "『": "』", "«": "»", "»": "«", "‹": "›", "\"": "\"", "'": "'", "[": "]", "(": ")", "（": "）", "<": ">"]
 
     /// The address in a heading; nil when there is none, or two, or when it is not known where it ends.
     static func address(in heading: String) -> String? {
@@ -204,8 +204,8 @@ struct StepDialogAnswer {
         // A dialog that is there before the command runs is not that of the command.
         while end.begun == nil { try DaemonRequestContext.checkStillWanted(); try await Task.sleep(for: .milliseconds(1)) }
         let deadline = (end.begun ?? .now) + .milliseconds(dialog.within)
-        // The dialog that was the right one and could not be pressed yet. Only this one is pressed.
-        var failedAt: ContinuousClock.Instant?, meant: SafariBridge.BlockingDialog?
+        // The first dialog that was seen, with the most that was seen of it. Only this one is pressed.
+        var failedAt: ContinuousClock.Instant?, first: SafariBridge.BlockingDialog?
         while true {
             try DaemonRequestContext.checkStillWanted()
             // Both before the look: what it sees was there when the step had ended, and in time.
@@ -226,9 +226,13 @@ struct StepDialogAnswer {
                     if now >= since + patience { throw StepDialogFault.notPressed("the step failed (\(redact(error.localizedDescription))), and the window could not be looked at whole; a dialog may be open") }
                 }
             } else if case .one(let current) = seen {
-                if let meant, !Self.isSame(current, meant) { throw another(current) }
+                // It can come up in parts, and lose some on its way out. What else is seen is another one.
+                if let before = first, !isPart(before, of: current) {
+                    if late || !isPart(current, of: before) { throw another(current) }
+                } else {
+                    first = current
+                }
                 if dialog.button(on: current) != nil {
-                    meant = current
                     let shown = late ? nil : await SafariBridge.readWindowAnchor(windowID: window)?.currentTabIndex
                     if let shown, shown != tab {
                         throw StepDialogFault.notPressed("the window of the step shows another tab by now; no button was pressed, and a dialog is open: \(describe(current))")
@@ -242,8 +246,8 @@ struct StepDialogAnswer {
                 }
             } else if case .failure? = end.value {
                 // It failed during the look: the next one is after that.
-            } else if seen == .nothing, let meant {
-                throw gone(meant)
+            } else if seen == .nothing, let first {
+                throw gone(first)
             } else if late {
                 throw StepDialogFault.notPressed(seen == .notWhole
                     ? "the window could not be looked at whole for \(dialog.within) ms after the step began, so nothing was pressed; a dialog may be open"
@@ -292,7 +296,7 @@ struct StepDialogAnswer {
         case .refused(let current):
             try DaemonRequestContext.checkStillWanted()
             if let failure { throw failed(failure, with: current) }
-            if isUnfinished(current), isRest(current, of: seen) { return nil }
+            if isPart(current, of: seen) { return nil }
             throw another(current)
         case .ambiguous(let messages): throw several(messages)
         case .accessibilityDenied: throw Self.unavailable(.accessibilityRequired(flag: "a step with 'dialog'"))
@@ -340,6 +344,13 @@ struct StepDialogAnswer {
 
     /// Whether it is the first dialog, or not all of a dialog and nothing that the first one does not have.
     private func isRest(_ current: SafariBridge.BlockingDialog, of first: SafariBridge.BlockingDialog) -> Bool {
+        // One button less can be another dialog.
+        isPart(current, of: first) && (current.buttons.isEmpty || current.buttons.count == first.buttons.count)
+    }
+
+    /// Whether a look can have seen `some` while `all` was being put up or taken away: it is the same, or not all of a
+    /// dialog, and has nothing that `all` does not have in the same order.
+    private func isPart(_ some: SafariBridge.BlockingDialog, of all: SafariBridge.BlockingDialog) -> Bool {
         func isPart(_ some: [String], of all: [String]) -> Bool {
             var rest = all[...]
             return some.allSatisfy { text in
@@ -348,9 +359,7 @@ struct StepDialogAnswer {
                 return true
             }
         }
-        return Self.isSame(current, first) || isUnfinished(current) && isPart(current.parts, of: first.parts)
-            // One button less can be another dialog.
-            && (current.buttons.isEmpty || isPart(first.buttons, of: current.buttons) && isPart(current.buttons, of: first.buttons))
+        return Self.isSame(some, all) || isUnfinished(some) && isPart(some.parts, of: all.parts) && isPart(some.buttons, of: all.buttons)
     }
 
     private func describe(_ dialog: SafariBridge.BlockingDialog) -> String {
@@ -383,16 +392,14 @@ extension ScriptInterpreter {
                                button: try await store.substitute(dialog.button), within: dialog.within)
         } catch let error as ScriptDispatchError { throw StepDialogFault.notPressed("the step was not run: \(redact(error.message))") }
         if let problem = meant.problem { throw StepDialogFault.notPressed("the step was not run: 'dialog' \(problem)") }
-        // As it was written: without the words of its target a command can be right that was not.
-        do { _ = try SafariBrowser.parseAsRoot(CommandDispatch.invocation(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs)) } catch {
-            throw StepDialogFault.notPressed("the step was not run: \(redact(SafariBrowser.message(for: error)))")
-        }
+        // Without the words of its target a command can be right that was not. A wrong one stays as it is, and fails by itself.
+        let isRight = (try? SafariBrowser.parseAsRoot(CommandDispatch.invocation(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs))) != nil
         let own = CommandDispatch.targetWords(cmd: step.cmd, args: args)
         let shown = try await shownTab(CommandDispatch.namesTarget(cmd: step.cmd, args: args) ? own : own + sharedTargetArgs)
         // The command gets this very tab. Looked up a second time, the front window could be another one by then.
         // As words of the step, where a secret among them is seen (`SecretStepDispatcher`); in front, because behind a `--`
         // they would be text.
-        let words = shown.flags.map { flags in
+        let words = (isRight ? shown.flags : nil).map { flags in
             let rest = CommandDispatch.withoutTarget(cmd: step.cmd, args: args)
             return (cmd: rest.cmd, args: flags + rest.args)
         } ?? (cmd: step.cmd, args: args)

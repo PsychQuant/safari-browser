@@ -210,7 +210,7 @@ final class StepDialogTests: XCTestCase {
     func testTheHeadingCanBeInAnyLanguage() throws {
         let raw = AnyCodableTests.object(Self.meant)
         let meant = try StepDialog(raw, of: "click #a")
-        for (heading, fits) in [("From “https://forms.example”:", true), ("https://forms.example says", true), ("From:https://forms.example:", true), ("https://forms.example:：", true), ("來自：https://forms.example", true), ("１https://forms.example:", false), ("(https://forms.example)", true), ("From “https://forms.example)”:", false), ("From “https://forms.example”.other”:", false), ("(https://forms.example).other", false), ("https://forms.example):", false), ("來自「https://forms.example」」：", false), ("https://forms.example:", true), ("「https://forms.example」の内容:", true),
+        for (heading, fits) in [("From “https://forms.example”:", true), ("https://forms.example says", true), ("From:https://forms.example:", true), ("https://forms.example:：", true), ("From [https://forms.example]:", true), ("來自：https://forms.example", true), ("１https://forms.example:", false), ("(https://forms.example)", true), ("From “https://forms.example)”:", false), ("From “https://forms.example”.other”:", false), ("(https://forms.example).other", false), ("https://forms.example):", false), ("來自「https://forms.example」」：", false), ("https://forms.example:", true), ("「https://forms.example」の内容:", true),
                                 ("來自https://forms.example：", true), ("https://forms.example:8443", false), ("https://forms.example例", false), ("https://forms.example/a", false),
                                 ("xhttps://forms.example", false), ("From “https://forms.example;other”:", false), ("From “https://forms.example).other.example”:", false), ("From “https://forms.example”: a", true), ("https://forms.example~other", false),
                                 ("From “https://forms.example?mode=delete”:", false), ("https://forms.example#a", false), ("https://forms.example:x", false), ("/https://forms.example", false), ("https://a.https://forms.example", false), ("", false)] {
@@ -367,16 +367,19 @@ final class StepDialogTests: XCTestCase {
 
     /// The dialog that is pressed is the first right one that was seen, also when the press has to wait.
     func testAnotherDialogInTheMeantimeIsNotPressed() async throws {
-        for (then, part) in [(Optional(Page.Dialog(buttons: ["好"])), "not the one of the script"), (nil, "was gone")] {
+        let half = Page.Dialog(texts: [Self.heading, "確定刪除？"], buttons: []), noButtons = Page.Dialog(buttons: [])
+        // Also when the first was not seen whole.
+        for (seen, silences, part) in [([Page.Dialog(), Page.Dialog(buttons: ["好"])], 1, "not the one of the script"), ([Page.Dialog(), nil], 1, "was gone"),
+                                       ([half, nil], 0, "was gone"), ([noButtons, nil], 0, "was gone"), ([half], 0, "not the one of the script")] as [([Page.Dialog?], Int, String)] {
             let page = Page()
-            (page.instead, page.silences) = ([Page.Dialog(), then], 1)
+            (page.instead, page.silences) = (seen, silences)
             let results = try await page.run()
             XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"], "\(results)")
             XCTAssertTrue(results[0].errorMessage?.contains(part) == true, "\(results)")
             XCTAssertEqual(page.presses, [])
         }
         let same = Page()
-        same.silences = 1
+        (same.instead, same.silences) = ([.init(texts: [Self.heading], buttons: []), noButtons, .init(), noButtons], 1)
         let results = try await same.run()
         XCTAssertEqual(results.map(\.status), [.ok, .ok], "\(results)")
         XCTAssertEqual(same.presses, ["好"])
@@ -448,9 +451,9 @@ final class StepDialogTests: XCTestCase {
             XCTAssertTrue(first.contains(" #send"), first)
         }
         // The value that is missing here is not made up for by taking the target out.
-        let wrong = Page(), results = try await wrong.run(Self.meant, ##""--file", "--window-id", "4711", "#send""##)
-        XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"], "\(results)")
-        XCTAssertEqual(wrong.calls, [])
+        let wrong = Page()
+        _ = try await wrong.run(Self.meant, ##""--file", "--window-id", "4711", "#send""##)
+        XCTAssertEqual(wrong.own.first, "click --file --window-id 4711 #send", "as written, so that it fails by itself")
         // What the step says of its target stays a word of the step: there, and only there, a secret in it is seen.
         let secret = Page()
         secret.opens = []
