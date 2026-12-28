@@ -23,6 +23,8 @@ final class StepDialogTests: XCTestCase {
         var failsWithDialog = false
         /// What the page has instead of the dialog, look by look; nil is no dialog.
         var instead: [Dialog?] = []
+        /// How the step ends after the press, and what the window shows then.
+        var failsAfterPress: SafariBrowserError?, shownAfterPress: Int?
         /// The tab that the window shows once the command runs.
         var shownThen: Int?, anchorErrorThen: SafariBrowserError?
         /// The step ends with this error at the read just before the press.
@@ -119,6 +121,8 @@ final class StepDialogTests: XCTestCase {
                     try await Task.sleep(for: .milliseconds(5))
                 }
             }
+            if let shownAfterPress { pinned.shownTab = shownAfterPress }
+            if let failsAfterPress { throw failsAfterPress }
             return "clicked"
         }
 
@@ -291,7 +295,8 @@ final class StepDialogTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - began, .seconds(3), "it is not taken for the first one on its way out")
 
         // Half of another one is not the rest of the first, and neither is one with a field.
-        for next in [Page.Dialog(texts: ["真的？"], buttons: ["取消"]), .init(field: true), .init(buttons: ["好"]), .init(texts: [Self.heading, Self.heading])] {
+        for next in [Page.Dialog(texts: ["真的？"], buttons: ["取消"]), .init(field: true), .init(buttons: ["好"]), .init(texts: [Self.heading, Self.heading]),
+                     .init(texts: [Self.heading, Self.question, Self.question], buttons: []), .init(texts: [Self.heading], buttons: ["好", "好"])] {
             let half = Page()
             half.opens = [.init(), next]
             let start = ContinuousClock.now, ended = try await half.run()
@@ -321,6 +326,12 @@ final class StepDialogTests: XCTestCase {
         let results = try await page.run(Self.dialog(within: 400))
         XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"])
         XCTAssertEqual(page.presses, [])
+        // Also when it would do for the script: it is not the one that was looked at.
+        let other = Page()
+        other.beforePress = .init(buttons: ["好"])
+        let changed = try await other.run(Self.dialog(within: 400))
+        XCTAssertEqual(changed.map(\.errorCode), ["dialogNotPressed"])
+        XCTAssertEqual(other.presses, [])
     }
 
     // spectra-scenario: script-exec / A dialog of a step / another tab by then
@@ -428,6 +439,17 @@ final class StepDialogTests: XCTestCase {
         }
         let secret = try await Page().run(Self.meant, ##""#send", "--url", "nowhere.example""##, secrets: ScriptSecrets(["nowhere"]))
         XCTAssertTrue(secret[0].errorMessage?.contains("nowhere") == false, "\(secret)")
+    }
+
+    // spectra-scenario: script-exec / A dialog of a step / a step that fails and a tab that is not shown
+    func testAStepThatFailsInATabThatIsNotShownEndsTheRun() async throws {
+        for pressed in [false, true] {
+            let page = Page()
+            if pressed { (page.failsAfterPress, page.shownAfterPress) = (.timeout(seconds: 30), 2) } else { (page.fails, page.shownThen) = (.timeout(seconds: 30), 2) }
+            let results = try await page.run()
+            XCTAssertEqual(results.map(\.errorCode), [pressed ? "dialogNotOver" : "dialogNotPressed"], "\(results)")
+            XCTAssertTrue(results[0].errorMessage?.contains("does not show its tab any more") == true, "\(results)")
+        }
     }
 
     // spectra-scenario: script-exec / A dialog of a step / a step that fails before its dialog
