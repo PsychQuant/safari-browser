@@ -11,7 +11,7 @@ final class StepDialogTests: XCTestCase {
     private final class Page: StepDispatcher, @unchecked Sendable {
         struct Dialog { var window = 4711, texts = [StepDialogTests.heading, StepDialogTests.question], buttons = ["取消", "好"], readable = true, field = false }
         private let lock = NSLock()
-        private var open: [Dialog] = [], pressed: [String] = [], ran: [String] = [], words: [String] = [], looked = 0
+        private var open: [Dialog] = [], pressed: [String] = [], ran: [String] = [], words: [String] = [], looked = 0, failed: SafariBrowserError?
         /// What the step opens, one after the other. The page stands still until each is answered.
         var opens: [Dialog] = [.init()]
         /// Whether the command of the step ends before the dialog comes, as with a timer of the page.
@@ -23,6 +23,10 @@ final class StepDialogTests: XCTestCase {
         var failsWithDialog = false
         /// What the page has instead of the dialog, look by look; nil is no dialog.
         var instead: [Dialog?] = []
+        /// The step ends with this error at the read just before the press.
+        var failsAtPress: SafariBrowserError?
+        /// The dialog is gone by the read just before the press.
+        var goneAtPress = false
         /// What the read just before the press finds instead.
         var beforePress: Dialog?
         var outcome = SafariBridge.DialogPressOutcome.pressed
@@ -106,7 +110,10 @@ final class StepDialogTests: XCTestCase {
             for dialog in opens {
                 let count = presses.count
                 put(dialog)
-                while presses.count == count { try await Task.sleep(for: .milliseconds(5)) }
+                while presses.count == count {
+                    if let error = lock.withLock({ failed }) { throw error }
+                    try await Task.sleep(for: .milliseconds(5))
+                }
             }
             return "clicked"
         }
@@ -116,7 +123,14 @@ final class StepDialogTests: XCTestCase {
                  onError: String = "continue", secrets: ScriptSecrets = ScriptSecrets([]), values: [String: String] = [:]) async throws -> [StepResult] {
             let steps = try ScriptInterpreter.parseScript(
                 source: #"[{"cmd": "click", "args": [\#(args)], "onError": "\#(onError)", "dialog": \#(dialog)}, {"cmd": "get url", "args": ["--window-id", "4711"]}]"#, maxSteps: 9)
-            let boundary = DialogPressBoundary(provider: { [self] _ in beforePress.map { self.provider($0) } ?? look() }, press: { node, _, _ in self.press(node) })
+            let boundary = DialogPressBoundary(provider: { [self] _ in
+                if let failsAtPress {
+                    lock.withLock { failed = failsAtPress }
+                    Thread.sleep(forTimeInterval: 0.3)
+                }
+                if goneAtPress { lock.withLock { open.removeAll() } }
+                return beforePress.map { self.provider($0) } ?? look()
+            }, press: { node, _, _ in self.press(node) })
             return try await pinned.drive {
                 try await GUISession.$live.withValue(GUISession { [:] }) {
                     try await GlobalDialogProbe.$shared.withValue(GlobalDialogProbe { self.look() }) {
@@ -184,12 +198,14 @@ final class StepDialogTests: XCTestCase {
     func testTheHeadingCanBeInAnyLanguage() throws {
         let raw = AnyCodableTests.object(Self.meant)
         let meant = try StepDialog(raw, of: "click #a")
-        for (heading, fits) in [("From “https://forms.example”:", true), ("https://forms.example says", true), ("https://forms.example:", true), ("「https://forms.example」の内容:", true),
+        for (heading, fits) in [("From “https://forms.example”:", true), ("https://forms.example says", true), ("From:https://forms.example:", true), ("(https://forms.example)", true), ("From “https://forms.example)”:", false), ("From “https://forms.example”.other”:", false), ("(https://forms.example).other", false), ("https://forms.example):", false), ("來自「https://forms.example」」：", false), ("https://forms.example:", true), ("「https://forms.example」の内容:", true),
                                 ("來自https://forms.example：", true), ("https://forms.example:8443", false), ("https://forms.example例", false), ("https://forms.example/a", false),
                                 ("xhttps://forms.example", false), ("From “https://forms.example;other”:", false), ("From “https://forms.example).other.example”:", false), ("From “https://forms.example”: a", true), ("https://forms.example~other", false),
                                 ("From “https://forms.example?mode=delete”:", false), ("https://forms.example#a", false), ("https://forms.example:x", false), ("/https://forms.example", false), ("https://a.https://forms.example", false), ("", false)] {
             XCTAssertEqual(meant.button(on: .init(message: "", buttons: ["取消", "好"], parts: [heading, Self.question])), fits ? 1 : nil, heading)
         }
+        // The mark of the heading is not a part of what the script has.
+        XCTAssertNil(StepDialog(from: "https://forms.example」", message: Self.question, button: "好").button(on: .init(message: "", buttons: ["好"], parts: [Self.heading, Self.question])))
         // Two spellings of a letter are two texts, and only line breaks at the ends are not compared.
         let accent = StepDialog(from: "https://a.example", message: "caf\u{E9}", button: "OK")
         for (text, fits) in [("caf\u{E9}", true), ("caf\u{E9}\n", true), ("cafe\u{301}", false), (" caf\u{E9}", false)] {
@@ -270,17 +286,28 @@ final class StepDialogTests: XCTestCase {
         XCTAssertEqual(second.map(\.errorCode), ["dialogNotOver"])
         XCTAssertLessThan(ContinuousClock.now - began, .seconds(3), "it is not taken for the first one on its way out")
 
+        // Half of another one is not the rest of the first, and neither is one with a field.
+        for next in [Page.Dialog(texts: ["真的？"], buttons: ["取消"]), .init(field: true)] {
+            let half = Page()
+            half.opens = [.init(), next]
+            let start = ContinuousClock.now, ended = try await half.run()
+            XCTAssertEqual(ended.map(\.errorCode), ["dialogNotOver"], "\(ended)")
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(3))
+        }
+
         let refused = Page()
         refused.outcome = .pressUnconfirmed(axError: -25202, certainlyNotDelivered: true)
         let untaken = try await refused.run()
         XCTAssertEqual(untaken.map(\.errorCode), ["dialogNotPressed"])
         XCTAssertEqual(refused.presses, ["好"], "it is tried once")
+        XCTAssertTrue(untaken[0].errorMessage?.contains(Self.question) == true, "\(untaken)")
 
         let silent = Page()
         silent.outcome = .pressUnconfirmed(axError: -25204, certainlyNotDelivered: false)
         let unsure = try await silent.run()
         XCTAssertEqual(unsure.map(\.errorCode), ["dialogNotOver"])
         XCTAssertEqual(silent.presses, ["好"])
+        XCTAssertTrue(unsure[0].errorMessage?.contains(Self.question) == true, "\(unsure)")
     }
 
     /// The page can put up another dialog between the look and the press.
@@ -290,6 +317,33 @@ final class StepDialogTests: XCTestCase {
         let results = try await page.run(Self.dialog(within: 400))
         XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"])
         XCTAssertEqual(page.presses, [])
+    }
+
+    // spectra-scenario: script-exec / A dialog of a step / another tab by then
+    func testNothingIsPressedWhenTheWindowShowsAnotherTabByThen() async throws {
+        for (shown, error, part) in [(2, nil, "shows another tab by now"), (1, SafariBrowserError.appleScriptFailed("x"), "could not be answered within 400 ms")] {
+            let page = Page()
+            (page.pinned.shownTab, page.pinned.anchorError) = (shown, error)
+            let results = try await page.run(Self.dialog(within: 400))
+            XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"])
+            XCTAssertTrue(results[0].errorMessage?.contains(part) == true, "\(results)")
+            XCTAssertEqual(page.presses, [])
+        }
+    }
+
+    /// The step can fail between the look and the press.
+    func testAStepThatFailsJustBeforeThePress() async throws {
+        let open = Page()
+        open.failsAtPress = .timeout(seconds: 30)
+        let results = try await open.run()
+        XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"], "\(results)")
+        XCTAssertTrue(results[0].errorMessage?.contains("the step failed") == true, "\(results)")
+        XCTAssertEqual(open.presses, [])
+        // With no dialog left, the error is that of the step.
+        let gone = Page()
+        (gone.failsAtPress, gone.goneAtPress) = (.elementNotFound("#send"), true)
+        let own = try await gone.run()
+        XCTAssertEqual(own.map(\.errorCode), ["elementNotFound", nil], "\(own)")
     }
 
     /// Another dialog that has all its parts ends the run, also when the right one stands there a moment later.
@@ -355,6 +409,8 @@ final class StepDialogTests: XCTestCase {
             XCTAssertTrue(results.first?.errorMessage?.contains("was not run") == true, "\(results)")
             XCTAssertEqual(page.calls, [])
         }
+        let secret = try await Page().run(Self.meant, ##""#send", "--url", "nowhere.example""##, secrets: ScriptSecrets(["nowhere"]))
+        XCTAssertTrue(secret[0].errorMessage?.contains("nowhere") == false, "\(secret)")
     }
 
     // spectra-scenario: script-exec / A dialog of a step / a step that fails before its dialog
@@ -380,7 +436,7 @@ final class StepDialogTests: XCTestCase {
         for from in ["", "forms.example", "https://forms.example/", "https://forms.example/a", "https://", "HTTPS://forms.example", "https://a b", #"https://a\\b"#, "https://a.example:123456"] {
             XCTAssertTrue(refusal(click(Self.dialog(from: from)))?.contains("'from'") == true, from)
         }
-        for (dialog, part) in [(Self.dialog(""), "'message'"), (Self.dialog("x", " "), "'button'"), (#"{"from": "https://a.example", "button": "OK"}"#, "needs 'from'"),
+        for (dialog, part) in [(Self.dialog(""), "'message'"), (Self.dialog(" "), "'message'"), (Self.dialog(from: "http://127.0.0.1:99999"), "port"), (Self.dialog("x", " "), "'button'"), (#"{"from": "https://a.example", "button": "OK"}"#, "needs 'from'"),
                                (Self.dialog(within: 0), "'within'"), (Self.dialog(from: "forms.example", "$text"), "'from'"), (Self.dialog(from: "$site", "x", " "), "'button'"), (#"{"from": "https://a.example", "message": "x", "button": "OK", "text": "y"}"#, "no key 'text'"), (#""OK""#, "an object")] {
             XCTAssertTrue(refusal(click(dialog))?.contains(part) == true, "\(dialog): \(refusal(click(dialog)) ?? "nil")")
         }

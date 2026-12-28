@@ -97,6 +97,9 @@ final class PinFakeSafari: @unchecked Sendable {
         .appleScriptFailed("execution error: Can’t get \(what). (-1728)")
     }
 
+    /// The tab that a window says it shows when it is asked alone.
+    var shownTab = 1
+
     func respond(_ script: String) throws -> String {
         let (windows, count) = lock.withLock { () -> ([Window], Int) in
             sent.append(script)
@@ -169,7 +172,7 @@ final class PinFakeSafari: @unchecked Sendable {
             return "\(window.id)\u{1D}\(window.tabs.count)"
         }
         guard !window.tabs.isEmpty else { throw Self.notFound("current tab of window id \(window.id)") }
-        return "\(window.id)\u{1D}1"
+        return "\(window.id)\u{1D}\(shownTab)"
     }
 
     private func afterScript(_ count: Int) {
