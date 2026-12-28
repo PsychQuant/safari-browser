@@ -317,7 +317,8 @@ final class StepDialogTests: XCTestCase {
     // spectra-scenario: script-exec / A dialog of a step / the same tab for both
     func testTheCommandGetsTheTabThatIsLookedAt() async throws {
         for (args, target, call) in [(##""#send""##, ["--window", "1"], "click #send --window-id 4711 --tab-in-window "),
-                                     (##""#send", "--url", "work.example/b1", "--first-match""##, [], "click #send --window-id 6933 --tab-in-window "),
+                                     (##""#send", "--url", "work.example/b1", "--first-match""##, [], "click #send --url work.example/b1 --first-match"),
+                                     (##""#send""##, ["--url", "work.example/b1"], "click #send --url work.example/b1"),
                                      (##""--profile", "Work", "#send""##, [], "click #send --window-id 5822 --tab-in-window ")] {
             let page = Page()
             page.opens = []
