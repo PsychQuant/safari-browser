@@ -45,15 +45,15 @@ struct TabSwitchCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-        try await WindowChoice.check(documentTarget)
+        let number = Int(tabArg)
+        guard number != nil || tabArg.lowercased() == "new" else {
+            throw ValidationError("Expected a tab number or 'new', got '\(tabArg)'")
+        }
+        try await WindowChoice.check(documentTarget, for: .window)
         var window = try await targetWindow()
-        if tabArg.lowercased() == "new" {
+        guard let index = number else {
             OpenedTab.report(try await SafariBridge.openNewTab(in: window, foreground: foreground), foreground: foreground)
             return
-        }
-
-        guard let index = Int(tabArg) else {
-            throw ValidationError("Expected a tab number or 'new', got '\(tabArg)'")
         }
 
         // #367: with no flag, the front window is addressed by the id read for it now, so a front window that

@@ -79,7 +79,7 @@ fi
 # Setup: open tab A in its own window — single tab is enough for cases 1-4.
 # Case 5 adds tab B (a distinct nonced URL) in the same window so that
 # `--url <nonce>` then matches two tabs.
-"$SB" open "$URL_A" --new-window --foreground > /dev/null 2>&1
+"$SB" open "$URL_A" --new-window --allow-unscoped-window --foreground > /dev/null 2>&1
 sleep 1
 
 # Start the daemon in its own namespace so concurrent dev work on the

@@ -18,14 +18,14 @@ final class WindowChoiceTests: XCTestCase {
                 try await WindowChoice.$isRequired.withValue(required) {
                     try await fake.drive { if var command = command as? AsyncParsableCommand { try await command.run() } else { try command.run() } }
                 }
-            } catch { said = error is ExitCode ? "exit" : error.localizedDescription }
+            } catch { said = (error as? ExitCode).map { "exit \($0.rawValue)" } ?? error.localizedDescription }
         }
         return (said, fake)
     }
 
     /// Only the questions how many windows there are, and which.
     private static func askedOnlyForWindows(_ fake: PinFakeSafari) -> Bool {
-        fake.scripts.allSatisfy { $0 == WindowChoice.countScript || PinFakeSafari.isEnumeration($0) }
+        fake.scripts.count == 2 && fake.scripts[0] == WindowChoice.countScript && PinFakeSafari.isEnumeration(fake.scripts[1])
     }
 
     /// Each public command with arguments that it accepts, and what it is with several windows open.
@@ -41,7 +41,7 @@ final class WindowChoiceTests: XCTestCase {
         ["get", "count", a], ["get", "box", a], ["is", "visible", a], ["is", "exists", a], ["is", "enabled", a], ["is", "checked", a], ["snapshot"], ["screenshot", png],
         ["pdf", "--allow-hid", png], ["save-image", a, png], ["tabs"], ["tab", "2"], ["tab", "new"], ["tab", "focus"], ["tab", "is-marked"], ["tab", "unmark"],
         ["open", "https://a.example/"], ["open", "https://home.example/1"], ["open", "https://a.example/", "--new-tab"], ["open", "https://a.example/", "--replace-tab"],
-        ["open", "https://a.example/", "--foreground"],
+        ["open", "https://a.example/", "--foreground"], ["open", "https://a.example/", "--new-window"],
     ]
     /// Those that do not work on the window in front, or have no flag to name one. A closed list.
     private static let others: Set<String> = [
@@ -54,9 +54,10 @@ final class WindowChoiceTests: XCTestCase {
     func testEachCommandWithoutATargetIsStopped() async throws {
         for words in Self.stopped {
             let (error, fake) = try await run(words)
-            XCTAssertNotNil(error, "\(words)")
+            // The words of these two are on stderr.
+            if words == ["tab", "is-marked"] || words == ["tab", "unmark"] { XCTAssertEqual(error, "exit 2", "\(words)"); XCTAssertTrue(Self.askedOnlyForWindows(fake)); continue }
             XCTAssertTrue(Self.askedOnlyForWindows(fake), "\(words) \(fake.transcript)")
-            if error != "exit" { XCTAssertTrue(error?.contains("Safari has 3 windows, and this command does not say which one") == true, "\(words): \(error ?? "")") }
+            XCTAssertTrue(error?.contains("Safari has 3 windows, and this command does not say which one") == true, "\(words): \(error ?? "")")
         }
     }
 
@@ -87,8 +88,15 @@ final class WindowChoiceTests: XCTestCase {
         // A window without a tab, as that of the settings, is none to choose.
         let settings = try await run(["click", "#a"], windows: Self.one + [(9, "", [])])
         XCTAssertNil(settings.error)
-        let new = try await run(["open", "https://a.example/", "--new-window"])
-        XCTAssertFalse(new.fake.scripts.contains(WindowChoice.countScript), "a new window is none of those that are open")
+        let any = try await run(["open", "https://a.example/", "--new-window", "--allow-unscoped-window"])
+        XCTAssertFalse(any.fake.scripts.isEmpty || any.fake.scripts.contains(WindowChoice.countScript), any.fake.transcript)
+        // Of one profile as well.
+        let same = try await run(["get", "url"], windows: Self.one + [(5822, "Home", ["https://home.example/2"])])
+        XCTAssertTrue(same.error?.contains("Safari has 2 windows") == true, same.error ?? "nil")
+        let replace = try await run(["open", "https://a.example/", "--replace-tab"], windows: Self.one)
+        XCTAssertEqual(replace.fake.scripts.filter { $0 == WindowChoice.countScript }.count, 1, "asked once")
+        let word = try await run(["tab", "banana"])
+        XCTAssertEqual([word.error?.contains("Expected a tab number") == true, word.fake.scripts.isEmpty], [true, true])
         let list = try await run(["documents", "--json"])
         XCTAssertNil(list.error)
     }
@@ -99,28 +107,48 @@ final class WindowChoiceTests: XCTestCase {
         for part in ["--window-id 4711  (in front, profile \"Home\", 3 tabs)", "--window-id 6933  (profile \"Work\", 1 tab)", "--url", "--profile", "safari-browser config"] {
             XCTAssertTrue(message.contains(part), "\(part): \(message)")
         }
-        XCTAssertFalse(message.contains("example"), message)
+        let secret = try await run(["get", "url"], windows: [(1, "Home", ["https://x.test/PRIVATE-A"]), (2, "Work", ["https://y.test/PRIVATE-B"])]).error ?? ""
+        for part in ["PRIVATE", "x.test", "y.test"] { XCTAssertFalse(secret.isEmpty || secret.contains(part), secret) }
+        // What is advised is a flag that the command takes, and none that puts a page in the place of another.
+        for (words, has, lacks) in [(["tabs"], "Name one of them, or a profile", "--url"), (["tab", "2"], "Name one of them, or a profile", "--url"),
+                                    (["open", "https://a.example/"], "Add --new-tab and the flag", "Name one of them"), (["open", "https://a.example/", "--new-tab"], "Add --new-tab", "--url"),
+                                    (["open", "https://a.example/", "--new-window"], "--allow-unscoped-window", "Name one of them"), (["open", "https://a.example/", "--replace-tab"], "--url", "--new-tab")] {
+            let text = try await run(words).error ?? ""
+            XCTAssertTrue(text.contains(has) && !text.contains(lacks), "\(words): \(text)")
+        }
         let many = WindowNotNamed(windows: (1...15).map { .init(id: $0 == 2 ? nil : 100 + $0, index: $0, profile: nil, tabs: 2) }).message
-        XCTAssertTrue(many.contains("--window 2  (2 tabs)") && many.contains("and 3 more") && !many.contains("113"), many)
+        XCTAssertTrue(many.contains("  window 2, without an id  (2 tabs)") && many.contains("and 3 more") && !many.contains("113"), many)
+    }
+
+    private final class Sent: @unchecked Sendable {
+        private let lock = NSLock()
+        private var scripts: [String] = []
+        var all: [String] { lock.withLock { scripts } }
+        func add(_ script: String) { lock.withLock { scripts.append(script) } }
     }
 
     // spectra-scenario: document-targeting / Several windows need a target / Safari does not answer
     func testWithoutAnAnswerNothingIsDone() async throws {
         for script in [WindowChoice.countScript, "set windowCount to count of windows"] {
             let fake = PinFakeSafari()
-            var sent: [String] = []
+            let sent = Sent()
+            var said: (any Error)?
             do {
                 try await WindowChoice.$isRequired.withValue(true) {
                     try await fake.drive {
                         try await DaemonRequestContext.$appleScriptRunner.withValue({
-                            sent.append($0)
+                            sent.add($0)
                             if $0.contains(script) { throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 5) }
                             return try fake.respond($0)
-                        }) { try await WindowChoice.check(try TargetOptions.parse([])) }
+                        }) {
+                            var click = try ClickCommand.parse(["#a"])
+                            try await click.run()
+                        }
                     }
                 }
-                XCTFail(script)
-            } catch { XCTAssertFalse(error is WindowNotNamed, "\(error)") }
+            } catch { said = error }
+            guard case SafariBrowserError.processTimedOut? = said as? SafariBrowserError else { return XCTFail("\(script): \(String(describing: said))") }
+            XCTAssertTrue(sent.all.last?.contains(script) == true && sent.all.count <= 2, "nothing is sent after it: \(sent.all)")
         }
     }
 

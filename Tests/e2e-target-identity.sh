@@ -65,9 +65,9 @@ window_id_for() {
 # Pre-clean stale fixture tabs from earlier runs, then open two dedicated
 # windows so z-order churn never touches user windows.
 cleanup
-$SB open --foreground --new-window "$PAGE_A" 2>/dev/null || { echo "FATAL: cannot open window A"; exit 1; }
+$SB open --foreground --new-window --allow-unscoped-window "$PAGE_A" 2>/dev/null || { echo "FATAL: cannot open window A"; exit 1; }
 sleep 2
-$SB open --foreground --new-window "$PAGE_B" 2>/dev/null || { echo "FATAL: cannot open window B"; exit 1; }
+$SB open --foreground --new-window --allow-unscoped-window "$PAGE_B" 2>/dev/null || { echo "FATAL: cannot open window B"; exit 1; }
 sleep 2
 WID_A=$(window_id_for "Tests/Fixtures/test-page.html")
 WID_B=$(window_id_for "Tests/Fixtures/csp-strict-page.html")
