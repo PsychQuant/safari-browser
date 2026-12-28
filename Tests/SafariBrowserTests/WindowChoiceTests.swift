@@ -138,12 +138,13 @@ final class WindowChoiceTests: XCTestCase {
 
     // spectra-scenario: document-targeting / Several windows need a target / the number of windows changes
     func testARefusalIsNotTakenBackWhenAWindowCloses() async throws {
-        for (ids, left, said) in [("ids:5822,4711,", Self.one, "one of them closed just now"), ("ids:5822,4711,9,", Self.one + [(9, "", [])], "one of them closed just now"),
+        for (ids, left, said) in [("ids:5822,4711,", Self.one, "one of them was not found again"), ("ids:5822,4711,9,", Self.one + [(9, "", [])], "one of them was not found again"),
                                     // Another window has opened in the place of the one that closed.
-                                    ("ids:5822,4711,", Self.one + [(9, "", [])], "one of them closed just now"), ("ids:4711,5822,", [], "one of them closed just now"),
-                                    ("", Self.one, "did not say which windows"), ("2", Self.one, "did not say which windows"), ("ids:missing value,", Self.one, "did not say which windows"), ("ids:4711,,", Self.one, "did not say which windows"),
+                                    ("ids:5822,4711,", Self.one + [(9, "", [])], "one of them was not found again"), ("ids:4711,5822,", [], "one of them was not found again"),
+                                    ("", Self.one, "did not say which windows"), ("2", Self.one, "did not say which windows"), ("ids:missing value,", Self.one, "did not say which windows"), ("ids:4711,,", Self.one, "did not say which windows"), ("ids:0,", Self.one, "did not say which windows"), ("ids:4711,-1,", Self.one, "did not say which windows"),
+                                    ("ids:4711,4711,", Self.one, "did not say which windows"), ("ids:4711,9223372036854775808,", Self.one, "did not say which windows"),
                                     // It is not known which of the two has no id now.
-                                    ("ids:4711,9,", Self.one + [(0, "", [])], "one of them closed just now")] {
+                                    ("ids:4711,9,", Self.one + [(0, "", [])], "one of them was not found again")] {
             let fake = PinFakeSafari(windows: left)
             let sent = Sent()
             do {

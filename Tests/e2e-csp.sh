@@ -23,7 +23,7 @@ SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
 # Its window opens in whichever profile Safari picks, so a preferred one must not count (#287).
 export SAFARI_BROWSER_PROFILE=
 TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/csp-strict-page.html"
-LOCK=(--url Tests/Fixtures/csp-strict-page)
+LOCK=(--url "$TEST_PAGE")
 PASS=0
 FAIL=0
 

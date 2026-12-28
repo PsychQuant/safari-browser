@@ -34,16 +34,16 @@ enum WindowChoice {
     static func check(_ target: TargetOptions, for use: Use = .page) async throws -> Int? {
         guard isRequired, !target.hasExplicitTarget, target.tabInWindow == nil, target.resolveProfile()?.isEmpty != false else { return nil }
         let answer = try await SafariBridge.runAppleScript(idsScript).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard answer.range(of: "^ids:(-?[0-9]+,)*$", options: .regularExpression) != nil else {
+        let before = answer.dropFirst("ids:".count).split(separator: ",").compactMap { Int($0) }
+        guard answer.range(of: "^ids:([1-9][0-9]{0,17},)*$", options: .regularExpression) != nil, Set(before).count == before.count else {
             throw SafariBrowserError.appleScriptFailed("Safari did not say which windows it has, so nothing was done")
         }
-        let before = answer.dropFirst("ids:".count).split(separator: ",").compactMap { Int($0) }
-        guard before.count > 1 else { return before.first { $0 > 0 } }
+        guard before.count > 1 else { return before.first }
         let all = try await SafariBridge.listAllWindows(), windows = all.filter { !$0.tabs.isEmpty }
         // The others are windows without a tab. When one that was there is not any more, the one that is left may not be the
         // one that was in front, also when another window has opened in its place.
         // One that has no id the second time counts as gone: it is not known which it is.
-        let now = Set(all.compactMap(\.windowID)), areThere = before.allSatisfy { $0 <= 0 || now.contains($0) }
+        let now = Set(all.compactMap(\.windowID)), areThere = now.isSuperset(of: before)
         guard windows.count > 1 || !areThere else { return windows.first?.windowID }
         throw WindowNotNamed(use: use, windows: windows.map { .init(id: $0.windowID, index: $0.windowIndex, profile: $0.profile, tabs: $0.tabs.count) })
     }
@@ -80,7 +80,7 @@ struct WindowNotNamed: LocalizedError, CustomStringConvertible, Equatable {
 
     var message: String {
         let rest = windows.count - Self.shown
-        let several = windows.count > 1 ? "Safari has \(windows.count) windows" : "Safari had several windows, and one of them closed just now"
+        let several = windows.count > 1 ? "Safari has \(windows.count) windows" : "Safari had several windows, and one of them was not found again just now"
         return """
             \(several), and this command does not say which one it is for, so nothing was done.
             \(windows.prefix(Self.shown).map(\.line).joined(separator: "\n"))\(rest > 0 ? "\n  and \(rest) more" : "")
