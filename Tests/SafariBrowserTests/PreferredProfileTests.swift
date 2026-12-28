@@ -81,6 +81,7 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(reason, "SAFARI_BROWSER_PROFILE contains control characters; use printable Unicode only.")
         guard case .unusable = read([PreferredProfile.key: "a\u{9B}2J"]) else { return XCTFail("one of the second block") }
         // Set by a person, the place says nothing.
+        XCTAssertThrowsError(try ClickCommand.parse(["#a", "--profile", "  "]), "blank is as good as empty")
         // Also from the parent, an empty one is none, and one that no flag takes is none that can be used.
         XCTAssertEqual(read([PreferredProfile.key: "", PreferredProfile.originKey: "\(getppid()) --profile"]), .none)
         guard case .unusable = read([PreferredProfile.key: "Work\t", PreferredProfile.originKey: "\(getppid()) --profile"]) else { return XCTFail("a control character") }
@@ -278,7 +279,7 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
     /// The child reads what it was handed, and not what the file says by then.
     func testAChildReadsWhatItWasHanded() async throws {
         try write(#"{"profile": "Work"}"#)
-        for setting in [PreferredProfile.Setting.none, Self.variable("Home"), .named(.init(name: "個人", source: .file("/h/config.json"))), .named(.init(name: "Home", source: .run)), .named(.init(name: " ", source: .run)),
+        for setting in [PreferredProfile.Setting.none, Self.variable("Home"), .named(.init(name: "個人", source: .file("/h/config.json"))), .named(.init(name: "Home", source: .run)),
                         .named(.init(name: "Work", source: .file("/a\nb c/config.json")))] {
             XCTAssertEqual(PreferredProfile.$setting.withValue(setting) { PreferredProfile.read(environment: PreferredProfile.variables, home: home, parent: getpid()) }, setting)
         }
