@@ -80,8 +80,10 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         guard case .unusable(let reason) = read([PreferredProfile.key: "a\u{1b}[31m"]) else { return XCTFail() }
         XCTAssertEqual(reason, "SAFARI_BROWSER_PROFILE contains control characters; use printable Unicode only.")
         guard case .unusable = read([PreferredProfile.key: "a\u{9B}2J"]) else { return XCTFail("one of the second block") }
-        // What is printed as the place is a path, or the name of the variable.
-        for origin in ["", "x", "/a\nb"] { XCTAssertEqual(read([PreferredProfile.key: "Work", PreferredProfile.originKey: origin]), Self.variable("Work"), origin) }
+        // Set by a person, the place says nothing.
+        for origin in ["", "--profile", "/h/config.json", "1 --profile", "1 /h/config.json", "\(getppid())"] {
+            XCTAssertEqual(read([PreferredProfile.key: "Work", PreferredProfile.originKey: origin]), Self.variable("Work"), "only the parent says where it is from: \(origin)")
+        }
     }
 
     /// A test must not read the file of the person who runs it.
@@ -245,7 +247,9 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         return seen
     }
 
-    private static func handed(_ name: String, _ origin: String = "") -> [String: String] { [PreferredProfile.key: name, PreferredProfile.originKey: origin] }
+    private static func handed(_ name: String, _ origin: String = "", by process: Int32 = getpid()) -> [String: String] {
+        [PreferredProfile.key: name, PreferredProfile.originKey: origin.isEmpty ? "" : "\(process) \(origin)"]
+    }
 
     // spectra-scenario: preferred-profile / A script keeps to one profile / the process of a step
     func testTheProcessOfAStepGetsTheProfileOfTheRun() async throws {
@@ -271,13 +275,14 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
     /// The child reads what it was handed, and not what the file says by then.
     func testAChildReadsWhatItWasHanded() async throws {
         try write(#"{"profile": "Work"}"#)
-        for setting in [PreferredProfile.Setting.none, Self.variable("Home"), .named(.init(name: "個人", source: .file("/h/config.json"))), .named(.init(name: "Home", source: .run))] {
-            XCTAssertEqual(PreferredProfile.$setting.withValue(setting) { read(PreferredProfile.variables) }, setting)
+        for setting in [PreferredProfile.Setting.none, Self.variable("Home"), .named(.init(name: "個人", source: .file("/h/config.json"))), .named(.init(name: "Home", source: .run)), .named(.init(name: " ", source: .run)),
+                        .named(.init(name: "Work", source: .file("/a\nb c/config.json")))] {
+            XCTAssertEqual(PreferredProfile.$setting.withValue(setting) { PreferredProfile.read(environment: PreferredProfile.variables, home: home, parent: getpid()) }, setting)
         }
         let out = try await PreferredProfile.$setting.withValue(.named(.init(name: "a b", source: .file("/h/c")))) {
             try await CommandDispatch.runSubprocess(executable: "/usr/bin/env", arguments: [])
         }
-        XCTAssertTrue(out.contains("SAFARI_BROWSER_PROFILE=a b\n") && out.contains("SAFARI_BROWSER_PROFILE_ORIGIN=/h/c"), "the process of a step has them")
+        XCTAssertTrue(out.contains("SAFARI_BROWSER_PROFILE=a b\n") && out.contains("SAFARI_BROWSER_PROFILE_ORIGIN=\(getpid()) /h/c"), "the process of a step has them")
         let none = try await CommandDispatch.runSubprocess(executable: "/usr/bin/env", arguments: [])
         XCTAssertTrue(none.split(separator: "\n").contains("SAFARI_BROWSER_PROFILE="))
     }
@@ -286,6 +291,8 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
     func testTheDaemonGetsTheProfileAsAFlag() async throws {
         let steps = ##"[{"cmd": "click", "args": ["#a"]}, {"cmd": "click", "args": ["#a", "--url", "b"]}, {"cmd": "click", "args": ["#a", "--url", "b", "--profile", "School"]}]"##
         let own = [["#a"], ["#a", "--url", "b"], ["#a", "--url", "b", "--profile", "School"]]
+        let inside = ScriptStep(cmd: "click --profile=School", args: ["#a", "--url", "b"])
+        XCTAssertEqual(try PreferredProfile.$setting.withValue(Self.variable("Work")) { PreferredProfile.forDaemon([inside], of: try TargetOptions.parse([]))?.map(\.args) }, [inside.args])
         for (setting, flags, profile) in [(.none, ["--profile", "Home"], nil), (Self.variable("Work"), [], "Work"), (Self.variable("Work"), ["--profile", "Home"], "Home"),
                                           (.unusable("the file is broken"), ["--profile", "Home"], "Home")] as [(PreferredProfile.Setting, [String], String?)] {
             try await PreferredProfile.$setting.withValue(setting) {
@@ -327,9 +334,9 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
             }
         }
         // The process of a step says it itself, and not when the run was given the profile.
-        let child = try await run(["click", "#go"], Self.handed("School", "/h/config.json"), on: PinFakeSafari())
+        let child = try await run(["click", "#go"], Self.handed("School", "/h/config.json", by: getppid()), on: PinFakeSafari())
         XCTAssertTrue(child.stderr.contains("because /h/config.json names it"), child.stderr)
-        let given = try await run(["click", "#go"], Self.handed("School", "--profile"), on: PinFakeSafari())
+        let given = try await run(["click", "#go"], Self.handed("School", "--profile", by: getppid()), on: PinFakeSafari())
         XCTAssertNotEqual(given.code, 0)
         XCTAssertFalse(given.stderr.contains("note: only the windows"), given.stderr)
     }

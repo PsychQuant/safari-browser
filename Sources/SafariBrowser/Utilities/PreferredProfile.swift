@@ -22,7 +22,8 @@ struct PreferredProfile: Equatable, Sendable {
 
     static let key = "SAFARI_BROWSER_PROFILE"
     static let fileKey = "profile"
-    /// Where a script has the profile from that it hands to the process of a step: the path of the file, or `--profile`.
+    /// Where a script has the profile from that it hands to the process of a step: the path of the file, or `--profile`, behind
+    /// the number of its own process. From anybody but the parent it says nothing: a person can have set it.
     static let originKey = "SAFARI_BROWSER_PROFILE_ORIGIN"
     private static let runFlag = "--profile", longest = 64 * 1024
 
@@ -47,14 +48,15 @@ struct PreferredProfile: Equatable, Sendable {
     static func file(in home: URL) -> URL { home.appendingPathComponent(".config/safari-browser/config.json") }
 
     /// An empty variable is an answer as well: no preferred profile for this command, whatever the file says.
-    static func read(environment: [String: String], home: URL? = Self.home) -> Setting {
+    static func read(environment: [String: String], home: URL? = Self.home, parent: Int32 = getppid()) -> Setting {
         if let name = environment[key] {
+            let words = (environment[originKey] ?? "").split(separator: " ", maxSplits: 1).map(String.init)
+            let origin = words.count == 2 && words[0] == String(parent) ? words[1] : nil
+            // A flag was judged as a flag, by the script.
+            if origin == runFlag { return .named(.init(name: name, source: .run)) }
             guard !name.isEmpty else { return .none }
             if let problem = problem(of: name) { return .unusable("\(key) \(problem)") }
-            let origin = environment[originKey] ?? ""
-            // It is printed, and a person can have set the variable of that name.
-            let isPath = origin.hasPrefix("/") && !TargetOptions.hasControlCharacter(origin)
-            return .named(.init(name: name, source: origin == runFlag ? .run : isPath ? .file(origin) : .environment))
+            return .named(.init(name: name, source: origin.map { .file($0) } ?? .environment))
         }
         guard let home else { return .none }
         let path = file(in: home).path
@@ -68,7 +70,7 @@ struct PreferredProfile: Equatable, Sendable {
             // its folder, and a file in the place of the folder are a setting that is broken.
             var there = stat()
             let broken = [path, URL(fileURLWithPath: path).deletingLastPathComponent().path, home.appendingPathComponent(".config").path]
-                .first { lstat($0, &there) == 0 && (stat($0, &info) != 0 || $0 != path && info.st_mode & S_IFMT != S_IFDIR) }
+                .first { lstat($0, &there) == 0 && ($0 == path || stat($0, &info) != 0 || info.st_mode & S_IFMT != S_IFDIR) }
             return code == ENOENT && broken == nil ? .none
                 : .unusable("\(path) cannot be read: \(String(cString: strerror(code)))\(broken.map { $0 == path ? "" : " (see \($0))" } ?? ""). \(instead)")
         }
@@ -105,7 +107,7 @@ struct PreferredProfile: Equatable, Sendable {
 
     /// The line in front of an error that says that no window or tab was found, where the error of a step leaves it out: the person did not type the profile.
     var note: String {
-        "note: only the windows of the profile \"\(TerminalText.escaped(name, limit: 1024))\" were looked at, because \(origin) names it. "
+        "note: only the windows of the profile \"\(TerminalText.escaped(name, limit: 1024))\" were looked at, because \(TerminalText.escaped(origin, limit: 1024)) names it. "
             + "--profile takes another one for this command, and an empty \(Self.key) takes all.\n"
     }
 
@@ -156,7 +158,7 @@ struct PreferredProfile: Equatable, Sendable {
     static var variables: [String: String] {
         switch setting {
         case .none: return [key: "", originKey: ""]
-        case .named(let preferred): return [key: preferred.name, originKey: preferred.source == .environment ? "" : preferred.origin]
+        case .named(let preferred): return [key: preferred.name, originKey: preferred.source == .environment ? "" : "\(getpid()) \(preferred.origin)"]
         case .unusable: return [:]
         }
     }
@@ -169,7 +171,7 @@ struct PreferredProfile: Equatable, Sendable {
         guard !preferred.name.contains("$"), !preferred.name.hasPrefix("-") else { return nil }
         guard preferred.source == .run || !steps.contains(where: { $0.cmd.split(separator: " ").first == "documents" }) else { return nil }
         return steps.map { step in
-            guard CommandDispatch.namesTarget(cmd: step.cmd, args: step.args), !hasFlag(step.args) else { return step }
+            guard CommandDispatch.namesTarget(cmd: step.cmd, args: step.args), !hasFlag(step.cmd.split(separator: " ").map(String.init) + step.args) else { return step }
             var scoped = step
             scoped.args += [runFlag, preferred.name] // a step with `--` does not run there
             return scoped
