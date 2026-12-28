@@ -30,6 +30,6 @@ struct ConfigCommand: ParsableCommand {
         guard let preferred else {
             return "profile: none, so commands look at the windows of every profile" + (file.map { "\nfile: \($0)" } ?? "")
         }
-        return "profile: \(TerminalText.escaped(preferred.name, limit: 254)) (from \(preferred.origin))"
+        return "profile: \(TerminalText.escaped(preferred.name, limit: 1024)) (from \(preferred.origin))"
     }
 }

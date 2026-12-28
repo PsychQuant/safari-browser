@@ -52,13 +52,17 @@ struct PreferredProfile: Equatable, Sendable {
             guard !name.isEmpty else { return .none }
             if let problem = problem(of: name) { return .unusable("\(key) \(problem)") }
             let origin = environment[originKey] ?? ""
-            return .named(.init(name: name, source: origin.isEmpty ? .environment : origin == runFlag ? .run : .file(origin)))
+            // It is printed, and a person can have set the variable of that name.
+            let isPath = origin.hasPrefix("/") && !TargetOptions.hasControlCharacter(origin)
+            return .named(.init(name: name, source: origin == runFlag ? .run : isPath ? .file(origin) : .environment))
         }
         guard let home else { return .none }
         let path = file(in: home).path
         let instead = "Correct the file, or give --profile. With an empty \(key) a command does not read it."
         var info = stat()
-        if stat(path, &info) != 0 {
+        // The one that is judged is the one that is read. A pipe is not waited for.
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
             let code = errno
             // Nothing is there only when nobody put anything there: a link that leads nowhere, the file's own or that of
             // its folder, and a file in the place of the folder are a setting that is broken.
@@ -68,9 +72,10 @@ struct PreferredProfile: Equatable, Sendable {
             return code == ENOENT && broken == nil ? .none
                 : .unusable("\(path) cannot be read: \(String(cString: strerror(code)))\(broken.map { $0 == path ? "" : " (see \($0))" } ?? ""). \(instead)")
         }
-        // A pipe would be waited for, and a file of any length would be read by every command.
-        guard info.st_mode & S_IFMT == S_IFREG, info.st_size <= longest else { return .unusable("\(path) is not a file of at most \(longest / 1024) KB. \(instead)") }
-        guard let data = FileManager.default.contents(atPath: path) else { return .unusable("\(path) cannot be read. \(instead)") }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .unusable("\(path) is not a file. \(instead)") }
+        guard let data = try? file.read(upToCount: longest + 1) ?? Data() else { return .unusable("\(path) cannot be read. \(instead)") }
+        guard data.count <= longest else { return .unusable("\(path) is longer than \(longest / 1024) KB. \(instead)") }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return .unusable("\(path) is not a JSON object such as {\"\(fileKey)\": \"Work\"}. \(instead)")
         }
@@ -98,9 +103,9 @@ struct PreferredProfile: Equatable, Sendable {
         }
     }
 
-    /// The line after an error that says that no window or tab was found: the person did not type the profile.
+    /// The line in front of an error that says that no window or tab was found, where the error of a step leaves it out: the person did not type the profile.
     var note: String {
-        "note: only the windows of the profile \"\(TerminalText.escaped(name, limit: 254))\" were looked at, because \(origin) names it. "
+        "note: only the windows of the profile \"\(TerminalText.escaped(name, limit: 1024))\" were looked at, because \(origin) names it. "
             + "--profile takes another one for this command, and an empty \(Self.key) takes all.\n"
     }
 
@@ -156,10 +161,13 @@ struct PreferredProfile: Equatable, Sendable {
         }
     }
 
-    /// The steps for the daemon, which knows no setting: there the profile is a word. nil when it cannot be one.
+    /// The steps for the daemon, which knows no setting: there the profile is a word. nil when it cannot be one, and for
+    /// a list of the tabs: an empty one does not say whether tabs of other profiles were left out, and the process of the
+    /// step does.
     static func forDaemon(_ steps: [ScriptStep], of target: TargetOptions) -> [ScriptStep]? {
         guard case .named(let preferred) = forSteps(of: target) else { return steps }
         guard !preferred.name.contains("$"), !preferred.name.hasPrefix("-") else { return nil }
+        guard preferred.source == .run || !steps.contains(where: { $0.cmd.split(separator: " ").first == "documents" }) else { return nil }
         return steps.map { step in
             guard CommandDispatch.namesTarget(cmd: step.cmd, args: step.args), !hasFlag(step.args) else { return step }
             var scoped = step
