@@ -613,7 +613,7 @@ struct UploadCommand: AsyncParsableCommand {
             }
 
             if jsResult != "OK" {
-                throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(jsResult)")
+                throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(TerminalText.visible(jsResult))")
             }
         } catch {
             // #454: a round trip that failed leaves the slot in the page. After a timeout the page is busy, and the

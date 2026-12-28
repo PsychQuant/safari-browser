@@ -251,7 +251,7 @@ enum URLText {
 /// there is no string-literal conversion.
 struct RedactedURL: Equatable, Sendable, CustomStringConvertible {
     let text: String
-    init(_ raw: String) { text = URLText.redactURL(raw) }
+    init(_ raw: String) { text = TerminalText.visible(URLText.redactURL(raw)) }
     var description: String { text }
 
     /// #229: a line for the errors of `save-image` when something was left out of a resource's address. The query of

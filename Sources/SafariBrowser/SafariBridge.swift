@@ -2359,9 +2359,9 @@ enum SafariBridge {
                 }
                 if let range = errorText.range(of: "HTTP:"),
                    let code = Int(errorText[range.upperBound...].prefix(while: { $0.isNumber })) {
-                    throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: code, reason: errorText)
+                    throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: code, reason: TerminalText.visible(errorText))
                 }
-                throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil, reason: errorText)
+                throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil, reason: TerminalText.visible(errorText))
             }
 
             // Soft warn if over 5 MB
@@ -3300,7 +3300,7 @@ enum SafariBridge {
         /// What `body` answered, or nil from a page that is not the marked one, or that says nothing.
         func answer(in reply: String) throws -> String? {
             if reply.hasPrefix("HERE") { return String(reply.dropFirst("HERE".count)) }
-            if reply.hasPrefix("FAILED") { throw SafariBrowserError.appleScriptFailed("JavaScript error: \(reply.dropFirst("FAILED".count))") }
+            if reply.hasPrefix("FAILED") { throw SafariBrowserError.appleScriptFailed("JavaScript error: \(TerminalText.visible(String(reply.dropFirst("FAILED".count))))") }
             if reply != "ELSEWHERE" { isSilent = true }
             return nil
         }
