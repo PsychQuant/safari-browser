@@ -1610,7 +1610,7 @@ accepts `--profile` uses it when the flag is not given:
 
 ```bash
 mkdir -p ~/.config/safari-browser
-echo '{"profile": "Work"}' > ~/.config/safari-browser/config.json   # the name as `documents --json` lists it
+echo '{"profile": "Work"}' > ~/.config/safari-browser/config.json   # the name as `SAFARI_BROWSER_PROFILE= safari-browser documents --json` lists it
 
 SAFARI_BROWSER_PROFILE=Home safari-browser get url   # for one command, or exported for a shell or an MCP server
 SAFARI_BROWSER_PROFILE= safari-browser documents     # an empty one: every profile, whatever the file says
