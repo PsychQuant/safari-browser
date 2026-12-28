@@ -133,7 +133,7 @@ echo "## dangle → bounded retry (#78 smoke)"
 # an escape-hatch retry here would mask a broken auto-retry). A failure on
 # the first invocation is a test failure.
 $SB close --url csp-strict-page 2>/dev/null
-$SB open --foreground "$PAGE_B" 2>/dev/null
+$SB open --foreground --new-window --allow-unscoped-window "$PAGE_B" 2>/dev/null
 R=$($SB js "1+1" --url csp-strict-page 2>&1); RC=$?
 if [ "$RC" -eq 0 ] && [ "$R" = "2" ]; then
     pass "open → immediate js on --url target (auto-retry, no manual fallback)"

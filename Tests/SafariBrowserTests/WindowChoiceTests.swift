@@ -109,15 +109,18 @@ final class WindowChoiceTests: XCTestCase {
         }
         let secret = try await run(["get", "url"], windows: [(1, "Home", ["https://x.test/PRIVATE-A"]), (2, "Work", ["https://y.test/PRIVATE-B"])]).error ?? ""
         for part in ["PRIVATE", "x.test", "y.test"] { XCTAssertFalse(secret.isEmpty || secret.contains(part), secret) }
-        // What is advised is a flag that the command takes, and none that puts a page in the place of another.
+        let many = WindowNotNamed(use: .page, windows: (1...15).map { .init(id: $0 == 2 ? nil : 100 + $0, index: $0, profile: nil, tabs: 2) }).message
+        XCTAssertTrue(many.contains("  window 2, without an id  (2 tabs)") && many.contains("and 3 more") && !many.contains("113"), many)
+    }
+
+    // spectra-scenario: document-targeting / Several windows need a target / what the error advises
+    func testTheErrorAdvisesWhatTheCommandTakes() async throws {
         for (words, has, lacks) in [(["tabs"], "Name one of them, or a profile", "--url"), (["tab", "2"], "Name one of them, or a profile", "--url"),
                                     (["open", "https://a.example/"], "Add --new-tab and the flag", "Name one of them"), (["open", "https://a.example/", "--new-tab"], "Add --new-tab", "--url"),
                                     (["open", "https://a.example/", "--new-window"], "--allow-unscoped-window", "Name one of them"), (["open", "https://a.example/", "--replace-tab"], "--url", "--new-tab")] {
             let text = try await run(words).error ?? ""
             XCTAssertTrue(text.contains(has) && !text.contains(lacks), "\(words): \(text)")
         }
-        let many = WindowNotNamed(windows: (1...15).map { .init(id: $0 == 2 ? nil : 100 + $0, index: $0, profile: nil, tabs: 2) }).message
-        XCTAssertTrue(many.contains("  window 2, without an id  (2 tabs)") && many.contains("and 3 more") && !many.contains("113"), many)
     }
 
     private final class Sent: @unchecked Sendable {

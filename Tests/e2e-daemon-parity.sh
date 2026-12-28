@@ -79,7 +79,8 @@ fi
 # Setup: open tab A in its own window — single tab is enough for cases 1-4.
 # Case 5 adds tab B (a distinct nonced URL) in the same window so that
 # `--url <nonce>` then matches two tabs.
-"$SB" open "$URL_A" --new-window --allow-unscoped-window --foreground > /dev/null 2>&1
+WIN=$("$SB" open "$URL_A" --new-window --allow-unscoped-window --foreground 2> /dev/null)
+WIN=${WIN%% --tab-in-window*} # with several windows open a command has to name one (#287)
 sleep 1
 
 # Start the daemon in its own namespace so concurrent dev work on the
@@ -144,11 +145,11 @@ compare_parity() {
 # 1. documents
 compare_parity "documents" documents
 
-# 2. get url (default target)
-compare_parity "get url (default)" get url
+# 2. get url (the current tab of the window)
+compare_parity "get url (its window)" get url $WIN
 
-# 3. get title (default target)
-compare_parity "get title (default)" get title
+# 3. get title (the current tab of the window)
+compare_parity "get title (its window)" get title $WIN
 
 # 4. --url hit — the run nonce matches exactly tab A right now (tab B isn't
 # open yet), so it's an unambiguous single-tab hit regardless of any leftover
@@ -158,7 +159,7 @@ compare_parity "get url --url <nonce> (unique)" get url --url "$MARK"
 # 5. Ambiguous --url — add tab B (a distinct nonced URL → a genuine second tab,
 # never a focus-existing no-op) so `--url <nonce>` now matches BOTH tabs. Both
 # modes must exit non-zero with ambiguousWindowMatch.
-"$SB" open --foreground --new-tab "$URL_B" > /dev/null 2>&1
+"$SB" open --foreground --new-tab $WIN "$URL_B" > /dev/null 2>&1
 
 # Wait until BOTH nonced tabs are actually registered before probing. Under
 # load the new tab can take a moment to appear; probing too early would see

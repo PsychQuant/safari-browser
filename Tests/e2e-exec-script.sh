@@ -25,7 +25,7 @@ if [[ ! -x "$SB" ]]; then
 fi
 
 # Open fixture once for the script to target.
-"$SB" open "$FIXTURE" --foreground > /dev/null 2>&1
+"$SB" open "$FIXTURE" --new-window --allow-unscoped-window --foreground > /dev/null 2>&1
 sleep 1
 
 cleanup() {

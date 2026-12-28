@@ -182,7 +182,8 @@ if [[ "$DISMISS_HELP" != *"--expect-window-id"* || "$DISMISS_HELP" != *"--expect
     echo "FAIL: guarded dialog dismissal is required; build the current branch." >&2
     exit 1
 fi
-"$SB" open "$URL" --foreground >/dev/null 2>&1 || exit 1
+WIN=$("$SB" open "$URL" --new-window --allow-unscoped-window --foreground 2>/dev/null) || exit 1
+WIN=${WIN%% --tab-in-window*} # with several windows open a command has to name one (#287)
 FIXTURE_OPENED=1
 sleep 2
 GOT=$("$SB" get url "${LOCK[@]}" 2>/dev/null)
@@ -275,17 +276,17 @@ if [[ "$WINDOW" =~ ^[1-9][0-9]*$ ]] && "$SB" tabs --window "$WINDOW" --json >"$T
     pass "tabs --window warns and retains JSON output"
 else fail "tabs --window warning and JSON output"; fi
 
-# Default screenshot takes the capture resolver rather than the document path.
-CURRENT_URL=$("$SB" get url 2>/dev/null)
+# A screenshot of a window takes the capture resolver rather than the document path.
+CURRENT_URL=$("$SB" get url $WIN 2>/dev/null)
 if [[ "$CURRENT_URL" == *"$MARK"* ]]; then
-    if "$SB" screenshot "$TMP/default-capture.png" >"$TMP/capture.out" 2>"$TMP/capture.err"; then
+    if "$SB" screenshot "$TMP/default-capture.png" $WIN >"$TMP/capture.out" 2>"$TMP/capture.err"; then
         if grep -q "BLOCKING DIALOG" "$TMP/capture.err" && [[ -s "$TMP/default-capture.png" ]]; then
             pass "default screenshot warns for its capture window"
         else fail "default screenshot warning"; fi
     elif grep -q "Screen Recording" "$TMP/capture.err"; then
         skip "default screenshot (Screen Recording not granted)"
     else fail "default screenshot capture" "$(cat "$TMP/capture.err")"; fi
-else skip "default screenshot (fixture is not the front Safari tab)"; fi
+else skip "default screenshot (its window shows another tab)"; fi
 
 # ── 2. Opt-out ───────────────────────────────────────────────────────────
 ERR=$(SAFARI_BROWSER_NO_DIALOG_PROBE=1 "$SB" get title "${LOCK[@]}" 2>&1 >/dev/null)

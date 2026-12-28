@@ -50,7 +50,7 @@ if [[ ! -x "$SB" ]]; then
 fi
 
 # Setup
-"$SB" open "$FIXTURE_URL" --foreground > /dev/null 2>&1
+"$SB" open "$FIXTURE_URL" --new-window --allow-unscoped-window --foreground > /dev/null 2>&1
 sleep 1
 
 # Capture the original title before any marker work.
