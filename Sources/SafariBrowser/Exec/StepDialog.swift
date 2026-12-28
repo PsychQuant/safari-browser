@@ -108,7 +108,9 @@ struct StepDialog: Equatable {
         var rest: ArraySlice<Unicode.Scalar>, host: ArraySlice<Unicode.Scalar>
         if let before, let closing = pairs[before] {
             // Between two marks. One more of the second could be a part of the address.
-            guard let end = behind.firstIndex(of: closing), !behind[(end + 1)...].contains(closing) else { return nil }
+            // An address of version 6 has such marks of its own.
+            let start = closing == "]" && behind.first == "[" ? behind.firstIndex(of: "]").map { $0 + 1 } ?? 0 : 0
+            guard let end = behind[start...].firstIndex(of: closing), !behind[(end + 1)...].contains(closing) else { return nil }
             (host, rest) = (behind[..<end], behind[(end + 1)...].prefix { !isSpace($0) })
         } else {
             // In front, a language without spaces can have a letter of its own.
@@ -194,11 +196,12 @@ struct StepDialogAnswer {
 
     func run(_ step: @escaping @Sendable () async throws -> String) async throws -> String {
         try await prepare()
+        try DaemonRequestContext.checkStillWanted()
         let end = Ended()
         // Not a child of this task: a step that waits for a dialog which nobody answers must not hold the run.
         let work = Task {
             end.begun = ContinuousClock.now
-            do { end.value = .success(try await step()) } catch { end.value = .failure(error) }
+            do { try Task.checkCancellation(); end.value = .success(try await step()) } catch { end.value = .failure(error) }
         }
         defer { work.cancel() }
         // A dialog that is there before the command runs is not that of the command.
@@ -220,7 +223,7 @@ struct StepDialogAnswer {
                     // The page of a tab that is not shown can still stand still because of its dialog.
                     let shown = await SafariBridge.readWindowAnchor(windowID: window)?.currentTabIndex
                     if shown == tab { throw error }
-                    if shown != nil || now >= since + patience { throw StepDialogFault.notPressed("the step failed (\(redact(error.localizedDescription))), and its window does not show its tab any more; a dialog may be open in it") }
+                    if shown != nil || now >= since + patience { throw StepDialogFault.notPressed("the step failed (\(redact(error.localizedDescription))), and its window is not known to show its tab any more; a dialog may be open in it") }
                 case .one(let current): throw failed(error, with: current)
                 case .notWhole:
                     if now >= since + patience { throw StepDialogFault.notPressed("the step failed (\(redact(error.localizedDescription))), and the window could not be looked at whole; a dialog may be open") }
@@ -319,7 +322,7 @@ struct StepDialogAnswer {
             switch seen {
             case .nothing:
                 if case .failure(let error)? = result, await SafariBridge.readWindowAnchor(windowID: window)?.currentTabIndex != tab {
-                    throw StepDialogFault.notOver("the button was pressed, but the step failed (\(redact(error.localizedDescription))), and its window does not show its tab any more; a dialog may be open in it")
+                    throw StepDialogFault.notOver("the button was pressed, but the step failed (\(redact(error.localizedDescription))), and its window is not known to show its tab any more; a dialog may be open in it")
                 }
                 if let result { return try result.get() }
                 gone = true
@@ -364,7 +367,7 @@ struct StepDialogAnswer {
 
     private func describe(_ dialog: SafariBridge.BlockingDialog) -> String {
         (dialog.parts.isEmpty ? [dialog.message] : dialog.parts).map(quoted).joined(separator: " ")
-            + ", buttons " + dialog.buttons.map(quoted).joined(separator: ", ")
+            + (dialog.hasField ? ", a text field" : "") + ", buttons " + dialog.buttons.map(quoted).joined(separator: ", ")
     }
 
     private func quoted(_ text: String) -> String { "\"" + TerminalText.escaped(redact(text), limit: 2000) + "\"" }
@@ -395,7 +398,9 @@ extension ScriptInterpreter {
         // Without the words of its target a command can be right that was not. A wrong one fails by itself, as it is written,
         // and opens no dialog, so none is answered.
         guard (try? SafariBrowser.parseAsRoot(CommandDispatch.invocation(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs))) != nil else {
-            return try await dispatcher.dispatch(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs)
+            _ = try await dispatcher.dispatch(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs)
+            // As with `--help`, which is no error.
+            throw StepDialogFault.notPressed("the command only told about itself, so no dialog came")
         }
         let own = CommandDispatch.targetWords(cmd: step.cmd, args: args)
         let shown = try await shownTab(CommandDispatch.namesTarget(cmd: step.cmd, args: args) ? own : own + sharedTargetArgs)

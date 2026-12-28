@@ -216,6 +216,9 @@ final class StepDialogTests: XCTestCase {
                                 ("From “https://forms.example?mode=delete”:", false), ("https://forms.example#a", false), ("https://forms.example:x", false), ("/https://forms.example", false), ("https://a.https://forms.example", false), ("", false)] {
             XCTAssertEqual(meant.button(on: .init(message: "", buttons: ["取消", "好"], parts: [heading, Self.question])), fits ? 1 : nil, heading)
         }
+        for (heading, address) in [("From [http://[::1]:8080]:", "http://[::1]:8080"), ("From [http://[::1]]:", "http://[::1]"), ("From “http://[::1]”:", "http://[::1]"), ("From http://[::1]:", "http://[::1]")] {
+            XCTAssertEqual(StepDialog.address(in: heading), address)
+        }
         // The mark of the heading is not a part of what the script has.
         XCTAssertNil(StepDialog(from: "https://forms.example」", message: Self.question, button: "好").button(on: .init(message: "", buttons: ["好"], parts: [Self.heading, Self.question])))
         // Two spellings of a letter are two texts, and only line breaks at the ends are not compared.
@@ -457,6 +460,10 @@ final class StepDialogTests: XCTestCase {
         XCTAssertEqual(wrong.own.first, "click --file --window-id 4711 #send", "as written, so that it fails by itself")
         XCTAssertEqual(results.map(\.errorCode), ["appleScriptFailed", nil], "an error as without a dialog: \(results)")
         XCTAssertEqual(wrong.presses, [], "a dialog that comes meanwhile is not that of the command")
+        let help = Page()
+        help.opens = []
+        let told = try await help.run(Self.meant, ##""--help""##)
+        XCTAssertEqual(told.map(\.errorCode), ["dialogNotPressed"], "it is no error, but there was no dialog either: \(told)")
         // What the step says of its target stays a word of the step: there, and only there, a secret in it is seen.
         let secret = Page()
         secret.opens = []
@@ -485,7 +492,7 @@ final class StepDialogTests: XCTestCase {
             if pressed { (page.failsAfterPress, page.shownAfterPress) = (.timeout(seconds: 30), 2) } else { (page.fails, page.shownThen) = (.timeout(seconds: 30), 2) }
             let results = try await page.run()
             XCTAssertEqual(results.map(\.errorCode), [pressed ? "dialogNotOver" : "dialogNotPressed"], "\(results)")
-            XCTAssertTrue(results[0].errorMessage?.contains("does not show its tab any more") == true, "\(results)")
+            XCTAssertTrue(results[0].errorMessage?.contains("is not known to show its tab any more") == true, "\(results)")
         }
     }
 
