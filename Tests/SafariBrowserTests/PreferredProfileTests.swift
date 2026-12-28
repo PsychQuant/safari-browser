@@ -58,6 +58,25 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         try FileManager.default.removeItem(atPath: path)
         try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: "/nowhere/at/all")
         guard case .unusable = read() else { return XCTFail("a link that leads nowhere was taken for no file") }
+        let files = FileManager.default, folder = URL(fileURLWithPath: path).deletingLastPathComponent(), config = folder.deletingLastPathComponent()
+        try files.removeItem(at: folder)
+        try Data().write(to: folder)
+        guard case .unusable(let blocked) = read() else { return XCTFail("a file in the place of the folder was taken for no setting") }
+        XCTAssertTrue(blocked.contains("(see \(folder.path))"), blocked)
+        try files.removeItem(at: folder)
+        XCTAssertEqual(read(), .none, "there is a .config, as on most Macs, and nothing of this program in it")
+        try files.createSymbolicLink(atPath: folder.path, withDestinationPath: "/nowhere/at/all")
+        guard case .unusable = read() else { return XCTFail("a folder that is a link to nowhere was taken for no setting") }
+        try files.removeItem(at: config)
+        try Data().write(to: config)
+        guard case .unusable = read() else { return XCTFail("a file in the place of .config") }
+        try files.removeItem(at: config)
+        try write(String(repeating: " ", count: 65 * 1024) + #"{"profile": "Work"}"#)
+        guard case .unusable = read() else { return XCTFail("a long file") }
+        try files.removeItem(atPath: path)
+        XCTAssertEqual(mkfifo(path, 0o600), 0)
+        guard case .unusable = read() else { return XCTFail("a pipe") }
+        guard case .unusable = read([PreferredProfile.key: "  "]) else { return XCTFail("a blank name") }
         guard case .unusable(let reason) = read([PreferredProfile.key: "a\u{1b}[31m"]) else { return XCTFail() }
         XCTAssertEqual(reason, "SAFARI_BROWSER_PROFILE contains control characters; use printable Unicode only.")
     }
@@ -128,6 +147,12 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         let typed = try await run(["click", "#go", "--profile", "School"], [PreferredProfile.key: "Work"], on: PinFakeSafari())
         XCTAssertNotEqual(typed.code, 0)
         XCTAssertFalse(typed.stderr.contains("note: only the windows"), typed.stderr)
+        // A list without a row is no error, and says why it is empty.
+        for (words, noted) in [(["documents", "--json"], true), (["documents", "--json", "--profile", "School"], false)] {
+            let listed = try await run(words, [PreferredProfile.key: "School"], on: PinFakeSafari())
+            XCTAssertEqual(listed.code, 0, listed.stderr)
+            XCTAssertEqual(listed.stderr.contains("note: only the windows of the profile \"School\""), noted, listed.stderr)
+        }
         // Text after `--` is no flag.
         let text = try await run(["fill", "#q", "--", "--profile"], [PreferredProfile.key: "School"], on: PinFakeSafari())
         XCTAssertTrue(text.stderr.contains("note: only the windows"), text.stderr)
@@ -157,22 +182,20 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    // spectra-scenario: preferred-profile / pdf-cache under a preferred profile / the flag is refused, the setting is not
-    func testPDFCacheKeepsToTheTabsOfThePreferredProfile() async throws {
+    // spectra-scenario: preferred-profile / pdf-cache under a preferred profile / a tab, and a row of the list
+    func testPDFCacheTakesNoTabUnderAPreferredProfile() async throws {
         XCTAssertThrowsError(try PDFCacheGet.parse(["a.pdf", "--url", "x", "--profile", "Work"]))
-        let fake = PinFakeSafari()
-        let empty = PDFCachePaths(cacheRoot: home.appendingPathComponent("cache"), temporaryRoot: home.appendingPathComponent("tmp"))
-        final class Asked: @unchecked Sendable { var target: SafariBridge.TargetDocument? }
-        let asked = Asked()
-        await PreferredProfile.$setting.withValue(Self.variable("Work")) {
-            do {
-                let command = try PDFCacheGet.parse([home.appendingPathComponent("a.pdf").path, "--window", "1"])
-                try await fake.drive { try await command.run(paths: empty, tabURL: { target, _ in asked.target = target; return ("https://a.example/a.pdf", false) }) }
-                XCTFail("there is no cache")
-            } catch { }
+        XCTAssertNoThrow(try PDFCacheGet.parse(["a.pdf", "--url", "x"]))
+        try PreferredProfile.$setting.withValue(Self.variable("Work")) {
+            for tab in [["--url", "x"], ["--window", "1"], ["--window-id", "5822"]] {
+                XCTAssertThrowsError(try PDFCacheGet.parse(["a.pdf"] + tab)) {
+                    let text = PDFCacheGet.message(for: $0)
+                    XCTAssertTrue(text.contains("SAFARI_BROWSER_PROFILE names the profile \"Work\"") && text.contains("save-pdf"), text)
+                }
+            }
+            XCTAssertNoThrow(try PDFCacheGet.parse(["a.pdf", "--key", "9F3A62C1"]))
+            XCTAssertNoThrow(try PDFCacheGet.parse(["a.pdf", "--source", "webkit-pdfs", "--file", "a.pdf"]))
         }
-        guard case .windowID(let window, tabInWindow: nil, _)? = asked.target else { return XCTFail("\(String(describing: asked.target))") }
-        XCTAssertEqual(window, 5822)
     }
 
     // MARK: Hosts and scripts
@@ -186,43 +209,101 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// What `exec` hands on. The profile of the run is added to a step that names a tab of its own.
-    private func steps(_ words: [[String]], run flags: [String]) throws -> [[String]] {
-        let steps = words.map { ScriptStep(cmd: $0[0], args: Array($0.dropFirst())) }
-        return PreferredProfile.scoped(steps, to: try TargetOptions.parse(flags)).map { [$0.cmd] + $0.args }
+    /// What the process of each step is given, and what the daemon gets.
+    private final class Seen: StepDispatcher, @unchecked Sendable {
+        var words: [[String]] = [], shared: [[String]] = [], variables: [[String: String]] = []
+        func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
+            words.append([cmd] + args); shared.append(sharedTargetArgs); variables.append(PreferredProfile.variables)
+            return "--profile=Home"
+        }
     }
 
-    // spectra-scenario: preferred-profile / A script keeps to one profile / the steps that name a tab
-    func testAStepThatNamesATabGetsTheProfileOfTheRun() throws {
-        let words = [["click", "#a"], ["click", "#a", "--url", "b"], ["fill", "#a", "--url=b", "--", "--profile"],
-                     ["click", "#a", "--profile", "School"], ["click", "#a", "--url", "b", "--profile=School"], ["js --url b", "1"]]
-        XCTAssertEqual(try steps(words, run: ["--profile", "Home"]), words, "without a setting a script is as it was")
-        try PreferredProfile.$setting.withValue(Self.variable("Work")) {
-            for (flags, profile) in [([], "Work"), (["--profile", "Home"], "Home")] {
-                XCTAssertEqual(try steps(words, run: flags), [
-                    words[0], words[1] + ["--profile", profile], ["fill", "#a", "--url=b", "--profile", profile, "--", "--profile"], words[3], words[4],
-                    words[5] + ["--profile", profile]])
-                XCTAssertEqual(ScriptInterpreter.encodeTargetArgs(try TargetOptions.parse(flags)), ["--profile", profile])
+    private func exec(_ steps: String, _ flags: [String], daemon: ((ExecCommand, [ScriptStep]) -> String)? = nil,
+                      notes: ((String) -> Void)? = nil, on seen: Seen = Seen()) async throws -> Seen {
+        try await ExecCommand.parse(flags).execute(source: steps, pacingEnabled: false, daemonOptedIn: daemon != nil, viaDaemon: { daemon?($0, $1) },
+                                                   note: { notes?($0) }, environment: [:], stepDispatcher: seen)
+        return seen
+    }
+
+    private static func handed(_ name: String, _ origin: String = "") -> [String: String] { [PreferredProfile.key: name, PreferredProfile.originKey: origin] }
+
+    // spectra-scenario: preferred-profile / A script keeps to one profile / the process of a step
+    func testTheProcessOfAStepGetsTheProfileOfTheRun() async throws {
+        let steps = ##"[{"cmd": "click", "args": ["#a", "--url", "b"], "var": "flag"}, {"cmd": "fill #q --url b --", "args": ["text"]}, {"cmd": "click", "args": ["#a", "$flag"]}, {"cmd": "click", "args": ["#a"]}]"##
+        let words = [["click", "#a", "--url", "b"], ["fill #q --url b --", "text"], ["click", "#a"]]
+        let file = PreferredProfile.Setting.named(.init(name: "個人", source: .file("/h/config.json")))
+        let dash = Self.variable("-W $flag"), broken = PreferredProfile.Setting.unusable("the file is broken")
+        for (setting, flags, handed) in [(.none, [], Self.handed("")), (.none, ["--profile", "Home"], Self.handed("")), (Self.variable("Work"), [], Self.handed("Work")),
+                                         (file, [], Self.handed("個人", "/h/config.json")), (file, ["--profile", "Home"], Self.handed("Home", "--profile")),
+                                         (dash, [], Self.handed("-W $flag")), (broken, ["--profile", "Home"], Self.handed("Home", "--profile"))]
+            as [(PreferredProfile.Setting, [String], [String: String])] {
+            try await PreferredProfile.$setting.withValue(setting) {
+                let seen = Seen()
+                // The third step fails: a value that begins with "-" is no option of it (#492).
+                do { _ = try await exec(steps.replacingOccurrences(of: #""$flag"]}"#, with: ##""$flag"], "onError": "continue"}"##), flags, on: seen) } catch is ExitCode { }
+                XCTAssertEqual(seen.words, words, "the words of a step are those of the script")
+                XCTAssertEqual(seen.variables, [handed, handed, handed], "\(setting) \(flags)")
+                XCTAssertEqual(seen.shared, [flags, flags, flags])
             }
         }
     }
 
-    /// Both ways a script can run get the steps with the profile.
-    func testExecSendsTheProfileOnBothPaths() async throws {
-        final class Seen: StepDispatcher, @unchecked Sendable {
-            var words: [[String]] = []
-            func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String { words.append([cmd] + args); return "" }
+    /// The child reads what it was handed, and not what the file says by then.
+    func testAChildReadsWhatItWasHanded() async throws {
+        try write(#"{"profile": "Work"}"#)
+        for setting in [PreferredProfile.Setting.none, Self.variable("Home"), .named(.init(name: "個人", source: .file("/h/config.json"))), .named(.init(name: "Home", source: .run))] {
+            XCTAssertEqual(PreferredProfile.$setting.withValue(setting) { read(PreferredProfile.variables) }, setting)
         }
-        let source = #"[{"cmd": "get url", "args": ["--url", "b"]}]"#
-        try await PreferredProfile.$setting.withValue(Self.variable("Work")) {
-            let seen = Seen()
-            let command = try ExecCommand.parse([])
-            try await command.execute(source: source, pacingEnabled: false, daemonOptedIn: false, viaDaemon: { _, _ in nil }, environment: [:], stepDispatcher: seen)
-            XCTAssertEqual(seen.words, [["get url", "--url", "b", "--profile", "Work"]])
-            var sent: [ScriptStep] = []
-            try await command.execute(source: source, pacingEnabled: false, daemonOptedIn: true, viaDaemon: { sent = $1; return "[]" }, environment: [:], stepDispatcher: seen)
-            XCTAssertEqual(sent.map(\.args), [["--url", "b", "--profile", "Work"]])
+        let out = try await PreferredProfile.$setting.withValue(.named(.init(name: "a b", source: .file("/h/c")))) {
+            try await CommandDispatch.runSubprocess(executable: "/usr/bin/env", arguments: [])
         }
+        XCTAssertTrue(out.contains("SAFARI_BROWSER_PROFILE=a b\n") && out.contains("SAFARI_BROWSER_PROFILE_ORIGIN=/h/c"), "the process of a step has them")
+        let none = try await CommandDispatch.runSubprocess(executable: "/usr/bin/env", arguments: [])
+        XCTAssertTrue(none.split(separator: "\n").contains("SAFARI_BROWSER_PROFILE="))
+    }
+
+    // spectra-scenario: preferred-profile / A script keeps to one profile / in the daemon
+    func testTheDaemonGetsTheProfileAsAFlag() async throws {
+        let steps = ##"[{"cmd": "click", "args": ["#a"]}, {"cmd": "click", "args": ["#a", "--url", "b"]}, {"cmd": "click", "args": ["#a", "--url", "b", "--profile", "School"]}]"##
+        let own = [["#a"], ["#a", "--url", "b"], ["#a", "--url", "b", "--profile", "School"]]
+        for (setting, flags, profile) in [(.none, ["--profile", "Home"], nil), (Self.variable("Work"), [], "Work"), (Self.variable("Work"), ["--profile", "Home"], "Home"),
+                                          (.unusable("the file is broken"), ["--profile", "Home"], "Home")] as [(PreferredProfile.Setting, [String], String?)] {
+            try await PreferredProfile.$setting.withValue(setting) {
+                var sent: [[String]] = [], shared: [String]?
+                _ = try await exec(steps, flags, daemon: { sent = $1.map(\.args); shared = $0.daemonEnvelope(steps: $1, environment: [:])["targetArgs"] as? [String]; return "[]" })
+                XCTAssertEqual(sent, [own[0], own[1] + (profile.map { ["--profile", $0] } ?? []), own[2]], "\(setting)")
+                XCTAssertEqual(shared, ["--profile", profile ?? "Home"])
+            }
+        }
+        // As a word, these would not be the name any more.
+        for name in ["$flag", "-Work"] {
+            try await PreferredProfile.$setting.withValue(Self.variable(name)) {
+                let seen = try await exec(steps, [], daemon: { _, _ in XCTFail(name); return "[]" })
+                XCTAssertEqual(seen.variables.map { $0[PreferredProfile.key] }, [name, name, name])
+            }
+        }
+        XCTAssertEqual(ScriptInterpreter.encodeTargetArgs(try TargetOptions.parse(["--profile=-Work"])), ["--profile=-Work"])
+    }
+
+    // spectra-scenario: preferred-profile / A preferred profile without a window stops the command / a step
+    func testAStepThatFindsNothingSaysWhereTheProfileIsSet() async throws {
+        let steps = ##"[{"cmd": "click", "args": ["#a", "--url", "b"]}, {"cmd": "click", "args": ["#a", "--url", "b", "--profile", "School"]}]"##
+        func result(_ step: Int, _ code: String) -> String { #"[{"step": \#(step), "status": "error", "error": {"code": "\#(code)", "message": "x"}}]"# }
+        for (setting, flags, answer, noted) in [(Self.variable("Work"), [], result(0, "documentNotFound"), true), (Self.variable("Work"), [], result(1, "documentNotFound"), false),
+                                                (Self.variable("Work"), [], result(0, "elementNotFound"), false), (Self.variable("Work"), ["--profile", "Home"], result(0, "documentNotFound"), false),
+                                                (.none, [], result(0, "documentNotFound"), false)] as [(PreferredProfile.Setting, [String], String, Bool)] {
+            await PreferredProfile.$setting.withValue(setting) {
+                var notes: [String] = []
+                _ = try? await exec(steps, flags, daemon: { _, _ in answer }, notes: { notes.append($0) })
+                XCTAssertEqual(notes.contains { $0.contains("SAFARI_BROWSER_PROFILE names it") }, noted, "\(flags) \(answer) \(notes)")
+            }
+        }
+        // The process of a step says it itself, and not when the run was given the profile.
+        let child = try await run(["click", "#go"], Self.handed("School", "/h/config.json"), on: PinFakeSafari())
+        XCTAssertTrue(child.stderr.contains("because /h/config.json names it"), child.stderr)
+        let given = try await run(["click", "#go"], Self.handed("School", "--profile"), on: PinFakeSafari())
+        XCTAssertNotEqual(given.code, 0)
+        XCTAssertFalse(given.stderr.contains("note: only the windows"), given.stderr)
     }
 
     // MARK: config
