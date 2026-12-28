@@ -83,7 +83,7 @@ struct OpenCommand: AsyncParsableCommand {
                 "--new-window cannot honor --profile \"\(profile)\": Safari opens a new window in whichever profile it picks, so nothing was opened. "
                     + (target.profileFlag == nil ? "The profile comes from \(PreferredProfile.current?.place ?? "the settings"). " : "")
                     + "To open a new window of that profile through Safari's menu, add --allow-hid; it brings that window to the front, so an agent should ask the person first. "
-                    + "To open the page in an existing window of that profile, use `open <url> --new-tab --profile \"\(profile)\"`. "
+                    + "To open the page in an existing window of that profile, use `open <url> --new-tab --profile\(profile.hasPrefix("-") ? "=" : " ")\"\(profile)\"`. "
                     + "To open a new window in whichever profile Safari picks, add --allow-unscoped-window."
             )
         }
