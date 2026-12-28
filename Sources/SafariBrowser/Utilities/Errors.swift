@@ -52,6 +52,8 @@ enum SafariBrowserError: LocalizedError {
     case guiSessionLocked
     case guiSessionUnavailable
     case elementNotFound(String)
+    /// `find` looks for a text, a role, a label or a placeholder, not for a selector (#570).
+    case foundNothing(String)
     case accessibilityNotGranted
     case accessibilityRequired(flag: String)
     /// #109: `~/Library/Safari/` is TCC-protected. Carries the binary's
@@ -131,6 +133,9 @@ enum SafariBrowserError: LocalizedError {
     /// `documentNotFound`: that error lists every open tab of every profile,
     /// which the default target never did before it was anchored.
     case anchoredTargetChanged(target: String)
+    /// #545: the tab that `click` marked was not found again, or shows another page. A click that closes its tab looks
+    /// the same: Safari answers with "no such tab" then (#570).
+    case markedTabGone(target: String)
     /// #480: Safari gives no id for the window of a target that `wait` has to know again in the next poll.
     case windowCannotBeFollowed(target: String)
     /// #355: Safari's window enumeration (`listAllWindowsScript`) came back in a shape the decoder
@@ -192,6 +197,11 @@ enum SafariBrowserError: LocalizedError {
             return """
                 The target tab changed mid-command: \(target). It closed, moved, stopped being its window's current tab, or, when a URL pattern named it, went to a URL outside the pattern, while the command ran.
                 The command was not re-run in another tab; steps sent before the change may already have run in the original tab. Run `safari-browser documents` to re-discover targets, then retry.
+                """
+        case .markedTabGone(let target):
+            return """
+                The marked tab was not found again: \(target). It closed, moved to another window, loaded a page anew, or went to an address that the command does not take.
+                No other tab was clicked. It can have been clicked itself, when the click closed it or took it away. Look at the page before you run the command again.
                 """
         case .windowCannotBeFollowed(let target):
             return """
@@ -275,8 +285,10 @@ enum SafariBrowserError: LocalizedError {
                 ? "Its buttons could not be read."
                 : "Dismiss it with: \(BlockingDialogWarning.buttonsText(buttons))"
             return """
-                A JavaScript dialog is open and blocking this tab: \(quoted)
+                A dialog is open and blocking this tab: \(quoted)
                 \(buttonLine)
+                It is a JavaScript dialog of the page, or one of Safari itself: an `upload --native` that
+                ran out of time can have left its file dialog open (Esc closes that one).
                 JavaScript in the tab cannot run until someone dismisses it, which is why
                 the failure looked like a timeout, an empty page, or a System Events fault.
                 The dialog may be on a Safari window in another Space — check every Space,
@@ -436,6 +448,8 @@ enum SafariBrowserError: LocalizedError {
                     iframe's document first
                   - Selector typo (case-sensitivity, missing dot/hash, etc.)
                 """
+        case .foundNothing(let message):
+            return message
         case .axOperationFailed(let message):
             return """
                 Accessibility operation failed: \(message)

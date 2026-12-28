@@ -494,8 +494,9 @@ another tab. For a run in which that can happen, name the tab with `--url`.
 `--foreground` shows the page: its tab becomes the current one, its window is
 raised, and Safari comes to the front. An agent should ask the person first. With
 it, a page that is open only in another macOS Space is left there, and gets a new
-tab in the front window; when it is that very window which has the page, its tab
-is made the current one there instead, and the window is not raised. With several
+tab in the front window. When the front window is in another Space too, the page's
+tab is made the current one where it is, in whichever window that is, and the
+window is not raised. With several
 displays, a window counts as being here when one of them shows it. When macOS does
 not say in which Space a window is, the window is raised, and stderr says so.
 
@@ -707,7 +708,7 @@ remaining absent from Safari’s visible dialog tree. After a process timeout or
 an empty `get text` result, fixed-tab targets get a bounded, read-only activity
 check. If the resolved tab is still in the background, stderr explains that a
 pending dialog may be hidden; after a timeout it also says that Safari may have
-suspended the tab, and what to try before following the error's Console.app hint. These are diagnostic possibilities, not proof; empty text keeps its original success status and timeouts keep
+suspended the tab, and what to try before following the error's Console.app hint. These are diagnostic possibilities, not proof; an empty text that the page answered is a success as before (no answer is an error), and timeouts keep
 their original error. Unknown/stale observations produce no background claim.
 
 A dialog in one Safari window can also keep the pages of all the others from
@@ -1201,7 +1202,8 @@ window. When the id cannot be read at start, the command prints one note on
 stderr (the id of window N could not be read when the command started, so
 `--window N` is looked up by its position at each step; a window raised
 mid-command can take its place) and N stays a position (`exec` says instead that
-each step looks for window N itself, when more than one step does); with `--profile`, a
+each step, and each check of a step, looks for window N itself, when the steps run one
+by one and the script, as it is written, has it looked for more than once); with `--profile`, a
 listing of the windows that times out or fails at that point is the command's
 error instead. Some commands handle
 the window themselves and are not pinned; the list is closed: `js`, `wait` and

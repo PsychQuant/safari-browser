@@ -185,6 +185,8 @@ check "and the second build of a killed run is cleared away" [ ! -e "$DIR/.build
 # two runs at once, also when git replaces the script in between, and when somebody deletes .build
 # spectra-scenario: build-and-install / Two strict builds at once / the script is replaced, or .build is deleted
 mkdir "$DIR/bin" # a first run that stays in its build until it is told to go on
+# Stopped with Ctrl-C meanwhile, the stand-in goes on and ends, and with it the run that waits for its lock (#570).
+trap 'mkdir -p "$DIR"; : > "$DIR/go"; wait 2>/dev/null; rm -rf "$DIR"; exit 130' INT TERM HUP
 printf '%s\n' '#!/bin/bash' '[ "$1" = build ] || exit 0; echo begins >> "$RUNS"; while [ ! -e "$GO" ]; do sleep 0.1; done; sleep 1; echo ends >> "$RUNS"' 'echo "warning: one"' > "$DIR/bin/swift"
 chmod +x "$DIR/bin/swift"
 for BETWEEN in 'mv -f "$DIR/scripts/new" "$DIR/scripts/strict-build.sh"' 'rm -rf "$DIR/.build"'; do
@@ -201,6 +203,7 @@ for BETWEEN in 'mv -f "$DIR/scripts/new" "$DIR/scripts/strict-build.sh"' 'rm -rf
   check "and builds when the first has ended ($BETWEEN)" [ "$(tr '\n' ' ' < "$DIR/runs")" = "begins ends begins ends " ]
   check "and both say the warning ($BETWEEN)" [ "$FIRST$SECOND$(cat "$DIR/log" "$DIR/first" | grep -c '^strict-build: .*with these warnings')" = 112 ]
 done
+trap - INT TERM HUP
 rm -rf "$DIR/bin" "$DIR/scripts/new" "$DIR/runs"; mkdir -p "$DIR/.build"; echo kept > "$DIR/.build/marker"
 
 # a program whose linker warning is said while something else fails the build is not done with: it warns again

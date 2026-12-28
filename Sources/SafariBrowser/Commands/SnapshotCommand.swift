@@ -117,11 +117,13 @@ struct SnapshotCommand: AsyncParsableCommand {
 
         var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         let profile = target.resolveProfile()
+        let given = resolvedTarget
         var result = try await SafariBridge.doJavaScript(js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
 
         // If result is empty or not valid JSON, it may be truncated — retry with chunked read
         if result.isEmpty || result.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) == nil {
-            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter,
+                                                              profile: SafariBridge.profile(profile, for: resolvedTarget, foundBy: given))
         }
 
         guard let data = result.data(using: .utf8),
@@ -361,10 +363,12 @@ struct SnapshotCommand: AsyncParsableCommand {
 
         var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         let profile = target.resolveProfile()
+        let given = resolvedTarget
         var result = try await SafariBridge.doJavaScript(js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
 
         if result.isEmpty || result.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) == nil {
-            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter,
+                                                              profile: SafariBridge.profile(profile, for: resolvedTarget, foundBy: given))
         }
 
         guard let data = result.data(using: .utf8),

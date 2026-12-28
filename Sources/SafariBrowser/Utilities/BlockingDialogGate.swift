@@ -215,7 +215,10 @@ final class BlockingDialogGate: @unchecked Sendable {
     private static let singleProbeBudget: TimeInterval = 0.1
     private var budgetCommitted: TimeInterval = 0
     private var budgetEpoch: UInt64 = 0
-    private var warnedPresent = false
+    /// The dialog that was named in each window, until the window is seen without one. Another one that is seen after a
+    /// timeout is named too (#570).
+    private var named: [WindowKey: SafariBridge.BlockingDialog] = [:]
+    private var hasNamedOne = false
     private var lookedAtOtherWindows = false
     private var warnedUnavailable = false
     /// #399: some check in this gate's scope came back `accessibilityDenied`. Kept after the verdict
@@ -301,8 +304,8 @@ final class BlockingDialogGate: @unchecked Sendable {
             var lines: [String] = []
             if result == .accessibilityDenied { sawAccessibilityDenied = true }
             switch result {
-            case .present(let dialog) where !warnedPresent || namesItAgain:
-                warnedPresent = true
+            case .present(let dialog) where !hasNamedOne || namesItAgain || (forceRefresh && named[key] != dialog):
+                named[key] = dialog; hasNamedOne = true
                 lines.append(BlockingDialogWarning.firstLine(windowKey: key, dialog: dialog) + "\n")
             case .accessibilityDenied where !warnedUnavailable:
                 warnedUnavailable = true
@@ -310,7 +313,11 @@ final class BlockingDialogGate: @unchecked Sendable {
             case .unprobed where !warnedUnavailable && !reused && !lookup.limited:
                 warnedUnavailable = true
                 lines.append(BlockingDialogWarning.unmappableLine(windowKey: key) + "\n")
-            case .present, .accessibilityDenied, .unprobed, .clear:
+            case .present(let dialog) where named[key] != dialog:
+                named[key] = nil  // the one that was named has gone
+            case .clear:
+                named[key] = nil
+            case .present, .accessibilityDenied, .unprobed:
                 break
             }
             return lines
@@ -372,7 +379,7 @@ final class BlockingDialogGate: @unchecked Sendable {
             latestProbe.removeAll()
             budgetCommitted = 0
             budgetEpoch &+= 1
-            warnedPresent = false
+            named.removeAll(); hasNamedOne = false
             lookedAtOtherWindows = false
             warnedUnavailable = false
             sawAccessibilityDenied = false
