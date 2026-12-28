@@ -621,7 +621,8 @@ def run_tests(limit, events):
         ['swift', 'test', *events.arguments(), *sys.argv[1:]],
         # #343: into a pipe XCTest writes in blocks, and the last line that comes names a test of long ago; with this
         # it writes each line at once (measured with Swift 6.4.4: a test hung after 60 quick ones is the last line).
-        env=dict(os.environ, SKIP_E2E='1', NSUnbufferedIO='YES'),
+        # The programs that the tests start read the preferred profile of the person (#554), and an empty one is none.
+        env=dict(os.environ, SKIP_E2E='1', NSUnbufferedIO='YES', SAFARI_BROWSER_PROFILE=''),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     passer = Passer(sys.stdout.fileno())

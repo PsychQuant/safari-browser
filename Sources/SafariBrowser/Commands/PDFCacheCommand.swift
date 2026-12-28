@@ -118,7 +118,8 @@ struct PDFCacheGet: AsyncParsableCommand {
         // own store, which is not read, so the flag is refused, not ignored. A tab of a named profile
         // chosen by --url or --window is looked up in the default store as well; `run` warns when the
         // name of its window begins with a profile (#243).
-        if let profile = target.profile, !profile.isEmpty {
+        // The preferred profile (#554) is no such flag: it says whose tabs may be asked, and `run` keeps to it.
+        if target.profileFlag != nil {
             throw ValidationError(
                 "pdf-cache reads the default profile's network cache only; --profile is not supported.")
         }
@@ -143,7 +144,7 @@ struct PDFCacheGet: AsyncParsableCommand {
     /// (which target, whether `--first-match` was given) without a Safari.
     typealias TabURLReader = @Sendable (_ target: SafariBridge.TargetDocument, _ firstMatch: Bool) async throws -> (url: String, profilePrefix: Bool)
 
-    /// `--profile` is refused at parse time, so the read is never scoped to one.
+    /// `--profile` is refused at parse time; under a preferred profile `run` has already found the tab in it.
     static let liveTabURL: TabURLReader = { target, firstMatch in
         try await SafariBridge.getCurrentURLAndProfilePrefix(
             target: target, firstMatch: firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
@@ -167,7 +168,7 @@ struct PDFCacheGet: AsyncParsableCommand {
         if case .tab = form {
             // #354: not pinned. The command reads one URL through the injected `readTabURL` seam and nothing
             // after it addresses the window; a pin outside the seam would reach Safari from a test (verify F22).
-            let tab = try await readTabURL(target.resolve(), target.firstMatch)
+            let tab = try await readTabURL(target.resolveProfileScoped(), target.firstMatch)
             if tab.profilePrefix { note(Self.profileWarning) }
             tabURL = tab.url
         }

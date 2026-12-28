@@ -58,13 +58,19 @@ struct TargetOptions: ParsableArguments {
     var urlRegex: String?
 
     @Option(
-        name: .long,
+        name: .customLong("profile"),
         help: ArgumentHelp(
             "Restrict target resolution to windows of the given Safari profile (e.g. \"個人\", \"Work\").",
-            discussion: "Detection is by window-name parsing: Safari 17+ names the window of a named profile `<profile> — <title>`, and the title of the current tab is taken off the end. When the title is not at the end, because the page changed it meanwhile or Safari cut one of the two, the profile is what is in front of the first ` — `, and a window whose title holds ` — ` itself has none. AppleScript has no `current profile` property, so window-name parsing is the only reliable mechanism — verified against Safari 18 in Issue #47. Combine with --url / --window / etc. to disambiguate same-URL tabs across profiles. Windows without a profile in their name never match — exact-match semantics. Case-sensitive.\n\nHonored by all targeting-capable commands — the Issue #51 rollout is complete, so --profile is enforced at the SafariBridge boundary everywhere it applies. The one command that cannot honor it, `open --new-window` (Safari's API has no profile selector), fails without opening anything unless `--allow-hid` (through Safari's menu, which brings the window to the front, so an agent should ask the person first, #321) or `--allow-unscoped-window` (any profile, #383) is given. A profile name must be non-empty, at most 256 characters, and free of control characters. A name with an em-dash of its own is compared whole, as `documents --json` lists it."
+            discussion: "Detection is by window-name parsing: Safari 17+ names the window of a named profile `<profile> — <title>`, and the title of the current tab is taken off the end. When the title is not at the end, because the page changed it meanwhile or Safari cut one of the two, the profile is what is in front of the first ` — `, and a window whose title holds ` — ` itself has none. AppleScript has no `current profile` property, so window-name parsing is the only reliable mechanism — verified against Safari 18 in Issue #47. Combine with --url / --window / etc. to disambiguate same-URL tabs across profiles. Windows without a profile in their name never match — exact-match semantics. Case-sensitive.\n\nHonored by all targeting-capable commands — the Issue #51 rollout is complete, so --profile is enforced at the SafariBridge boundary everywhere it applies. The one command that cannot honor it, `open --new-window` (Safari's API has no profile selector), fails without opening anything unless `--allow-hid` (through Safari's menu, which brings the window to the front, so an agent should ask the person first, #321) or `--allow-unscoped-window` (any profile, #383) is given. A profile name must be non-empty, at most 256 characters, and free of control characters. A name with an em-dash of its own is compared whole, as `documents --json` lists it. Without this flag the profile is the one of the variable SAFARI_BROWSER_PROFILE, or of ~/.config/safari-browser/config.json; `safari-browser config` shows it (#554)."
         )
     )
-    var profile: String?
+    var profileFlag: String?
+
+    /// The profile whose windows count: the flag, else the preferred one of the person (#554).
+    var profile: String? {
+        get { profileFlag ?? PreferredProfile.current?.name }
+        set { profileFlag = newValue }
+    }
 
     @Option(
         name: .long,
@@ -324,26 +330,24 @@ struct TargetOptions: ParsableArguments {
         // attempt to smuggle control sequences into stderr / shared logs
         // (self-DoS only on a personal-Mac CLI, but failing fast surfaces
         // intent errors early). Checks ordered cheap → specific.
-        if let p = profile {
-            // #61: empty value expresses no intent — mirror --url-endswith "".
-            if p.isEmpty {
-                throw ValidationError(
-                    "--profile requires a non-empty name (an empty profile matches nothing)."
-                )
-            }
-            // #65: cap length so a typo can't produce a 1MB stderr line.
-            if p.count > 256 {
-                throw ValidationError(
-                    "--profile name too long (\(p.count) chars; limit 256). Real Safari profile names are short."
-                )
-            }
-            // #63 + #65: reject control chars / ANSI escapes at the boundary.
-            if p.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
-                throw ValidationError(
-                    "--profile contains control characters; use printable Unicode only."
-                )
-            }
+        if let p = profileFlag {
+            if let problem = Self.problem(ofProfile: p) { throw ValidationError("--profile \(problem)") }
+        } else {
+            try PreferredProfile.requireUsable()
         }
+    }
+
+    /// What is wrong with the name of a profile, wherever it was given; nil when nothing is.
+    static func problem(ofProfile name: String) -> String? {
+        // #61: empty value expresses no intent — mirror --url-endswith "".
+        if name.isEmpty { return "requires a non-empty name (an empty profile matches nothing)." }
+        // #65: cap length so a typo can't produce a 1MB stderr line.
+        if name.count > 256 { return "name too long (\(name.count) chars; limit 256). Real Safari profile names are short." }
+        // #63 + #65: reject control chars / ANSI escapes at the boundary.
+        if name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return "contains control characters; use printable Unicode only."
+        }
+        return nil
     }
 
     /// True when one of the four flags that match a tab by its URL was given (#233). The one list:
@@ -589,9 +593,8 @@ struct TargetOptions: ParsableArguments {
         )
     }
 
-    /// Sibling accessor for the `--profile` CLI flag (Issue #47).
-    /// Returns the parsed profile string, or `nil` when the user did
-    /// not pass `--profile`. Kept separate from `resolveWithFirstMatch()`
+    /// Sibling accessor for the profile (Issue #47): that of `--profile`, else
+    /// the preferred one (#554), or `nil` when there is neither. Kept separate from `resolveWithFirstMatch()`
     /// so adding profile filtering doesn't churn the existing 38
     /// command call sites that destructure the 3-tuple — Step 5 of the
     /// plan plumbs `targetOptions.resolveProfile()` through alongside

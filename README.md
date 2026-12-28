@@ -54,7 +54,7 @@ be cut off.
 ## MCP stdio
 
 Run `safari-browser mcp` from an MCP client using the installed executable's
-absolute path. The server provides all 84 public CLI leaf commands,
+absolute path. The server provides all 85 public CLI leaf commands,
 including `help`, `setup` and daemon controls. Names follow the command path:
 `wait` becomes `safari.wait`, and `tab focus` becomes `safari.tab.focus`.
 Hidden commands and the MCP transport are excluded. The catalog and input
@@ -458,7 +458,7 @@ safari-browser get text "h1" "${TAB[@]}"
 TOKEN=$(safari-browser js "localStorage.getItem('token')" "${TAB[@]}")
 ```
 
-## Commands (46)
+## Commands (47)
 
 ### Navigation
 
@@ -997,7 +997,8 @@ with or without `--force`. The destination is resolved the way `cp` resolves it
 
 Only the **default profile's** network cache is read: a named profile keeps its own
 store, so `pdf-cache get` refuses `--profile`. That flag is the only way the command is
-told about a profile: a tab chosen with `--url` or `--window` can still be a tab of a
+told about a profile whose cache to read (a preferred profile only says in whose windows
+the tab is looked for): a tab chosen with `--url` or `--window` can still be a tab of a
 named profile, whose URL is then looked up in the default profile's cache. When the name
 of the tab's window begins as a named profile's does, the command warns on stderr and goes
 on: that name is no proof, because a page title can look the same (#243).
@@ -1169,6 +1170,9 @@ safari-browser <cmd> --tab <n>          # document N (alias for --document)
 safari-browser <cmd> --document <n>     # document N in Safari's document collection
 safari-browser <cmd> --profile <name>   # restrict to windows of named Safari profile (#47)
 ```
+
+To use one profile without writing the flag each time, see
+[A preferred profile](#a-preferred-profile-554).
 
 **`--url` is a substring match against the URL** — not the whole URL, and not
 the page title. `--url plaud` matches `https://app.plaud.ai/…`; `--url "My
@@ -1594,7 +1598,33 @@ safari-browser storage session get/set/remove/clear <key> [value]
 ```bash
 safari-browser set media dark          # force dark mode
 safari-browser set media light         # force light mode
+safari-browser config                  # the profile that commands use without --profile (--json)
 ```
+
+#### A preferred profile (#554)
+
+When Safari has windows of more than one profile, a command without `--profile` acts on
+the window in front, whoever it belongs to. Set the profile once, and every command that
+accepts `--profile` uses it when the flag is not given:
+
+```bash
+mkdir -p ~/.config/safari-browser
+echo '{"profile": "Work"}' > ~/.config/safari-browser/config.json   # the name as `documents --json` lists it
+
+SAFARI_BROWSER_PROFILE=Home safari-browser get url   # for one command, or exported for a shell or an MCP server
+SAFARI_BROWSER_PROFILE= safari-browser documents     # an empty one: every profile, whatever the file says
+```
+
+- The flag wins over the variable, and that over the file.
+- When no window belongs to the profile, or what is set cannot be used (a mistyped key, a
+  file that is no JSON), the command stops. It does not go on in another profile.
+- The steps of `exec` and `script run` keep to the profile, also those that name a tab of
+  their own.
+- `open --new-window` stops as with `--profile`: Safari picks the profile of a new window.
+- `pdf-cache get` looks for the tab in that profile, and still reads the cache of the
+  default one.
+- Looking for the windows of a profile is one more question to Safari in most commands.
+- Without a setting nothing changes.
 
 ### Debug
 

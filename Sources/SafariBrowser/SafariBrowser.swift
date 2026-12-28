@@ -58,6 +58,7 @@ struct SafariBrowser: AsyncParsableCommand {
             DaemonCommand.self,
             ExecCommand.self,
             ScriptCommand.self,
+            ConfigCommand.self,
             HistoryCommand.self,
             BookmarksCommand.self,
             CloudTabsCommand.self,

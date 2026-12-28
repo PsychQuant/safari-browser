@@ -92,7 +92,7 @@ struct ExecCommand: AsyncParsableCommand {
         let target = command.target
         if case .daemon(let parsed) = Self.route(
             source: source, maxSteps: maxSteps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn),
-           let results = try await viaDaemon(command, parsed) {
+           let results = try await viaDaemon(command, PreferredProfile.scoped(parsed, to: target)) {
             return try Self.finish(results)
         }
 
@@ -112,7 +112,7 @@ struct ExecCommand: AsyncParsableCommand {
             note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process or has a `before` or an `after`, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `\(ProgramName.running) daemon stop` and then `\(ProgramName.running) daemon start`), so no marker is applied around the run.\n")
         }
         let interpreter = ScriptInterpreter(maxSteps: maxSteps, dispatcher: stepDispatcher)
-        let results = try await interpreter.run(source: source, target: target)
+        let results = try await interpreter.runSteps(PreferredProfile.scoped(steps, to: target), target: target)
         try Self.finish(StepResult.encodeArray(results))
     }
 

@@ -101,6 +101,14 @@ final class NamedScriptTests: XCTestCase {
 
     private func message(_ error: any Error) -> String { (error as? LocalizedError)?.errorDescription ?? "\(error)" }
 
+    // spectra-scenario: preferred-profile / A script keeps to one profile / the steps that name a tab
+    func testAStepKeepsToThePreferredProfile() async throws {
+        try write("two", #"[{"cmd": "click", "args": ["#a", "--url", "b"]}, {"cmd": "click", "args": ["#c", "--url", "d", "--profile", "Home"]}]"#, to: project)
+        let machine = Machine()
+        _ = try await PreferredProfile.$setting.withValue(.named(.init(name: "Work", source: .environment))) { try await machine.run("two", [], in: library()) }
+        XCTAssertEqual(machine.steps, [["click", "#a", "--url", "b", "--profile", "Work"], ["click", "#c", "--url", "d", "--profile", "Home"]])
+    }
+
     // MARK: Where scripts are
 
     // spectra-scenario: script-library / where a script comes from / where a name is looked for

@@ -79,7 +79,7 @@ struct ScriptCommand: AsyncParsableCommand {
             let results = try await URLText.$secretsOut.withValue(secrets.redactedInAddress) {
                 try await ScriptInterpreter(
                     maxSteps: maxSteps, dispatcher: SecretStepDispatcher(secrets: secrets, processes: processes, note: note, environment: environment),
-                    values: given.values, redact: secrets.redacted).runSteps(script.steps, target: target)
+                    values: given.values, redact: secrets.redacted).runSteps(PreferredProfile.scoped(script.steps, to: target), target: target)
             }
             return (StepResult.encodeArray(secrets.redacted(results)), Self.stopped(script.steps, results))
         }

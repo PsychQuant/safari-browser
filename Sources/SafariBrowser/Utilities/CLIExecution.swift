@@ -25,6 +25,17 @@ enum CLIExecution {
                           bytes: message.isEmpty ? Data() : Data((message + "\n").utf8))
     }
 
+    /// The daemon and the MCP server, which work for other commands as long as they run.
+    static func isHost(_ command: any ParsableCommand) -> Bool {
+        command is DaemonServeCommand || command is MCPCommand || command is MCPSupervisorCommand || command is MCPPersistentWorkerCommand
+    }
+
+    /// What a host does for others goes by their settings (#554): a client of the daemon sends its profile with the
+    /// request, and the MCP server starts a command for each call.
+    static func preferredProfile(for command: any ParsableCommand) -> PreferredProfile.Setting {
+        isHost(command) ? .none : PreferredProfile.setting
+    }
+
     /// `dialogProbe` is a test seam: what the persistent mode asks for a dialog, instead of Accessibility. So is `sleep`,
     /// for the wait of the pacing.
     static func execute(arguments: [String]? = nil, mode: Mode = .standalone,
@@ -44,12 +55,15 @@ enum CLIExecution {
                 diagnosticSink(.stderr, line)
             }
         }
+        let preferred = PreferredProfile.read(environment: environment)
+        var words: [String] = []
         do {
-            try await MCPInvocationContext.$current.withValue(invocation) {
+            try await PreferredProfile.$setting.withValue(preferred) { try await MCPInvocationContext.$current.withValue(invocation) {
                 try await PerformanceTrace.$context.withValue(context) {
                     try MCPWorkerContext.validate(environment: environment,
                                                   currentImage: MCPWorkerContext.currentImageIdentifier)
                     let given = try CommandPacing.takeFlags(arguments ?? Array(CommandLine.arguments.dropFirst()), environment: environment)
+                    words = given.rest
                     let command = try SafariBrowser.parseAsRoot(given.rest)
                     try validate(command, mode: mode)
                     // The server starts commands of its own long after this run; it would lose the flag without a word.
@@ -59,21 +73,23 @@ enum CLIExecution {
                         throw ValidationError("--pacing is for one command. For the commands that the MCP server runs, start it with the variables: \(variables) safari-browser \(given.rest.map(SelfUpdateRunner.shellWord).joined(separator: " "))")
                     }
                     // Long-lived hosts own no command-wide timing collector.
-                    if command is DaemonServeCommand || command is MCPCommand
-                        || command is MCPSupervisorCommand || command is MCPPersistentWorkerCommand {
-                        _ = timing?.finish(status: .ok)
-                    }
-                    try await CommandPacing.$variables.withValue(given.variables) {
-                        try await runParsed(command, environment: environment.merging(given.variables, uniquingKeysWith: { _, flag in flag }), sleep: sleep)
+                    if isHost(command) { _ = timing?.finish(status: .ok) }
+                    try await PreferredProfile.$setting.withValue(preferredProfile(for: command)) {
+                        try await CommandPacing.$variables.withValue(given.variables) {
+                            try await runParsed(command, environment: environment.merging(given.variables, uniquingKeysWith: { _, flag in flag }), sleep: sleep)
+                        }
                     }
                 }
-            }
+            } }
             finish(0)
             return 0
         } catch {
             let output = diagnostic(for: error)
             finish(output.exitCode)
             if !output.bytes.isEmpty { diagnosticSink(output.stream, output.bytes) }
+            if let note = PreferredProfile.$setting.withValue(preferred, operation: { PreferredProfile.note(after: error, arguments: words) }) {
+                diagnosticSink(.stderr, Data(note.utf8))
+            }
             return output.exitCode
         }
     }
