@@ -257,7 +257,7 @@ struct ExecCommand: AsyncParsableCommand {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: Any] {
         var target = target
-        target.profile = target.profile // the preferred one as a flag: the daemon knows no setting (#554)
+        target.profileFlag = target.profile // the preferred one as a flag: the daemon knows no setting (#554)
         var envelope: [String: Any] = [
             "steps": steps.map { $0.toDictionary() },
             "targetArgs": ScriptInterpreter.encodeTargetArgs(target),

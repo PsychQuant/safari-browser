@@ -337,6 +337,8 @@ struct TargetOptions: ParsableArguments {
         }
     }
 
+    static func hasControlCharacter(_ text: String) -> Bool { text.unicodeScalars.contains { $0.properties.generalCategory == .control } }
+
     /// What is wrong with the name of a profile, wherever it was given; nil when nothing is.
     static func problem(ofProfile name: String) -> String? {
         // #61: empty value expresses no intent — mirror --url-endswith "".
@@ -344,7 +346,7 @@ struct TargetOptions: ParsableArguments {
         // #65: cap length so a typo can't produce a 1MB stderr line.
         if name.count > 256 { return "name too long (\(name.count) chars; limit 256). Real Safari profile names are short." }
         // #63 + #65: reject control chars / ANSI escapes at the boundary.
-        if name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+        if hasControlCharacter(name) {
             return "contains control characters; use printable Unicode only."
         }
         return nil

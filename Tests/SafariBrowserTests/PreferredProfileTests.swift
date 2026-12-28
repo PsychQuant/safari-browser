@@ -79,6 +79,9 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         guard case .unusable = read([PreferredProfile.key: "  "]) else { return XCTFail("a blank name") }
         guard case .unusable(let reason) = read([PreferredProfile.key: "a\u{1b}[31m"]) else { return XCTFail() }
         XCTAssertEqual(reason, "SAFARI_BROWSER_PROFILE contains control characters; use printable Unicode only.")
+        guard case .unusable = read([PreferredProfile.key: "a\u{9B}2J"]) else { return XCTFail("one of the second block") }
+        // What is printed as the place is a path, or the name of the variable.
+        for origin in ["", "x", "/a\nb"] { XCTAssertEqual(read([PreferredProfile.key: "Work", PreferredProfile.originKey: origin]), Self.variable("Work"), origin) }
     }
 
     /// A test must not read the file of the person who runs it.
@@ -124,6 +127,21 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         return (code, String(decoding: said, as: UTF8.self))
     }
 
+    /// What a command writes to standard error itself.
+    private func stderr(_ body: () async -> Void) async throws -> String {
+        let file = home.appendingPathComponent("stderr-\(UUID().uuidString)")
+        let descriptor = open(file.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else { throw POSIXError(.EIO) }
+        fflush(nil)
+        let saved = dup(STDERR_FILENO)
+        defer { close(saved); close(descriptor) }
+        dup2(descriptor, STDERR_FILENO)
+        await body()
+        fflush(nil)
+        dup2(saved, STDERR_FILENO)
+        return try String(contentsOf: file, encoding: .utf8)
+    }
+
     // spectra-scenario: preferred-profile / A command without --profile uses the preferred one / the window in front is of another profile
     func testAClickGoesToTheWindowOfThePreferredProfile() async throws {
         for (environment, file) in [([PreferredProfile.key: "Work"], nil), ([:], #"{"profile": "Work"}"#)] as [([String: String], String?)] {
@@ -142,16 +160,18 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         let ran = try await run(["click", "#go"], [PreferredProfile.key: "School"], on: fake)
         XCTAssertNotEqual(ran.code, 0)
         XCTAssertTrue(fake.scripts.allSatisfy(PinFakeSafari.isEnumeration), fake.transcript)
-        XCTAssertTrue(ran.stderr.hasSuffix("note: only the windows of the profile \"School\" were looked at, because SAFARI_BROWSER_PROFILE names it. "
+        XCTAssertTrue(ran.stderr.hasPrefix("note: only the windows of the profile \"School\" were looked at, because SAFARI_BROWSER_PROFILE names it. "
             + "--profile takes another one for this command, and an empty SAFARI_BROWSER_PROFILE takes all.\n"), ran.stderr)
+        XCTAssertFalse(CommandDispatch.withoutLeadingNotes(ran.stderr).contains("note: only"), "it is no part of the error of a step")
         let typed = try await run(["click", "#go", "--profile", "School"], [PreferredProfile.key: "Work"], on: PinFakeSafari())
         XCTAssertNotEqual(typed.code, 0)
         XCTAssertFalse(typed.stderr.contains("note: only the windows"), typed.stderr)
         // A list without a row is no error, and says why it is empty.
         for (words, noted) in [(["documents", "--json"], true), (["documents", "--json", "--profile", "School"], false)] {
-            let listed = try await run(words, [PreferredProfile.key: "School"], on: PinFakeSafari())
-            XCTAssertEqual(listed.code, 0, listed.stderr)
-            XCTAssertEqual(listed.stderr.contains("note: only the windows of the profile \"School\""), noted, listed.stderr)
+            var code: Int32?
+            let said = try await stderr { code = try? await self.run(words, [PreferredProfile.key: "School"], on: PinFakeSafari()).code }
+            XCTAssertEqual(code, 0, said)
+            XCTAssertEqual(said.contains("note: only the windows of the profile \"School\""), noted, said)
         }
         // Text after `--` is no flag.
         let text = try await run(["fill", "#q", "--", "--profile"], [PreferredProfile.key: "School"], on: PinFakeSafari())
@@ -273,6 +293,14 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
                 _ = try await exec(steps, flags, daemon: { sent = $1.map(\.args); shared = $0.daemonEnvelope(steps: $1, environment: [:])["targetArgs"] as? [String]; return "[]" })
                 XCTAssertEqual(sent, [own[0], own[1] + (profile.map { ["--profile", $0] } ?? []), own[2]], "\(setting)")
                 XCTAssertEqual(shared, ["--profile", profile ?? "Home"])
+            }
+        }
+        // An empty list would not say what was left out. With the `--profile` of the run nothing has to be said.
+        for (flags, taken) in [([], false), (["--profile", "Home"], true)] {
+            try await PreferredProfile.$setting.withValue(Self.variable("Work")) {
+                var asked = false
+                _ = try await exec(#"[{"cmd": "documents"}]"#, flags, daemon: { _, _ in asked = true; return "[]" })
+                XCTAssertEqual(asked, taken)
             }
         }
         // As a word, these would not be the name any more.
