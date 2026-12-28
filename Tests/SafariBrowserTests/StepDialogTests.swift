@@ -414,11 +414,11 @@ final class StepDialogTests: XCTestCase {
         XCTAssertThrowsError(try NamedScript(script("$sitte"))) { XCTAssertTrue("\($0)".contains("sitte"), "\($0)") }
         let named = try NamedScript(script("$site"))
         let bad = try named.values(arguments: ["site=forms.example"], fromEnvironment: [], environment: [:])
-        do { try await named.check(bad); XCTFail("found only when the step runs") } catch { XCTAssertTrue("\(error)".contains("'from'"), "\(error)") }
+        do { try await named.check(bad); XCTFail("found only when the step runs") } catch { XCTAssertTrue(error.localizedDescription.contains("'from'"), "\(error)") }
         try await named.check(try named.values(arguments: ["site=https://forms.example"], fromEnvironment: [], environment: [:]))
         // One that waits for the result of a step does not hide the others.
         let captured = try NamedScript(Data(##"{"params": {"site": {}}, "steps": [{"cmd": "get title", "var": "t"}, {"cmd": "click", "args": ["#a"], "dialog": {"from": "$site", "message": "$t", "button": "OK"}}]}"##.utf8))
-        do { try await captured.check(try captured.values(arguments: ["site=forms.example"], fromEnvironment: [], environment: [:])); XCTFail("found only when the step runs") } catch { XCTAssertTrue("\(error)".contains("'from'"), "\(error)") }
+        do { try await captured.check(try captured.values(arguments: ["site=forms.example"], fromEnvironment: [], environment: [:])); XCTFail("found only when the step runs") } catch { XCTAssertTrue(error.localizedDescription.contains("'from'"), "\(error)") }
         XCTAssertTrue(ScriptCommand.Run.stopped([.init(cmd: "click", onError: .continue)], [.error(step: 0, code: "dialogNotPressed", message: "")]))
         XCTAssertTrue(ScriptCommand.Run.stopped([.init(cmd: "click", onError: .continue)], [.error(step: 0, code: "dialogNotOver", message: "")]))
     }
