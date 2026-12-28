@@ -313,6 +313,8 @@ final class BlockingDialogGate: @unchecked Sendable {
             case .unprobed where !warnedUnavailable && !reused && !lookup.limited:
                 warnedUnavailable = true
                 lines.append(BlockingDialogWarning.unmappableLine(windowKey: key) + "\n")
+            case .present(let dialog) where named[key] != dialog:
+                named[key] = nil  // the one that was named has gone
             case .clear:
                 named[key] = nil
             case .present, .accessibilityDenied, .unprobed:

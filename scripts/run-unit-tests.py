@@ -170,6 +170,7 @@ class Look(threading.Thread):
         self.late = False    # the limit has passed before it was done
         self.interrupted = False
         self.error = None
+        self.ended = threading.Event()  # a `join` that was interrupted can take the thread for ended in some versions of Python
 
     def take(self):
         """Evidence only: it takes a limited time, and whether it works decides nothing. Ctrl-C ends it, and the run is
@@ -180,8 +181,7 @@ class Look(threading.Thread):
             except OSError as error:
                 self.error = f'{type(error).__name__}: {error}'
             self.start()
-            self.join(LOOK_LIMIT)
-            self.late = self.is_alive()
+            self.late = not self.wait(LOOK_LIMIT)
         except RuntimeError as error:  # no thread could be started
             self.error = f'{type(error).__name__}: {error}'
         except KeyboardInterrupt:
@@ -194,19 +194,21 @@ class Look(threading.Thread):
         self.over = True
         if self.sample is not None and self.sample.poll() is None:
             self.sample.kill()
-        if self.interrupted:
-            try:
-                self.join(GRACE)  # it has nothing to wait for any more
-            except RuntimeError:
-                pass  # it was interrupted before the thread had begun
+        if self.interrupted and self.ident is not None:  # not before the thread had begun
+            self.wait(GRACE)  # it has nothing to wait for any more
         if self.folder is not None:
             shutil.rmtree(self.folder, ignore_errors=True)
+
+    def wait(self, limit):
+        return self.ended.wait(limit)
 
     def run(self):
         try:
             self.read()
         except Exception as error:
             self.error = f'{type(error).__name__}: {error}'
+        finally:
+            self.ended.set()
 
     def left(self):
         return max(self.until - time.monotonic(), .01)
@@ -269,9 +271,9 @@ class Look(threading.Thread):
             missing.append('no call stack of ' + ', '.join(f'{pid} ({why or unknown})' for pid, why in list(self.unread.items())))
         if self.error is not None:
             missing.append(self.error)
-        elif self.interrupted:
+        if self.interrupted:
             missing.append('interrupted')
-        elif self.late:
+        elif self.late and self.error is None:
             missing.append(f'not in {LOOK_LIMIT} s')
         if missing:
             said += f'What its processes were doing could not all be read: {"; ".join(missing)}.\n'

@@ -655,7 +655,7 @@ final class NamedScriptTests: XCTestCase {
         }
         // `find` quotes what it searched for, for a shell.
         for (secret, searched) in [("it's  not 'here'\n", "it's  not 'here'"), (#"a\b'c"#, #"a\\b'c"#), ("\u{0301}it's", "\u{0301}it's"), ("caf\u{E9}'s", "caf\u{E9}'s"), ("cafe\u{301}'s", "cafe\u{301}'s")] {
-            let said = ScriptSecrets([secret, "caf\u{E9}'s", "cafe\u{301}'s"]).redacted("find text \(searched.singleQuotedForShell): no element has it")
+            let said = ScriptSecrets(["caf\u{E9}'s", "cafe\u{301}'s", secret]).redacted("find text \(searched.singleQuotedForShell): no element has it")
             XCTAssertEqual(Array(said.unicodeScalars), Array("find text '(secret)': no element has it".unicodeScalars), "\(secret.debugDescription): \(said)")
         }
     }

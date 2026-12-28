@@ -378,7 +378,7 @@ class UnitRunnerTests(unittest.TestCase):
         runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(child.kill)
         passer=runner.Passer(os.open(os.devnull,os.O_WRONLY)); passer.start()
         with unittest.mock.patch.object(runner,'processes',side_effect=ValueError('the list of processes is not complete')), \
-             unittest.mock.patch.object(runner.Look,'join',side_effect=[KeyboardInterrupt,None]), \
+             unittest.mock.patch.object(runner.Look,'wait',side_effect=[KeyboardInterrupt,None]), \
              unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',self.temporary()):
             self.assertEqual(runner.end_run(child,'no output for 1 s',['one\n'],'',passer),130)
         os.close(passer.descriptor)

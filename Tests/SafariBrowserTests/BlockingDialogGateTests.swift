@@ -112,6 +112,11 @@ final class BlockingDialogGateTests: XCTestCase {
         nothing = true; _ = gate.check(.id(2838), forceRefresh: true); nothing = false
         for _ in 1...2 { _ = gate.check(.id(2838), forceRefresh: true) }
         XCTAssertEqual(stderr.lines.count, 4, "a second one that is alike: \(stderr.lines)")
+        // Another one was seen in between, without a timeout.
+        var clock = 0.0
+        let (between, heard) = makeGate(probe: { _ in .present(open) }, now: { clock })
+        for (dialog, ranOut) in [(sample, false), (other, false), (sample, true), (sample, true)] { open = dialog; clock += 10; _ = between.check(.id(1), forceRefresh: ranOut) }
+        XCTAssertEqual(heard.lines.count, 2, "the second one that is alike: \(heard.lines)")
         // Without a timeout nothing more is named, also when the first one has gone.
         let (plain, said) = makeGate(probe: { _ in nothing ? .clear : .present(open) })
         _ = plain.check(.id(1)); nothing = true; _ = plain.check(.id(1), forceRefresh: true); nothing = false; _ = plain.check(.id(2))
