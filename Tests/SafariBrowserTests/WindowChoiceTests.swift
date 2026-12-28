@@ -53,8 +53,9 @@ final class WindowChoiceTests: XCTestCase {
     // spectra-scenario: document-targeting / Several windows need a target / each command without a target
     func testEachCommandWithoutATargetIsStopped() async throws {
         // `screenshot` asks for its permission, and for a desktop that is not locked, before it looks for a window.
-        setenv("SAFARI_BROWSER_SKIP_SR_PREFLIGHT", "1", 1)
-        defer { unsetenv("SAFARI_BROWSER_SKIP_SR_PREFLIGHT") }
+        let skip = "SAFARI_BROWSER_SKIP_SR_PREFLIGHT", before = ProcessInfo.processInfo.environment[skip]
+        setenv(skip, "1", 1)
+        defer { if let before { setenv(skip, before, 1) } else { unsetenv(skip) } }
         let hasDesktop = (try? GUISession.live.requireAvailable()) != nil
         for words in Self.stopped where hasDesktop || words[0] != "screenshot" {
             let (error, fake) = try await run(words)
@@ -144,7 +145,8 @@ final class WindowChoiceTests: XCTestCase {
                                     ("", Self.one, "did not say which windows"), ("2", Self.one, "did not say which windows"), ("ids:missing value,", Self.one, "did not say which windows"), ("ids:4711,,", Self.one, "did not say which windows"), ("ids:0,", Self.one, "did not say which windows"), ("ids:4711,-1,", Self.one, "did not say which windows"),
                                     ("ids:4711,4711,", Self.one, "did not say which windows"), ("ids:4711,9223372036854775808,", Self.one, "did not say which windows"),
                                     // It is not known which of the two has no id now.
-                                    ("ids:4711,9,", Self.one + [(0, "", [])], "one of them was not found again")] {
+                                    ("ids:4711,9,", Self.one + [(0, "", [])], "one of them was not found again"),
+                                    ("ids:4711,9,", Self.one + [(9, "", []), (0, "", [])], "one of them was not found again")] {
             let fake = PinFakeSafari(windows: left)
             let sent = Sent()
             do {

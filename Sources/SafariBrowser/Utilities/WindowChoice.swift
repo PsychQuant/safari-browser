@@ -42,8 +42,8 @@ enum WindowChoice {
         let all = try await SafariBridge.listAllWindows(), windows = all.filter { !$0.tabs.isEmpty }
         // The others are windows without a tab. When one that was there is not any more, the one that is left may not be the
         // one that was in front, also when another window has opened in its place.
-        // One that has no id the second time counts as gone: it is not known which it is.
-        let now = Set(all.compactMap(\.windowID)), areThere = now.isSuperset(of: before)
+        // Each has to have its id: of one without it, it is not known which it is.
+        let now = all.compactMap(\.windowID), areThere = now.count == all.count && Set(now).isSuperset(of: before)
         guard windows.count > 1 || !areThere else { return windows.first?.windowID }
         throw WindowNotNamed(use: use, windows: windows.map { .init(id: $0.windowID, index: $0.windowIndex, profile: $0.profile, tabs: $0.tabs.count) })
     }
