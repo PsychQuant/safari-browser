@@ -18,11 +18,15 @@ final class WindowSpacesTests: XCTestCase {
         XCTAssertTrue(ids.contains { SafariBridge.windowSpaces(1, Int($0)) != nil })
         XCTAssertNotNil(SafariBridge.shownSpaces())
         XCTAssertNil(WindowSpaces.of(CGWindowID.max), "no window has this number")
-        // With 1 and 4 a window on the screen has a Space all the same, and one that no display shows has none. No test can make
-        // such a window, so a stand-in for the call answers with what it was asked: the kinds and the window.
+    }
+
+    /// With 1 and 4 a window on the screen has a Space all the same, and one that no display shows has none. No test can make
+    /// such a window, so a stand-in for the call keeps what it was asked: the kinds and the windows.
+    // spectra-scenario: human-emulation / The Space of a window is read / a window on the screen
+    func testTheSpacesThatNoDisplayShowsAreAskedForToo() {
         XCTAssertEqual(WindowSpaces.of(42) { _, kinds, windows in
-            Unmanaged.passRetained([NSNumber(value: kinds), (windows as NSArray)[0]] as CFArray)
-        }, [7, 42], "with the Spaces that no display shows (2)")
+            Unmanaged.passRetained((kinds == 7 && windows as NSArray == [42] ? [5, 9] : []) as CFArray)
+        }, [5, 9])
         XCTAssertNil(WindowSpaces.of(43) { _, _, _ in Unmanaged.passRetained([] as CFArray) }, "none is named")
         XCTAssertNil(WindowSpaces.of(43) { _, _, _ in nil }); XCTAssertNil(WindowSpaces.of(43, read: nil), "a macOS without the call")
     }

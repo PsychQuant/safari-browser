@@ -215,6 +215,11 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
             let read = try await run(["get", "value", "#x"], on: page, trims: false)
             XCTAssertNil(read.error, "\(value): \(says(read.error))"); XCTAssertTrue(read.prints == prints + "\n", "\(value): \(read.prints.prefix(40))")
         }
+        // A number does not depend on what the page made of `Array`: the value of a list item is one.
+        let page = makePage(); _ = page.evaluate("Array.isArray = 1; text = 7")
+        let number = try await run(["get", "value", "#x"], on: page, trims: false)
+        XCTAssertNil(number.error, says(number.error)); XCTAssertEqual(Double(number.prints.trimmingCharacters(in: .newlines)), 7, number.prints)
+        XCTAssertEqual(page.evaluate(PageAnswer.arrayAsText("1, 'a'")), "a", "one expression, whatever stands in it")
     }
 
     /// Safari answers nothing for a value that is too large as well. Such a one is read in parts now.

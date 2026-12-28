@@ -12,9 +12,9 @@ enum PageAnswer {
     }
 
     /// The value of a custom element can be an array. Its first item can begin with a mark, so it is made the text that Safari
-    /// writes for it, before it is marked, measured or read in parts (#570).
+    /// writes for it, before it is marked, measured or read in parts (#570). Nothing of the page is used for a text or a number.
     static func arrayAsText(_ code: String) -> String {
-        "(function(v){ return typeof v !== 'string' && Array.isArray(v) ? Array.prototype.join.call(v, ', ') : v; })(\(code))"
+        "(function(v){ return typeof v === 'object' && Array.isArray(v) ? Array.prototype.join.call(v, ', ') : v; })((\(code)))"
     }
 
     /// What the code answered, or nil when the page said nothing. What it threw is the error of the command. By scalars: a

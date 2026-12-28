@@ -86,9 +86,15 @@ In each case the file holds what was written.
 - **THEN** the exit status is 130, and stderr says that some of the processes may still run
 ##### Example: Ctrl-C, and nobody reads the output
 
-- **GIVEN** the same, and a reader that keeps the output of the runner open and does not read it
+- **GIVEN** the same, and a reader that keeps the output of the runner open and does not read it, while its stderr is read
 - **WHEN** Ctrl-C comes while the call stacks are read
 - **THEN** the runner ends with status 130 and does not wait for the reader, and stderr says in which file the whole output is
+
+##### Example: Ctrl-C while the call stacks are cleaned up
+
+- **GIVEN** the same run, whose call stacks were read
+- **WHEN** Ctrl-C comes while the folder that they were read into is deleted
+- **THEN** the processes of the run are ended, the whole output is kept, and the exit status is 130
 
 ##### Example: the processes cannot be listed, and swift ends
 

@@ -653,6 +653,9 @@ final class NamedScriptTests: XCTestCase {
             let results = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(run.output.utf8)) as? [[String: Any]])
             XCTAssertEqual(results.dropFirst().map { $0["value"] as? String }, ["[(secret)", "(secret)"], "\(secret.debugDescription): \(run.output)")
         }
+        // `find` quotes what it searched for, for a shell.
+        let quoted = "it's  not 'here'\n"
+        XCTAssertEqual(ScriptSecrets([quoted]).redacted("find text \(quoted.trimmingCharacters(in: .newlines).singleQuotedForShell): no element has it"), "find text '(secret)': no element has it")
     }
 
     /// A page can answer with the JSON of a text that has JSON in it (#570).
@@ -813,6 +816,10 @@ final class NamedScriptTests: XCTestCase {
         }
         XCTAssertTrue(own.steps.isEmpty, "\(own.steps)")
         XCTAssertTrue(run.output.contains("The words of the step, with the captured values put in, contain the value of `pw`"), run.output)
+        // Nor does the name of the parameter when only the run shows it.
+        try write("captured", ##"{"params": {"hunter2pw": {"secret": true}}, "steps": [{"cmd": "js", "args": ["return $hunter2pw"], "var": "u"}, {"cmd": "fill", "args": ["#p", "$u", "--first-match"]}]}"##, to: project)
+        let named = try await Machine().run("captured", ["--arg-env", "hunter2pw=PASSWORD", "--window-id", "4711"], in: library(), environment: environment)
+        XCTAssertTrue(named.output.contains("contain the value of `(secret)pw`"), named.output); XCTAssertFalse(named.output.contains("hunter2"), named.output)
         // Neither the command that is quoted nor the name of the parameter shows it, and a text that is not quite the secret is none.
         for (name, secret, step) in [("pw", "1000", #"{"cmd": "wait 1000"}"#), ("pin1000", "1000", #"{"cmd": "wait", "args": ["1000"]}"#), ("cauchy", "cauchy", #"{"cmd": "wait", "args": ["1000", "--jitter", "cauchy"]}"#)] {
             try write("shown", #"{"params": {"\#(name)": {"secret": true}}, "steps": [\#(step)]}"#, to: project)

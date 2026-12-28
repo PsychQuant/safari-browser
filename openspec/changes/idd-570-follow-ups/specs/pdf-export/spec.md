@@ -35,9 +35,8 @@ The runner SHALL retain bounded escaped action traces after the subprocess compl
 - **WHEN** `pdf` runs without `--allow-hid`
 - **THEN** it fails before anything is done, and stderr suggests the command with it
 
-##### Example: the command that is suggested
+##### Example: what is suggested
 
-- **GIVEN** a path with a space, a quote, a backtick, `$(…)` or a `-` in front
-- **WHEN** the suggested command is given to a shell
-- **THEN** `pdf` gets `--allow-hid`, `--` and that path, and nothing of the path is run (#570)
-- **AND** for a path with a line break the line has the word `FILE`
+- **GIVEN** `pdf --profile Work page.pdf`
+- **WHEN** it runs
+- **THEN** stderr says to run the same command again with `--allow-hid`, and prints no command without the flags that name the window (#570)

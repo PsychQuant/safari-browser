@@ -77,31 +77,14 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         } catch { XCTAssertTrue(String(describing: error).contains("--allow-hid")) }
     }
 
-    /// The command that is suggested can be copied: whatever is in the path, a shell gives `pdf` that path (#570).
-    // spectra-scenario: pdf-export / PDF export requires --allow-hid / the command that is suggested
-    func testTheSuggestedCommandNamesThePathWhateverIsInIt() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("suggested-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        // Stands in for the program: it prints each of its arguments on a line.
-        FileManager.default.createFile(atPath: folder.appendingPathComponent("safari-browser").path, contents: Data("#!/bin/sh\nprintf '%s\\n' \"$@\"\n".utf8), attributes: [.posixPermissions: 0o755])
-        for path in ["a.pdf", "my file.pdf", #"say "hi".pdf"#, "it's.pdf", "$(touch x)`id`.pdf", "-a.pdf"] {
-            let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
-            err.start()
-            do { try await PdfCommand.parse(["--", path]).run(); XCTFail("without --allow-hid") } catch {}
-            let said = err.stop()
-            let line = try XCTUnwrap(said.split(separator: "\n").first { $0.contains("safari-browser pdf --allow-hid") }, said)
-            let shell = Process(), pipe = Pipe()
-            shell.executableURL = URL(fileURLWithPath: "/bin/sh"); shell.standardOutput = pipe
-            shell.arguments = ["-c", line.trimmingCharacters(in: .whitespaces)]
-            shell.environment = ["PATH": folder.path + ":/usr/bin:/bin"]; shell.currentDirectoryURL = folder
-            try shell.run(); shell.waitUntilExit()
-            XCTAssertEqual(String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), "pdf\n--allow-hid\n--\n\(path)\n")
-        }
+    /// It would be another command without the flags that name the window (#570).
+    // spectra-scenario: pdf-export / PDF export requires --allow-hid / what is suggested
+    func testNoCommandWithoutItsWindowIsSuggested() async throws {
         let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
         err.start()
-        do { try await PdfCommand.parse(["two\nlines.pdf"]).run(); XCTFail("without --allow-hid") } catch {}
-        XCTAssertTrue(err.stop().contains("pdf --allow-hid -- FILE\n"), "a line break cannot stand in a line that is copied")
+        do { try await PdfCommand.parse(["--profile", "Work", "$(id).pdf"]).run(); XCTFail("without --allow-hid") } catch {}
+        let said = err.stop()
+        XCTAssertTrue(said.contains("Run the same command again with --allow-hid"), said); XCTAssertFalse(said.contains(".pdf"), said)
     }
 
     func testPreflightCountsDanglingLinkAsExistingAndRejectsDirectoryOrNUL() throws {

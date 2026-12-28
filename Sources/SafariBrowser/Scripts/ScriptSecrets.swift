@@ -6,8 +6,9 @@ import Foundation
 struct ScriptSecrets: Sendable {
     static let mark = "(secret)"
     private let forms: [String]
-    /// The same and the text of a dialog, which is shown on one line with one space for each run of them (#570). It is taken
-    /// out of what is written, and makes no word of a step a secret: `a b` is not the secret `a  b`.
+    /// The same, the text of a dialog, which is shown on one line with one space for each run of them, and a word in the
+    /// single quotes of the shell, as `find` quotes what it searched for (#570). They are taken out of what is written, and
+    /// make no word of a step a secret: `a b` is not the secret `a  b`.
     private let shown: [String]
     /// The parameters that the values belong to, where there are some.
     private let named: [String: String]
@@ -17,7 +18,10 @@ struct ScriptSecrets: Sendable {
     init(_ values: [String], named: [String: String] = [:]) {
         self.named = named
         forms = Self.written(values.flatMap(Self.asGivenBack))
-        shown = Self.written(values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] })
+        shown = Self.written(values.flatMap {
+            let all = Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)]
+            return all + all.map { String($0.singleQuotedForShell.dropFirst().dropLast()) }
+        })
     }
 
     /// The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with the
@@ -46,10 +50,10 @@ struct ScriptSecrets: Sendable {
     var isEmpty: Bool { forms.isEmpty }
 
     /// Whose value is in the words of a step that cannot take one, for its error; "" when none is. A script can have it in its
-    /// own words, where nobody would look for a secret (#570). A name can have the value in it as well.
+    /// own words, where nobody would look for a secret (#570). A name can have the value in it as well: whoever shows the error takes the values out of it.
     func whose(_ words: [String], in place: String) -> String {
         let names = named.filter { parameter in words.contains(where: ScriptSecrets([parameter.value]).isIn) }.keys.sorted()
-        return names.isEmpty ? "" : ". \(place) contain the value of \(names.map { "`\(redacted($0))`" }.joined(separator: " and "))"
+        return names.isEmpty ? "" : ". \(place) contain the value of \(names.map { "`\($0)`" }.joined(separator: " and "))"
     }
 
     func isIn(_ text: String) -> Bool { forms.contains { text.range(of: $0, options: .literal) != nil } }

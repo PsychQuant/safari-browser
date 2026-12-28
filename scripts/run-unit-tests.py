@@ -486,7 +486,10 @@ def end_run(child, why, lines, rest, passer, output=None, events=None):
     # Nobody can see how a run without a reader goes on, so that one is ended at once.
     look = Look(child.pid) if alive and passer.failure is None else None
     if look:
-        look.take()
+        try:
+            look.take()
+        except KeyboardInterrupt:  # a second one, or while it cleaned up
+            look.interrupted = True
     # First the processes, then the words: writing can fail or block.
     left = '' if end_processes(child, (look.begun or None) if look else {}) else ' The processes could not be listed, so some of them may still run.'
     doing = look.words() if look else ''

@@ -385,7 +385,7 @@ class UnitRunnerTests(unittest.TestCase):
 
     # spectra-scenario: unit-tests / A test never returns / Ctrl-C, and nobody reads the output
     def test_an_interrupted_run_does_not_wait_for_a_reader(self):
-        """The reader keeps the pipe open and does not read. The thread of the look had not begun when Ctrl-C came."""
+        """The reader keeps the pipe open and does not read. Ctrl-C comes before the thread of the look has begun."""
         runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(child.kill)
         reads,writes=os.pipe(); self.addCleanup(os.close,writes)
         os.set_blocking(writes,False)
@@ -394,13 +394,22 @@ class UnitRunnerTests(unittest.TestCase):
                 while True: os.write(writes,b'x'*size)
         os.set_blocking(writes,True)
         passer=runner.Passer(writes); passer.lines.put('one\n'); passer.start(); self.addCleanup(passer.join); self.addCleanup(os.close,reads)
-        with unittest.mock.patch.object(runner.Look,'join',side_effect=[KeyboardInterrupt,RuntimeError('cannot join thread before it is started')]), \
+        with unittest.mock.patch.object(runner.Look,'start',side_effect=KeyboardInterrupt), \
              unittest.mock.patch.object(runner,'GRACE',.2), \
              unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',self.temporary()):
             status=[]; ends=threading.Thread(target=lambda: status.append(runner.end_run(child,'no output for 1 s',['one\n'],'',passer)),daemon=True)
             ends.start(); ends.join(60)
             self.assertEqual(status,[130]); self.assertTrue(passer.is_alive(),'the output is still not read')
         self.assertIn('The whole output is in ',said.getvalue())
+
+    # spectra-scenario: unit-tests / A test never returns / Ctrl-C while the call stacks are cleaned up
+    def test_an_interrupt_while_it_cleans_up_ends_the_run_too(self):
+        runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(child.kill)
+        passer=runner.Passer(os.open(os.devnull,os.O_WRONLY)); passer.start(); self.addCleanup(os.close,passer.descriptor); folder=self.temporary()
+        with unittest.mock.patch.object(runner.Look,'read'), unittest.mock.patch.object(runner.shutil,'rmtree',side_effect=KeyboardInterrupt), \
+             unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',folder):
+            self.assertEqual(runner.end_run(child,'no output for 1 s',['one\n'],'',passer),130)
+        self.assertEqual(child.wait(timeout=60),-signal.SIGKILL); self.assertIn('The whole output is in ',said.getvalue())
 
     # spectra-scenario: unit-tests / A test never returns / one of the call stacks cannot be read
     def test_the_call_stacks_that_could_be_read_are_kept(self):

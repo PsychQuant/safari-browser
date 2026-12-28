@@ -112,6 +112,10 @@ final class BlockingDialogGateTests: XCTestCase {
         nothing = true; _ = gate.check(.id(2838), forceRefresh: true); nothing = false
         for _ in 1...2 { _ = gate.check(.id(2838), forceRefresh: true) }
         XCTAssertEqual(stderr.lines.count, 4, "a second one that is alike: \(stderr.lines)")
+        // Without a timeout nothing more is named, also when the first one has gone.
+        let (plain, said) = makeGate(probe: { _ in nothing ? .clear : .present(open) })
+        _ = plain.check(.id(1)); nothing = true; _ = plain.check(.id(1), forceRefresh: true); nothing = false; _ = plain.check(.id(2))
+        XCTAssertEqual(said.lines.count, 1, "no call ran out of time: \(said.lines)")
     }
 
     func testNoWarningWhenNoDialog() {
