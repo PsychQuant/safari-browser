@@ -109,7 +109,7 @@ else
 fi
 
 churn & CHURN_PID=$!
-T=$($SB js --large "document.title" --url csp-strict-page 2>&1)
+T=$($SB js --large "document.title" --url Tests/Fixtures/csp-strict-page 2>&1)
 wait $CHURN_PID
 if [ "$T" = "CSP Strict Test Page" ]; then
     pass "js --large chunked read hits the ORIGINAL tab despite z-order churn"
@@ -120,7 +120,7 @@ fi
 echo "## cross-target discrimination under churn"
 churn & CHURN_PID=$!
 TA=$($SB js "document.title" --url test-page 2>&1)
-TB=$($SB js "document.title" --url csp-strict-page 2>&1)
+TB=$($SB js "document.title" --url Tests/Fixtures/csp-strict-page 2>&1)
 wait $CHURN_PID
 if [ "$TA" = "Safari Browser Test Page" ] && [ "$TB" = "CSP Strict Test Page" ]; then
     pass "two interleaved targets each get their own tab's result"
@@ -136,7 +136,7 @@ echo "## dangle → bounded retry (#78 smoke)"
 # the first invocation is a test failure.
 $SB close --url Tests/Fixtures/csp-strict-page 2>/dev/null
 $SB open --foreground --new-window --allow-unscoped-window "$PAGE_B" 2>/dev/null
-R=$($SB js "1+1" --url csp-strict-page 2>&1); RC=$?
+R=$($SB js "1+1" --url Tests/Fixtures/csp-strict-page 2>&1); RC=$?
 if [ "$RC" -eq 0 ] && [ "$R" = "2" ]; then
     pass "open → immediate js on --url target (auto-retry, no manual fallback)"
 else
@@ -149,7 +149,7 @@ echo "## missing-target fail-closed: no silent wrong-tab result"
 # latter needs sub-roundtrip timing injection and is pinned by unit tests
 # on urlGuardClause / isTargetDangleError instead.
 $SB close --url Tests/Fixtures/csp-strict-page 2>/dev/null
-ERR=$($SB js "document.title" --url csp-strict-page 2>&1); RC=$?
+ERR=$($SB js "document.title" --url Tests/Fixtures/csp-strict-page 2>&1); RC=$?
 if [ "$RC" -ne 0 ] && ! echo "$ERR" | grep -q "Safari Browser Test Page"; then
     pass "missing target errors instead of answering from another tab"
 else

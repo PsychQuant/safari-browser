@@ -141,7 +141,9 @@ final class WindowChoiceTests: XCTestCase {
         for (ids, left, said) in [("ids:5822,4711,", Self.one, "one of them closed just now"), ("ids:5822,4711,9,", Self.one + [(9, "", [])], "one of them closed just now"),
                                     // Another window has opened in the place of the one that closed.
                                     ("ids:5822,4711,", Self.one + [(9, "", [])], "one of them closed just now"), ("ids:4711,5822,", [], "one of them closed just now"),
-                                    ("", Self.one, "did not say which windows"), ("2", Self.one, "did not say which windows"), ("ids:missing value,", Self.one, "did not say which windows")] {
+                                    ("", Self.one, "did not say which windows"), ("2", Self.one, "did not say which windows"), ("ids:missing value,", Self.one, "did not say which windows"), ("ids:4711,,", Self.one, "did not say which windows"),
+                                    // It is not known which of the two has no id now.
+                                    ("ids:4711,9,", Self.one + [(0, "", [])], "one of them closed just now")] {
             let fake = PinFakeSafari(windows: left)
             let sent = Sent()
             do {
@@ -182,16 +184,6 @@ final class WindowChoiceTests: XCTestCase {
             } catch { XCTAssertTrue(error.localizedDescription.contains("window id 77 (front window)"), "\(words): \(error.localizedDescription)") }
             XCTAssertFalse(sent.all.contains { $0.contains("window id 4711") }, "\(sent.all)")
         }
-        // A window whose id the second answer leaves out has not closed.
-        let fake = PinFakeSafari(windows: Self.one + [(0, "", [])])
-        let named = try await WindowChoice.$isRequired.withValue(true) {
-            try await fake.drive {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ $0 == WindowChoice.idsScript ? "ids:4711,9," : try fake.respond($0) }) {
-                    try await WindowChoice.check(try TargetOptions.parse([]), for: .window)
-                }
-            }
-        }
-        XCTAssertEqual(named, 4711)
     }
 
     // spectra-scenario: document-targeting / Several windows need a target / open under a preferred profile

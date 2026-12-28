@@ -34,17 +34,17 @@ enum WindowChoice {
     static func check(_ target: TargetOptions, for use: Use = .page) async throws -> Int? {
         guard isRequired, !target.hasExplicitTarget, target.tabInWindow == nil, target.resolveProfile()?.isEmpty != false else { return nil }
         let answer = try await SafariBridge.runAppleScript(idsScript).trimmingCharacters(in: .whitespacesAndNewlines)
-        let fields = answer.dropFirst("ids:".count).split(separator: ","), before = fields.compactMap { Int($0) }
-        guard answer.hasPrefix("ids:"), before.count == fields.count else {
+        guard answer.range(of: "^ids:(-?[0-9]+,)*$", options: .regularExpression) != nil else {
             throw SafariBrowserError.appleScriptFailed("Safari did not say which windows it has, so nothing was done")
         }
+        let before = answer.dropFirst("ids:".count).split(separator: ",").compactMap { Int($0) }
         guard before.count > 1 else { return before.first { $0 > 0 } }
         let all = try await SafariBridge.listAllWindows(), windows = all.filter { !$0.tabs.isEmpty }
         // The others are windows without a tab. When one that was there is not any more, the one that is left may not be the
         // one that was in front, also when another window has opened in its place.
-        let now = Set(all.compactMap(\.windowID)), missing = before.filter { $0 > 0 && !now.contains($0) }
-        // One that the second answer has without its id may be one of these.
-        guard windows.count > 1 || missing.count > all.filter({ $0.windowID == nil }).count else { return windows.first?.windowID }
+        // One that has no id the second time counts as gone: it is not known which it is.
+        let now = Set(all.compactMap(\.windowID)), areThere = before.allSatisfy { $0 <= 0 || now.contains($0) }
+        guard windows.count > 1 || !areThere else { return windows.first?.windowID }
         throw WindowNotNamed(use: use, windows: windows.map { .init(id: $0.windowID, index: $0.windowIndex, profile: $0.profile, tabs: $0.tabs.count) })
     }
 }
