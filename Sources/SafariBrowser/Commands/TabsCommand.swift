@@ -62,7 +62,7 @@ struct TabsCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-        try await WindowChoice.check(target, for: .window)
+        let only = try await WindowChoice.check(target, for: .window)
         let tabs: [SafariBridge.TabInfo]
         let profile = target.resolveProfile()
         // #352 / #362: a named window (`--window-id`, `--window N`, `--profile`) goes through the resolver, which
@@ -85,7 +85,7 @@ struct TabsCommand: AsyncParsableCommand {
         } else {
             // #367: the front window is read by the id read for it, so one that closes before its tabs are read
             // is reported as closed, not as a raw -1728. A window that was the last one open is no tabs, as before.
-            let frontID = await SafariBridge.frontWindowID()
+            let front = await SafariBridge.frontWindowID(), frontID = only ?? front
             do {
                 tabs = try await SafariBridge.listFrontTabs(windowID: frontID)
             } catch where frontID != nil && Self.isObjectNotFound(error) {

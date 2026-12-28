@@ -49,10 +49,10 @@ struct TabSwitchCommand: AsyncParsableCommand {
         guard number != nil || tabArg.lowercased() == "new" else {
             throw ValidationError("Expected a tab number or 'new', got '\(tabArg)'")
         }
-        try await WindowChoice.check(documentTarget, for: .window)
+        let only = try await WindowChoice.check(documentTarget, for: .window)
         var window = try await targetWindow()
         guard let index = number else {
-            OpenedTab.report(try await SafariBridge.openNewTab(in: window, foreground: foreground), foreground: foreground)
+            OpenedTab.report(try await SafariBridge.openNewTab(in: only.map { .id($0) } ?? window, foreground: foreground), foreground: foreground)
             return
         }
 
@@ -61,8 +61,11 @@ struct TabSwitchCommand: AsyncParsableCommand {
         // come to the front is switched). Without an id (no window open, or no answer in 1 second) it stays
         // `front window`, as before.
         var frontID: Int?
-        if window == .front, let id = await SafariBridge.frontWindowID() {
-            frontID = id
+        if window == .front {
+            let front = await SafariBridge.frontWindowID()
+            frontID = only ?? front
+        }
+        if let id = frontID {
             window = .id(id)
         }
 

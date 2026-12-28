@@ -23,9 +23,9 @@ final class WindowChoiceTests: XCTestCase {
         return (said, fake)
     }
 
-    /// Only the questions how many windows there are, and which.
+    /// Only the two questions which windows there are.
     private static func askedOnlyForWindows(_ fake: PinFakeSafari) -> Bool {
-        fake.scripts.count == 2 && fake.scripts[0] == WindowChoice.countScript && PinFakeSafari.isEnumeration(fake.scripts[1])
+        fake.scripts.count == 2 && fake.scripts[0] == WindowChoice.idsScript && PinFakeSafari.isEnumeration(fake.scripts[1])
     }
 
     /// Each public command with arguments that it accepts, and what it is with several windows open.
@@ -60,7 +60,8 @@ final class WindowChoiceTests: XCTestCase {
             let (error, fake) = try await run(words)
             // The words of these two are on stderr.
             if words == ["tab", "is-marked"] || words == ["tab", "unmark"] { XCTAssertEqual(error, "exit 2", "\(words)"); XCTAssertTrue(Self.askedOnlyForWindows(fake)); continue }
-            XCTAssertTrue(Self.askedOnlyForWindows(fake), "\(words) \(fake.transcript)")
+            // Ends here: without the check, the next ones would act.
+            guard Self.askedOnlyForWindows(fake) else { return XCTFail("\(words) \(fake.transcript)") }
             XCTAssertTrue(error?.contains("Safari has 3 windows, and this command does not say which one") == true, "\(words): \(error ?? "")")
         }
     }
@@ -81,7 +82,7 @@ final class WindowChoiceTests: XCTestCase {
         for flags in [["--window", "1"], ["--window-id", "5822"], ["--url", "work.example/b1"], ["--profile", "Work"], ["--document", "1"]] {
             let (error, fake) = try await run(["click", "#a"] + flags)
             XCTAssertNil(error, "\(flags)")
-            XCTAssertFalse(fake.scripts.contains(WindowChoice.countScript), "\(flags): not asked")
+            XCTAssertFalse(fake.scripts.contains(WindowChoice.idsScript), "\(flags): not asked")
         }
         let preferred = try await run(["click", "#a"], preferred: "Work")
         XCTAssertNil(preferred.error)
@@ -92,15 +93,21 @@ final class WindowChoiceTests: XCTestCase {
         // A window without a tab, as that of the settings, is none to choose.
         let settings = try await run(["click", "#a"], windows: Self.one + [(9, "", [])])
         XCTAssertNil(settings.error)
+        // Nor when it is in front.
+        for (words, touched) in [(["tabs"], "window id 4711"), (["tab", "1"], "window id 4711"), (["tab", "new"], "window id 4711")] {
+            let behind = try await run(words, windows: [(9, "", [])] + Self.one)
+            XCTAssertNil(behind.error, "\(words)")
+            XCTAssertTrue(behind.fake.scripts.last?.contains(touched) == true, "\(words) \(behind.fake.transcript)")
+        }
         let any = try await run(["open", "https://a.example/", "--new-window", "--allow-unscoped-window"])
         XCTAssertNil(any.error)
-        XCTAssertFalse(any.fake.scripts.isEmpty || any.fake.scripts.contains(WindowChoice.countScript), any.fake.transcript)
+        XCTAssertFalse(any.fake.scripts.isEmpty || any.fake.scripts.contains(WindowChoice.idsScript), any.fake.transcript)
         // Of one profile as well.
         let same = try await run(["get", "url"], windows: Self.one + [(5822, "Home", ["https://home.example/2"])])
         XCTAssertTrue(same.error?.contains("Safari has 2 windows") == true, same.error ?? "nil")
         let replace = try await run(["open", "https://a.example/", "--replace-tab"], windows: Self.one)
         XCTAssertNil(replace.error)
-        XCTAssertEqual(replace.fake.scripts.filter { $0 == WindowChoice.countScript }.count, 1, "asked once")
+        XCTAssertEqual(replace.fake.scripts.filter { $0 == WindowChoice.idsScript }.count, 1, "asked once")
         let word = try await run(["tab", "banana"])
         XCTAssertEqual([word.error?.contains("Expected a tab number") == true, word.fake.scripts.isEmpty], [true, true])
         let list = try await run(["documents", "--json"])
@@ -131,8 +138,10 @@ final class WindowChoiceTests: XCTestCase {
 
     // spectra-scenario: document-targeting / Several windows need a target / the number of windows changes
     func testARefusalIsNotTakenBackWhenAWindowCloses() async throws {
-        for (count, left, said) in [("2", Self.one, "one of them closed just now"), ("3", Self.one + [(9, "", [])], "one of them closed just now"), ("2", [], "one of them closed just now"),
-                                    ("", Self.one, "did not say how many windows"), ("many", Self.one, "did not say how many windows")] {
+        for (ids, left, said) in [("ids:5822,4711,", Self.one, "one of them closed just now"), ("ids:5822,4711,9,", Self.one + [(9, "", [])], "one of them closed just now"),
+                                    // Another window has opened in the place of the one that closed.
+                                    ("ids:5822,4711,", Self.one + [(9, "", [])], "one of them closed just now"), ("ids:4711,5822,", [], "one of them closed just now"),
+                                    ("", Self.one, "did not say which windows"), ("2", Self.one, "did not say which windows")] {
             let fake = PinFakeSafari(windows: left)
             let sent = Sent()
             do {
@@ -140,16 +149,16 @@ final class WindowChoiceTests: XCTestCase {
                     try await fake.drive {
                         try await DaemonRequestContext.$appleScriptRunner.withValue({
                             sent.add($0)
-                            return $0 == WindowChoice.countScript ? count : try fake.respond($0)
+                            return $0 == WindowChoice.idsScript ? ids : try fake.respond($0)
                         }) {
                             var close = try CloseCommand.parse([])
                             try await close.run()
                         }
                     }
                 }
-                XCTFail("\(count): the tab that is left was closed")
-            } catch { XCTAssertTrue(error.localizedDescription.contains(said), "\(count): \(error.localizedDescription)") }
-            XCTAssertTrue(sent.all.allSatisfy { $0 == WindowChoice.countScript || PinFakeSafari.isEnumeration($0) }, "\(sent.all)")
+                XCTFail("\(ids): the tab that is left was closed")
+            } catch { XCTAssertTrue(error.localizedDescription.contains(said), "\(ids): \(error.localizedDescription)") }
+            XCTAssertTrue(sent.all.allSatisfy { $0 == WindowChoice.idsScript || PinFakeSafari.isEnumeration($0) }, "\(sent.all)")
         }
     }
 
@@ -160,7 +169,7 @@ final class WindowChoiceTests: XCTestCase {
             let (error, fake) = try await run(["open", "https://home.example/1"] + flags, preferred: "Work")
             XCTAssertNil(error, "\(flags)")
             XCTAssertTrue(fake.scripts.contains { $0.contains("window id 5822") }, "\(flags) \(fake.transcript)")
-            XCTAssertFalse(fake.scripts.contains { $0.contains("4711") || $0.contains("front window") || $0 == WindowChoice.countScript }, "\(flags) \(fake.transcript)")
+            XCTAssertFalse(fake.scripts.contains { $0.contains("4711") || $0.contains("front window") || $0 == WindowChoice.idsScript }, "\(flags) \(fake.transcript)")
             let (none, untouched) = try await run(["open", "https://home.example/1"] + flags, preferred: "School")
             XCTAssertNotNil(none, "\(flags)")
             XCTAssertTrue(untouched.scripts.allSatisfy(PinFakeSafari.isEnumeration), "\(flags) \(untouched.transcript)")
@@ -177,7 +186,7 @@ final class WindowChoiceTests: XCTestCase {
 
     // spectra-scenario: document-targeting / Several windows need a target / Safari does not answer
     func testWithoutAnAnswerNothingIsDone() async throws {
-        for script in [WindowChoice.countScript, "set windowCount to count of windows"] {
+        for script in [WindowChoice.idsScript, "set windowCount to count of windows"] {
             let fake = PinFakeSafari()
             let sent = Sent()
             var said: (any Error)?
@@ -202,7 +211,7 @@ final class WindowChoiceTests: XCTestCase {
 
     // spectra-scenario: document-targeting / Several windows need a target / the steps of a script
     func testAStepIsStoppedForItself() async throws {
-        let steps = try ScriptInterpreter.parseScript(source: ##"[{"cmd": "click", "args": ["#a"], "onError": "continue"}, {"cmd": "click", "args": ["#a", "--window-id", "5822"]}, {"cmd": "documents"}]"##, maxSteps: 9)
+        let steps = try ScriptInterpreter.parseScript(source: ##"[{"cmd": "click", "args": ["#a"], "onError": "continue"}, {"cmd": "click", "args": ["#a", "--window-id", "4711"]}, {"cmd": "documents"}]"##, maxSteps: 9)
         let fake = PinFakeSafari()
         let results = try await WindowChoice.$isRequired.withValue(true) {
             try await fake.drive { try await ScriptInterpreter(dispatcher: InProcessStepDispatcher()).runSteps(steps, target: try TargetOptions.parse([])) }

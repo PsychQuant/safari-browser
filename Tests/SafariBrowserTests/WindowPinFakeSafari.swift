@@ -116,7 +116,7 @@ final class PinFakeSafari: @unchecked Sendable {
                 .titledTabs(id: withoutIDs ? nil : $0.id, profile: $0.profile, urls: $0.tabs)
             })
         }
-        if script == WindowChoice.countScript { return "\(windows.count)" }
+        if script == WindowChoice.idsScript { return "ids:" + windows.map { "\($0.id)," }.joined() }
         if script.contains("set _id to "), let anchorError {
             let fails = lock.withLock { () -> Bool in
                 anchorFailures += 1

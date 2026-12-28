@@ -15,20 +15,35 @@ enum WindowChoice {
     /// What the command would do in the window, which decides what its error can advise.
     enum Use: Sendable { case page, window, newPage, newWindow }
 
-    static let countScript = "tell application \"Safari\" to return (count of windows) as text"
+    /// The id of each window, those without a tab among them, as `ids:4711,5822,`.
+    static let idsScript = """
+        tell application "Safari"
+            set out to "ids:"
+            repeat with n in (get id of every window)
+                set out to out & (n as text) & ","
+            end repeat
+            return out
+        end tell
+        """
 
     /// Only windows with tabs count: the settings of Safari are a window for AppleScript as well. When Safari does not
     /// answer, the error of the question is that of the command: nobody knows then which window is meant.
-    static func check(_ target: TargetOptions, for use: Use = .page) async throws {
-        guard isRequired, !target.hasExplicitTarget, target.tabInWindow == nil, target.resolveProfile()?.isEmpty != false else { return }
-        guard let count = Int(try await SafariBridge.runAppleScript(countScript).trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            throw SafariBrowserError.appleScriptFailed("Safari did not say how many windows it has, so nothing was done")
+    ///
+    /// Returns the one window with tabs when there are others without: one of these can be in front.
+    @discardableResult
+    static func check(_ target: TargetOptions, for use: Use = .page) async throws -> Int? {
+        guard isRequired, !target.hasExplicitTarget, target.tabInWindow == nil, target.resolveProfile()?.isEmpty != false else { return nil }
+        let answer = try await SafariBridge.runAppleScript(idsScript).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard answer.hasPrefix("ids:") else {
+            throw SafariBrowserError.appleScriptFailed("Safari did not say which windows it has, so nothing was done")
         }
-        guard count > 1 else { return }
+        let before = answer.dropFirst("ids:".count).split(separator: ",")
+        guard before.count > 1 else { return nil }
         let all = try await SafariBridge.listAllWindows(), windows = all.filter { !$0.tabs.isEmpty }
-        // The others are windows without a tab. When there are fewer than there were, one has closed, and the one that is
-        // left may not be the one that was in front.
-        guard windows.count > 1 || all.count < count else { return }
+        // The others are windows without a tab. When one that was there is not any more, the one that is left may not be the
+        // one that was in front, also when another window has opened in its place.
+        let now = Set(all.compactMap(\.windowID)), hasClosed = before.compactMap { Int($0) }.contains { $0 > 0 && !now.contains($0) }
+        guard windows.count > 1 || hasClosed else { return windows.first?.windowID }
         throw WindowNotNamed(use: use, windows: windows.map { .init(id: $0.windowID, index: $0.windowIndex, profile: $0.profile, tabs: $0.tabs.count) })
     }
 }

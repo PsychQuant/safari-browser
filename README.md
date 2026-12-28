@@ -1867,7 +1867,7 @@ Marker is hardcoded zero-width characters (no caller-supplied content — securi
 | A script means the window in front, whichever it is. | It has to say so. | `--window 1`. With a preferred profile this is the first window of that profile. |
 | `open <url> --new-window` opened a window in the profile that Safari picks. | It fails. | `--new-tab --profile Work`, `--new-window --profile Work --allow-hid` (it comes to the front), or `--new-window --allow-unscoped-window`. |
 | `open <url> --new-tab --new-window` opened a window. | It fails with a usage error. | Give one of them. |
-| With one window, a command without a target asked Safari only for what it needs. | It asks first how many windows there are, and fails when Safari does not answer that, as with a file sheet open. | Name a target. |
+| With one window, a command without a target asked Safari only for what it needs. | It asks first which windows there are, and fails when Safari does not answer that, as with a file sheet open. | Name a target. |
 
 ## Migrating to pages that open in the background (#494)
 

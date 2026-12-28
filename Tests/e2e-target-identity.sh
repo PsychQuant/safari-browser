@@ -18,6 +18,8 @@
 set -u
 
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
+# Its window opens in whichever profile Safari picks, so a preferred one must not count (#287).
+export SAFARI_BROWSER_PROFILE=
 FIXDIR="$(cd "$(dirname "$0")" && pwd)/Fixtures"
 PAGE_A="file://$FIXDIR/test-page.html"          # title: Safari Browser Test Page
 PAGE_B="file://$FIXDIR/csp-strict-page.html"    # title: CSP Strict Test Page
