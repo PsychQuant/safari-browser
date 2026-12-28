@@ -27,15 +27,20 @@ enum WindowSpaces {
         return spaces.isEmpty || spaces.count < displays.count ? nil : Set(spaces)
     }
 
-    /// Which Spaces are asked for: the one in front (1), the others (2), and those of a full screen (4). Without the 2 a
-    /// window in another Space has none, and `open` would raise it again (#473).
+    /// Which Spaces are asked for. Measured on macOS 27.4: no window has one without the 4, and with 1 and 4 alone every
+    /// window that a display shows has one. The 2 adds the Spaces that no display shows; without it a window there has none,
+    /// and `open` would raise it again (#473).
     static let everyKind: Int32 = 1 | 2 | 4
 
     /// The Spaces of a window; one that is on all desktops has several. nil when the window server names none.
-    static func of(_ window: CGWindowID) -> Set<UInt64>? {
-        guard let connection = symbol("CGSMainConnectionID", as: Connection.self),
-              let read = symbol("CGSCopySpacesForWindows", as: OfWindows.self) else { return nil }
-        let spaces = read(connection(), everyKind, [NSNumber(value: window)] as CFArray)?.takeRetainedValue() as? [NSNumber] ?? []
+    static func of(_ window: CGWindowID, asking server: (_ kinds: Int32, _ window: CGWindowID) -> [NSNumber] = askTheWindowServer) -> Set<UInt64>? {
+        let spaces = server(everyKind, window)
         return spaces.isEmpty ? nil : Set(spaces.map(\.uint64Value))
+    }
+
+    private static func askTheWindowServer(_ kinds: Int32, _ window: CGWindowID) -> [NSNumber] {
+        guard let connection = symbol("CGSMainConnectionID", as: Connection.self),
+              let read = symbol("CGSCopySpacesForWindows", as: OfWindows.self) else { return [] }
+        return read(connection(), kinds, [NSNumber(value: window)] as CFArray)?.takeRetainedValue() as? [NSNumber] ?? []
     }
 }

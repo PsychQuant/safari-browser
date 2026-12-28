@@ -97,8 +97,8 @@ struct ExecCommand: AsyncParsableCommand {
         }
 
         // What stays true when the attempt of a step succeeds: the steps do not share it (#563).
-        if readFailed, let n = target.window, steps.filter(Self.looksUpTheWindow).count > 1 {
-            note("note: the id of window \(n) could not be read before the first step (no such window or tab, or Safari did not answer in time), so each step that uses it looks up which window is number \(n) then. When another window comes to the front between two of them, they can act in different windows. `--window-id` names one window for all steps; `\(ProgramName.running) documents --json` shows the ids, as window_id.\n")
+        if readFailed, let n = target.window, steps.map(Self.windowLookups).reduce(0, +) > 1 {
+            note("note: the id of window \(n) could not be read before the first step (no such window or tab, or Safari did not answer in time), so each step that uses it, and each check of a step, looks up which window is number \(n) then. When another window comes to the front between two of them, they can act in different windows. `--window-id` names one window for all steps; `\(ProgramName.running) documents --json` shows the ids, as window_id.\n")
         }
 
         // Only the daemon wraps a whole run in the tab-ownership marker. A script that runs step by
@@ -132,13 +132,16 @@ struct ExecCommand: AsyncParsableCommand {
 
     /// Of the steps with the exec-level target, `documents` lists every tab, a `wait` for a time alone asks Safari for
     /// nothing, and a command that `exec` does not run fails before it starts. `cmd` can have arguments of the command.
-    private static func looksUpTheWindow(_ step: ScriptStep) -> Bool {
+    private static func windowLookups(_ step: ScriptStep) -> Int {
+        guard !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args) else { return 0 }
+        // A check is a command of its own, also at a step that looks at no tab (#493).
+        let checks = [step.before, step.after].filter { $0 != nil }.count
         let words = step.cmd.split(separator: " ").map(String.init) + step.args
-        guard let command = words.first, CommandDispatch.phase1Commands.contains(command), command != "documents" else { return false }
+        guard let command = words.first, CommandDispatch.phase1Commands.contains(command), command != "documents" else { return checks }
         let waitsForATime = command == "wait" && !words.contains { word in
             ["--js", "--for-url"].contains { word == $0 || word.hasPrefix($0 + "=") }
         }
-        return !waitsForATime && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
+        return checks + (waitsForATime ? 0 : 1)
     }
 
     /// #354: whether anything in the run reads the exec-level target — the marker around a daemon run, or a step

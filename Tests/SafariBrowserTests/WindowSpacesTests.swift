@@ -19,7 +19,10 @@ final class WindowSpacesTests: XCTestCase {
         XCTAssertNotNil(SafariBridge.shownSpaces())
         XCTAssertNil(WindowSpaces.of(CGWindowID.max), "no window has this number")
         // A window on the screen has a Space with less, and one in another Space does not. No test can make such a window.
-        XCTAssertEqual(WindowSpaces.everyKind, 7)
+        var asked: [String] = []
+        XCTAssertEqual(WindowSpaces.of(42) { asked.append("\($0) \($1)"); return [5, 9] }, [5, 9])
+        XCTAssertNil(WindowSpaces.of(43) { _, _ in [] }, "none is named")
+        XCTAssertEqual(asked, ["7 42"], "with the Spaces that no display shows (2)")
     }
 
     // spectra-scenario: human-emulation / The Space of a window is read / which window is asked for

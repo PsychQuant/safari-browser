@@ -138,7 +138,7 @@ struct NamedScript {
     /// What only the values show: one that a step would read as an option, and a secret in a step or a check that needs a
     /// process of its own, also a parameter that became one by `--arg-env`. Both would end the run in its middle.
     func check(_ given: Values) async throws {
-        let store = VariableStore(), secrets = ScriptSecrets(given.secrets), names = Set(parameters.map(\.name))
+        let store = VariableStore(), secrets = ScriptSecrets(given), names = Set(parameters.map(\.name))
         func usesSecret(_ text: String) -> Bool { !given.secretNames.isDisjoint(with: VariableStore.references(in: text)) }
         /// Nil when a captured value is in the text: it is looked at when the step runs.
         func known(_ text: String, _ index: Int, _ substitute: () async throws -> String) async throws -> String? {
@@ -164,7 +164,9 @@ struct NamedScript {
                 }) else { continue }
                 hasSecret = hasSecret || secrets.isIn(value)
             }
-            if hasSecret, let why = SecretStepDispatcher.obstacle(cmd: step.cmd, args: step.args) { throw Problem("step \(index): \(why)") }
+            if hasSecret, let why = SecretStepDispatcher.obstacle(cmd: step.cmd, args: step.args) {
+                throw Problem("step \(index): \(why)\(secrets.whose([step.cmd] + step.args))")
+            }
             for check in [step.before, step.after].compactMap({ $0 }) {
                 let asked = try await known(check.js, index) { try await store.substitute(inCode: check.js) }
                 if usesSecret(check.js) || secrets.isIn(asked ?? check.js) { try Self.checkTakesSecret(index, step) }

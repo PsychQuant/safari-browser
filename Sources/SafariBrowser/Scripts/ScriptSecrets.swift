@@ -6,8 +6,13 @@ import Foundation
 struct ScriptSecrets: Sendable {
     static let mark = "(secret)"
     private let forms: [String]
+    /// The parameters that the values belong to, where there are some.
+    private let named: [String: String]
 
-    init(_ values: [String]) {
+    init(_ given: NamedScript.Values) { self.init(given.secrets, named: given.values.filter { given.secretNames.contains($0.key) }) }
+
+    init(_ values: [String], named: [String: String] = [:]) {
+        self.named = named
         // The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with
         // the JSON of a text that has JSON in it.
         var forms = Set(values.flatMap(Self.asGivenBack))
@@ -32,6 +37,13 @@ struct ScriptSecrets: Sendable {
     }
 
     var isEmpty: Bool { forms.isEmpty }
+
+    /// Whose value is in the words of a step that cannot take one, for its error; "" when none is. A script can have it in its
+    /// own words, where nobody would look for a secret (#570).
+    func whose(_ words: [String]) -> String {
+        let names = named.filter { parameter in words.contains(where: ScriptSecrets([parameter.value]).isIn) }.keys.sorted()
+        return names.isEmpty ? "" : ". The words of the step contain the value of \(names.map { "`\($0)`" }.joined(separator: " and "))"
+    }
 
     func isIn(_ text: String) -> Bool { forms.contains { text.range(of: $0, options: .literal) != nil } }
 
@@ -126,7 +138,7 @@ struct SecretStepDispatcher: StepDispatcher {
                 try await CommandDispatch.dispatch(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs) { try await processes.step($0, $1, write) }
             }
         }
-        if let why = Self.obstacle(cmd: cmd, args: args) { throw ScriptDispatchError.secretInAnArgument(why) }
+        if let why = Self.obstacle(cmd: cmd, args: args) { throw ScriptDispatchError.secretInAnArgument(why + secrets.whose([cmd] + args)) }
         let step = Self.parts(cmd: cmd, args: args)
         // A new one for each step, as each has a process of its own otherwise: it looks for its tab and says what it finds.
         let here = InProcessStepDispatcher(tellsOfSeveralMatches: true)

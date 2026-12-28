@@ -235,7 +235,9 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
     /// A number stays one: Safari writes it in its own way. A text has a mark, which no text can forge.
     func testOnlyATextGetsAMark() throws {
         let page = makePage()
-        for (code, reply, read) in [("3", "3", "3"), ("'3'", "=3", "3"), ("''", "=", ""), ("'=a'", "==a", "=a"), ("'!a'", "=!a", "!a"), ("true", "true", "true")] {
+        for (code, reply, read) in [("3", "3", "3"), ("'3'", "=3", "3"), ("''", "=", ""), ("'=a'", "==a", "=a"), ("'!a'", "=!a", "!a"), ("true", "true", "true"),
+                                    // The value of a custom element can be an array, whose first item begins with a mark (#570).
+                                    ("['!a', 'b']", "=!a, b", "!a, b"), ("['=a']", "==a", "=a"), ("[1, 2]", "=1, 2", "1, 2")] {
             XCTAssertEqual(page.evaluate(PageAnswer.asking(code)), reply); XCTAssertEqual(try PageAnswer.read(reply), read)
         }
         XCTAssertNil(try PageAnswer.read("")); XCTAssertThrowsError(try PageAnswer.read("!x"))

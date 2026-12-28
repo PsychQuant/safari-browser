@@ -72,7 +72,7 @@ final class DaemonRequestPreflightTests: XCTestCase {
                 }
                 guard client >= 0 else { return }
                 defer { close(client) }
-                var enabled: Int32 = 1, timeout = timeval(tv_sec: 1, tv_usec: 0)
+                var enabled: Int32 = 1, timeout = timeval(tv_sec: 60, tv_usec: 0)
                 _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
                 _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
                 _ = setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -103,9 +103,10 @@ final class DaemonRequestPreflightTests: XCTestCase {
 
         func request(params: Data) async throws -> Data {
             try await DaemonClient.sendRequest(name: name, method: "fixture.request", params: params,
-                requestId: 7, timeout: 2, socketDir: directory.path)
+                requestId: 7, timeout: 60, socketDir: directory.path)
         }
-        func wait() -> Bool { group.wait(timeout: .now() + 2) == .success }
+        /// The times are for a busy machine; nothing here waits for them to pass (#570).
+        func wait() -> Bool { group.wait(timeout: .now() + 60) == .success }
         func stop() { stopped.set(); _ = group.wait(timeout: .now() + 2) }
         deinit { stop(); unlink(path); try? FileManager.default.removeItem(at: directory) }
     }

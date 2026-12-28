@@ -324,7 +324,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         let fake = FakeSafari(), page = FakePage(), left = Once()
         page.maxAnswerUnits = 262_144 + 200 // one chunk and what is said about it
         page.setDocument(innerText: Self.long)
-        _ = page.evaluate("document.querySelector = function() { return { textContent: document.body.innerText, innerHTML: document.body.innerText }; }")
+        _ = page.evaluate("document.querySelector = function() { return { textContent: document.body.innerText, innerHTML: document.body.innerText, value: document.body.innerText }; }")
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         var stdout = ""
         let stderr = try await capturedStderr {
@@ -360,6 +360,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         for (label, leaves, run) in [("get text", any, { try await GetText.parse(target).run() }), ("get text, later", parts, { try await GetText.parse(target).run() }),
                                      ("get text SEL", any, { try await GetText.parse(["#big"] + target).run() }),
                                      ("get html", any, { try await GetHTML.parse(["#big"] + target).run() }),
+                                     ("get value", any, { try await GetValue.parse(["#big"] + target).run() }),
                                      ("js --large", parts, { try await JSCommand.parse(["--large", "document.body.innerText"] + target).run() })]
             as [(String, @Sendable (String) -> Bool, () async throws -> Void)] {
             let got = try await readInParts(run, leaves: leaves)
@@ -994,7 +995,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The error names what was looked for, and no selector that nobody used. An empty text would be in the first element.
-    // spectra-scenario: find-elements / Text not found / what the error says
+    // spectra-scenario: find-elements / No match found / what the error says
     func testFindSaysWhatItLookedFor() async throws {
         for locator in ["text", "role", "label", "placeholder"] {
             for (value, why) in [("it's not here", "no element has it on this page"), ("", "an empty \(locator)")] {
