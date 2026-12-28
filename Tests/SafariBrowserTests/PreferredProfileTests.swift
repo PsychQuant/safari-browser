@@ -72,7 +72,8 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         guard case .unusable = read() else { return XCTFail("a file in the place of .config") }
         try files.removeItem(at: config)
         try write(String(repeating: " ", count: 65 * 1024) + #"{"profile": "Work"}"#)
-        guard case .unusable = read() else { return XCTFail("a long file") }
+        guard case .unusable(let long) = read() else { return XCTFail("a long file") }
+        XCTAssertTrue(long.contains("is longer than 64 KB"), long)
         try files.removeItem(atPath: path)
         XCTAssertEqual(mkfifo(path, 0o600), 0)
         guard case .unusable = read() else { return XCTFail("a pipe") }
