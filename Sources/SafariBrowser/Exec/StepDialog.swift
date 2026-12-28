@@ -94,7 +94,7 @@ struct StepDialog: Equatable {
     /// neither a bracket of the heading counts as part of `from` nor a part of the address as a bracket.
     private func names(_ heading: String) -> Bool { Self.address(in: heading).map { $0.utf8.elementsEqual(from.utf8) } ?? false }
 
-    private static let pairs: [Unicode.Scalar: Unicode.Scalar] = ["“": "”", "„": "“", "‘": "’", "「": "」", "『": "』", "«": "»", "»": "«", "‹": "›", "\"": "\"", "'": "'", "[": "]", "(": ")", "（": "）", "<": ">"]
+    private static let pairs: [Unicode.Scalar: Unicode.Scalar] = ["“": "”", "„": "“", "‘": "’", "「": "」", "『": "』", "«": "»", "»": "«", "‹": "›", "\"": "\"", "'": "'", "[": "]", "【": "】", "〔": "〕", "〈": "〉", "《": "》", "(": ")", "（": "）", "<": ">"]
 
     /// The address in a heading; nil when there is none, or two, or when it is not known where it ends.
     static func address(in heading: String) -> String? {
@@ -331,7 +331,7 @@ struct StepDialogAnswer {
             case .notWhole:
                 let since = unread ?? now
                 unread = since
-                if now >= since + patience { throw StepDialogFault.notOver("the button was pressed, but the window could not be looked at whole afterwards") }
+                if now >= since + patience { throw StepDialogFault.notOver("the button was pressed, but the window could not be looked at whole afterwards; the dialog was: \(describe(pressed))") }
             }
             try await Task.sleep(for: interval)
         }
@@ -392,14 +392,17 @@ extension ScriptInterpreter {
                                button: try await store.substitute(dialog.button), within: dialog.within)
         } catch let error as ScriptDispatchError { throw StepDialogFault.notPressed("the step was not run: \(redact(error.message))") }
         if let problem = meant.problem { throw StepDialogFault.notPressed("the step was not run: 'dialog' \(problem)") }
-        // Without the words of its target a command can be right that was not. A wrong one stays as it is, and fails by itself.
-        let isRight = (try? SafariBrowser.parseAsRoot(CommandDispatch.invocation(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs))) != nil
+        // Without the words of its target a command can be right that was not. A wrong one fails by itself, as it is written,
+        // and opens no dialog, so none is answered.
+        guard (try? SafariBrowser.parseAsRoot(CommandDispatch.invocation(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs))) != nil else {
+            return try await dispatcher.dispatch(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs)
+        }
         let own = CommandDispatch.targetWords(cmd: step.cmd, args: args)
         let shown = try await shownTab(CommandDispatch.namesTarget(cmd: step.cmd, args: args) ? own : own + sharedTargetArgs)
         // The command gets this very tab. Looked up a second time, the front window could be another one by then.
         // As words of the step, where a secret among them is seen (`SecretStepDispatcher`); in front, because behind a `--`
         // they would be text.
-        let words = (isRight ? shown.flags : nil).map { flags in
+        let words = shown.flags.map { flags in
             let rest = CommandDispatch.withoutTarget(cmd: step.cmd, args: args)
             return (cmd: rest.cmd, args: flags + rest.args)
         } ?? (cmd: step.cmd, args: args)
