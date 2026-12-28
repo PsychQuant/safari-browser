@@ -80,7 +80,7 @@ struct WindowNotNamed: LocalizedError, CustomStringConvertible, Equatable {
 
     var message: String {
         let rest = windows.count - Self.shown
-        let several = windows.count > 1 ? "Safari has \(windows.count) windows" : "Safari had several windows, and one of them was not found again just now"
+        let several = windows.count > 1 ? "Safari has \(windows.count) windows" : "Safari had several windows, and it did not account for all of them when it was asked again"
         return """
             \(several), and this command does not say which one it is for, so nothing was done.
             \(windows.prefix(Self.shown).map(\.line).joined(separator: "\n"))\(rest > 0 ? "\n  and \(rest) more" : "")

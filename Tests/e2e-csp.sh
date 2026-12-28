@@ -22,8 +22,10 @@ set -u
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
 # Its window opens in whichever profile Safari picks, so a preferred one must not count (#287).
 export SAFARI_BROWSER_PROFILE=
-TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/csp-strict-page.html"
-LOCK=(--url "$TEST_PAGE")
+# Of this run only: with every profile looked at, a tab of somebody else can show the same page.
+TEST_URL="csp-strict-page.html?run=$$-$RANDOM"
+TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/$TEST_URL"
+LOCK=(--url "$TEST_URL")
 PASS=0
 FAIL=0
 

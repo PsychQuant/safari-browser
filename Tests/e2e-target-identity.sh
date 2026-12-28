@@ -21,19 +21,20 @@ SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
 # Its window opens in whichever profile Safari picks, so a preferred one must not count (#287).
 export SAFARI_BROWSER_PROFILE=
 FIXDIR="$(cd "$(dirname "$0")" && pwd)/Fixtures"
-PAGE_A="file://$FIXDIR/test-page.html"          # title: Safari Browser Test Page
-PAGE_B="file://$FIXDIR/csp-strict-page.html"    # title: CSP Strict Test Page
+# Of this run only: with every profile looked at, a tab of somebody else can show the same page.
+URL_A="test-page.html?run=$$-$RANDOM"           # title: Safari Browser Test Page
+URL_B="csp-strict-page.html?run=$$-$RANDOM"     # title: CSP Strict Test Page
+PAGE_A="file://$FIXDIR/$URL_A"
+PAGE_B="file://$FIXDIR/$URL_B"
 PASS=0
 FAIL=0
 
 pass() { PASS=$((PASS + 1)); echo "  ✓ $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  ✗ $1: $2"; }
 
-# Close EVERY tab matching a fixture URL — stale tabs from earlier runs
-# make --url multi-match fail-closed refuse (correctly) and poison every
-# assertion. --first-match closes one candidate per iteration. Patterns
-# are the FULL fixture paths (verify finding: a bare "test-page" substring
-# could match an unrelated user tab — non-interference requires precision).
+# Close every tab with an address of this run. --first-match closes one
+# candidate per iteration. No other tab has such an address, not even one
+# with the same page from an earlier run, which stays open.
 close_all() {
     local pattern="$1"
     for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -42,8 +43,8 @@ close_all() {
     done
 }
 cleanup() {
-    close_all "Tests/Fixtures/test-page.html"
-    close_all "Tests/Fixtures/csp-strict-page.html"
+    close_all "$URL_A"
+    close_all "$URL_B"
 }
 trap cleanup EXIT
 
@@ -64,15 +65,13 @@ window_id_for() {
     end tell"
 }
 
-# Pre-clean stale fixture tabs from earlier runs, then open two dedicated
-# windows so z-order churn never touches user windows.
-cleanup
+# Two dedicated windows, so z-order churn never touches user windows.
 $SB open --foreground --new-window --allow-unscoped-window "$PAGE_A" 2>/dev/null || { echo "FATAL: cannot open window A"; exit 1; }
 sleep 2
 $SB open --foreground --new-window --allow-unscoped-window "$PAGE_B" 2>/dev/null || { echo "FATAL: cannot open window B"; exit 1; }
 sleep 2
-WID_A=$(window_id_for "Tests/Fixtures/test-page.html")
-WID_B=$(window_id_for "Tests/Fixtures/csp-strict-page.html")
+WID_A=$(window_id_for "$URL_A")
+WID_B=$(window_id_for "$URL_B")
 if [ -z "$WID_A" ] || [ -z "$WID_B" ] || [ "$WID_A" = "$WID_B" ]; then
     echo "FATAL: expected two distinct test windows, got A='$WID_A' B='$WID_B'"
     exit 1
@@ -91,7 +90,7 @@ churn() {
 }
 
 echo "## baseline (no churn)"
-T=$($SB js "document.title" --url test-page 2>&1)
+T=$($SB js "document.title" --url "$URL_A" 2>&1)
 if [ "$T" = "Safari Browser Test Page" ]; then
     pass "js resolves target by URL"
 else
@@ -100,7 +99,7 @@ fi
 
 echo "## multi-roundtrip js under z-order churn (the #79 incident)"
 churn & CHURN_PID=$!
-T=$($SB js "var t = document.title; return t;" --url test-page 2>&1)
+T=$($SB js "var t = document.title; return t;" --url "$URL_A" 2>&1)
 wait $CHURN_PID
 if [ "$T" = "Safari Browser Test Page" ]; then
     pass "js statement body hits the ORIGINAL tab despite z-order churn"
@@ -109,7 +108,7 @@ else
 fi
 
 churn & CHURN_PID=$!
-T=$($SB js --large "document.title" --url "$PAGE_B" 2>&1)
+T=$($SB js --large "document.title" --url "$URL_B" 2>&1)
 wait $CHURN_PID
 if [ "$T" = "CSP Strict Test Page" ]; then
     pass "js --large chunked read hits the ORIGINAL tab despite z-order churn"
@@ -119,8 +118,8 @@ fi
 
 echo "## cross-target discrimination under churn"
 churn & CHURN_PID=$!
-TA=$($SB js "document.title" --url test-page 2>&1)
-TB=$($SB js "document.title" --url "$PAGE_B" 2>&1)
+TA=$($SB js "document.title" --url "$URL_A" 2>&1)
+TB=$($SB js "document.title" --url "$URL_B" 2>&1)
 wait $CHURN_PID
 if [ "$TA" = "Safari Browser Test Page" ] && [ "$TB" = "CSP Strict Test Page" ]; then
     pass "two interleaved targets each get their own tab's result"
@@ -134,9 +133,9 @@ echo "## dangle → bounded retry (#78 smoke)"
 # retry must absorb the transient: NO manual second attempt (verify finding:
 # an escape-hatch retry here would mask a broken auto-retry). A failure on
 # the first invocation is a test failure.
-$SB close --url "$PAGE_B" 2>/dev/null
-$SB open --foreground --new-window --allow-unscoped-window "$PAGE_B" 2>/dev/null
-R=$($SB js "1+1" --url "$PAGE_B" 2>&1); RC=$?
+$SB close --url "$URL_B" 2>/dev/null && [ -z "$(window_id_for "$URL_B")" ] || { echo "FATAL: window B did not close"; exit 1; }
+$SB open --foreground --new-window --allow-unscoped-window "$PAGE_B" 2>/dev/null || { echo "FATAL: cannot open window B again"; exit 1; }
+R=$($SB js "1+1" --url "$URL_B" 2>&1); RC=$?
 if [ "$RC" -eq 0 ] && [ "$R" = "2" ]; then
     pass "open → immediate js on --url target (auto-retry, no manual fallback)"
 else
@@ -148,8 +147,8 @@ echo "## missing-target fail-closed: no silent wrong-tab result"
 # (target gone before resolve), not the mid-command guard trip — the
 # latter needs sub-roundtrip timing injection and is pinned by unit tests
 # on urlGuardClause / isTargetDangleError instead.
-$SB close --url "$PAGE_B" 2>/dev/null
-ERR=$($SB js "document.title" --url "$PAGE_B" 2>&1); RC=$?
+$SB close --url "$URL_B" 2>/dev/null && [ -z "$(window_id_for "$URL_B")" ] || { echo "FATAL: window B did not close"; exit 1; }
+ERR=$($SB js "document.title" --url "$URL_B" 2>&1); RC=$?
 if [ "$RC" -ne 0 ] && ! echo "$ERR" | grep -q "Safari Browser Test Page"; then
     pass "missing target errors instead of answering from another tab"
 else
