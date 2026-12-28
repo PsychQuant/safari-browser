@@ -78,7 +78,7 @@ final class StepDialogTests: XCTestCase {
             lock.withLock {
                 looked += 1
                 // The first look is the one before the step.
-                if looked > 1, !instead.isEmpty { return provider(instead.removeFirst()) }
+                if !ran.isEmpty, !instead.isEmpty { return provider(instead.removeFirst()) }
                 return provider(open.first)
             }
         }
@@ -100,13 +100,14 @@ final class StepDialogTests: XCTestCase {
         }
 
         func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
+            // Before `ran`, which lets the looks see what comes instead.
+            if cmd.hasPrefix("click"), ran.isEmpty { pinned.anchorSilences = silences }
             lock.withLock {
                 ran.append(CommandDispatch.invocation(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs).joined(separator: " "))
                 words.append(([cmd] + args).joined(separator: " "))
             }
             guard cmd.hasPrefix("click") else { return "x" }
             if let shownThen { pinned.shownTab = shownThen }
-            pinned.anchorSilences = silences
             if let anchorErrorThen { pinned.anchorError = anchorErrorThen }
             if let fails {
                 if failsWithDialog { opens.forEach(put) }
@@ -329,6 +330,12 @@ final class StepDialogTests: XCTestCase {
         let results = try await page.run(Self.dialog(within: 400))
         XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"])
         XCTAssertEqual(page.presses, [])
+        // Not all of a dialog yet, but with another heading.
+        let half = Page()
+        half.beforePress = .init(texts: ["來自「https://other.example」："], buttons: [])
+        let halves = try await half.run(Self.dialog(within: 400))
+        XCTAssertEqual(halves.map(\.errorCode), ["dialogNotPressed"])
+        XCTAssertTrue(halves[0].errorMessage?.contains("not the one of the script") == true, "\(halves)")
         // Also when it would do for the script: it is not the one that was looked at.
         let other = Page()
         other.beforePress = .init(buttons: ["好"])
@@ -428,10 +435,10 @@ final class StepDialogTests: XCTestCase {
 
     // spectra-scenario: script-exec / A dialog of a step / the same tab for both
     func testTheCommandGetsTheTabThatIsLookedAt() async throws {
-        for (args, target, call) in [(##""#send""##, ["--window", "1"], "click --window-id 4711 --tab-in-window "),
+        for (args, target, call) in [(##""#send""##, ["--window", "1"], "click --window-id 4711 --tab-in-window 1 "),
                                      (##""#send", "--url", "work.example/b1", "--first-match""##, [], "click #send --url work.example/b1 --first-match"),
                                      (##""#send""##, ["--url", "work.example/b1"], "click #send --url work.example/b1"),
-                                     (##""--profile", "Work", "#send""##, [], "click --window-id 5822 --tab-in-window ")] {
+                                     (##""--profile", "Work", "#send""##, [], "click --window-id 5822 --tab-in-window 1 ")] {
             let page = Page()
             page.opens = []
             _ = try await page.run(Self.dialog(within: 300), args, target: target)
@@ -440,6 +447,10 @@ final class StepDialogTests: XCTestCase {
             XCTAssertEqual(first.contains(" --profile=Work"), args.contains("Work"), first)
             XCTAssertTrue(first.contains(" #send"), first)
         }
+        // The value that is missing here is not made up for by taking the target out.
+        let wrong = Page(), results = try await wrong.run(Self.meant, ##""--file", "--window-id", "4711", "#send""##)
+        XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"], "\(results)")
+        XCTAssertEqual(wrong.calls, [])
         // What the step says of its target stays a word of the step: there, and only there, a secret in it is seen.
         let secret = Page()
         secret.opens = []

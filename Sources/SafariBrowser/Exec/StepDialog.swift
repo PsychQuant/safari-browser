@@ -66,7 +66,8 @@ struct StepDialog: Equatable {
         text.unicodeScalars.contains {
             switch $0.properties.generalCategory {
             case .control, .format, .surrogate, .unassigned, .spaceSeparator, .lineSeparator, .paragraphSeparator: false
-            default: !$0.properties.isDefaultIgnorableCodePoint
+            // An empty pattern of Braille is a symbol for Unicode.
+            default: !$0.properties.isDefaultIgnorableCodePoint && $0 != "\u{2800}"
             }
         }
     }
@@ -291,7 +292,7 @@ struct StepDialogAnswer {
         case .refused(let current):
             try DaemonRequestContext.checkStillWanted()
             if let failure { throw failed(failure, with: current) }
-            if isUnfinished(current) { return nil }
+            if isUnfinished(current), isRest(current, of: seen) { return nil }
             throw another(current)
         case .ambiguous(let messages): throw several(messages)
         case .accessibilityDenied: throw Self.unavailable(.accessibilityRequired(flag: "a step with 'dialog'"))
@@ -382,6 +383,10 @@ extension ScriptInterpreter {
                                button: try await store.substitute(dialog.button), within: dialog.within)
         } catch let error as ScriptDispatchError { throw StepDialogFault.notPressed("the step was not run: \(redact(error.message))") }
         if let problem = meant.problem { throw StepDialogFault.notPressed("the step was not run: 'dialog' \(problem)") }
+        // As it was written: without the words of its target a command can be right that was not.
+        do { _ = try SafariBrowser.parseAsRoot(CommandDispatch.invocation(cmd: step.cmd, args: args, sharedTargetArgs: sharedTargetArgs)) } catch {
+            throw StepDialogFault.notPressed("the step was not run: \(redact(SafariBrowser.message(for: error)))")
+        }
         let own = CommandDispatch.targetWords(cmd: step.cmd, args: args)
         let shown = try await shownTab(CommandDispatch.namesTarget(cmd: step.cmd, args: args) ? own : own + sharedTargetArgs)
         // The command gets this very tab. Looked up a second time, the front window could be another one by then.
