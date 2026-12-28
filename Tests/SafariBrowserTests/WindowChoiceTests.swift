@@ -18,7 +18,7 @@ final class WindowChoiceTests: XCTestCase {
                 try await WindowChoice.$isRequired.withValue(required) {
                     try await fake.drive { if var command = command as? AsyncParsableCommand { try await command.run() } else { try command.run() } }
                 }
-            } catch { said = (error as? ExitCode).map { "exit \($0.rawValue)" } ?? error.localizedDescription }
+            } catch { said = (error as? ExitCode).map { "exit \($0.rawValue)" } ?? (error is ValidationError ? SafariBrowser.message(for: error) : error.localizedDescription) }
         }
         return (said, fake)
     }
@@ -39,7 +39,7 @@ final class WindowChoiceTests: XCTestCase {
         ["storage", "session", "get", "k"], ["storage", "session", "set", "k", "v"], ["storage", "session", "remove", "k"], ["storage", "session", "clear"],
         ["console"], ["errors"], ["get", "url"], ["get", "title"], ["get", "text"], ["get", "source"], ["get", "html", a], ["get", "value", a], ["get", "attr", a, "x"],
         ["get", "count", a], ["get", "box", a], ["is", "visible", a], ["is", "exists", a], ["is", "enabled", a], ["is", "checked", a], ["snapshot"], ["screenshot", png],
-        ["pdf", "--allow-hid", png], ["save-image", a, png], ["tabs"], ["tab", "2"], ["tab", "new"], ["tab", "focus"], ["tab", "is-marked"], ["tab", "unmark"],
+        ["pdf", "--allow-hid", png], ["save-image", "--element", a, png], ["tabs"], ["tab", "2"], ["tab", "new"], ["tab", "focus"], ["tab", "is-marked"], ["tab", "unmark"],
         ["open", "https://a.example/"], ["open", "https://home.example/1"], ["open", "https://a.example/", "--new-tab"], ["open", "https://a.example/", "--replace-tab"],
         ["open", "https://a.example/", "--foreground"], ["open", "https://a.example/", "--new-window"],
     ]
@@ -52,7 +52,11 @@ final class WindowChoiceTests: XCTestCase {
 
     // spectra-scenario: document-targeting / Several windows need a target / each command without a target
     func testEachCommandWithoutATargetIsStopped() async throws {
-        for words in Self.stopped {
+        // `screenshot` asks for its permission, and for a desktop that is not locked, before it looks for a window.
+        setenv("SAFARI_BROWSER_SKIP_SR_PREFLIGHT", "1", 1)
+        defer { unsetenv("SAFARI_BROWSER_SKIP_SR_PREFLIGHT") }
+        let hasDesktop = (try? GUISession.live.requireAvailable()) != nil
+        for words in Self.stopped where hasDesktop || words[0] != "screenshot" {
             let (error, fake) = try await run(words)
             // The words of these two are on stderr.
             if words == ["tab", "is-marked"] || words == ["tab", "unmark"] { XCTAssertEqual(error, "exit 2", "\(words)"); XCTAssertTrue(Self.askedOnlyForWindows(fake)); continue }
