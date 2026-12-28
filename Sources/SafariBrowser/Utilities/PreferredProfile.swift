@@ -52,8 +52,8 @@ struct PreferredProfile: Equatable, Sendable {
         if let name = environment[key] {
             let words = (environment[originKey] ?? "").split(separator: " ", maxSplits: 1).map(String.init)
             let origin = words.count == 2 && words[0] == String(parent) ? words[1] : nil
-            // A flag was judged as a flag, by the script.
-            if origin == runFlag { return .named(.init(name: name, source: .run)) }
+            // The script judged it as a flag, and so is it here: a flag may be blank, a setting may not.
+            if origin == runFlag, !name.isEmpty, TargetOptions.problem(ofProfile: name) == nil { return .named(.init(name: name, source: .run)) }
             guard !name.isEmpty else { return .none }
             if let problem = problem(of: name) { return .unusable("\(key) \(problem)") }
             return .named(.init(name: name, source: origin.map { .file($0) } ?? .environment))

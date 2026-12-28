@@ -81,6 +81,9 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(reason, "SAFARI_BROWSER_PROFILE contains control characters; use printable Unicode only.")
         guard case .unusable = read([PreferredProfile.key: "a\u{9B}2J"]) else { return XCTFail("one of the second block") }
         // Set by a person, the place says nothing.
+        // Also from the parent, an empty one is none, and one that no flag takes is none that can be used.
+        XCTAssertEqual(read([PreferredProfile.key: "", PreferredProfile.originKey: "\(getppid()) --profile"]), .none)
+        guard case .unusable = read([PreferredProfile.key: "Work\t", PreferredProfile.originKey: "\(getppid()) --profile"]) else { return XCTFail("a control character") }
         for origin in ["", "--profile", "/h/config.json", "1 --profile", "1 /h/config.json", "\(getppid())"] {
             XCTAssertEqual(read([PreferredProfile.key: "Work", PreferredProfile.originKey: origin]), Self.variable("Work"), "only the parent says where it is from: \(origin)")
         }

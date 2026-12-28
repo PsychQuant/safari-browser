@@ -83,7 +83,7 @@ struct ScriptCommand: AsyncParsableCommand {
                         values: given.values, redact: secrets.redacted).runSteps(script.steps, target: target)
                 }
                 let output = StepResult.encodeArray(secrets.redacted(results))
-                if let line = PreferredProfile.note(afterResults: output, of: script.steps) { note(line) }
+                if let line = PreferredProfile.note(afterResults: output, of: script.steps) { note(secrets.redacted(line)) }
                 return (output, Self.stopped(script.steps, results))
             }
         }
