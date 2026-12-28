@@ -6,7 +6,7 @@ The last reviews of #544, #547, #493, #187, #557, #545, #474, #455, #283, #569, 
 
 - `find text ""` and `find label ""` are refused, and `find` fails when the page is silent at a later step.
 - Another dialog that is open after a timeout is named, and the error about a dialog says that it can be a file dialog left open by an earlier run.
-- `pdf` suggests a command that can be copied for every path.
+- `pdf` without `--allow-hid` says to run the same command again with it, and prints no command that leaves out the window.
 - `click --mark-tab` says what is known when the click closed its tab.
 - Secrets are taken out of the text of a dialog also when they have several spaces, `script show` writes the bytes of the file, and a refused step names the parameter.
 - A `js` step in the daemon writes no note about the window that it does not look up, and its warnings come to the caller.
@@ -32,12 +32,12 @@ The last reviews of #544, #547, #493, #187, #557, #545, #474, #455, #283, #569, 
 - `js-execution`: a position found within a profile is not counted again, for every command that runs code
 - `navigation`: what a page can do to the answer, and a tab in another Space
 - `page-info`: which commands ask again, and what a daemon cuts off
-- `pdf-export`: the command that is suggested can be copied
+- `pdf-export`: what is suggested without `--allow-hid`
 - `persistent-daemon`: who could read the log, and links at its place
 - `script-exec`: how the steps that look up a window are counted, and the known differences of a `js` step
 - `script-library`: JSON inside of JSON, the bytes of a file, and a value in the words of a step
 - `tab-ownership-marker`: a click that closes its tab, and the marker that stays with `--mark-tab-persist`
-- `unit-tests`: what the limit of 200 characters is for
+- `unit-tests`: what the limit of 200 characters is for, and Ctrl-C while the call stacks are read
 
 ## Impact
 
