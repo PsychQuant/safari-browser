@@ -389,10 +389,11 @@ class UnitRunnerTests(unittest.TestCase):
         runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(child.kill)
         reads,writes=os.pipe(); self.addCleanup(os.close,writes)
         os.set_blocking(writes,False)
-        with self.assertRaises(BlockingIOError):
-            while True: os.write(writes,b'x'*65536)
+        for size in (65536,1):  # to the last byte
+            with self.assertRaises(BlockingIOError):
+                while True: os.write(writes,b'x'*size)
         os.set_blocking(writes,True)
-        passer=runner.Passer(writes); passer.start(); self.addCleanup(passer.join); self.addCleanup(os.close,reads)
+        passer=runner.Passer(writes); passer.lines.put('one\n'); passer.start(); self.addCleanup(passer.join); self.addCleanup(os.close,reads)
         with unittest.mock.patch.object(runner.Look,'join',side_effect=[KeyboardInterrupt,RuntimeError('cannot join thread before it is started')]), \
              unittest.mock.patch.object(runner,'GRACE',.2), \
              unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',self.temporary()):
