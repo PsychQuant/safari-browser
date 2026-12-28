@@ -52,14 +52,12 @@ struct PreferredProfile: Equatable, Sendable {
         if let name = environment[key] {
             let words = (environment[originKey] ?? "").split(separator: " ", maxSplits: 1).map(String.init)
             let origin = words.count == 2 && words[0] == String(parent) ? words[1] : nil
-            // The script judged it as a flag, and so is it here: a flag may be blank, a setting may not.
-            if origin == runFlag, !name.isEmpty, TargetOptions.problem(ofProfile: name) == nil { return .named(.init(name: name, source: .run)) }
             guard !name.isEmpty else { return .none }
-            if let problem = problem(of: name) { return .unusable("\(key) \(problem)") }
-            return .named(.init(name: name, source: origin.map { .file($0) } ?? .environment))
+            if let problem = TargetOptions.problem(ofProfile: name) { return .unusable("\(key) \(problem)") }
+            return .named(.init(name: name, source: origin.map { $0 == runFlag ? .run : .file($0) } ?? .environment))
         }
         guard let home else { return .none }
-        let path = file(in: home).path
+        let path = file(in: home).path, shown = TerminalText.escaped(path, limit: 1024)
         let instead = "Correct the file, or give --profile. With an empty \(key) a command does not read it."
         var info = stat()
         // The one that is judged is the one that is read. A pipe is not waited for.
@@ -72,31 +70,30 @@ struct PreferredProfile: Equatable, Sendable {
             let broken = [path, URL(fileURLWithPath: path).deletingLastPathComponent().path, home.appendingPathComponent(".config").path]
                 .first { lstat($0, &there) == 0 && ($0 == path || stat($0, &info) != 0 || info.st_mode & S_IFMT != S_IFDIR) }
             return code == ENOENT && broken == nil ? .none
-                : .unusable("\(path) cannot be read: \(String(cString: strerror(code)))\(broken.map { $0 == path ? "" : " (see \($0))" } ?? ""). \(instead)")
+                : .unusable("\(shown) cannot be read: \(String(cString: strerror(code)))\(broken.map { $0 == path ? "" : " (see \(TerminalText.escaped($0, limit: 1024)))" } ?? ""). \(instead)")
         }
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .unusable("\(path) is not a file. \(instead)") }
-        guard let data = try? file.read(upToCount: longest + 1) ?? Data() else { return .unusable("\(path) cannot be read. \(instead)") }
-        guard data.count <= longest else { return .unusable("\(path) is longer than \(longest / 1024) KB. \(instead)") }
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .unusable("\(shown) is not a file. \(instead)") }
+        guard let data = try? file.read(upToCount: longest + 1) ?? Data() else { return .unusable("\(shown) cannot be read. \(instead)") }
+        guard data.count <= longest else { return .unusable("\(shown) is longer than \(longest / 1024) KB. \(instead)") }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return .unusable("\(path) is not a JSON object such as {\"\(fileKey)\": \"Work\"}. \(instead)")
+            return .unusable("\(shown) is not a JSON object such as {\"\(fileKey)\": \"Work\"}. \(instead)")
         }
         // A mistyped key would else mean every profile, without a word.
         let unknown = object.keys.filter { $0 != fileKey }.sorted()
         guard unknown.isEmpty else {
-            return .unusable("\(path) has a key that is not known: \(TerminalText.escaped(unknown.joined(separator: ", "), limit: 120)). The only one is \"\(fileKey)\". \(instead)")
+            return .unusable("\(shown) has a key that is not known: \(TerminalText.escaped(unknown.joined(separator: ", "), limit: 120)). The only one is \"\(fileKey)\". \(instead)")
         }
         guard let value = object[fileKey] else { return .none }
-        guard let name = value as? String else { return .unusable("\"\(fileKey)\" in \(path) is not a text. \(instead)") }
-        if let problem = problem(of: name) { return .unusable("\"\(fileKey)\" in \(path) \(problem) \(instead)") }
+        guard let name = value as? String else { return .unusable("\"\(fileKey)\" in \(shown) is not a text. \(instead)") }
+        if let problem = TargetOptions.problem(ofProfile: name) { return .unusable("\"\(fileKey)\" in \(shown) \(problem) \(instead)") }
         return .named(.init(name: name, source: .file(path)))
     }
 
-    private static func problem(of name: String) -> String? {
-        name.allSatisfy(\.isWhitespace) ? "requires a non-empty name (a blank profile matches nothing)." : TargetOptions.problem(ofProfile: name)
-    }
+    /// The same for a message.
+    var place: String { TerminalText.escaped(origin, limit: 1024) }
 
-    /// Where it comes from, for a message.
+    /// Where it comes from.
     var origin: String {
         switch source {
         case .environment: return Self.key
@@ -107,7 +104,7 @@ struct PreferredProfile: Equatable, Sendable {
 
     /// The line in front of an error that says that no window or tab was found, where the error of a step leaves it out: the person did not type the profile.
     var note: String {
-        "note: only the windows of the profile \"\(TerminalText.escaped(name, limit: 1024))\" were looked at, because \(TerminalText.escaped(origin, limit: 1024)) names it. "
+        "note: only the windows of the profile \"\(TerminalText.escaped(name, limit: 1024))\" were looked at, because \(place) names it. "
             + "--profile takes another one for this command, and an empty \(Self.key) takes all.\n"
     }
 

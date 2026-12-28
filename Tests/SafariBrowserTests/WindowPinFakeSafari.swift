@@ -99,6 +99,8 @@ final class PinFakeSafari: @unchecked Sendable {
 
     /// The tab that a window says it shows when it is asked alone.
     var shownTab = 1
+    /// How often it does not answer that.
+    var anchorSilences = 0
 
     func respond(_ script: String) throws -> String {
         let (windows, count) = lock.withLock { () -> ([Window], Int) in
@@ -172,6 +174,10 @@ final class PinFakeSafari: @unchecked Sendable {
             return "\(window.id)\u{1D}\(window.tabs.count)"
         }
         guard !window.tabs.isEmpty else { throw Self.notFound("current tab of window id \(window.id)") }
+        if anchorSilences > 0 {
+            anchorSilences -= 1
+            throw SafariBrowserError.appleScriptFailed("no answer")
+        }
         return "\(window.id)\u{1D}\(shownTab)"
     }
 

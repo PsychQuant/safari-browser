@@ -114,7 +114,7 @@ struct StepDialog: Equatable {
             if let before, !isSpace(before), before != ":", before != "：", before.isASCII || !before.properties.isAlphabetic { return nil }
             host = behind.prefix { !isSpace($0) && $0 != "：" }
             rest = behind[host.endIndex...].prefix { !isSpace($0) }
-            if rest.isEmpty, host.last == ":" { host = host.dropLast() }
+            if host.last == ":" { host = host.dropLast() }
         }
         // Up to the next space nothing may follow that an address could go on with.
         guard rest.allSatisfy({ !$0.isASCII || ":\"')>".unicodeScalars.contains($0) }) else { return nil }
@@ -203,7 +203,8 @@ struct StepDialogAnswer {
         // A dialog that is there before the command runs is not that of the command.
         while end.begun == nil { try DaemonRequestContext.checkStillWanted(); try await Task.sleep(for: .milliseconds(1)) }
         let deadline = (end.begun ?? .now) + .milliseconds(dialog.within)
-        var failedAt: ContinuousClock.Instant?
+        // The dialog that was the right one and could not be pressed yet. Only this one is pressed.
+        var failedAt: ContinuousClock.Instant?, meant: SafariBridge.BlockingDialog?
         while true {
             try DaemonRequestContext.checkStillWanted()
             // Both before the look: what it sees was there when the step had ended, and in time.
@@ -224,7 +225,9 @@ struct StepDialogAnswer {
                     if now >= since + patience { throw StepDialogFault.notPressed("the step failed (\(redact(error.localizedDescription))), and the window could not be looked at whole; a dialog may be open") }
                 }
             } else if case .one(let current) = seen {
+                if let meant, !Self.isSame(current, meant) { throw another(current) }
                 if dialog.button(on: current) != nil {
+                    meant = current
                     let shown = late ? nil : await SafariBridge.readWindowAnchor(windowID: window)?.currentTabIndex
                     if let shown, shown != tab {
                         throw StepDialogFault.notPressed("the window of the step shows another tab by now; no button was pressed, and a dialog is open: \(describe(current))")
@@ -236,9 +239,11 @@ struct StepDialogAnswer {
                 } else if late || !isUnfinished(current) {
                     throw another(current)
                 }
-            } else if late {
+            } else if case .failure? = end.value {
                 // It failed during the look: the next one is after that.
-                if case .failure? = end.value { continue }
+            } else if seen == .nothing, let meant {
+                throw gone(meant)
+            } else if late {
                 throw StepDialogFault.notPressed(seen == .notWhole
                     ? "the window could not be looked at whole for \(dialog.within) ms after the step began, so nothing was pressed; a dialog may be open"
                     : "no dialog came within \(dialog.within) ms after the step began")
@@ -253,6 +258,10 @@ struct StepDialogAnswer {
 
     private func failed(_ error: any Error, with current: SafariBridge.BlockingDialog) -> StepDialogFault {
         .notPressed("the step failed (\(redact(error.localizedDescription))), and a dialog is open: \(describe(current)); no button was pressed")
+    }
+
+    private func gone(_ dialog: SafariBridge.BlockingDialog) -> StepDialogFault {
+        .notPressed("the dialog was gone before its button was pressed: \(describe(dialog))")
     }
 
     private func another(_ current: SafariBridge.BlockingDialog) -> StepDialogFault {
@@ -278,7 +287,7 @@ struct StepDialogAnswer {
         case .noDialogFound:
             // The next look sees that too, and has the error of the step then.
             if case .failure? = end.value { return nil }
-            throw StepDialogFault.notPressed("the dialog was gone before its button was pressed: \(describe(seen))")
+            throw gone(seen)
         case .refused(let current):
             try DaemonRequestContext.checkStillWanted()
             if let failure { throw failed(failure, with: current) }
@@ -338,7 +347,9 @@ struct StepDialogAnswer {
                 return true
             }
         }
-        return Self.isSame(current, first) || isUnfinished(current) && isPart(current.parts, of: first.parts) && isPart(current.buttons, of: first.buttons)
+        return Self.isSame(current, first) || isUnfinished(current) && isPart(current.parts, of: first.parts)
+            // One button less can be another dialog.
+            && (current.buttons.isEmpty || isPart(first.buttons, of: current.buttons) && isPart(current.buttons, of: first.buttons))
     }
 
     private func describe(_ dialog: SafariBridge.BlockingDialog) -> String {
@@ -369,7 +380,7 @@ extension ScriptInterpreter {
         do {
             meant = StepDialog(from: try await store.substitute(dialog.from), message: try await store.substitute(dialog.message),
                                button: try await store.substitute(dialog.button), within: dialog.within)
-        } catch let error as ScriptDispatchError { throw StepDialogFault.notPressed("the step was not run: \(error.message)") }
+        } catch let error as ScriptDispatchError { throw StepDialogFault.notPressed("the step was not run: \(redact(error.message))") }
         if let problem = meant.problem { throw StepDialogFault.notPressed("the step was not run: 'dialog' \(problem)") }
         let own = CommandDispatch.targetWords(cmd: step.cmd, args: args)
         let shown = try await shownTab(CommandDispatch.namesTarget(cmd: step.cmd, args: args) ? own : own + sharedTargetArgs)
