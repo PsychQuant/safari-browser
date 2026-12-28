@@ -281,7 +281,7 @@ extension ScriptInterpreter {
         if let problem = meant.problem { throw StepDialogFault.notPressed("the step was not run: 'dialog' \(problem)") }
         let own = CommandDispatch.targetWords(cmd: step.cmd, args: args)
         let shown = try await Self.shownTab(CommandDispatch.namesTarget(cmd: step.cmd, args: args) ? own : own + sharedTargetArgs)
-        // The command gets this very tab. Looked up a second time, the target could be another one by then.
+        // The command gets this very tab. Looked up a second time, the front window could be another one by then.
         let words = CommandDispatch.withoutTarget(cmd: step.cmd, args: args), dispatcher = dispatcher
         return try await StepDialogAnswer(dialog: meant, window: shown.window, redact: redact).run {
             try await dispatcher.dispatch(cmd: words.cmd, args: words.args, sharedTargetArgs: shown.flags)
@@ -303,6 +303,8 @@ extension ScriptInterpreter {
             guard let id = found.windowID, id > 0, let window = windows.first(where: { $0.windowID == id }), window.currentTabIndex > 0 else {
                 throw StepDialogFault.notPressed("Safari gave no id for its window, or no tab that it shows")
             }
+            // An address stays one: at that position there can be another page by then, and only the address says so.
+            if target.hasURLFlag { return (id, words) }
             let profile = target.profileFlag.map { ["--profile=" + $0] } ?? []
             return (id, ["--window-id", String(id), "--tab-in-window", String(window.currentTabIndex)] + profile)
         } catch let error as CancellationError {
