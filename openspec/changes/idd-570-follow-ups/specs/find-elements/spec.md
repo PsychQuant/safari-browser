@@ -13,7 +13,7 @@ The system SHALL exit with non-zero status when no element matches the find crit
 
 | `find` | The error begins with |
 | --- | --- |
-| `text`, `role`, `label` or `placeholder` with `it's not here`, which no element has | `find text 'it'"'"'s not here': no element has it on this page`, with the word that was given for `text` |
+| `text`, `role`, `label` or `placeholder` with `it's not here`, which no element has | `find text 'it'\''s not here': no element has it on this page`, with the word that was given for `text` |
 | the same with an empty value | `find text '': an empty text`; the page is not asked, since an empty text would be in its first element |
 
 #### Scenario: The page does not answer the search
