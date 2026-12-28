@@ -201,7 +201,7 @@ enum SafariBrowserError: LocalizedError {
         case .markedTabGone(let target):
             return """
                 The marked tab was not found again: \(target). It closed, moved to another window, loaded a page anew, or went to an address that the command does not take.
-                No other tab was clicked. It was clicked itself only if the click closed it. Look at the page before you run the command again.
+                No other tab was clicked. It can have been clicked itself, when the click closed it or took it away. Look at the page before you run the command again.
                 """
         case .windowCannotBeFollowed(let target):
             return """

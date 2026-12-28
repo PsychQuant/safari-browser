@@ -110,6 +110,7 @@ A value that comes from `--arg-env` SHALL be a secret, and a parameter with `sec
 - **GIVEN** a script with the secret parameter `pw`, whose value is `1000`, and a step `wait 1000`
 - **WHEN** the script runs
 - **THEN** the step is refused, because its process would show the value, and the error says that the words of the step contain the value of `pw`, without the value
+- **AND** when the parameter is called `pin1000`, or the step is `wait 1000` in `cmd` alone, the error has `(secret)` in the place of the value
 
 ##### Example: a step with a secret does what the command does
 

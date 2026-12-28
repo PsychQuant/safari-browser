@@ -9,7 +9,7 @@ import Foundation
 enum WindowSpaces {
     private typealias Connection = @convention(c) () -> Int32
     private typealias OfDisplays = @convention(c) (Int32) -> Unmanaged<CFArray>?
-    private typealias OfWindows = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    typealias OfWindows = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
 
     private static func symbol<T>(_ name: String, as _: T.Type) -> T? {
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: T.self) }  // -2: RTLD_DEFAULT
@@ -33,14 +33,10 @@ enum WindowSpaces {
     static let everyKind: Int32 = 1 | 2 | 4
 
     /// The Spaces of a window; one that is on all desktops has several. nil when the window server names none.
-    static func of(_ window: CGWindowID, asking server: (_ kinds: Int32, _ window: CGWindowID) -> [NSNumber] = askTheWindowServer) -> Set<UInt64>? {
-        let spaces = server(everyKind, window)
+    /// `read` is the call of the window server; a test puts one of its own there.
+    static func of(_ window: CGWindowID, read: OfWindows? = symbol("CGSCopySpacesForWindows", as: OfWindows.self)) -> Set<UInt64>? {
+        guard let connection = symbol("CGSMainConnectionID", as: Connection.self), let read else { return nil }
+        let spaces = read(connection(), everyKind, [NSNumber(value: window)] as CFArray)?.takeRetainedValue() as? [NSNumber] ?? []
         return spaces.isEmpty ? nil : Set(spaces.map(\.uint64Value))
-    }
-
-    private static func askTheWindowServer(_ kinds: Int32, _ window: CGWindowID) -> [NSNumber] {
-        guard let connection = symbol("CGSMainConnectionID", as: Connection.self),
-              let read = symbol("CGSCopySpacesForWindows", as: OfWindows.self) else { return [] }
-        return read(connection(), kinds, [NSNumber(value: window)] as CFArray)?.takeRetainedValue() as? [NSNumber] ?? []
     }
 }

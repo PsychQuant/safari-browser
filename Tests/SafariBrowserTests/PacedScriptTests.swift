@@ -30,7 +30,7 @@ final class PacedScriptTests: XCTestCase {
     }
 
     /// The pacing of a run does not take the place of what keeps a secret out of the daemon's log, nor the other way round.
-    // spectra-scenario: command-pacing / A flag for one run / a step with a secret
+    // spectra-scenario: command-pacing / A flag for one run / a step of a run with a secret
     func testAPacedStepWithASecretKeepsAwayFromTheDaemonAsWell() async throws {
         let shown = try await CommandPacing.$variables.withValue([CommandPacing.key: "cauchy"]) {
             try await CommandDispatch.$avoidsDaemon.withValue(true) { try await CommandDispatch.runSubprocess(executable: "/usr/bin/env", arguments: []) }

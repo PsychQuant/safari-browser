@@ -812,7 +812,21 @@ final class NamedScriptTests: XCTestCase {
             XCTAssertTrue(message(error).hasSuffix("The words of the step contain the value of `pw`"), message(error)); XCTAssertFalse(message(error).contains("1000"), message(error))
         }
         XCTAssertTrue(own.steps.isEmpty, "\(own.steps)")
-        XCTAssertTrue(run.output.contains("The words of the step contain the value of `pw`"), run.output)
+        XCTAssertTrue(run.output.contains("The words of the step, with the captured values put in, contain the value of `pw`"), run.output)
+        // Neither the command that is quoted nor the name of the parameter shows it, and a text that is not quite the secret is none.
+        for (name, secret, step) in [("pw", "1000", #"{"cmd": "wait 1000"}"#), ("pin1000", "1000", #"{"cmd": "wait", "args": ["1000"]}"#), ("cauchy", "cauchy", #"{"cmd": "wait", "args": ["1000", "--jitter", "cauchy"]}"#)] {
+            try write("shown", #"{"params": {"\#(name)": {"secret": true}}, "steps": [\#(step)]}"#, to: project)
+            let machine = Machine()
+            do {
+                _ = try await machine.run("shown", ["--arg-env", "\(name)=PASSWORD", "--window-id", "4711"], in: library(), environment: ["PASSWORD": secret])
+                XCTFail("\(step): the process of the step would show the value")
+            } catch { XCTAssertTrue(message(error).contains("(secret)"), message(error)); XCTAssertFalse(message(error).contains(secret), message(error)) }
+            XCTAssertTrue(machine.steps.isEmpty, "\(machine.steps)")
+        }
+        try write("near", #"{"params": {"pw": {"secret": true}}, "steps": [{"cmd": "wait", "args": ["--js", "'hun ter2'"]}]}"#, to: project)
+        let near = Machine()
+        _ = try await near.run("near", ["--arg-env", "pw=PASSWORD", "--window-id", "4711"], in: library(), environment: ["PASSWORD": "hun  ter2"])
+        XCTAssertEqual(near.steps.count, 1, "one space is not two: \(near.steps)")
         // Behind `--` a password can begin with a minus sign.
         for step in [##"{"cmd": "fill", "args": ["--", "#p", "$pw"]}"##, ##"{"cmd": "fill --", "args": ["#p", "$pw"]}"##] {
             try write("minus", #"{"params": {"pw": {"secret": true}}, "steps": [\#(step)]}"#, to: project)

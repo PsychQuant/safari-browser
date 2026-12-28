@@ -6,6 +6,9 @@ import Foundation
 struct ScriptSecrets: Sendable {
     static let mark = "(secret)"
     private let forms: [String]
+    /// The same and the text of a dialog, which is shown on one line with one space for each run of them (#570). It is taken
+    /// out of what is written, and makes no word of a step a secret: `a b` is not the secret `a  b`.
+    private let shown: [String]
     /// The parameters that the values belong to, where there are some.
     private let named: [String: String]
 
@@ -13,21 +16,25 @@ struct ScriptSecrets: Sendable {
 
     init(_ values: [String], named: [String: String] = [:]) {
         self.named = named
-        // The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with
-        // the JSON of a text that has JSON in it.
-        var forms = Set(values.flatMap(Self.asGivenBack))
-        for _ in 0..<2 { forms.formUnion(forms.flatMap { [Self.literal($0, []), Self.literal($0, .withoutEscapingSlashes)] }) }
+        forms = Self.written(values.flatMap(Self.asGivenBack))
+        shown = Self.written(values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] })
+    }
+
+    /// The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with the
+    /// JSON of a text that has JSON in it.
+    private static func written(_ values: [String]) -> [String] {
+        var forms = Set(values)
+        for _ in 0..<2 { forms.formUnion(forms.flatMap { [literal($0, []), literal($0, .withoutEscapingSlashes)] }) }
         // The longest first: one secret can be a part of another.
-        self.forms = forms.filter { !$0.isEmpty }.sorted { $0.utf16.count > $1.utf16.count }
+        return forms.filter { !$0.isEmpty }.sorted { $0.utf16.count > $1.utf16.count }
     }
 
     /// The value of a step has no line breaks at its ends, and the message of one no spaces either. An input of a page takes
     /// line breaks out, and a text area makes each of them `\n`. A variable that was read from a file often ends with one.
-    /// The text of a dialog is shown on one line, with one space for each run of them (#570).
     private static func asGivenBack(_ value: String) -> [String] {
         let area = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         return [value, area].flatMap { [$0, $0.trimmingCharacters(in: .newlines), $0.trimmingCharacters(in: .whitespacesAndNewlines)] }
-            + [area.replacingOccurrences(of: "\n", with: ""), BlockingDialogWarning.oneLine(value)]
+            + [area.replacingOccurrences(of: "\n", with: "")]
     }
 
     private static func literal(_ value: String, _ options: JSONEncoder.OutputFormatting) -> String {
@@ -39,10 +46,10 @@ struct ScriptSecrets: Sendable {
     var isEmpty: Bool { forms.isEmpty }
 
     /// Whose value is in the words of a step that cannot take one, for its error; "" when none is. A script can have it in its
-    /// own words, where nobody would look for a secret (#570).
-    func whose(_ words: [String]) -> String {
+    /// own words, where nobody would look for a secret (#570). A name can have the value in it as well.
+    func whose(_ words: [String], in place: String) -> String {
         let names = named.filter { parameter in words.contains(where: ScriptSecrets([parameter.value]).isIn) }.keys.sorted()
-        return names.isEmpty ? "" : ". The words of the step contain the value of \(names.map { "`\($0)`" }.joined(separator: " and "))"
+        return names.isEmpty ? "" : ". \(place) contain the value of \(names.map { "`\(redacted($0))`" }.joined(separator: " and "))"
     }
 
     func isIn(_ text: String) -> Bool { forms.contains { text.range(of: $0, options: .literal) != nil } }
@@ -53,13 +60,13 @@ struct ScriptSecrets: Sendable {
     }
 
     func redacted(_ text: String) -> String {
-        forms.reduce(text) { $0.replacingOccurrences(of: $1, with: Self.mark, options: .literal) }
+        shown.reduce(text) { $0.replacingOccurrences(of: $1, with: Self.mark, options: .literal) }
     }
 
     /// An address is shown up to its first `?` or `#`. When that is in a secret, the text without the secret has to have it
     /// still, or what stands behind it would be shown.
     func redactedInAddress(_ address: String) -> String {
-        forms.reduce(address) { text, form in
+        shown.reduce(address) { text, form in
             let end = form.unicodeScalars.first { $0 == "?" || $0 == "#" }.map { String($0) } ?? ""
             return text.replacingOccurrences(of: form, with: Self.mark + end, options: .literal)
         }
@@ -138,7 +145,7 @@ struct SecretStepDispatcher: StepDispatcher {
                 try await CommandDispatch.dispatch(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs) { try await processes.step($0, $1, write) }
             }
         }
-        if let why = Self.obstacle(cmd: cmd, args: args) { throw ScriptDispatchError.secretInAnArgument(why + secrets.whose([cmd] + args)) }
+        if let why = Self.obstacle(cmd: cmd, args: args) { throw ScriptDispatchError.secretInAnArgument(why + secrets.whose([cmd] + args, in: "The words of the step, with the captured values put in,")) }
         let step = Self.parts(cmd: cmd, args: args)
         // A new one for each step, as each has a process of its own otherwise: it looks for its tab and says what it finds.
         let here = InProcessStepDispatcher(tellsOfSeveralMatches: true)

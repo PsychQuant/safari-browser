@@ -383,6 +383,24 @@ class UnitRunnerTests(unittest.TestCase):
         os.close(passer.descriptor)
         self.assertIn('The processes could not be listed, so some of them may still run.',said.getvalue())
 
+    # spectra-scenario: unit-tests / A test never returns / Ctrl-C, and nobody reads the output
+    def test_an_interrupted_run_does_not_wait_for_a_reader(self):
+        """The reader keeps the pipe open and does not read. The thread of the look had not begun when Ctrl-C came."""
+        runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(child.kill)
+        reads,writes=os.pipe(); self.addCleanup(os.close,writes)
+        os.set_blocking(writes,False)
+        with self.assertRaises(BlockingIOError):
+            while True: os.write(writes,b'x'*65536)
+        os.set_blocking(writes,True)
+        passer=runner.Passer(writes); passer.start(); self.addCleanup(passer.join); self.addCleanup(os.close,reads)
+        with unittest.mock.patch.object(runner.Look,'join',side_effect=[KeyboardInterrupt,RuntimeError('cannot join thread before it is started')]), \
+             unittest.mock.patch.object(runner,'GRACE',.2), \
+             unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',self.temporary()):
+            status=[]; ends=threading.Thread(target=lambda: status.append(runner.end_run(child,'no output for 1 s',['one\n'],'',passer)),daemon=True)
+            ends.start(); ends.join(60)
+            self.assertEqual(status,[130]); self.assertTrue(passer.is_alive(),'the output is still not read')
+        self.assertIn('The whole output is in ',said.getvalue())
+
     # spectra-scenario: unit-tests / A test never returns / one of the call stacks cannot be read
     def test_the_call_stacks_that_could_be_read_are_kept(self):
         for place,name in ((1,'xctest'),(2,'sleep')):

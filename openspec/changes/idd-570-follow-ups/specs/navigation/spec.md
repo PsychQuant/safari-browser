@@ -207,7 +207,7 @@ This requirement supersedes the earlier default of "navigate the front window's 
 #### Scenario: Open URL with only a profile keeps the profile's current tab
 
 - **WHEN** user runs `safari-browser open <url> --profile P` with no other targeting flag and without `--replace-tab`
-- **THEN** no tab is navigated; a tab of P that shows the page is used, and the page is opened in a new tab of P otherwise. With `--foreground`, a tab in another macOS Space is used only in P's front window
+- **THEN** no tab is navigated; a tab of P that shows the page is used, and the page is opened in a new tab of P otherwise. With `--foreground`, a tab in another macOS Space is used only when P's front window is in another Space too
 
 ##### Example: the page is not open
 

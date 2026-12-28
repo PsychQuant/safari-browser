@@ -91,8 +91,8 @@
 - **What the reviews of the changes above left** (#570, #573):
   - `find text ""` and `find label ""` took the first element of the page. An empty value is refused now. When nothing is found, the error quotes what was searched for. When the page says nothing at a later step of `find … click` or `find … fill`, the command fails instead of ending with exit status 0.
   - A command that named a dialog names another one too, when a call runs out of time and that one is open by then. The error about a dialog says that it can be the file dialog of an earlier `upload --native`.
-  - `pdf` without `--allow-hid` suggests a command that can be copied for every path, as `upload` does.
-  - A `click --mark-tab` that closes its tab fails still when Safari answers it with "no such tab", and the error says now what is known: the marked tab was not found again, no other one was clicked, and the marked one was clicked only if the click closed it.
+  - `pdf` without `--allow-hid` suggests a command that can be copied, as `upload` does: the path is in single quotes, and `FILE` stands for one with a line break.
+  - When `click --mark-tab` does not find the marked tab again, the error has its own words: the marked tab was not found again, no other one was clicked, and it can have been clicked itself, when the click closed it or took it away. A click that closes its tab still fails when Safari answers it with "no such tab".
   - Scripts with a name: a secret with several spaces or a line break is taken out of the text of a dialog as well. A step that is refused because its own words contain the value of a secret says which parameter that is. `script show` writes the file as it is, also one in UTF-16.
   - A `js` step with a secret no longer writes that the window of `--window N` is looked up at each step, and the warning about the old flag `--tab` comes to the caller, not to the stderr of the daemon.
   - `get value` prints an array of a custom element as it is, also when its first item begins with `!` or `=`. When the page stops answering while a large value is read, the error says so, and not that the page threw one.

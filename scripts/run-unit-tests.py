@@ -190,8 +190,11 @@ class Look(threading.Thread):
             self.over = True
             if self.sample is not None and self.sample.poll() is None:
                 self.sample.kill()
-            if self.interrupted and self.ident is not None:
-                self.join(GRACE)  # it has nothing to wait for any more
+            if self.interrupted:
+                try:
+                    self.join(GRACE)  # it has nothing to wait for any more
+                except RuntimeError:
+                    pass  # it was interrupted before the thread had begun
             if self.folder is not None:
                 shutil.rmtree(self.folder, ignore_errors=True)
 
@@ -501,10 +504,12 @@ def end_run(child, why, lines, rest, passer, output=None, events=None):
     passer.lines.put(None)
     passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
     say(f"FAIL: {why}.{left} {not_ended([*lines, rest], events)}\n{doing}{keep(''.join(lines) + rest)}\nThe last lines:\n{last.rstrip()}")
+    if look and look.interrupted:
+        return 130  # who pressed Ctrl-C does not wait for a reader; the whole output is in the file
     passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
     if passer.failure is not None:
         say(NOT_PASSED_ON.format(passer.failure))
-    return 130 if look and look.interrupted else 1
+    return 1
 
 
 NOT_PASSED_ON = 'FAIL: what the run wrote could not be passed on ({}).'

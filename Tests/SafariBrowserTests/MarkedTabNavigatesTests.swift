@@ -231,6 +231,8 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                     default: XCTFail("\(what): \(String(describing: error))")
                     }
                 }
+                // That the clicked tab is the one that was marked shows where the marker stays.
+                if mode == "--mark-tab-persist", went { XCTAssertEqual(world.titles(), zip(titles, clicked).map { $1 == "1" ? "\u{200B}\($0)\u{200B}" : $0 }, what) }
                 if mode == "--mark-tab" {
                     XCTAssertEqual(world.titles(), titles, what)
                     XCTAssertEqual(said.count, name == "it closes" ? 1 : 0, what)
@@ -365,7 +367,7 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                 let world = world(), what = "\(mode) \(target)"; world.closesUnderItsClick = 1
                 let error = await run(["click", "a", mode] + target, in: world)
                 guard case .markedTabGone = error as? SafariBrowserError else { return XCTFail("\(what): \(String(describing: error))") }
-                XCTAssertTrue(error?.localizedDescription.contains("It was clicked itself only if the click closed it.") == true, what)
+                XCTAssertTrue(error?.localizedDescription.contains("It can have been clicked itself, when the click closed it or took it away.") == true, what)
                 XCTAssertEqual(try XCTUnwrap(world.closed).evaluate("String(clicked)"), "1", what); XCTAssertEqual(world.clicked(), ["0"], what)
             }
         }
@@ -423,7 +425,7 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: tab-ownership-marker / where the click goes / a window without an id
     // spectra-scenario: js-execution / Safari gives no id for the windows of a profile / a click
     func testATabOfAWindowWithoutAnIdIsNotMarked() async throws {
-        let targets: [(args: [String], profile: String?)] = [([], nil), (["--window", "1"], nil), ([], "Work"), (["--window", "1"], "Work"), (["--url", "a.example"], "Work"), (["--url", "a.example"], nil), (["--document", "2"], nil)]
+        let targets: [(args: [String], profile: String?)] = [([], nil), (["--window", "1"], nil), ([], "Work"), (["--window", "1"], "Work"), (["--url", "a.example"], "Work"), (["--document", "1"], "Work"), (["--url", "a.example"], nil), (["--document", "2"], nil)]
         func world(_ profile: String?, listed: Bool = false) -> World {
             let world = World([("https://a.example/1", "One")]); world.profile = profile; world.hidesTheIDs = profile != nil || listed; world.hidesTheAnchor = true
             return world

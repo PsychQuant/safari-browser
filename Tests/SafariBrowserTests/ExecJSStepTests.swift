@@ -148,7 +148,7 @@ final class ExecJSStepTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(ran.value); XCTAssertTrue(ran.error?.contains("window 2 (window id 102 at command start)") == true, "\(ran)")
         XCTAssertEqual(stepped.javaScripts.count, 0, stepped.transcript)
         let other = try await command("1", in: ["--window", "2"], page: nil, fake: commanded)
-        XCTAssertNotNil(other.value, "\(other)"); XCTAssertEqual(commanded.javaScripts.count, 1, commanded.transcript)
+        XCTAssertEqual(other.value, "hello", "\(other)"); XCTAssertEqual(commanded.javaScripts.count, 1, commanded.transcript)
     }
 
     /// A `js` step looks its window up once, also one that has a secret, so nothing says that it is looked up at each step (#570).

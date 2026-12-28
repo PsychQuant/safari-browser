@@ -143,8 +143,10 @@ struct NamedScript {
         /// Nil when a captured value is in the text: it is looked at when the step runs.
         func known(_ text: String, _ index: Int, _ substitute: () async throws -> String) async throws -> String? {
             guard names.isSuperset(of: VariableStore.references(in: text)) else { return nil }
-            do { return try await substitute() } catch let error as ScriptDispatchError { throw Problem("step \(index): \(error.message)") }
+            do { return try await substitute() } catch let error as ScriptDispatchError { throw refused(index, error.message) }
         }
+        /// The words of the step are in some of these, and a secret can be in the words (#570).
+        func refused(_ index: Int, _ why: String) -> Problem { Problem("step \(index): \(secrets.redacted(why))") }
         for (name, value) in given.values { await store.bind(name: name, value: value) }
         for (index, step) in steps.enumerated() {
             if let condition = step.ifExpression, names.contains(try ExpressionEvaluator.parse(condition).name),
@@ -156,7 +158,7 @@ struct NamedScript {
                 // What an argument begins with is known also when a captured value stands behind it. One `-` alone is not enough: the
                 // whole argument can still be `-`.
                 if code[position] == nil, ScriptInterpreter.readsAsOption(try await store.substitute(VariableStore.part(of: arg, before: names)), at: position, of: step) {
-                    throw Problem("step \(index): \(ScriptDispatchError.valueReadAsOption(arg).message)")
+                    throw refused(index, ScriptDispatchError.valueReadAsOption(arg).message)
                 }
                 guard let value = try await known(arg, index, {
                     code[position] == nil ? try await store.substitute(arg) : try await store.substitute(
@@ -165,7 +167,7 @@ struct NamedScript {
                 hasSecret = hasSecret || secrets.isIn(value)
             }
             if hasSecret, let why = SecretStepDispatcher.obstacle(cmd: step.cmd, args: step.args) {
-                throw Problem("step \(index): \(why)\(secrets.whose([step.cmd] + step.args))")
+                throw refused(index, why + secrets.whose([step.cmd] + step.args, in: "The words of the step"))
             }
             for check in [step.before, step.after].compactMap({ $0 }) {
                 let asked = try await known(check.js, index) { try await store.substitute(inCode: check.js) }

@@ -151,7 +151,7 @@ While a JavaScript dialog is open in one Safari window, `do JavaScript` in the p
 - **THEN** the windows are not looked at
 
 ### Requirement: Native command warnings
-Targeted native operations SHALL invoke the gate after target resolution and before acting. This includes close, pdf, tab focus, upload, save-image, ordinary screenshot, and tabs with an explicit window. Warnings SHALL remain on stderr and MUST NOT by themselves fail a read-only operation. A dialog SHALL be named once in a command. When a call has run out of time and another dialog is in the window than the one that was named, that one SHALL be named as well (#570). `open` SHALL NOT replace the page of a tab while the gate has evidence of a dialog on its window (#360): it SHALL fail before it navigates, name the dialog, and name `--new-tab`. `back`, `forward` and `reload` leave the page too. They run JavaScript in it, and like every command that does so they SHALL fail before anything is sent while the gate has evidence of a dialog on the window of their tab, with an error that has the text and the buttons of the dialog (#455). A state that is unknown (not probed, or Accessibility not granted) SHALL NOT stop any of the four.
+Targeted native operations SHALL invoke the gate after target resolution and before acting. This includes close, pdf, tab focus, upload, save-image, ordinary screenshot, and tabs with an explicit window. Warnings SHALL remain on stderr and MUST NOT by themselves fail a read-only operation. A command names the first dialog that it finds, and does not name it again while it is there. When a call has run out of time and another dialog is in the window, that one SHALL be named as well (#570). A dialog is another one when its text or its buttons differ, when it is in another window, or when the window was found without a dialog in between; two that are alike cannot be told apart otherwise. `open` SHALL NOT replace the page of a tab while the gate has evidence of a dialog on its window (#360): it SHALL fail before it navigates, name the dialog, and name `--new-tab`. `back`, `forward` and `reload` leave the page too. They run JavaScript in it, and like every command that does so they SHALL fail before anything is sent while the gate has evidence of a dialog on the window of their tab, with an error that has the text and the buttons of the dialog (#455). A state that is unknown (not probed, or Accessibility not granted) SHALL NOT stop any of the four.
 
 #### Scenario: Window tab listing
 - **WHEN** tabs --window resolves a window that has a blocking dialog
@@ -168,6 +168,7 @@ Targeted native operations SHALL invoke the gate after target resolution and bef
 - **WHEN** a call runs out of time and the window has the dialog `Leave the page?`
 - **THEN** a second line names that one, once
 - **AND** nothing is written when it is the first dialog still, and when no call ran out of time
+- **AND** a second `Sure?` is named when the window was found without a dialog between the two
 
 ##### Example: a file dialog that was left open
 

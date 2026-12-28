@@ -204,6 +204,19 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// The value of a custom element can be an array, whose first item begins with a mark. It is the same text when it is too
+    /// large for one answer, and when the page has put something else in the place of `join` (#570).
+    // spectra-scenario: page-info / An empty value is told from no answer / an array
+    func testAnArrayIsPrintedAsSafariWritesIt() async throws {
+        let long = String(repeating: "x", count: 300_001)
+        for (value, prints) in [("['!a', 'b']", "!a, b"), ("['=a']", "=a"), ("[1, 2]", "1, 2"), ("[]", ""), ("['!a', 'x'.repeat(300001)]", "!a, " + long),
+                                ("Object.assign(['!a', 'b'], { join: 1 })", "!a, b")] {
+            let page = makePage(); page.maxAnswerUnits = 300_000; _ = page.evaluate("text = \(value)")
+            let read = try await run(["get", "value", "#x"], on: page, trims: false)
+            XCTAssertNil(read.error, "\(value): \(says(read.error))"); XCTAssertTrue(read.prints == prints + "\n", "\(value): \(read.prints.prefix(40))")
+        }
+    }
+
     /// Safari answers nothing for a value that is too large as well. Such a one is read in parts now.
     // spectra-scenario: page-info / An empty value is told from no answer / a large value
     func testAValueThatIsTooLargeForOneAnswerIsReadInParts() async throws {
@@ -235,9 +248,7 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
     /// A number stays one: Safari writes it in its own way. A text has a mark, which no text can forge.
     func testOnlyATextGetsAMark() throws {
         let page = makePage()
-        for (code, reply, read) in [("3", "3", "3"), ("'3'", "=3", "3"), ("''", "=", ""), ("'=a'", "==a", "=a"), ("'!a'", "=!a", "!a"), ("true", "true", "true"),
-                                    // The value of a custom element can be an array, whose first item begins with a mark (#570).
-                                    ("['!a', 'b']", "=!a, b", "!a, b"), ("['=a']", "==a", "=a"), ("[1, 2]", "=1, 2", "1, 2")] {
+        for (code, reply, read) in [("3", "3", "3"), ("'3'", "=3", "3"), ("''", "=", ""), ("'=a'", "==a", "=a"), ("'!a'", "=!a", "!a"), ("true", "true", "true")] {
             XCTAssertEqual(page.evaluate(PageAnswer.asking(code)), reply); XCTAssertEqual(try PageAnswer.read(reply), read)
         }
         XCTAssertNil(try PageAnswer.read("")); XCTAssertThrowsError(try PageAnswer.read("!x"))

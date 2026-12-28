@@ -95,8 +95,8 @@ final class BlockingDialogGateTests: XCTestCase {
     /// Another dialog that is there after a timeout is named too, and the one that was named before is not named again (#570).
     // spectra-scenario: blocking-dialog-probe / A dialog is named / another dialog after a timeout
     func testAnotherDialogAfterATimeoutIsNamed() {
-        var open = sample
-        let (gate, stderr) = makeGate(probe: { _ in .present(open) }), other = Dialog(message: "Leave the page?", buttons: ["OK"])
+        var open = sample, nothing = false
+        let (gate, stderr) = makeGate(probe: { _ in nothing ? .clear : .present(open) }), other = Dialog(message: "Leave the page?", buttons: ["OK"])
         _ = gate.check(.id(2838))
         _ = gate.check(.id(2838), forceRefresh: true)
         XCTAssertEqual(stderr.lines.count, 1, "the same one: \(stderr.lines)")
@@ -106,6 +106,12 @@ final class BlockingDialogGateTests: XCTestCase {
         for _ in 1...2 { _ = gate.check(.id(2838), forceRefresh: true) }
         XCTAssertEqual(stderr.lines.count, 2, "once: \(stderr.lines)")
         XCTAssertTrue(stderr.lines.last?.contains("Leave the page?") == true, "\(stderr.lines)")
+        // The same words in another window, and again in this one after it was seen without a dialog.
+        _ = gate.check(.id(9), forceRefresh: true)
+        XCTAssertEqual(stderr.lines.count, 3, "another window: \(stderr.lines)")
+        nothing = true; _ = gate.check(.id(2838), forceRefresh: true); nothing = false
+        for _ in 1...2 { _ = gate.check(.id(2838), forceRefresh: true) }
+        XCTAssertEqual(stderr.lines.count, 4, "a second one that is alike: \(stderr.lines)")
     }
 
     func testNoWarningWhenNoDialog() {

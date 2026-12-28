@@ -44,7 +44,7 @@ When `--mark-tab` is opted in (without `--mark-tab-persist`), the system SHALL a
 
 ### Requirement: The click goes to the marked tab
 
-With `--mark-tab` or `--mark-tab-persist`, `click` SHALL click in the tab that was marked, or nowhere (#545). The page SHALL be known by what the mark left in it, which is checked in the same step in the page as the click. The tab is looked for at the place where it was marked, and then among the tabs of the same window that the URL flag matches or, when none was given, that show the address it had when it was marked. With a URL flag its address SHALL still match, as without a marker. When it is not found, has left the pattern, or shows another page, also one with the same address, the command SHALL fail with an error which says that the marked tab was not found again and that no other tab was clicked. A click that closes its tab can be answered by Safari with "no such tab", which looks the same; so the error SHALL say too that the marked tab was clicked itself only if the click closed it (#570). A tab whose window Safari gives no id for, or that a list without ids names, is not marked (Requirement: Ephemeral marker default), and so not clicked.
+With `--mark-tab` or `--mark-tab-persist`, `click` SHALL click in the tab that was marked, or nowhere (#545). The page SHALL be known by what the mark left in it, which is checked in the same step in the page as the click. The tab is looked for at the place where it was marked, and then among the tabs of the same window that the URL flag matches or, when none was given, that show the address it had when it was marked. With a URL flag its address SHALL still match, as without a marker. When it is not found, has left the pattern, or shows another page, also one with the same address, the command SHALL fail with an error which says that the marked tab was not found again and that no other tab was clicked. A click that closes its tab can be answered by Safari with "no such tab", which looks the same; so the error SHALL say too that the marked tab can have been clicked, when the click closed it or took it away (#570). A tab whose window Safari gives no id for, or that a list without ids names, is not marked (Requirement: Ephemeral marker default), and so not clicked.
 
 An answer of nothing SHALL NOT count as a click: a tab that is still loading runs no script. When the tab gives no answer to the mark itself, nothing is marked, and the command SHALL fail with an error that says so. The search goes on after such a tab, and when the marked one is not found, the error SHALL say that a tab gave no answer and that it is not known whether the element was clicked. What the page throws, for a selector that is not valid for one, SHALL be the error of the command.
 
@@ -95,7 +95,7 @@ A window with the tabs `X` at `x.example`, `One` at `a.example/1`, the current o
 
 - **GIVEN** a click that closes its tab, which Safari answers with the error -1728
 - **WHEN** `click a` runs with `--mark-tab` or `--mark-tab-persist`
-- **THEN** the tab was clicked once, no other tab is clicked, and the command fails; the error says that the marked tab was clicked only if the click closed it
+- **THEN** the tab was clicked once, no other tab is clicked, and the command fails; the error says that the marked tab can have been clicked itself
 
 ##### Example: the tab leaves the pattern before it is marked
 

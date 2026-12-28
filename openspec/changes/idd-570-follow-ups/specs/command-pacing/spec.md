@@ -73,9 +73,9 @@ A step of an `exec` script SHALL be able to have `pacing`, `"cauchy"` or `"off"`
 - **WHEN** `script run` runs it without a pacing flag
 - **THEN** the second step and its check have the pacing `cauchy`, the first step has none, and the third has `off`
 
-##### Example: a step with a secret
+##### Example: a step of a run with a secret
 
-- **GIVEN** a run that keeps away from the daemon because it has a secret, and a step with `"cauchy"`
+- **GIVEN** a run that keeps away from the daemon because it has a secret, and a step with `"cauchy"` that has none itself
 - **WHEN** the process of the step is started
 - **THEN** its environment says both, each once
 

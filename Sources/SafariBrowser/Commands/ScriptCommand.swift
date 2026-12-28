@@ -117,7 +117,6 @@ struct ScriptCommand: AsyncParsableCommand {
             let entry = try library.find(name), file = try Data(contentsOf: entry.file)
             FileHandle.standardError.write(Data("\(entry.location.rawValue): \(entry.file.path)\n".utf8))
             output(file)
-            if isatty(STDOUT_FILENO) != 0, file.last != UInt8(ascii: "\n") { output(Data("\n".utf8)) }   // the prompt gets a line of its own
         }
     }
 
