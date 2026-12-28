@@ -29,7 +29,7 @@ Dialog dismissal SHALL accept optional paired expected window ID and raw message
 
 - **GIVEN** a dialog that says "Source Body", found in window 42
 - **WHEN** the read before the press finds the same words and buttons, and only in window 99
-- **THEN** nothing is pressed, and the error says that the dialog is now in another window
+- **THEN** nothing is pressed, and the error says that a dialog with these words and buttons is in another window, and not that it is the same one
 
 ---
 ### Requirement: Fixture handoff

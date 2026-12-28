@@ -11,6 +11,12 @@ enum PageAnswer {
         "(function(){ try { var v = (\(code)); return typeof v === 'string' ? '=' + v : v; } catch (e) { return '!' + e; } })()"
     }
 
+    /// The value of a custom element can be an array. Its first item can begin with a mark, so it is made the text that Safari
+    /// writes for it, before it is marked, measured or read in parts (#570). Nothing of the page is used for a text or a number.
+    static func arrayAsText(_ code: String) -> String {
+        "(function(v){ return typeof v === 'object' && Array.isArray(v) ? Array.prototype.join.call(v, ', ') : v; })((\(code)))"
+    }
+
     /// What the code answered, or nil when the page said nothing. What it threw is the error of the command. By scalars: a
     /// value can begin with one that joins the mark, such as an accent, and the two are one `Character` then.
     static func read(_ reply: String) throws -> String? {
@@ -73,10 +79,9 @@ extension SafariBridge {
     static func value(
         of code: String, target: TargetDocument, firstMatch: Bool, warnWriter: ((String) -> Void)?, profile: String?
     ) async throws -> String {
-        var tab = target
+        var tab = target; let code = PageAnswer.arrayAsText(code)
         if let answer = try await ask(code, following: &tab, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { return answer }
-        // A flag that was looked up is a place now, and the profile was applied to it (#372).
-        let within = tab == target ? profile : nil
+        let within = SafariBridge.profile(profile, for: tab, foundBy: target)
         let length = try await answer(to: "String(String(\(code)).length)", following: &tab, firstMatch: firstMatch, warnWriter: warnWriter, profile: within)
         guard length != "0" else { return "" }
         return try await doJavaScriptLarge(code, target: tab, firstMatch: firstMatch, warnWriter: warnWriter, profile: within)

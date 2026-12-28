@@ -138,6 +138,47 @@ final class ExecJSStepTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// `exec --window 2` reads the id of the window once and gives it to its steps. A step goes by that id, so it stops where
+    /// the current tab is not known, and `js --window 2` goes on there (#570).
+    // spectra-scenario: script-exec / one answer for the same code / a window whose number was read once for the run
+    func testAStepWithAnIdThatWasReadForANumberStopsWhenTheCurrentTabIsNotKnown() async throws {
+        func fake() -> JSCommandRoundTripTests.FakeSafari { let fake = JSCommandRoundTripTests.FakeSafari(); fake.noWindowAnchors = true; return fake }
+        let (stepped, commanded) = (fake(), fake())
+        let ran = await step("1", in: ["--window-id", "102", "--pinned-from-window", "2"], page: nil, fake: stepped)
+        XCTAssertNil(ran.value); XCTAssertTrue(ran.error?.contains("window 2 (window id 102 at command start)") == true, "\(ran)")
+        XCTAssertEqual(stepped.javaScripts.count, 0, stepped.transcript)
+        let other = try await command("1", in: ["--window", "2"], page: nil, fake: commanded)
+        XCTAssertEqual(other.value, "hello", "\(other)"); XCTAssertEqual(commanded.javaScripts.count, 1, commanded.transcript)
+    }
+
+    /// A `js` step looks its window up once, also one that has a secret, so nothing says that it is looked up at each step (#570).
+    // spectra-scenario: script-exec / one answer for the same code / a step with a secret whose window cannot be read
+    func testNoStepOfJSSaysThatItsWindowIsLookedUpAtEachStep() async throws {
+        let safari = JSCommandRoundTripTests.FakeSafari(); safari.noWindowAnchors = true
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        let notes = ExecSubprocessOutputTests.Output()
+        let apart = SecretStepDispatcher(secrets: ScriptSecrets(["s3cr3t"]), processes: ScriptProcesses(
+            step: { _, _, _ in XCTFail("a secret went to a process"); return "" }, osascript: { _, script in try safari.respond(script) }),
+            note: { notes.append($0) }, environment: [BlockingDialogGate.optOutVariable: "1"])   // no look at a real Safari
+        let value = try await DaemonRequestContext.$current.withValue(context) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try safari.respond($0) }) {
+                try await apart.dispatch(cmd: "js", args: ["'s3cr3t'"], sharedTargetArgs: ["--window", "2"])
+            }
+        }
+        XCTAssertNotNil(value); XCTAssertEqual(safari.javaScripts.count, 1, safari.transcript)
+        XCTAssertFalse((notes.text + context.diagnostics.joined()).contains("looked up by its position at each step"), notes.text)
+    }
+
+    /// The warning about `--tab` comes to who called, and not to the stderr of the daemon that runs the step (#570).
+    // spectra-scenario: script-exec / one answer for the same code / a step with an old flag
+    func testTheWarningAboutAnOldFlagOfAStepComesToTheCaller() async throws {
+        let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
+        err.start()
+        let ran = await step("1", in: [], own: ["--tab", "1"], page: nil)
+        XCTAssertEqual(err.stop(), "", "nothing for the log of the daemon")
+        XCTAssertTrue(ran.notes.contains("--tab"), "\(ran)")
+    }
+
     /// The first tab left the pattern before the code was sent, and another one is taken. A step that has a secret does not
     /// ride the daemon, so it says which one, as the command does.
     // spectra-scenario: script-exec / one answer for the same code / another tab of several

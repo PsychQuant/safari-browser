@@ -409,6 +409,11 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(tabsMade(fake), 0)
         XCTAssertEqual(fake.scripts.filter { $0.contains("set current tab") }.count, 0, "it is the current one there already: \(fake.scripts)")
         XCTAssertFalse(fake.scripts.contains { $0.contains("set index") || $0.contains("activate") }, "\(fake.scripts)")
+        // Behind another tab it becomes the current one of its window, which is not raised (#570).
+        let behind = try await openInWork(page, inAnotherSpace: [202, 303], (["https://work.example/1"], ["https://work.example/3", page]))
+        XCTAssertEqual(tabsMade(behind), 0)
+        XCTAssertEqual(behind.scripts.filter { $0.contains("set current tab") }.map { $0.contains("set current tab of window id 303 to tab 2") }, [true], "\(behind.scripts)")
+        XCTAssertFalse(behind.scripts.contains { $0.contains("set index") || $0.contains("activate") }, "\(behind.scripts)")
     }
 
     // spectra-scenario: navigation / The front window is in another Space and has the page / the current tab and another one

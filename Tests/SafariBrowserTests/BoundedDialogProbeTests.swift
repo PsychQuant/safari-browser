@@ -605,6 +605,21 @@ final class BoundedDialogProbeTests: XCTestCase {
         XCTAssertEqual(verdict(maxNodes: 2).state, .unprobed)
     }
 
+    /// With exactly as many elements as are looked at, all were read; with one more, one was not (#570).
+    // spectra-scenario: blocking-dialog-probe / A window without a dialog / as many elements as are looked at
+    func testAWindowWithAsManyElementsAsAreLookedAtIsReadWhole() {
+        for depth in [2, 5, 6, 8] {   // of the first levels and of the deeper ones
+            for (elements, state) in [(127, BlockingDialogState.clear), (128, .clear), (129, .unprobed)] {
+                var nodes: [Int: Node] = [1: Node(role: "AXWindow", children: [2], windowID: 42)]
+                for node in 2..<depth { nodes[node] = Node(children: [node + 1]) }
+                nodes[depth] = Node(children: Array(depth + 1..<elements + 1))
+                for node in depth + 1..<elements + 1 { nodes[node] = Node(role: "AXButton") }
+                XCTAssertEqual(nodes.count, elements)
+                XCTAssertEqual(verdict(nodes: nodes).state, state, "\(elements) elements, most of them below level \(depth)")
+            }
+        }
+    }
+
     func testUnreadableDialogDetailsDoNotHideKnownDialog() {
         for operation in [Operation.text, .buttonTitle] {
             guard case .present = verdict(failed: operation).state else {

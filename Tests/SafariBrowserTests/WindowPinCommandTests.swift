@@ -297,11 +297,15 @@ final class WindowPinCommandTests: XCTestCase {
         let step = ##"{"cmd":"get url"}"##, own = ##"{"cmd":"get url","args":["--window-id","9"]}"##
         func wait(_ arguments: String) -> String { "[\(step)," + ##"{"cmd":"wait","args":[\##(arguments)]}]"## }
         func whole(_ command: String) -> String { "[\(step)," + ##"{"cmd":"\##(command)"}]"## }
+        func checked(_ command: String, _ when: String) -> String { "[\(step)," + ##"{"cmd":"\##(command)","\##(when)":{"js":"true","equals":"x"}}]"## }
         for (source, daemon, said) in [("[\(step),\(step)]", false, true), ("[\(step),\(step)]", true, true), ("[\(step),\(own)]", false, false), ("[\(step)]", false, false),
                                        // To wait for a time, no window is looked up.
                                        (wait(##""1000""##), false, false), (wait(##""--jitter","cauchy""##), false, false),
                                        (wait(##""--js","true""##), false, true), (wait(##""--js=true""##), false, true), (wait(##""--for-url=x""##), false, true),
                                        (whole("wait 1000"), false, false), (whole("wait --js true"), false, true), (whole("documents"), false, false), (whole("documents --json"), false, false),
+                                       // A check looks its window up by itself, also at a step that has no window to look up (#570).
+                                       (checked("documents", "before"), false, true), (checked("documents", "after"), false, true), (checked("wait 1000", "before"), false, true),
+                                       (checked("get url --window-id 9", "before"), false, false), ("[" + checked("get url", "after").dropFirst(step.count + 2), false, true),
                                        (whole("get url --window-id 9"), false, false), (whole("screenshot"), false, false), (whole("open https://a.example/"), false, false)] {
             let fake = PinFakeSafari(), recorder = Recorder()
             fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
@@ -312,8 +316,8 @@ final class WindowPinCommandTests: XCTestCase {
                     note: { notes.append($0); XCTAssertEqual(recorder.shared, [], "before the first step") }, environment: [:], stepDispatcher: recorder)
             }
             XCTAssertEqual(notes.count, said ? 1 : 0, "\(source): \(notes)")
-            if said {
-                XCTAssertTrue(notes[0].hasPrefix("note: the id of window 2 could not be read before the first step (no such window or tab, or Safari did not answer in time), so each step that uses it looks up which window is number 2 then."), notes[0])
+            if said, !notes.isEmpty {
+                XCTAssertTrue(notes[0].hasPrefix("note: the id of window 2 could not be read before the first step (no such window or tab, or Safari did not answer in time), so each step that uses it, and each check of a step, looks up which window is number 2 then."), notes[0])
                 XCTAssertTrue(notes[0].contains("they can act in different windows. `--window-id` names one window for all steps; `\(ProgramName.running) documents --json` shows the ids, as window_id."), notes[0])
                 let row = DocumentsCommand.jsonRows([.init(index: 1, window: 1, tabInWindow: 1, title: "t", url: "https://a.example/", isCurrent: true, windowID: 7)], observation: .unavailable(reason: "disabled"))
                 XCTAssertEqual(row.first?["window_id"] as? Int, 7, "what the note names is there")
