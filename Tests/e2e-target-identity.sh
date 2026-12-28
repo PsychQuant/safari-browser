@@ -134,7 +134,7 @@ echo "## dangle → bounded retry (#78 smoke)"
 # retry must absorb the transient: NO manual second attempt (verify finding:
 # an escape-hatch retry here would mask a broken auto-retry). A failure on
 # the first invocation is a test failure.
-$SB close --url csp-strict-page 2>/dev/null
+$SB close --url Tests/Fixtures/csp-strict-page 2>/dev/null
 $SB open --foreground --new-window --allow-unscoped-window "$PAGE_B" 2>/dev/null
 R=$($SB js "1+1" --url csp-strict-page 2>&1); RC=$?
 if [ "$RC" -eq 0 ] && [ "$R" = "2" ]; then
@@ -148,7 +148,7 @@ echo "## missing-target fail-closed: no silent wrong-tab result"
 # (target gone before resolve), not the mid-command guard trip — the
 # latter needs sub-roundtrip timing injection and is pinned by unit tests
 # on urlGuardClause / isTargetDangleError instead.
-$SB close --url csp-strict-page 2>/dev/null
+$SB close --url Tests/Fixtures/csp-strict-page 2>/dev/null
 ERR=$($SB js "document.title" --url csp-strict-page 2>&1); RC=$?
 if [ "$RC" -ne 0 ] && ! echo "$ERR" | grep -q "Safari Browser Test Page"; then
     pass "missing target errors instead of answering from another tab"

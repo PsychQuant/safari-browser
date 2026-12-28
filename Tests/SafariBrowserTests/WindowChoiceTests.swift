@@ -141,7 +141,7 @@ final class WindowChoiceTests: XCTestCase {
         for (ids, left, said) in [("ids:5822,4711,", Self.one, "one of them closed just now"), ("ids:5822,4711,9,", Self.one + [(9, "", [])], "one of them closed just now"),
                                     // Another window has opened in the place of the one that closed.
                                     ("ids:5822,4711,", Self.one + [(9, "", [])], "one of them closed just now"), ("ids:4711,5822,", [], "one of them closed just now"),
-                                    ("", Self.one, "did not say which windows"), ("2", Self.one, "did not say which windows")] {
+                                    ("", Self.one, "did not say which windows"), ("2", Self.one, "did not say which windows"), ("ids:missing value,", Self.one, "did not say which windows")] {
             let fake = PinFakeSafari(windows: left)
             let sent = Sent()
             do {
@@ -162,13 +162,45 @@ final class WindowChoiceTests: XCTestCase {
         }
     }
 
+    /// The one window that there was is meant, also when another one is in front by then.
+    func testTheOneWindowIsTheOneThatWasThere() async throws {
+        for words in [["tabs"], ["tab", "1"]] {
+            let fake = PinFakeSafari(windows: Self.one), sent = Sent()
+            do {
+                try await WindowChoice.$isRequired.withValue(true) {
+                    try await fake.drive {
+                        try await DaemonRequestContext.$appleScriptRunner.withValue({
+                            sent.add($0)
+                            return $0 == WindowChoice.idsScript ? "ids:77," : try fake.respond($0)
+                        }) {
+                            var command = try XCTUnwrap(try SafariBrowser.parseAsRoot(words) as? AsyncParsableCommand)
+                            try await command.run()
+                        }
+                    }
+                }
+                XCTFail("\(words): the other window was taken")
+            } catch { XCTAssertTrue(error.localizedDescription.contains("window id 77 (front window)"), "\(words): \(error.localizedDescription)") }
+            XCTAssertFalse(sent.all.contains { $0.contains("window id 4711") }, "\(sent.all)")
+        }
+        // A window whose id the second answer leaves out has not closed.
+        let fake = PinFakeSafari(windows: Self.one + [(0, "", [])])
+        let named = try await WindowChoice.$isRequired.withValue(true) {
+            try await fake.drive {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ $0 == WindowChoice.idsScript ? "ids:4711,9," : try fake.respond($0) }) {
+                    try await WindowChoice.check(try TargetOptions.parse([]), for: .window)
+                }
+            }
+        }
+        XCTAssertEqual(named, 4711)
+    }
+
     // spectra-scenario: document-targeting / Several windows need a target / open under a preferred profile
     func testOpenStaysInThePreferredProfile() async throws {
         for flags in [[], ["--foreground"], ["--new-tab"], ["--new-tab", "--foreground"]] {
             // The page is open already, in a window of another profile.
             let (error, fake) = try await run(["open", "https://home.example/1"] + flags, preferred: "Work")
             XCTAssertNil(error, "\(flags)")
-            XCTAssertTrue(fake.scripts.contains { $0.contains("window id 5822") }, "\(flags) \(fake.transcript)")
+            XCTAssertTrue(fake.scripts.contains { $0.contains("window id 5822") && $0.contains("make new tab") }, "\(flags) \(fake.transcript)")
             XCTAssertFalse(fake.scripts.contains { $0.contains("4711") || $0.contains("front window") || $0 == WindowChoice.idsScript }, "\(flags) \(fake.transcript)")
             let (none, untouched) = try await run(["open", "https://home.example/1"] + flags, preferred: "School")
             XCTAssertNotNil(none, "\(flags)")

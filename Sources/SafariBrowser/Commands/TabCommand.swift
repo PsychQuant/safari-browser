@@ -62,8 +62,7 @@ struct TabSwitchCommand: AsyncParsableCommand {
         // `front window`, as before.
         var frontID: Int?
         if window == .front {
-            let front = await SafariBridge.frontWindowID()
-            frontID = only ?? front
+            frontID = if let only { only } else { await SafariBridge.frontWindowID() }
         }
         if let id = frontID {
             window = .id(id)

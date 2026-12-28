@@ -85,7 +85,7 @@ struct TabsCommand: AsyncParsableCommand {
         } else {
             // #367: the front window is read by the id read for it, so one that closes before its tabs are read
             // is reported as closed, not as a raw -1728. A window that was the last one open is no tabs, as before.
-            let front = await SafariBridge.frontWindowID(), frontID = only ?? front
+            let frontID = if let only { Optional(only) } else { await SafariBridge.frontWindowID() }
             do {
                 tabs = try await SafariBridge.listFrontTabs(windowID: frontID)
             } catch where frontID != nil && Self.isObjectNotFound(error) {
