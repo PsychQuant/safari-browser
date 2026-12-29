@@ -27,7 +27,8 @@ enum TerminalText {
         }
     }
 
-    static func escaped(_ raw: String, limit: Int? = nil, localField: Bool = false, foldDialogWhitespace: Bool = false) -> String {
+    static func escaped(_ raw: String, limit: Int? = nil, localField: Bool = false, foldDialogWhitespace: Bool = false,
+                        keepsBackslashes: Bool = false) -> String {
         var tokens: [String] = []
         var size = 0
         var previousSpace = false
@@ -44,7 +45,7 @@ enum TerminalText {
             let token: String
             switch value {
             case 0x22: token = "\\\""
-            case 0x5C: token = "\\\\"
+            case 0x5C: token = keepsBackslashes ? "\\" : "\\\\"
             case 0x2014 where localField, 0x2190 where localField:
                 token = "\\u{\(String(value, radix: 16).uppercased())}"
             case 0x20 where localField && previousSpace:

@@ -40,6 +40,10 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(read([PreferredProfile.key: ""]), .none, "an empty variable turns the file off")
         try write("{}")
         XCTAssertEqual(read(), .none)
+        for name in ["Work, Home", #"a\", \"b"#, "a\\\\"] {
+            try write(#"{"profile": "\#(name)"}"#)
+            guard case .named = read() else { return XCTFail("\(name) is one name: \(read())") }
+        }
     }
 
     // spectra-scenario: preferred-profile / A setting that cannot be used stops the command / files that cannot be used
@@ -48,6 +52,8 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
             (#"{"profil": "Work"}"#, "a key that is not known: profil"), (#"["Work"]"#, "is not a JSON object"), ("Work", "is not a JSON object"),
             ("", "is not a JSON object"), (#"{"profile": 1}"#, "is not a text"), (#"{"profile": null}"#, "is not a text"), (#"{"profile": ""}"#, "requires a non-empty name"),
             (#"{"profile": "a\u0007"}"#, "contains control characters"),
+            (#"{"profile": "Work", "profile": "Home"}"#, "names a profile more than once"), (#"{"profile": "Work", "\u0070rofile": "Work"}"#, "names a profile more than once"),
+            (#"{"profile": "a\"", "profile": "Work"}"#, "names a profile more than once"),
         ] {
             try write(text)
             guard case .unusable(let reason) = read() else { XCTFail("\(text) was taken as \(read())"); continue }
@@ -94,6 +100,7 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
     /// A test must not read the file of the person who runs it.
     func testATestReadsNoSettingOfThePerson() {
         XCTAssertNil(PreferredProfile.home)
+        XCTAssertEqual(PreferredProfile.home(inProcess: "safari-browser"), FileManager.default.homeDirectoryForCurrentUser, "the program does")
         XCTAssertEqual(PreferredProfile.setting, .none)
     }
 

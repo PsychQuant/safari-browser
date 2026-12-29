@@ -143,9 +143,10 @@ enum CommandDispatch {
     ) async throws -> String {
         // What the run says of the pacing (#289) and of the profile (#554), and that this command keeps away from the daemon (#493).
         let own = CommandPacing.variables.merging(PreferredProfile.variables) { $1 }.merging(avoidsDaemon ? [MCPWorkerContext.directKey: "1"] : [:]) { $1 }
-        return try await withCheckedThrowingContinuation { continuation in
+        let process = MCPCommandProcess(), start = Start()
+        // Nobody waits for the command of a cancelled step, and it must not go on with the page (#493).
+        return try await withTaskCancellationHandler { try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let process = MCPCommandProcess()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
                 if !own.isEmpty { process.environment = ProcessInfo.processInfo.environment.merging(own) { $1 } }
@@ -154,7 +155,7 @@ enum CommandDispatch {
                 process.standardOutput = stdoutPipe
                 process.standardError = stderrPipe
                 do {
-                    try process.run()
+                    try start.run(process)
                     let output = PipeData()
                     let errors = PipeData()
                     let readers = DispatchGroup()
@@ -185,6 +186,26 @@ enum CommandDispatch {
                 } catch {
                     continuation.resume(throwing: error)
                 }
+            }
+        } } onCancel: { start.stop(process) }
+    }
+
+    /// Starts a process, unless it was stopped before.
+    private final class Start: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isStopped = false
+
+        func run(_ process: MCPCommandProcess) throws {
+            try lock.withLock {
+                if isStopped { throw CancellationError() }
+                try process.run()
+            }
+        }
+
+        func stop(_ process: MCPCommandProcess) {
+            lock.withLock {
+                isStopped = true
+                process.terminate()
             }
         }
     }

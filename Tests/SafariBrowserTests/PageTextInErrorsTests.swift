@@ -107,6 +107,29 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         // An address that cannot be parsed is the text of the attribute, as it stands there.
         XCTAssertEqual(RedactedURL("http://[\u{1B}[2J\u{202E}").text, #"http://[\u{1B}[2J\u{202E}"#)
         XCTAssertEqual(RedactedURL("https://a.example/b?c").text, "https://a.example/b?…")
+        // Up to its first colon it is a scheme for the tool, whatever stands there.
+        let address = "x" + Self.raw + ":y"
+        let scheme = says(SafariBrowserError.unsupportedURLScheme(url: RedactedURL(address), scheme: SaveImageCommand.extractSchemeFrom(address)))
+        XCTAssertEqual(scheme.components(separatedBy: #""x\u{1B}[2jno\nsaved\u{1B}]0;t\u{7}\u{9B}1m\u{202E}\u{2028}:""#).count, 3, scheme.debugDescription)
+        XCTAssertFalse(scheme.unicodeScalars.contains("\u{1B}"), scheme.debugDescription)
+    }
+
+    // spectra-scenario: js-execution / A page throws control characters / the titles of windows
+    func testTheTitlesOfWindowsAreShownWithoutControlCharacters() {
+        XCTAssertEqual(SafariBridge.shownTitles(["a" + Self.raw, "", "“b\\c”"]), "a" + Self.shown + " | (untitled) | “b\\c”")
+    }
+
+    // spectra-scenario: js-execution / A page throws control characters / a check of a script
+    func testACheckShowsWhatThePageThrewOnce() async throws {
+        struct Page: StepDispatcher {
+            func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
+                throw SafariBrowserError.appleScriptFailed("JavaScript error: " + TerminalText.visible(PageTextInErrorsTests.raw) + #" \ ""#)
+            }
+        }
+        let steps = try ScriptInterpreter.parseScript(source: #"[{"cmd": "get url", "before": {"js": "f()", "equals": "a\\b"}}]"#, maxSteps: 2)
+        let said = try await ScriptInterpreter(dispatcher: Page()).runSteps(steps, target: TargetOptions.parse([]))[0].errorMessage ?? ""
+        XCTAssertTrue(said.contains("JavaScript error: " + Self.shown + #" \ \""#), said)
+        XCTAssertTrue(said.contains(#"and not "a\\b""#), "what the script expects is quoted as before: \(said)")
     }
 
     // spectra-scenario: js-execution / A page throws control characters / upload and save-image

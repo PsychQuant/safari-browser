@@ -703,7 +703,8 @@ enum SafariBrowserError: LocalizedError {
                     tool that supports cookie injection (curl --cookie,
                     wget --load-cookies, etc.)
                 """
-        case .unsupportedURLScheme(let url, let scheme):
+        case .unsupportedURLScheme(let url, let raw):
+            let scheme = TerminalText.visible(raw) // the page writes its address (#581)
             return """
                 URL scheme "\(scheme):" is not supported: \(url)\(url.shownInFullBy)
                 `save-image` supports:

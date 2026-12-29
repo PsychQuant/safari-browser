@@ -1670,6 +1670,8 @@ SAFARI_BROWSER_PROFILE= safari-browser documents     # an empty one: every profi
 - `pdf-cache get` refuses a tab, as it refuses `--profile`: it reads the cache of the default
   profile only. `save-pdf` saves what the tab shows.
 - Looking for the windows of a profile is one more question to Safari in most commands.
+- `is dialog` takes no `--profile` and does not look at the setting: it says what is open in
+  the window in front, whoever it belongs to. `dialog list` takes `--window-id`.
 - Without a setting nothing changes, but that a `--profile` of nothing but spaces is refused.
 
 ### Debug
@@ -1862,7 +1864,7 @@ The file is what `exec` takes, or an object with a description and parameters ar
  "steps": [{"cmd": "fill", "args": ["#id", "$id"]}, {"cmd": "fill", "args": ["#pw", "$password"]}]}
 ```
 
-Parameters are checked before anything touches the page, and a value is never code. A value that begins with `-` would be read as an option: write `{"cmd": "fill", "args": ["--", "#amount", "$amount"]}`; without the `--` such a run is refused before its first step. `--arg-env` takes a value from an environment variable and keeps it secret: it is in no argument of a process, the output has `(secret)` in its place, and no step of such a run goes through the daemon, which writes requests and results to its log. What a page makes of it, `%20` for a space for example, and a part of it, as in the message about a JavaScript dialog, in a `snapshot`, which shows the first 40 characters of a field, or in an address that a step shortened, are not recognised. Only the steps that `exec` can run in one process take a secret (`fill`, `type`, `js`, `press`, `click`, `storage`), so not `wait` or `snapshot`. Whoever can start `script run`, an MCP client too, can name any environment variable of its process. A `$name` belongs into `args`; in `cmd` the script is refused. Give `--arg-env` the name of the variable without a `$`; with it your shell would put the secret into the command line. The exit code is 1 when a step ended the run. A script does not press native dialogs.
+Parameters are checked before anything touches the page, and a value is never code. A value that begins with `-` would be read as an option: write `{"cmd": "fill", "args": ["--", "#amount", "$amount"]}`; without the `--` such a run is refused before its first step. `--arg-env` takes a value from an environment variable and keeps it secret: it is in no argument of a process, the output has `(secret)` in its place, and no step of such a run goes through the daemon, which writes requests and results to its log. What a page makes of it, `%20` for a space for example, and a part of it, as in the message about a JavaScript dialog, in a `snapshot`, which shows the first 40 characters of a field, or in an address that a step shortened, are not recognised. Only the steps that `exec` can run in one process take a secret (`fill`, `type`, `js`, `press`, `click`, `storage`), so not `wait` or `snapshot`. Whoever can start `script run`, an MCP client too, can name any environment variable of its process. A `$name` belongs into `args`; in `cmd` the script is refused. Give `--arg-env` the name of the variable without a `$`; with it your shell would put the secret into the command line. The exit code is 1 when a step ended the run. A script presses no native dialog but the one that a step names with `dialog`.
 
 ### Tab ownership marker (opt-in)
 

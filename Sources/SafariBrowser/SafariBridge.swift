@@ -5008,9 +5008,7 @@ enum SafariBridge {
             // Still ambiguous: same bounds AND same (or unreadable) title.
             // Fail closed — a wrong window here is a screenshot of somebody
             // else's screen.
-            let titles = boundsMatches
-                .map { $0.title.isEmpty ? "(untitled)" : $0.title }
-                .joined(separator: " | ")
+            let titles = shownTitles(boundsMatches.map(\.title))
             throw SafariBrowserError.windowIdentityAmbiguous(
                 reason: "\(boundsMatches.count) Safari windows share bounds {\(asX),\(asY),\(asX + asW),\(asY + asH)}"
                     + " and could not be separated by title (titles: \(titles))"
@@ -5019,6 +5017,11 @@ enum SafariBridge {
 
         // Zero bounds match → AS and AX disagree. Fail loudly.
         throw SafariBrowserError.noSafariWindow
+    }
+
+    /// The titles of windows for an error. A title is a text of the page (#581).
+    static func shownTitles(_ titles: [String]) -> String {
+        titles.map { $0.isEmpty ? "(untitled)" : TerminalText.visible($0) }.joined(separator: " | ")
     }
 
     /// #23 verify R7→R9: AX-based front-window resolver with strict
