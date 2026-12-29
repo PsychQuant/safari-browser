@@ -61,7 +61,7 @@ struct TargetOptions: ParsableArguments {
         name: .long,
         help: ArgumentHelp(
             "Restrict target resolution to windows of the given Safari profile (e.g. \"個人\", \"Work\").",
-            discussion: "Detection is by window-name parsing: Safari 17+ names the window of a named profile `<profile> — <title>`, and the title of the current tab is taken off the end. AppleScript has no `current profile` property, so window-name parsing is the only reliable mechanism — verified against Safari 18 in Issue #47. Combine with --url / --window / etc. to disambiguate same-URL tabs across profiles. Windows without a profile in their name never match — exact-match semantics. Case-sensitive.\n\nHonored by all targeting-capable commands — the Issue #51 rollout is complete, so --profile is enforced at the SafariBridge boundary everywhere it applies. The one command that cannot honor it, `open --new-window` (Safari's API has no profile selector), fails without opening anything unless `--allow-hid` (through Safari's menu, which brings the window to the front, so an agent should ask the person first, #321) or `--allow-unscoped-window` (any profile, #383) is given. A profile name must be non-empty, at most 256 characters, and free of control characters. A name with an em-dash of its own is compared whole, as `documents --json` lists it."
+            discussion: "Detection is by window-name parsing: Safari 17+ names the window of a named profile `<profile> — <title>`, and the title of the current tab is taken off the end. When the title is not at the end, because the page changed it meanwhile or Safari cut one of the two, the profile is what is in front of the first ` — `, and a window whose title holds ` — ` itself has none. AppleScript has no `current profile` property, so window-name parsing is the only reliable mechanism — verified against Safari 18 in Issue #47. Combine with --url / --window / etc. to disambiguate same-URL tabs across profiles. Windows without a profile in their name never match — exact-match semantics. Case-sensitive.\n\nHonored by all targeting-capable commands — the Issue #51 rollout is complete, so --profile is enforced at the SafariBridge boundary everywhere it applies. The one command that cannot honor it, `open --new-window` (Safari's API has no profile selector), fails without opening anything unless `--allow-hid` (through Safari's menu, which brings the window to the front, so an agent should ask the person first, #321) or `--allow-unscoped-window` (any profile, #383) is given. A profile name must be non-empty, at most 256 characters, and free of control characters. A name with an em-dash of its own is compared whole, as `documents --json` lists it."
         )
     )
     var profile: String?
@@ -499,6 +499,16 @@ struct TargetOptions: ParsableArguments {
         "note: the id of window \(n) could not be read when the command started (no such window or tab, or Safari "
             + "did not answer in time), so --window \(n) is looked up by its position at each step; a window raised "
             + "mid-command can take its place.\n"
+    }
+
+    /// The same line for `js` and `wait`, which do not pin: they read the id of the window with its current tab, and
+    /// `resolved` is still a position when that gave none (#377).
+    func noteUnreadWindow(_ resolved: SafariBridge.TargetDocument) {
+        guard let window else { return }
+        switch resolved {
+        case .windowIndex, .windowTab: Self.emitPinNote(Self.pinFallbackNote(window: window), to: nil)
+        default: return
+        }
     }
 
     private static func emitPinNote(_ line: String, to note: ((String) -> Void)?) {

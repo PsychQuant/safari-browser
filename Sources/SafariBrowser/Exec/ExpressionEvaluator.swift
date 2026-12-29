@@ -14,10 +14,19 @@ import Foundation
 /// and function calls are explicitly rejected — host-language compound
 /// logic should generate multiple steps with separate `if:` clauses.
 enum ExpressionEvaluator {
+    struct Condition: Equatable { let name: String, op: String, literal: String }
+
     static func evaluate(
         _ expression: String,
         store: VariableStore
     ) async throws -> Bool {
+        let condition = try parse(expression)
+        if condition.op == "exists" { return await store.contains(name: condition.name) }
+        let value = await store.lookup(name: condition.name) ?? ""
+        return condition.op == "contains" ? value.contains(condition.literal) : value == condition.literal
+    }
+
+    static func parse(_ expression: String) throws -> Condition {
         let trimmed = expression.trimmingCharacters(in: .whitespaces)
         try rejectBannedTokens(in: trimmed)
 
@@ -37,21 +46,17 @@ enum ExpressionEvaluator {
 
         let restTrimmed = rest.trimmingCharacters(in: .whitespaces)
         if restTrimmed == "exists" {
-            return await store.contains(name: name)
+            return Condition(name: name, op: "exists", literal: "")
         }
 
         // For `contains` and `equals` we need: <op> <literal>
         let (op, literal) = try splitOpLiteral(restTrimmed)
-        let value = await store.lookup(name: name) ?? ""
-
-        switch op {
-        case "contains": return value.contains(literal)
-        case "equals":   return value == literal
-        default:
+        guard ["contains", "equals"].contains(op) else {
             throw ScriptDispatchError.invalidCondition(
                 "unknown operator '\(op)' (supported: contains, equals, exists)"
             )
         }
+        return Condition(name: name, op: op, literal: literal)
     }
 
     private static let bannedTokens: [String] = [

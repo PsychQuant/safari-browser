@@ -201,7 +201,7 @@ Upon each new client connection, the daemon SHALL send a handshake message conta
 
 The build identifier SHALL come from the build version stamped into the binary (`git describe --tags --match 'v[0-9]*' --always --dirty`, see `cli-version`), read from the right: a trailing `-dirty` SHALL set the dirty flag; then `<tag>-N-g<hash>` (hash of 4 to 64 lowercase hex digits) SHALL map to semver `<tag>` without its leading `v` and commit `<hash>`; a bare hash SHALL map to semver `0.0.0` and that hash; any other stamp is the tag itself and SHALL map to semver `<tag>` without its leading `v` and commit `<tag>` (so `v2.7.0` → `2.7.0`, `v2.7.0`; `v2.8.0-rc1` → `2.8.0-rc1`, `v2.8.0-rc1`). All of these SHALL carry vendor `git`. Only an unstamped build (`unknown`) SHALL keep the identifier `1.0.0`, `unknown`, not dirty, vendor `source`; no other stamp SHALL fall back to it. Each of `SAFARI_BROWSER_BUILD_SEMVER`, `SAFARI_BROWSER_BUILD_COMMIT`, `SAFARI_BROWSER_BUILD_DIRTY` (`1` sets the flag, `0` clears it, any other value leaves it as the stamp says) and `SAFARI_BROWSER_BUILD_VENDOR` (an unknown value means `source`) that is set to a non-empty value SHALL override its own field only, and SHALL leave `image` out, because with it the binary would decide and the variable would do nothing. A `SAFARI_BROWSER_BUILD_DIRTY` other than `1` and `0` overrides nothing and SHALL NOT leave it out. (#304: before this, nothing set the variables, every build identified as `1.0.0+unknown(source)`, and an old daemon silently served a new CLI.)
 
-Limits: two builds of the same source can get different `LC_UUID`s, and a Universal binary has one for each architecture, so a client under Rosetta and an arm64 daemon of the same file do not match: the command then runs stateless, which is slower and never wrong. What follows is about the stamp, so it holds where a side does not name its binary. All unstamped builds (a plain `swift build` such as `make build-debug`, a source tree without `.git`) share one stamp, and are not dirty unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or a stamp left behind (see below) is dirty, so the scenarios below do not detect a change between two of them. Every build from before #304, stamped or not, announces that same unstamped identifier, so it matches an unstamped build from after #304 in both directions (an old stamped daemon can serve a new `swift build` CLI with old code). Builds with the same stamp also share one identifier when they differ in what the stamp does not record: a stamp left in `BuildVersion.swift` by a stamping run killed with SIGKILL is carried by later unstamped builds until the next stamping run (`make build` and the targets built on it, `make release-signed`) puts the placeholder back first (#281), and dependency versions (`Package.resolved` is not tracked) and the toolchain are not part of it. For stamped builds, the dirty flag is that of `git describe --dirty`: it is set by any change to a tracked file anywhere in the working tree, including files that are not compiled, and it is not set by untracked source files.
+Limits: two builds of the same source can get different `LC_UUID`s, and a Universal binary has one for each architecture, so a client under Rosetta and an arm64 daemon of the same file do not match: the command then runs stateless, which is slower and never wrong. What follows is about the stamp, so it holds where a side does not name its binary. All unstamped builds (a plain `swift build` such as `make build-debug`, a source tree without `.git`) share one stamp, and are not dirty unless `SAFARI_BROWSER_BUILD_DIRTY` is `1` or a stamp left behind (see below) is dirty, so the scenarios below do not detect a change between two of them. Every build from before #304, stamped or not, announces that same unstamped identifier, so it matches an unstamped build from after #304 in both directions (an old stamped daemon can serve a new `swift build` CLI with old code). Builds with the same stamp also share one identifier when they differ in what the stamp does not record: a stamp left in `BuildVersion.swift` by a stamping run killed with SIGKILL is carried by later unstamped builds until the next `make build`, or a target built on it, puts the placeholder back first (#281; `make release-signed` refuses such a tree instead), and dependency versions (`Package.resolved` is not tracked) and the toolchain are not part of it. For stamped builds, the dirty flag is that of `git describe --dirty`: it is set by any change to a tracked file anywhere in the working tree, including files that are not compiled, and it is not set by untracked source files.
 
 #### Scenario: Two different builds mismatch
 
@@ -283,6 +283,13 @@ Limits: two builds of the same source can get different `LC_UUID`s, and a Univer
 
 - **WHEN** the user upgrades the `safari-browser` binary, to a clean stamped build that includes #304, while a daemon from the prior version is still running
 - **THEN** the first command from the new binary gets a version mismatch, falls back to stateless, and the user can run `safari-browser daemon stop` followed by `safari-browser daemon start` to bring the daemon up to date
+
+
+<!-- @trace
+source: persistent-daemon
+updated: 2026-04-25
+code:
+-->
 
 ---
 ### Requirement: Daemon subcommand group for lifecycle management
@@ -390,6 +397,24 @@ The daemon SHALL rely on filesystem permissions as its sole authentication mecha
 1. The daemon SHALL NOT perform any caller-identity check, capability handshake, or secret exchange beyond the OS-enforced filesystem permissions on the socket file defined by the Socket and pid file permissions requirement. The `capabilities` list of the requirement "Daemon announces its capabilities in the handshake" is not such a handshake: it lists daemon features, is not caller authentication and authorizes nothing (safari-browser#379).
 2. The daemon MUST NOT expose its IPC interface over TCP, UDP, WebSocket, HTTP, Unix abstract-namespace sockets, or any transport other than the filesystem-backed Unix domain socket.
 3. Any future proposal to add network-accessible transports (SSH forwarding, TLS tunnel, etc.) SHALL first require a separate authentication design approved via `/spectra-propose`; the current spec SHALL treat network exposure as out-of-scope and blocking at the implementation level.
+4. The client SHALL ask the system for the user at the other end of the socket before it reads or writes a byte, and SHALL NOT talk to one of another user (#379): without `TMPDIR` it looks for the socket in `/tmp`, where anyone can put one. It SHALL then run the command without the daemon, as when there is no socket. This is the system's answer about a process, not a check that the daemon makes of its caller.
+
+#### Scenario: A socket of another user
+
+- **WHEN** the socket that the client finds belongs to a process of another user
+- **THEN** the client sends nothing and runs the command without the daemon
+
+##### Example: what the CLI does
+
+- **GIVEN** a live daemon whose user is not the one that the client expects
+- **WHEN** the client asks it
+- **THEN** the request fails with "the socket belongs to another user" before anything is sent, and the command falls back
+
+##### Example: nothing is sent
+
+- **GIVEN** a socket that greets as a daemon and counts the bytes that it gets
+- **WHEN** the client asks it, once as the user of that socket and once as another one
+- **THEN** it gets the request the first time, and nothing the second time
 
 #### Scenario: TCP binding attempt rejected
 
@@ -415,6 +440,7 @@ The daemon SHALL redact or truncate sensitive payloads in its log file at `${TMP
 
 1. For `applescript.execute` / `Safari.js` / any method whose params include arbitrary user-provided code or text, the `params.code` / `params.source` field SHALL be replaced with the literal string `<redacted N bytes>` in the log (where N is the original byte length). The raw code SHALL NEVER be written to the log. For `exec.runScript`, the request is logged whether or not the handler accepts it, so the replacement SHALL apply to every value of a step under a key other than `cmd`, `var` and `onError`, whatever its type (a string by its byte count, a number, a boolean or null by the bare marker, an array or object element by element), and to a `steps` value, or a step, that is not the expected shape, whole: a step carries what a person typed (`fill`, `type`, `storage ... set`), a stored value, the code of a `js` step, or the literals of an `if` expression, and a typo'd key or an `args` that is not an array must not turn a password into a logged value. The step's command name, its `var` name and its `onError` value, and the envelope's `targetArgs`, SHALL be kept, since they show which step failed (a `--url` inside a step's own `args` is redacted with the rest).
 2. For methods whose `result` returns DOM content, cookies, storage values, page source, or text extraction, the result SHALL be truncated to at most 256 bytes in the log with a trailing `…(truncated)` marker. Metadata about the result (byte count, content type) MAY be logged in full. For `exec.runScript`, whose result carries what each step returned and error messages that can quote a selector or typed text, each step's `value` and `error.message` SHALL be replaced by their size (`<redacted N bytes>`) instead; the step number, status, variable name, skip reason and error code SHALL be kept, and a result that is not that shape SHALL be replaced whole.
+   An address in a result, and in what is left of the params (the target of `exec.runScript`, for example), SHALL lose its query, fragment, credentials and path parameters, each replaced by `…` (#230), and for a result that SHALL happen before it is cut, because credentials that are cut in two are not known for what they are. An address is a scheme followed by a colon and two slashes, up to the next white space, control character (below U+0020, or U+007F), double quote or angle bracket, or to a `data:` or `javascript:` before that. A backslash counts as a slash, because JSON can write `https:\/\/`; so `x:\\srv\share?a` is shortened as well, and in `file:///a@b.pdf` the text before the `@` reads as credentials (see document-targeting). `data:` or `javascript:` with something behind it is an address up to the end of the line, because what follows can hold white space, quotes and angle brackets; when a double quote stands right before it, it ends at the next double quote that no backslash stands before. It can stand right behind other text, such as a comma, a bracket or a line break as JSON writes it (`\n`), but not behind an ASCII letter, or behind a digit, `+`, `-` or `.` that follows one: `metadata:x` is text. `data:` with white space, a double quote or an angle bracket behind it (`data: none`) is text; a single quote does not make it one, because it can begin what the address holds. Of a long result only the start SHALL be searched, 65,536 characters (Unicode scalars) and what follows them up to the next character that ends an address, and what is behind that SHALL NOT be logged, also when the start is far below the limit once its addresses are shortened. A large result is read back in pieces, each a request of its own: a piece after the first can begin in the middle of an address and SHALL be replaced by its size (`<redacted N bytes>`). The visibility of the tabs in front, which `documents --json` asks for, is no such piece, whatever the ids of the windows are. The scheme, host and path SHALL NOT be shortened for their length; only the limit of 256 bytes applies to them. An address without a scheme (`/p?token=…`) or without the slashes (`about:blank#…`, `mailto:…`), and a secret that is part of a path, are not told from other text and stay. The `error` field of a line is not touched: it can have the address that the caller gave (`--url-exact …`) as it is, and an error of a script can quote a piece of the code in the `result`. A message inside a result (`errorKind` and `message` of `applescript.execute`) loses the same parts of an address as any other result, and nothing else is taken from it but by the limit. What the caller receives SHALL NOT change.
 3. Metadata about every request SHALL be preserved in the log: method name, `requestId`, client-visible error codes, wall-clock timestamps, and duration. This metadata SHALL NOT be redacted because it is the primary debugging surface.
 4. An operator-controlled environment variable `SAFARI_BROWSER_DAEMON_LOG_FULL=1` MAY disable redaction for local-debugging sessions. When disabled, the daemon SHALL emit a single startup warning line to stderr stating that sensitive content is being logged verbatim.
 
@@ -423,10 +449,75 @@ The daemon SHALL redact or truncate sensitive payloads in its log file at `${TMP
 - **WHEN** the daemon serves `safari-browser js "document.cookie" --daemon` and the result is a 512-byte cookie string
 - **THEN** the log contains the method, requestId, duration, result-byte-count, and the first 256 bytes of the result with `…(truncated)` appended; it SHALL NOT contain the full 512-byte cookie
 
+#### Scenario: An address in the log has no query
+
+- **WHEN** a request whose result or target holds an address is logged without `SAFARI_BROWSER_DAEMON_LOG_FULL=1`
+- **THEN** the `params` and the `result` of its line have the scheme, the host and the path of the address, and nothing of its query, fragment or credentials
+
+##### Example: what the result of a request keeps
+
+| Result | In the log |
+| ------ | ---------- |
+| `https://h.example/p?sig=SECRET` | `https://h.example/p?…` |
+| `https://h.example/p#token=SECRET` | `https://h.example/p#…` |
+| `https://me:SECRET@h.example/p` | `https://…@h.example/p` |
+| `data:text/html,SECRET` | `data:…` |
+| `data:text/html,<p title='a'>SECRET</p>` | `data:…` |
+| `data:text/html,<input value="SECRET"> SECRET` | `data:…` |
+| `data:text/html,SECRET` and a second line `end` | `data:…` and the second line |
+| `javascript:go('SECRET')` | `javascript:…` |
+| `JavaScript:go("a","SECRET")` | `JavaScript:…` |
+| `javascript: go('SECRET')` | `javascript:…` |
+| `{data:'SECRET', id: 7}` | `{data:…` |
+| `https://a.example/x,javascript:login('SECRET')` | `https://a.example/x,javascript:…` |
+| `{"a":"x\ndata:text/plain,SECRET"}` | `{"a":"x\ndata:…` |
+| `https://h.example/metadata:x and x-data:y` | the same |
+| `<a href=https://h.example/p?x=SECRET>text</a>` | `<a href=https://h.example/p?…>text</a>` |
+| `https://h.example/p?x=SECRET<br>text` | `https://h.example/p?…<br>text` |
+| `{"next":"https:\/\/h.example\/p?sig=SECRET","n":1}` | `{"next":"https:\/\/h.example\/p?…","n":1}` |
+| `x:\\srv\share?SECRET rest` | `x:\\srv\share?… rest` |
+| `https://h.example/p?a=SECRET`, U+3000 or U+00A0, `hello` | `https://h.example/p?…`, that character and `hello` |
+| `https://h.example/p?a=SECRET`, U+007F, `hello` | `https://h.example/p?…\x7Fhello` |
+| `https://h.example/` with a folder name of 200 characters and `/report.pdf` | the same |
+| `Can't open https://h.example/p?page=SECRET (-1728)` | `Can't open https://h.example/p?… (-1728)` |
+| a list of windows with `"https://a.example/x?k=SECRET"` in it | the same list with `"https://a.example/x?…"` |
+| `plain text, 3:4, data: none` | the same |
+
+##### Example: the message of a failed request
+
+- **GIVEN** a result with the `errorKind` `executeFailed` and the `message` `Can't open https://h.example/p?page=SECRET (-1728)`
+- **WHEN** it is logged
+- **THEN** the message is `Can't open https://h.example/p?… (-1728)`, and the kind stays
+
+##### Example: an address at the limit
+
+- **GIVEN** a result with an address whose credentials lie across its 256th byte, or across the place up to which a long result is searched for addresses
+- **WHEN** it is logged
+- **THEN** no part of the credentials is in the log
+
+##### Example: a large result that is read back in pieces
+
+- **GIVEN** a result above 262,144 UTF-16 units, whose second piece begins with `f.pdf?X-Amz-Signature=SECRET`
+- **WHEN** the two pieces are logged
+- **THEN** the first one is logged as any result is, and of the second one the log has the size
+- **AND** the answer `300000:visible`, U+001D, `https://h.example/p?sig=SECRET` and U+001E, about the tab in front of window 300000, keeps its scheme, host and path
+
+##### Example: the target of a request
+
+- **GIVEN** an `exec.runScript` request with `--url-exact https://h.example/p?sig=SECRET`
+- **WHEN** it is logged
+- **THEN** the log names `--url-exact` and the host, and not `SECRET`
+
+##### Example: a request through the socket
+
+- **GIVEN** a daemon whose `applescript.execute` answers `https://h.example/p?sig=SECRET`
+- **WHEN** a client asks it
+- **THEN** the client gets the whole address, and the line in the log does not have `SECRET`
+
 #### Scenario: AppleScript compile errors stay visible
 
 - **WHEN** the daemon serves `applescript.execute` with a malformed source and the result is a compile error
-- **THEN** the error code and message are logged in full (unredacted) because error metadata aids debugging and SHALL NOT be subject to the payload-redaction rule
+- **THEN** the error code and message are logged, because error metadata aids debugging; of the message only the parts of an address that the list above names are taken away, and what is beyond the limit of 256 bytes
 
 #### Scenario: LOG_FULL opt-out emits warning
 
@@ -511,6 +602,13 @@ When a binary is built without git metadata (tarball install, Homebrew bottle, `
 
 - **WHEN** both daemon and client are the same Homebrew bottle of `safari-browser` 2.7.0 (same commit, same vendor, same bottle rebuild count)
 - **THEN** the handshake reports matched and the client uses the daemon path
+
+
+<!-- @trace
+source: persistent-daemon
+updated: 2026-04-25
+code:
+-->
 
 ---
 ### Requirement: Lifecycle commands bypass the main-request actor
@@ -873,7 +971,7 @@ Every new request event SHALL use the writer captured when its work was admitted
 
 ---
 ### Requirement: Captured file log writers retain their owned append sink
-A Run SHALL release its own file-sink ownership during teardown without closing a sink still owned by captured request or diagnostic writers and without awaiting those writers. The final owner SHALL close the descriptor. File sinks SHALL append through O_APPEND and use close-on-exec descriptors, preserving existing contents across late old-run and new-run writes without reopening the current pathname for old events. Files newly created by this sink SHALL use mode 0600 subject to the process umask. Existing files, including files pre-created by the CLI spawner, SHALL retain their permissions. This ownership SHALL prevent deterministic teardown-induced loss of late records while retaining best-effort behavior for I/O errors and process termination; it SHALL NOT guarantee durable storage or peer receipt.
+A Run SHALL release its own file-sink ownership during teardown without closing a sink still owned by captured request or diagnostic writers and without awaiting those writers. The final owner SHALL close the descriptor. File sinks SHALL append through O_APPEND and use close-on-exec descriptors, preserving existing contents across late old-run and new-run writes without reopening the current pathname for old events. The log SHALL be for its owner alone (#564), because it can hold text of pages and an address as it was given, and the folder can be one that others may enter (`--allow-unsafe-socket-dir`): `daemon start`, which makes the file before the daemon runs, and the daemon SHALL create it with mode 0600, and SHALL take from a regular file of the user that is there what its group and others may do with it. In both cases they SHALL take its access list away, which a folder can hand down and which counts whatever the mode is. What the owner may do, and what the file holds, SHALL stay. A log that belongs to another user, or whose mode or list cannot be changed, is used as it is. When there is a link at the place of the log, what it leads to SHALL be written to, and its mode and its access list SHALL stay: it can be a file that has nothing to do with the daemon. This ownership SHALL prevent deterministic teardown-induced loss of late records while retaining best-effort behavior for I/O errors and process termination; it SHALL NOT guarantee durable storage or peer receipt.
 
 #### Scenario: Normal production file logger records the handoff
 - **WHEN** an in-process production Server using a writable owned log file completes daemon.shutdown and the process remains alive
@@ -888,6 +986,39 @@ A Run SHALL release its own file-sink ownership during teardown without closing 
 #### Scenario: Rotation preserves the old sink identity
 - **WHEN** the old log path is renamed and replaced while an old writer remains captured
 - **THEN** its late records SHALL target its original descriptor rather than the replacement path
+
+#### Scenario: The log is for its owner alone
+
+- **WHEN** `daemon start` or the daemon opens the log
+- **THEN** only its owner can read or write it
+
+##### Example: a log that others may read
+
+| Mode of the log that is there | After a line was written |
+| ----------------------------- | ------------------------ |
+| 0644 | 0600 |
+| 0666 | 0600 |
+| 0755 | 0700 |
+| 0600 | 0600 |
+
+##### Example: daemon start
+
+- **GIVEN** a socket folder that others may enter, with `--allow-unsafe-socket-dir`
+- **WHEN** `daemon start` runs without a log there, and with one of mode 0644
+- **THEN** the log has mode 0600 both times, and in both cases also when the daemon ends before it opens the log itself
+
+##### Example: an access list of the folder
+
+- **GIVEN** a folder with an access list that lets everyone read the files made in it, and a log that is there and has it
+- **WHEN** the log is opened, there or under a new name
+- **THEN** it has no access list
+
+##### Example: a link
+
+- **GIVEN** a link at the place of the log, to a file of the same user with mode 0664 and an access list
+- **WHEN** the log is opened and a line is written
+- **THEN** the line is in that file, and its mode and its access list are as they were
+- **AND** when the link leads to no file yet, the file that is made has mode 0600
 
 ---
 ### Requirement: Absolute request deadline
@@ -943,7 +1074,7 @@ The daemon SHALL list the features a client can depend on in an optional `capabi
 ---
 ### Requirement: Client requires a capability before sending a request that needs it
 
-The client SHALL check, after the version check and before writing any request byte, that the daemon announced every capability the request needs: `"sourceForm"` for an `applescript.execute` request that carries `resultForm: "sourceForm"`, and for every `exec.runScript` request; `"valuesInCode"` for an `exec.runScript` request with a `$name` or `${raw:name}` in the code of a step. The check SHALL come before the request-size check of "Client rejects known oversize requests before transmission": against a daemon without the capability, an oversize `exec` script runs step by step instead of failing with `requestTooLarge`. Without the capability the client SHALL raise a pre-send error whose fallback line says that the running daemon predates the feature and to run `safari-browser daemon stop` and then `safari-browser daemon start` (nothing starts a daemon on its own); the router SHALL print that line and run the request on the stateless path, and `exec` SHALL run the script step by step. Each step then runs as its own command, which checks the capability again for its own requests, so an `exec` script prints one line for the withheld `exec.runScript` and, when it is `"sourceForm"` that is missing, one more for each step that enumerates windows, plus one when `exec --window N --profile P` resolves the window in the parent before routing (`pinWindowAtStart`). This covers every daemon from before this change that passes the version check: unstamped builds (#320), and installed releases from before #304, which announce the same unstamped identity. The client SHALL NOT rerun a request after it was sent: an empty answer from a daemon that announced the capability SHALL be returned as it is.
+The client SHALL check, after the version check and before writing any request byte, that the daemon announced every capability the request needs: `"sourceForm"` for an `applescript.execute` request that carries `resultForm: "sourceForm"`, and for every `exec.runScript` request; `"valuesInCode"` for an `exec.runScript` request with a `$name` or `${raw:name}` in the code of a step. The check SHALL come before the request-size check of "Client rejects known oversize requests before transmission": against a daemon without the capability, an oversize `exec` script runs step by step instead of failing with `requestTooLarge`. Without the capability the client SHALL raise a pre-send error whose fallback line says that the running daemon predates the feature and to run `safari-browser daemon stop` and then `safari-browser daemon start` (nothing starts a daemon on its own), where `safari-browser` SHALL be written as the path of the program that is running, ready for a shell, because the one on the PATH can be another build (#379); the note of `exec` about a marker that is not applied SHALL name it the same way; the router SHALL print that line and run the request on the stateless path, and `exec` SHALL run the script step by step. Each step then runs as its own command, which checks the capability again for its own requests, so an `exec` script prints one line for the withheld `exec.runScript` and, when it is `"sourceForm"` that is missing, one more for each step that enumerates windows, plus one when `exec --window N --profile P` resolves the window in the parent before routing (`pinWindowAtStart`). This covers every daemon from before this change that passes the version check: unstamped builds (#320), and installed releases from before #304, which announce the same unstamped identity. The client SHALL NOT rerun a request after it was sent: an empty answer from a daemon that announced the capability SHALL be returned as it is.
 
 #### Scenario: A daemon from before this change is not asked
 
@@ -951,6 +1082,14 @@ The client SHALL check, after the version check and before writing any request b
 - **THEN** a source form request sends zero request bytes to it, and so does the `exec.runScript` request of an `exec` script
 - **AND** each withheld request prints one `[daemon fallback: …]` line naming `safari-browser daemon stop` and `safari-browser daemon start`
 - **AND** the source form request runs with `osascript -s s`, and the `exec` script runs step by step; each step is its own command, which sends its own requests and prints its own line when it enumerates windows
+
+##### Example: the program that the line names
+
+| Path of the running program | Written as |
+| --------------------------- | ---------- |
+| `bin/safari-browser` in the home folder | `~/bin/safari-browser` |
+| `/opt/tools/safari-browser` | `/opt/tools/safari-browser` |
+| a path with a space or a quote | the whole path in single quotes |
 
 #### Scenario: an oversize exec script and a daemon without the capability
 
@@ -978,7 +1117,7 @@ The client SHALL check, after the version check and before writing any request b
 
 While a request runs, the daemon SHALL look at intervals of 200 milliseconds whether its client is still there. A client is gone when it closed the connection or its process ended. A client that only shut down its writing side is still there: it can read the reply. What the client sent after the request SHALL NOT be read for this and SHALL NOT change the answer.
 
-When the client is gone, the daemon SHALL cancel the request, give up its connection and write no reply. A cancelled request starts nothing more: a script starts no further step, and a request that has not reached Safari yet does not reach it. Requests take turns at Safari, and a client can leave while its request waits, so the daemon SHALL ask at the last moment, before each step of a script and before each AppleScript it runs, whether the request was cancelled and whether its client is still there; it SHALL NOT wait for the next look for that. One thing is owed to the page and not to the client, and SHALL run all the same: putting back what the request changed for itself, a closed list of four, the title that an ephemeral tab marker replaced, the page slot that held a result, the page slot in which `upload --js` collected a file, and the scroll position that `screenshot` changed. A command that sends its scripts to the daemon one by one SHALL say so in the request that puts something back (`cleanup: true` in the parameters of `applescript.execute`), and the daemon SHALL run that script also when its client is gone, whether it was gone before the daemon began with the request, while the request waited its turn or while it ran; a daemon from before this ignores the parameter. Only the literal `true`, and only for `applescript.execute`, SHALL have this meaning. A tab that was named by its address can have moved by the time of its clean-up. When nothing is at its old place, the removal of a slot that held a result and the putting back of a title SHALL look the tab up once more, as every script for such a tab does; that lookup belongs to them. It is made by the program that sends the script: by the daemon for the steps it runs itself, and by the command for the scripts it sends one by one, so that nobody makes it once such a command has ended. The two others SHALL NOT look a moved tab up: the slot of an upload is removed at its last place (`file-upload` has the rule and its two exceptions), and the scroll position is put back at the place where it was changed, and, when the id of the window could be read, only while the tab is still the current one there (`screenshot` has the rule). The list of the windows that an error message would hold does not, and SHALL NOT decide it: when that list cannot be made, also because the client is gone, the clean-up goes on. A daemon that ends SHALL NOT begin with such a request. What already runs in Safari SHALL NOT be interrupted, so its effect can still happen. The daemon SHALL go on serving other clients.
+When the client is gone, the daemon SHALL cancel the request, give up its connection and write no reply. A cancelled request starts nothing more: a script starts no further step, and a request that has not reached Safari yet does not reach it. Requests take turns at Safari, and a client can leave while its request waits, so the daemon SHALL ask at the last moment, before each step of a script and before each AppleScript it runs, whether the request was cancelled and whether its client is still there; it SHALL NOT wait for the next look for that. One thing is owed to the page and not to the client, and SHALL run all the same: putting back what the request changed for itself, a closed list of four, the title that an ephemeral tab marker replaced, the page slot that held a result, the page slot in which `upload --js` collected a file, and the scroll position that `screenshot` changed. A command that sends its scripts to the daemon one by one SHALL say so in the request that puts something back (`cleanup: true` in the parameters of `applescript.execute`), and the daemon SHALL run that script also when its client is gone, whether it was gone before the daemon began with the request, while the request waited its turn or while it ran; a daemon from before this ignores the parameter. Only the literal `true`, and only for `applescript.execute`, SHALL have this meaning. A tab that was named by its address can have moved by the time of its clean-up. When nothing is at its old place, the removal of a slot that held a result SHALL look the tab up once more, as every script for such a tab does; that lookup belongs to it. The putting back of a title SHALL look for the page that was marked among the tabs of its window, in the way of the tab-ownership-marker specification ("The marker stays with one tab"), also when its old place shows another tab by then; those looks belong to it. Both are made by the program that sends the script: by the daemon for the steps it runs itself, and by the command for the scripts it sends one by one, so that nobody makes them once such a command has ended. The two others SHALL NOT look a moved tab up: the slot of an upload is removed at its last place (`file-upload` has the rule and its two exceptions), and the scroll position is put back at the place where it was changed, and, when the id of the window could be read, only while the tab is still the current one there (`screenshot` has the rule). The list of the windows that an error message would hold does not, and SHALL NOT decide it: when that list cannot be made, also because the client is gone, the clean-up goes on. A daemon that ends SHALL NOT begin with such a request. What already runs in Safari SHALL NOT be interrupted, so its effect can still happen. The daemon SHALL go on serving other clients.
 
 `daemon.status` and `daemon.shutdown` SHALL NOT be cancelled in this way: a shutdown that was asked for goes on without its client.
 
@@ -1021,11 +1160,11 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 #### Scenario: What is owed to the page still runs
 
 - **WHEN** the client leaves while a script runs under a tab marker
-- **THEN** an ephemeral marker is taken off the title, and a persistent one is not put on for a client that left before
+- **THEN** the cleanup of an ephemeral marker runs as it does for a client that stayed (see "A title that is put back after the client left"), and a persistent one is not put on for a client that left before
 
 ##### Example: a marked title
 
-- **GIVEN** a page titled `Title`
+- **GIVEN** a page titled `Title`, which does not change its title itself
 - **WHEN** the client leaves during a run with the ephemeral marker, and leaves before a run with the persistent one
 - **THEN** the title is `Title` after both, and it was marked during the first
 
@@ -1055,7 +1194,7 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 
 #### Scenario: A clean-up whose tab moved
 
-- **WHEN** a step that the daemon runs removes its result slot or puts a title back in a tab that was named by its address, the client is gone, and the tab moved so that nothing is at its old place
+- **WHEN** a step that the daemon runs removes its result slot in a tab that was named by its address, the client is gone, and the tab moved so that nothing is at its old place
 - **THEN** the tab is looked up once more by its address, and the clean-up runs there
 
 ##### Example: the tab is found by its address
@@ -1074,3 +1213,31 @@ When the client is gone, the daemon SHALL cancel the request, give up its connec
 - **GIVEN** a `daemon.shutdown` request that is held up for longer than four looks
 - **WHEN** its client has closed the connection
 - **THEN** the socket is gone after the request goes on
+
+#### Scenario: A title that is put back after the client left
+
+- **WHEN** the client leaves while the daemon runs a script with `--mark-tab`
+- **THEN** the cleanup of the marker runs as it does for a client that stayed: the tab-ownership-marker specification says when it puts the title back ("The marker stays with one tab", "Best-effort title-restore on race"), and no other title is touched
+
+##### Example: the marked tab moved
+
+- **GIVEN** tabs with `x.example`, `a.example/1` and `a.example/2`, and `exec --url a.example --first-match --mark-tab` with the step `click a`, which marks the second
+- **WHEN** the first tab closes and the client leaves during the click
+- **THEN** the title of `a.example/1` is put back, although the place where it was shows `a.example/2`, and that title stays as it is
+
+---
+### Requirement: An error of the daemon reads as it does without it
+
+When a handler of the daemon fails with an error that has a text for people, the daemon SHALL send that text as the `message` of the error, so that the user reads what the command prints without the daemon, advice included (#379). The client SHALL print that text with nothing in front of it. Any other error SHALL be sent as the program describes it. The log SHALL keep the error as the program describes it.
+
+#### Scenario: An error of a handler
+
+- **WHEN** a request fails in the daemon because no tab matches its target
+- **THEN** the message is the one of the command without the daemon
+
+##### Example: what the client reads
+
+- **GIVEN** a handler that fails with a document-not-found error for `plaud`, and one that fails with an error of the daemon itself
+- **WHEN** the client asks both
+- **THEN** the first message is the text that the error has for the user, and the second is `exec.runScript envelope: no steps`
+- **AND** what the client prints for each is what the command prints for the same error without the daemon

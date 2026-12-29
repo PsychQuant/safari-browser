@@ -261,6 +261,9 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(owed.count, 1, "\(target) \(closes): \(owed)")
             XCTAssertTrue(owed.allSatisfy { $0.contains("delete window.__sbr_") && $0.contains(target[0] == "--url" ? "tab 1 of window id 7" : "tab 2 of window id 7") }, "\(target): \(owed)")
             XCTAssertEqual(page.keys(withPrefix: "__sb").isEmpty, !closes)
+            // The tab that closed: the windows are listed for the message, after the removal and not as something owed.
+            let removal = try XCTUnwrap(sent.scripts.firstIndex { $0.1 }), after = sent.scripts[(removal + 1)...]
+            XCTAssertEqual(after.filter { $0.0.contains("set windowCount to count of windows") }.map(\.1), closes ? [false] : [], "\(target) \(closes)")
         }
     }
 

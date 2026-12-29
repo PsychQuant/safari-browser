@@ -240,11 +240,9 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertEqual(fake.scripts.count, 1, "one read for the whole run:\n\(fake.transcript)")
     }
 
-    /// `exec`'s own read failed. Step by step, `exec` says so once, through its `note` seam, and every step gets
-    /// `--window N` to read again at its own start. When the daemon takes the whole script, `exec` says nothing:
-    /// the daemon makes the one more attempt and speaks for itself, so a note that the daemon's read would make
-    /// untrue is never printed, and nothing is said twice.
-    func testExecWritesItsFallbackNoteOnlyWhenItRunsStepByStep() async throws {
+    /// `exec`'s own read failed. It says nothing: every step gets `--window N` to read again at its own start, and the
+    /// daemon makes one more attempt, so a note from here could be untrue by then (#377 item 3).
+    func testExecLeavesTheNoteToWhoeverReadsTheIdAgain() async throws {
         let source = ##"[{"cmd":"get url"}]"##
         let silent = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
 
@@ -258,7 +256,7 @@ final class WindowPinCommandTests: XCTestCase {
                 viaDaemon: { _, _ in XCTFail("not sent"); return nil },
                 note: { localNotes.append($0) }, environment: [:], stepDispatcher: recorder)
         }
-        XCTAssertEqual(localNotes, [TargetOptions.pinFallbackNote(window: 2)])
+        XCTAssertEqual(localNotes, [])
         XCTAssertEqual(recorder.shared, [["--window", "2"]])
         XCTAssertEqual(local.diagnostics, [], "through the seam, not the request context")
 
@@ -277,7 +275,7 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertEqual(remote.diagnostics, [])
 
         // The daemon was tried and declined (no socket, an older daemon): the script runs step by step after
-        // all, and the note held back for the daemon is written then, once.
+        // all, and each of them speaks for itself.
         let declined = PinFakeSafari()
         declined.anchorError = silent
         let declinedRecorder = Recorder()
@@ -288,8 +286,46 @@ final class WindowPinCommandTests: XCTestCase {
                 viaDaemon: { _, _ in nil },
                 note: { declinedNotes.append($0) }, environment: [:], stepDispatcher: declinedRecorder)
         }
-        XCTAssertEqual(declinedNotes, [TargetOptions.pinFallbackNote(window: 2)])
+        XCTAssertEqual(declinedNotes, [])
         XCTAssertEqual(declinedRecorder.shared, [["--window", "2"]])
+    }
+
+    /// `exec` could not read the id, and its steps can: each finds the window that is number 2 then. When more than one
+    /// step does that, one line says so. It holds whether the attempts of the steps succeed or not (#563).
+    // spectra-scenario: script-exec / exec cannot read the id of its window / two steps
+    func testExecSaysThatEachStepLooksForTheWindowItself() async throws {
+        let step = ##"{"cmd":"get url"}"##, own = ##"{"cmd":"get url","args":["--window-id","9"]}"##
+        func wait(_ arguments: String) -> String { "[\(step)," + ##"{"cmd":"wait","args":[\##(arguments)]}]"## }
+        func whole(_ command: String) -> String { "[\(step)," + ##"{"cmd":"\##(command)"}]"## }
+        for (source, daemon, said) in [("[\(step),\(step)]", false, true), ("[\(step),\(step)]", true, true), ("[\(step),\(own)]", false, false), ("[\(step)]", false, false),
+                                       // To wait for a time, no window is looked up.
+                                       (wait(##""1000""##), false, false), (wait(##""--jitter","cauchy""##), false, false),
+                                       (wait(##""--js","true""##), false, true), (wait(##""--js=true""##), false, true), (wait(##""--for-url=x""##), false, true),
+                                       (whole("wait 1000"), false, false), (whole("wait --js true"), false, true), (whole("documents"), false, false), (whole("documents --json"), false, false),
+                                       (whole("get url --window-id 9"), false, false), (whole("screenshot"), false, false), (whole("open https://a.example/"), false, false)] {
+            let fake = PinFakeSafari(), recorder = Recorder()
+            fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
+            var notes: [String] = []
+            try await fake.drive {
+                try await ExecCommand.parse(["--window", "2"]).execute(
+                    source: source, pacingEnabled: false, daemonOptedIn: daemon, viaDaemon: { _, _ in nil },
+                    note: { notes.append($0); XCTAssertEqual(recorder.shared, [], "before the first step") }, environment: [:], stepDispatcher: recorder)
+            }
+            XCTAssertEqual(notes.count, said ? 1 : 0, "\(source): \(notes)")
+            if said {
+                XCTAssertTrue(notes[0].hasPrefix("note: the id of window 2 could not be read before the first step (no such window or tab, or Safari did not answer in time), so each step that uses it looks up which window is number 2 then."), notes[0])
+                XCTAssertTrue(notes[0].contains("they can act in different windows. `--window-id` names one window for all steps; `\(ProgramName.running) documents --json` shows the ids, as window_id."), notes[0])
+                let row = DocumentsCommand.jsonRows([.init(index: 1, window: 1, tabInWindow: 1, title: "t", url: "https://a.example/", isCurrent: true, windowID: 7)], observation: .unavailable(reason: "disabled"))
+                XCTAssertEqual(row.first?["window_id"] as? Int, 7, "what the note names is there")
+            }
+        }
+        // The daemon ran the whole script: it makes one attempt for all steps, and speaks for itself.
+        let fake = PinFakeSafari(); var notes: [String] = []
+        fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
+        try await fake.drive {
+            try await ExecCommand.parse(["--window", "2"]).execute(source: "[\(step),\(step)]", pacingEnabled: false, daemonOptedIn: true, viaDaemon: { _, _ in "[]" }, note: { notes.append($0) }, environment: [:])
+        }
+        XCTAssertEqual(notes, [])
     }
 
     /// In the daemon: a step's own `--window N` is pinned at the start of that step; the shared `--window-id`

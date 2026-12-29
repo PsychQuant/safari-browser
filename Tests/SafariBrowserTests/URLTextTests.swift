@@ -6,8 +6,8 @@ import XCTest
 /// an OAuth callback keeps its code or token in the query or fragment), so those places show
 /// scheme, host and path with a marker where something was removed.
 ///
-/// The redaction happens where the error payload is BUILT. A daemon's wire error and log line
-/// print `"\(error)"`, not `errorDescription`, so these tests drive the real producers and check
+/// The redaction happens where the error payload is BUILT. The log line of a daemon prints
+/// `"\(error)"`, not `errorDescription`, so these tests drive the real producers and check
 /// the payload's own description as well as the rendered text.
 final class URLTextTests: XCTestCase {
     private let secret = "SECRETVALUE"
@@ -437,8 +437,8 @@ final class URLTextTests: XCTestCase {
     }
 
     /// `targetTabChanged` carries its URL as a `RedactedURL`, which redacts what it is built from:
-    /// a raw string cannot get into the payload, so what `"\(error)"` (a daemon's wire error and log
-    /// line) prints and what `errorDescription` prints are both redacted. No producer in Sources
+    /// a raw string cannot get into the payload, so what `"\(error)"` (the log line of a
+    /// daemon) prints and what `errorDescription` prints are both redacted. No producer in Sources
     /// passes a URL yet (all three pass `nil`); this is the guarantee for the first one that does.
     func testTargetTabChangedCannotCarryAnUnredactedURL() {
         let error = SafariBrowserError.targetTabChanged(
@@ -656,7 +656,9 @@ final class URLTextTests: XCTestCase {
     func testEveryAddressThatIsTakenAlongWhereTheErrorsAreBuiltWasReviewed() throws {
         let reviewed = [
             // Compared, or kept in the value that a listing is made from: every place that shows it is above. The two
-            // `address:` go to a script that compares them with the tab before its next step.
+            // `address:` go to a script that compares them with the tab before its next step. The referer of the
+            // download that `save-image` makes comes from the address of the page (`page:`, `refererHeader`): it leaves
+            // the program, but not in a message.
             "SafariBridge.swift": [
                 "let tabs = window.tabs.filter { $0.url == url }",
                 #"return .url(src, page: SourcePage(url: obj["page"] as? String ?? "", userAgent: obj["agent"] as? String ?? ""))"#,

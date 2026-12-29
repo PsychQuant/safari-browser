@@ -312,6 +312,7 @@ struct WaitCommand: AsyncParsableCommand {
             case _ where !within.isEmpty:
                 throw SafariBrowserError.windowCannotBeFollowed(target: "the front window" + within)
             default:
+                target.noteUnreadWindow(initial)
                 return Watched(original: initial, target: initial, profile: nil, matcher: nil, tab: nil)
             }
         case .resolvedTab(let windowID, let tab, _, _):
@@ -446,7 +447,8 @@ struct WaitCommand: AsyncParsableCommand {
         default: ref = try? await SafariBridge.resolveToAppleScript(target)
         }
         guard let ref else { return .unknown }
-        let answer = await SafariBridge.readVisibility(in: ref)
+        // An address that is compared with nothing is left out: a daemon logs what a script answers.
+        let answer = await SafariBridge.readVisibility(in: ref, address: watched.address != nil)
         guard watched.address == nil || watched.address == answer.url else { return .unknown }
         return PageVisibility(state: answer.state)
     }

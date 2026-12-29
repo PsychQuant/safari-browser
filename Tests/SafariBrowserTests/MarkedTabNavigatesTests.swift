@@ -18,6 +18,8 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
         /// window 7 itself, whose tabs are gone.
         var emptyWindowComes: Bool?
         var emptyInFront = false
+        /// What Safari then says is in front: a window without a tab, or no window at all.
+        var emptyFront = "1 0"
         /// The second tab becomes the current one once it was read which one is.
         var switchesAfterTheAnchor = false
         /// The second tab becomes the current one before the first script that is bound to the one which was.
@@ -72,7 +74,7 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
                 defer { let n = lock.withLock { count += 1; return count }; after[n]?(self.pages) }
                 return script.contains("do JavaScript") ? try page.respond(script) : page.url
             }
-            if script == SafariBridge.frontTabCountScript { return emptyInFront ? "1 0" : "1 \(self.pages.count)" }
+            if script == SafariBridge.frontTabCountScript { return emptyInFront ? emptyFront : "1 \(self.pages.count)" }
             if emptyInFront, script.contains("window 1") { throw SafariBrowserError.appleScriptFailed("execution error: (-1728)") }
             if hidesTheAnchor, script.contains("index of current tab of window id _id") { throw SafariBrowserError.appleScriptFailed("execution error: (-1728)") }
             if profile != nil, script != SafariBridge.listAllWindowsScript, script.contains("window id 9") || script.contains("window 1") || script.contains("front window") {
@@ -123,15 +125,21 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
     /// The lines about the title that the last run wrote.
     private var said: [String] = []
 
+    /// With `clientIsGone` as the daemon runs it: before each script it asks whether somebody still wants it.
     private func run(_ args: [String], in world: World) async -> Error? {
-        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        await run(in: world) {
+            var command = try XCTUnwrap(try SafariBrowser.parseAsRoot(args) as? AsyncParsableCommand)
+            try await command.run()
+        }
+    }
+
+    @discardableResult
+    private func run(in world: World, clientIsGone: @escaping @Sendable () -> Bool = { false }, _ body: () async throws -> Void) async -> Error? {
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:], clientIsGone: clientIsGone)
         defer { said = context.diagnostics.filter { $0.contains("mark-tab") } }
         do {
             try await DaemonRequestContext.$current.withValue(context) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ try world.respond($0) }) {
-                    var command = try XCTUnwrap(try SafariBrowser.parseAsRoot(args) as? AsyncParsableCommand)
-                    try await command.run()
-                }
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ try DaemonRequestContext.checkStillWanted(); return try world.respond($0) }, operation: body)
             }
             return nil
         } catch { return error }
@@ -409,9 +417,11 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(one.clicked(), ["0"], "\(args)"); XCTAssertEqual(one.titles(), ["One"], "\(args)")
         }
         // What is not there has the error that it has without a marker.
-        let none = world(nil); none.emptyInFront = true
-        let error = await run(["click", "a", "--mark-tab"], in: none)
-        XCTAssertTrue(error?.localizedDescription.contains("front window has no tab") == true, "\(String(describing: error))")
+        for front in ["1 0", "0"] {
+            let none = world(nil); none.emptyInFront = true; none.emptyFront = front
+            let error = await run(["click", "a", "--mark-tab"], in: none)
+            XCTAssertEqual(error?.localizedDescription, SafariBrowserError.noTabInFront(windowIsOpen: front != "0").localizedDescription)
+        }
         for mode in [TargetOptions.MarkTabMode.ephemeral, .persist] {
             let one = world(nil), context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
             let results = try await DaemonRequestContext.$current.withValue(context) {
@@ -492,6 +502,21 @@ final class MarkedTabNavigatesTests: XCTestCase, @unchecked Sendable {
         error = await run(["click", "a", "--url", "a.example", "--mark-tab"], in: kept)
         XCTAssertNil(error); XCTAssertEqual(kept.titles(), [mark + "One" + mark]); XCTAssertEqual(said, [])
         for world in [shifted, twin, kept] { XCTAssertTrue(world.pages.allSatisfy { $0.keys(withPrefix: "__sbr_").isEmpty }, "nothing stays in a page") }
+    }
+
+    /// The client leaves during the click and a tab before the marked one closes, so its place shows another tab that
+    /// matches. The title is put back in the tab that was marked, not in the one that a lookup of the address would take.
+    // spectra-scenario: persistent-daemon / A title that is put back after the client left / the marked tab moved
+    func testTheMarkedTabThatMovedGetsItsTitleBackAfterTheClientLeft() async throws {
+        final class Client: @unchecked Sendable { var gone = false }
+        let client = Client(), world = World([("https://x.example/", "X"), ("https://a.example/1", "One"), ("https://a.example/2", "Two")])
+        world.after[2] = { _ in world.close(1); client.gone = true }
+        // The daemon runs the script itself, so it is there to put the title back. A `click` of its own is not, once it has ended.
+        let request: [String: Any] = ["steps": [["cmd": "click", "args": ["a"]]], "targetArgs": ["--url", "a.example", "--first-match"], "markTab": "ephemeral"]
+        let data = try JSONSerialization.data(withJSONObject: request)
+        await run(in: world, clientIsGone: { client.gone }) { _ = try await DaemonDispatch.Handlers.execRunScript(paramsData: data) }
+        XCTAssertEqual(world.titles(), ["One", "Two"]); XCTAssertEqual(world.clicked(), ["1", "0"])
+        XCTAssertEqual(world.asked, [2, 1], "its place first, and then the tab with its address"); XCTAssertEqual(said, [])
     }
 
     // spectra-scenario: tab-ownership-marker / The tab leaves the pattern while it is marked / a title with accents

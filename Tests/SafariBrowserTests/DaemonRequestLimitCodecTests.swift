@@ -28,30 +28,69 @@ final class DaemonRequestLimitCodecTests: XCTestCase {
     func testAbsentLimitRetainsVersionAndUnknownFieldsAreIgnored() throws {
         let legacy = try XCTUnwrap(DaemonProtocol.decodeHandshake(header(nil)))
         XCTAssertNil(legacy.maxRequestLineBytes)
-        XCTAssertEqual(legacy.version, DaemonProtocol.decodeHandshakeVersion(header(nil)))
+        XCTAssertEqual(legacy.version, version)
         let extra = Data(String(decoding: header("\"1024\""), as: UTF8.self).replacingOccurrences(
             of: "\"protocol\":{", with: "\"protocol\":{\"future\":true,").utf8)
         XCTAssertEqual(DaemonProtocol.decodeHandshake(extra)?.maxRequestLineBytes, 1024)
     }
 
-    /// How a CLI from before #320 reads the version. It has to go on reading ours, to stop this daemon.
-    private func readBefore320(_ line: Data) -> DaemonProtocol.Version? {
-        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-              let version = (object["protocol"] as? [String: Any])?["version"] as? [String: Any],
-              let semver = version["semver"] as? String, let commit = version["commit"] as? String,
-              let dirty = version["dirty"] as? Bool, let vendor = (version["vendor"] as? String).flatMap(DaemonProtocol.Vendor.init(rawValue:))
-        else { return nil }
-        return .init(semver: semver, commit: commit, dirty: dirty, vendor: vendor)
+    /// The version that `header` announces.
+    private let version = DaemonProtocol.Version(semver: "2.1.3", commit: "abc", dirty: false, vendor: .git)
+
+    /// What a CLI from just before #320 decodes the handshake with, copied from it (`DaemonProtocol.Handshake`, #543). It
+    /// has to go on reading ours, to stop this daemon.
+    private struct EnvelopeBefore320: Decodable {
+        enum Vendor: String, Codable { case git, tarball, homebrew, source }
+        struct Version: Codable {
+            let semver: String
+            let commit: String
+            let dirty: Bool
+            let vendor: Vendor
+        }
+        struct Handshake: Decodable {
+            let version: Version
+            let maxRequestLineBytes: Int?
+            let capabilities: Set<String>
+
+            private enum CodingKeys: String, CodingKey { case version, maxRequestLineBytes, capabilities }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                version = try fields.decode(Version.self, forKey: .version)
+                capabilities = fields.contains(.capabilities) ? Set(try fields.decode([String].self, forKey: .capabilities)) : []
+                if fields.contains(.maxRequestLineBytes) {
+                    let text = try fields.decode(String.self, forKey: .maxRequestLineBytes)
+                    guard let first = text.utf8.first, (49...57).contains(first),
+                          text.utf8.allSatisfy({ (48...57).contains($0) }), let limit = Int(text) else {
+                        throw DecodingError.dataCorruptedError(forKey: .maxRequestLineBytes, in: fields, debugDescription: "not a limit")
+                    }
+                    maxRequestLineBytes = limit
+                } else {
+                    maxRequestLineBytes = nil
+                }
+            }
+        }
+        let metadata: Handshake
+        private enum CodingKeys: String, CodingKey { case metadata = "protocol" }
+    }
+
+    private func readBefore320(_ line: Data) throws -> DaemonProtocol.Version {
+        let old = try JSONDecoder().decode(EnvelopeBefore320.self, from: line).metadata.version
+        return .init(semver: old.semver, commit: old.commit, dirty: old.dirty, vendor: try XCTUnwrap(.init(rawValue: old.vendor.rawValue)))
     }
 
     func testEncodingIsCompatibleWithLegacyVersionDecoder() throws {
-        let version = try XCTUnwrap(readBefore320(header(nil)))
+        XCTAssertEqual(try readBefore320(header(nil)), version)
         let now = DaemonProtocol.Version(semver: version.semver, commit: version.commit, dirty: version.dirty, vendor: version.vendor,
                                          image: String(repeating: "a1", count: 16))
-        XCTAssertEqual(readBefore320(DaemonProtocol.encodeHandshake(version: now, maxRequestLineBytes: 1024, capabilities: DaemonProtocol.serverCapabilities)), version)
+        let line = DaemonProtocol.encodeHandshake(version: now, maxRequestLineBytes: 1024, capabilities: DaemonProtocol.serverCapabilities)
+        XCTAssertEqual(try readBefore320(line), version)
+        let old = try JSONDecoder().decode(EnvelopeBefore320.self, from: line).metadata
+        XCTAssertEqual(old.maxRequestLineBytes, 1024)
+        XCTAssertEqual(old.capabilities, Set(DaemonProtocol.serverCapabilities))
         for limit in [nil, 1024, Int.max] as [Int?] {
             let encoded = DaemonProtocol.encodeHandshake(version: version, maxRequestLineBytes: limit)
-            XCTAssertEqual(readBefore320(encoded), version)
+            XCTAssertEqual(try readBefore320(encoded), version)
             let decoded = try XCTUnwrap(DaemonProtocol.decodeHandshake(encoded))
             XCTAssertEqual(decoded.version, version)
             XCTAssertEqual(decoded.maxRequestLineBytes, limit)
