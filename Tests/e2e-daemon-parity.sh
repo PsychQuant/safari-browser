@@ -130,6 +130,7 @@ compare_parity() {
 
         if [[ "$stateless_exit" == "$daemon_exit" && "$stateless_out" == "$daemon_out" ]]; then
             pass "$name  (exit=$stateless_exit, ${#stateless_out} bytes)"
+            SAME_OUT=$stateless_out SAME_EXIT=$stateless_exit SAME_ERR=$(cat "$DAEMON_ERR")
             return 0
         fi
         sleep 0.4  # let live state settle, then re-capture both modes
@@ -155,7 +156,17 @@ compare_parity "get url (its window)" get url $WIN
 compare_parity "get title (its window)" get title $WIN
 
 # 3b. Without a target: the same refusal when several windows are open, the same page otherwise (#287).
-compare_parity "get url (no target)" get url
+# Both ways agree as well on the page of another window, when the one of the test has closed, or on another error. So what
+# they agree on has to be the page of the test or that refusal (#582).
+if compare_parity "get url (no target)" get url; then
+    if [[ "$SAME_EXIT" -eq 0 && "$SAME_OUT" == *"$MARK"* ]]; then
+        pass "get url (no target) is about the page of the test"
+    elif [[ "$SAME_EXIT" -ne 0 && "$SAME_ERR" == *"does not say which one it is for"* ]]; then
+        pass "get url (no target) is refused, for several windows are open"
+    else
+        fail "get url (no target)" "neither the page of the test nor the refusal: exit=$SAME_EXIT ${SAME_OUT:0:200} ${SAME_ERR:0:200}"
+    fi
+fi
 
 # 4. --url hit — the run nonce matches exactly tab A right now (tab B isn't
 # open yet), so it's an unambiguous single-tab hit regardless of any leftover

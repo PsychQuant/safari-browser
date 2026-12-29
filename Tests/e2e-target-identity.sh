@@ -65,6 +65,13 @@ window_id_for() {
     end tell"
 }
 
+# Whether no window shows the page any more. A question that Safari did not answer is not a yes (#582).
+is_closed() {
+    local id
+    id=$(window_id_for "$1") || return 1
+    [ -z "$id" ]
+}
+
 # Two dedicated windows, so z-order churn never touches user windows.
 $SB open --foreground --new-window --allow-unscoped-window "$PAGE_A" 2>/dev/null || { echo "FATAL: cannot open window A"; exit 1; }
 sleep 2
@@ -133,7 +140,7 @@ echo "## dangle → bounded retry (#78 smoke)"
 # retry must absorb the transient: NO manual second attempt (verify finding:
 # an escape-hatch retry here would mask a broken auto-retry). A failure on
 # the first invocation is a test failure.
-$SB close --url "$URL_B" 2>/dev/null && [ -z "$(window_id_for "$URL_B")" ] || { echo "FATAL: window B did not close"; exit 1; }
+$SB close --url "$URL_B" 2>/dev/null && is_closed "$URL_B" || { echo "FATAL: window B did not close"; exit 1; }
 $SB open --foreground --new-window --allow-unscoped-window "$PAGE_B" 2>/dev/null || { echo "FATAL: cannot open window B again"; exit 1; }
 R=$($SB js "1+1" --url "$URL_B" 2>&1); RC=$?
 if [ "$RC" -eq 0 ] && [ "$R" = "2" ]; then
@@ -147,12 +154,14 @@ echo "## missing-target fail-closed: no silent wrong-tab result"
 # (target gone before resolve), not the mid-command guard trip — the
 # latter needs sub-roundtrip timing injection and is pinned by unit tests
 # on urlGuardClause / isTargetDangleError instead.
-$SB close --url "$URL_B" 2>/dev/null && [ -z "$(window_id_for "$URL_B")" ] || { echo "FATAL: window B did not close"; exit 1; }
-ERR=$($SB js "document.title" --url "$URL_B" 2>&1); RC=$?
-if [ "$RC" -ne 0 ] && ! echo "$ERR" | grep -q "Safari Browser Test Page"; then
+$SB close --url "$URL_B" 2>/dev/null && is_closed "$URL_B" || { echo "FATAL: window B did not close"; exit 1; }
+OUT=$($SB js "document.title" --url "$URL_B" 2>/tmp/sb-ti-err-$$); RC=$?
+ERR=$(cat /tmp/sb-ti-err-$$); rm -f /tmp/sb-ti-err-$$
+# Its own error: another failure says nothing about the missing target.
+if [ "$RC" -ne 0 ] && [ -z "$OUT" ] && echo "$ERR" | grep -q "^\(Error: \)\?No Safari document matches"; then
     pass "missing target errors instead of answering from another tab"
 else
-    fail "missing target errors instead of answering from another tab" "rc=$RC got: $ERR"
+    fail "missing target errors instead of answering from another tab" "rc=$RC got: $OUT / $ERR"
 fi
 
 echo ""

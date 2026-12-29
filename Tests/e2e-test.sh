@@ -9,7 +9,9 @@ set -e
 
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
 export SAFARI_BROWSER_PROFILE= # the window of the test is in whichever profile Safari picks (#554)
-TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/test-page.html"
+# Of this run only: another window can show the same page, and --first-match could get that one (#582).
+RUN="test-page.html?run=$$-$RANDOM"
+TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/$RUN"
 PASS=0
 FAIL=0
 SKIP=0
@@ -44,7 +46,7 @@ sleep 2
 # 1. Navigation
 echo "## Navigation"
 URL=$($SB get url $WIN 2>/dev/null)
-if echo "$URL" | grep -q "test-page.html"; then
+if [[ "$URL" == *"$RUN" ]]; then
     pass "open + get url"
 else
     fail "open + get url" "got: $URL"
@@ -134,11 +136,14 @@ echo "## URL Matching Pipeline"
 
 # Open the test page in a second tab (deliberate duplicate) to create
 # a multi-match scenario for --first-match and --url-endswith.
-$SB open "$TEST_PAGE" --new-tab $WIN --foreground 2>/dev/null
+$SB open "$TEST_PAGE" --new-tab $WIN --foreground 2>/dev/null || { echo "the second tab did not open"; exit 1; }
 sleep 1
+# The checks below stand on two tabs of this run.
+TWO=$($SB documents 2>/dev/null | grep -cF "$RUN" || true)
+[ "$TWO" -eq 2 ] || { echo "expected two tabs with the page of this run, got $TWO"; exit 1; }
 
 # 8a. --first-match recovers from multi-match (#33 plumb-through)
-if $SB js "document.title" --url "test-page" --first-match > /tmp/sb-fm-out 2> /tmp/sb-fm-err; then
+if $SB js "document.title" --url "$RUN" --first-match > /tmp/sb-fm-out 2> /tmp/sb-fm-err; then
     if grep -q "warning: --first-match" /tmp/sb-fm-err; then
         pass "--first-match recovers multi-match + emits stderr warning"
     else
@@ -149,7 +154,7 @@ else
 fi
 
 # 8b. --url alone (no --first-match) still fails closed on multi-match
-if ! $SB js "document.title" --url "test-page" > /tmp/sb-fc-out 2> /tmp/sb-fc-err; then
+if ! $SB js "document.title" --url "$RUN" > /tmp/sb-fc-out 2> /tmp/sb-fc-err; then
     if grep -q "ambiguousWindowMatch\|Multiple Safari windows match" /tmp/sb-fc-err; then
         pass "multi-match fails closed without --first-match"
     else
@@ -160,7 +165,7 @@ else
 fi
 
 # 8c. --url-endswith + --first-match (#34 precise matching for all matcher kinds)
-if $SB js "document.title" --url-endswith "test-page.html" --first-match > /dev/null 2>&1; then
+if $SB js "document.title" --url-endswith "$RUN" --first-match > /dev/null 2>&1; then
     pass "--url-endswith + --first-match works across matcher kinds"
 else
     fail "--url-endswith + --first-match" "command failed"
@@ -221,7 +226,7 @@ fi
 rm -f "$SHOT" "$CO"
 
 # Cleanup: close the duplicate tab to keep test state idempotent.
-$SB close --url-endswith "test-page.html" --first-match 2>/dev/null || true
+$SB close --url-endswith "$RUN" --first-match 2>/dev/null || true
 
 rm -f /tmp/sb-fm-out /tmp/sb-fm-err /tmp/sb-fc-out /tmp/sb-fc-err /tmp/sb-regex-err /tmp/sb-conflict-err
 
