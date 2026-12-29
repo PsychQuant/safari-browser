@@ -85,6 +85,12 @@ final class WindowChoiceTests: XCTestCase {
             XCTAssertNil(error, "\(flags)")
             XCTAssertFalse(fake.scripts.contains(WindowChoice.idsScript), "\(flags): not asked")
         }
+        // The commands that work on a window ask for themselves.
+        for words in [["tabs", "--window", "2"], ["tab", "1", "--window", "2"], ["tab", "new", "--window-id", "5822"], ["tabs", "--profile", "Work"]] {
+            let (error, fake) = try await run(words)
+            XCTAssertNil(error, "\(words)")
+            XCTAssertFalse(fake.scripts.contains(WindowChoice.idsScript), "\(words): not asked")
+        }
         let preferred = try await run(["click", "#a"], preferred: "Work")
         XCTAssertNil(preferred.error)
         XCTAssertTrue(preferred.fake.scripts.contains { $0.contains("window id 5822") }, preferred.fake.transcript)
