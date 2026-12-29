@@ -709,8 +709,22 @@ final class NamedScriptTests: XCTestCase {
                 }
             }
         }
+        // The dialog has one space for several, also in the JSON of the secret.
+        let folded = ScriptSecrets(["alpha  beta\n\"gamma"]).redacted(TerminalText.escaped(#""alpha beta\n\"gamma""#))
+        XCTAssertEqual(folded, #"\"(secret)\""#)
         // Only what is shown has these forms: a word of a step that looks like one is not the secret.
         XCTAssertFalse(ScriptSecrets(["a\u{1B}b"]).isIn(#"a\u{1B}b"#))
+    }
+
+    /// What one form takes is still there for the others.
+    // spectra-scenario: script-library / Secrets / forms that overlap
+    func testFormsThatOverlapLeaveNoPartOfASecret() {
+        for (secrets, text, wanted) in [(["\u{1B}alpha\\"], TerminalText.visible("\u{1B}alpha\\\u{1B}alpha\\"), "(secret)"),
+                                        (["a\tTOKENa"], #"a\tTOKENa\u{9}TOKENa"#, "(secret)"), (["x\tvaultx\\t"], TerminalText.visible("x\\tvaultx\tvaultx\\t"), "(secret)"),
+                                        (["x\u{1B}p", "p4ssw0d"], #"[x\u{1B}p4ssw0d]"#, "[(secret)]"), (["abab"], "xababab-abab", "x(secret)-(secret)"), (["ab"], "ababc", "(secret)(secret)c"), (["ab", "b"], "ab b", "(secret) (secret)")] {
+            XCTAssertEqual(ScriptSecrets(secrets).redacted(text), wanted, "\(secrets) \(text)")
+        }
+        XCTAssertEqual(ScriptSecrets(["pa?s", "s#x"]).redactedInAddress("https://a.example/pa?s#x/y"), "https://a.example/(secret)?/y")
     }
 
     // spectra-scenario: script-exec / unknown key is rejected / a check with a key that it does not have

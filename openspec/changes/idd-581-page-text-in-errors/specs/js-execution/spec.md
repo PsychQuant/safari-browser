@@ -2,7 +2,7 @@
 
 ### Requirement: The text of a page in an error does not act on the terminal
 
-A page chooses the text of what it throws, and of its elements. In the error of a command, a text that comes from the page SHALL have no control character in it (#581). Each of these characters SHALL be shown as an escape: the C0 controls, line breaks and tabs included, DEL, the C1 controls, U+2028 and U+2029, and the characters that turn the direction of a text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). A line break is `\n`, a carriage return `\r`, a tab `\t`, and any other one `\u{…}` with its number in hexadecimal digits. All other characters SHALL stay as they are, quotation marks and backslashes included, so a text that is escaped twice is the same as one that is escaped once.
+A page chooses the text of what it throws, and of its elements. In the error of a command, a text that comes from the page SHALL have no control character in it (#581). Each of these characters SHALL be shown as an escape: the C0 controls, line breaks and tabs included, DEL, the C1 controls, U+2028 and U+2029, and the characters that turn the direction of a text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). A line break is `\n`, a carriage return `\r`, a tab `\t`, and any other one `\u{…}` with its number in hexadecimal digits. All other characters SHALL stay as they are, quotation marks and backslashes included (the name of an element that is no frame is in small letters), so a text that is escaped twice is the same as one that is escaped once.
 
 The texts of the page are these, a closed list:
 

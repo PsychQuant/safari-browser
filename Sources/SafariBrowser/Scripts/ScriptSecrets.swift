@@ -20,7 +20,7 @@ struct ScriptSecrets: Sendable {
         self.named = named
         forms = Self.written(values.flatMap(Self.asGivenBack))
         let all = Self.written(values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] })
-        let texts = all + all.map(\.escapedForSingleQuotes)
+        let written = all + all.map(\.escapedForSingleQuotes), texts = written + written.map(BlockingDialogWarning.oneLine)
         shown = Self.longestFirst(texts + texts.map(TerminalText.visible) + texts.map(UploadFrame.oneLine) + texts.map { TerminalText.escaped($0) })
     }
 
@@ -69,17 +69,39 @@ struct ScriptSecrets: Sendable {
         { sink(redacted($0)) }
     }
 
-    func redacted(_ text: String) -> String {
-        shown.reduce(text) { $0.replacingOccurrences(of: $1, with: Self.mark, options: .literal) }
+    func redacted(_ text: String) -> String { replaced(text) { _ in Self.mark } }
+
+    /// All places are looked for in the text as it is, and those that overlap are one: when one form was taken out after the
+    /// other, the first could take the beginning of the next, and the rest of that one stayed (#581).
+    private func replaced(_ text: String, with mark: (ArraySlice<UInt8>) -> String) -> String {
+        let bytes = Array(text.utf8)
+        var places: [Range<Int>] = []
+        bytes.withUnsafeBytes { whole in
+            guard let start = whole.baseAddress else { return }
+            for form in shown {
+                let form = Array(form.utf8)
+                var at = 0
+                while at < whole.count, let found = memmem(start + at, whole.count - at, form, form.count) {
+                    let first = found - UnsafeMutableRawPointer(mutating: start)
+                    places.append(first..<(first + form.count))
+                    at = first + 1
+                }
+            }
+        }
+        guard !places.isEmpty else { return text }
+        var merged: [Range<Int>] = []
+        for place in places.sorted(by: { ($0.lowerBound, $1.upperBound) < ($1.lowerBound, $0.upperBound) }) {
+            if let last = merged.last, place.lowerBound < last.upperBound { merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, place.upperBound) } else { merged.append(place) }
+        }
+        var out: [UInt8] = [], end = 0
+        for place in merged { out += bytes[end..<place.lowerBound]; out += Array(mark(bytes[place]).utf8); end = place.upperBound }
+        return String(decoding: out + bytes[end...], as: UTF8.self)
     }
 
     /// An address is shown up to its first `?` or `#`. When that is in a secret, the text without the secret has to have it
     /// still, or what stands behind it would be shown.
     func redactedInAddress(_ address: String) -> String {
-        shown.reduce(address) { text, form in
-            let end = form.unicodeScalars.first { $0 == "?" || $0 == "#" }.map { String($0) } ?? ""
-            return text.replacingOccurrences(of: form, with: Self.mark + end, options: .literal)
-        }
+        replaced(address) { secret in Self.mark + (secret.first { $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") }.map { String(UnicodeScalar($0)) } ?? "") }
     }
 
     func redacted(_ results: [StepResult]) -> [StepResult] {
