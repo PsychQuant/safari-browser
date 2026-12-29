@@ -12,6 +12,8 @@ final class DialogTreeScannerTests: XCTestCase {
         var text: String?
         var title: String?
         var editable: Bool? = false
+        /// The button that it names as cancelling it.
+        var cancel: Int?
     }
     /// Holds a read of the provider. How long it takes is up to the test, and not to how busy the machine is (#556).
     final class Gate: @unchecked Sendable {
@@ -142,6 +144,10 @@ final class DialogTreeScannerTests: XCTestCase {
         func buttonTitle(_ node: Int, timeout: Float) throws -> String? {
             try check("title")
             return nodes[node]!.title
+        }
+        func cancelButton(_ node: Int, timeout: Float) throws -> Int? {
+            try check("cancel")
+            return nodes[node]!.cancel
         }
     }
     static var dialog: Provider {

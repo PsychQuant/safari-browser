@@ -15,7 +15,7 @@ final class GlobalDialogProbe: @unchecked Sendable {
     @TaskLocal static var shared = GlobalDialogProbe(worker: .shared) { AXDialogProbeProvider() }
     private let worker: BoundedAXWorker
     private let inspect: @Sendable (DispatchTime, Set<Int>?) -> WindowDialogObservation
-    private let inspectEach: @Sendable (DispatchTime) -> WindowDialogObservation
+    private let inspectEach: @Sendable (DispatchTime, Set<Int>?) -> WindowDialogObservation
 
     init<P: DialogProbeProvider>(
         worker: BoundedAXWorker = BoundedAXWorker(),
@@ -26,10 +26,11 @@ final class GlobalDialogProbe: @unchecked Sendable {
             WindowDialogObservation(snapshot: DialogTreeScanner<P>().scan(
                 provider: provider(), deadline: deadline, targetWindowIDs: windowIDs))
         }
-        inspectEach = { deadline in
+        inspectEach = { deadline, windowIDs in
             var scanner = DialogTreeScanner<P>()
             scanner.sharesTimeBetweenWindows = true
-            return WindowDialogObservation(snapshot: scanner.scan(provider: provider(), deadline: deadline))
+            return WindowDialogObservation(snapshot: scanner.scan(
+                provider: provider(), deadline: deadline, targetWindowIDs: windowIDs))
         }
     }
 
@@ -42,13 +43,13 @@ final class GlobalDialogProbe: @unchecked Sendable {
     /// #489: in which windows a dialog was seen, also when another window does not answer. Each window has its share of
     /// the time, and the look ends before the caller stops waiting, so that what was seen is not lost with the rest. The
     /// check of one window that came before can still hold the worker; that is waited for, within the same time.
-    func lookForDialogs(budget: TimeInterval = 0.8) -> WindowDialogObservation {
+    func lookForDialogs(budget: TimeInterval = 0.8, windowIDs: Set<Int>? = nil) -> WindowDialogObservation {
         let end = DispatchTime.now() + budget
         func left() -> TimeInterval { Double(Int64(end.uptimeNanoseconds) - Int64(DispatchTime.now().uptimeNanoseconds)) / 1_000_000_000 }
         while !worker.isQuiescent, left() > 0 { Thread.sleep(forTimeInterval: 0.005) }
         return worker.run(budget: left(), fallback: .unavailable(reason: "incomplete")) { [inspectEach] deadline in
             let now = DispatchTime.now().uptimeNanoseconds
-            return inspectEach(DispatchTime(uptimeNanoseconds: now + (max(deadline.uptimeNanoseconds, now) - now) / 10 * 9))
+            return inspectEach(DispatchTime(uptimeNanoseconds: now + (max(deadline.uptimeNanoseconds, now) - now) / 10 * 9), windowIDs)
         }
     }
 
@@ -62,7 +63,7 @@ final class GlobalDialogProbe: @unchecked Sendable {
 struct DialogPressBoundary: Sendable {
     typealias Outcome = SafariBridge.DialogPressOutcome
     /// The window the dialog has to be in, the windows the read is confined to, the session, and which button.
-    let perform: @Sendable (Int?, Set<Int>?, GUISession, (SafariBridge.BlockingDialog) -> Int?) -> Outcome
+    let perform: @Sendable (Int?, Set<Int>?, GUISession, (SafariBridge.BlockingDialog) -> SafariBridge.DialogButton?) -> Outcome
 
     init<P: DialogProbeProvider>(
         provider: @escaping @Sendable (GUISession) -> P,
@@ -99,7 +100,7 @@ enum DialogPressExecutor {
     static func perform<Node>(
         snapshot: DialogTreeSnapshot<Node>, deadline: DispatchTime, session: GUISession,
         expectedWindowID: Int? = nil,
-        decide: (SafariBridge.BlockingDialog) -> Int?,
+        decide: (SafariBridge.BlockingDialog) -> SafariBridge.DialogButton?,
         press: (Node, Float) -> SafariBridge.DialogPressOutcome
     ) -> SafariBridge.DialogPressOutcome {
         switch session.state {
@@ -123,9 +124,14 @@ enum DialogPressExecutor {
         if let expectedWindowID, current.windowID != expectedWindowID {
             return .refused(current: current.dialog)
         }
-        guard let index = decide(current.dialog) else { return .refused(current: current.dialog) }
-        guard current.buttons.indices.contains(index) else {
-            return .indexOutOfRange(buttonCount: current.buttons.count)
+        guard let button = decide(current.dialog) else { return .refused(current: current.dialog) }
+        let element: Node
+        switch button {
+        case .at(let index) where current.buttons.indices.contains(index): element = current.buttons[index].element
+        case .at: return .indexOutOfRange(buttonCount: current.buttons.count)
+        case .cancel:
+            guard let cancel = current.cancel else { return .refused(current: current.dialog) }
+            element = cancel
         }
         switch session.state {
         case .locked: return .sessionLocked
@@ -135,6 +141,6 @@ enum DialogPressExecutor {
         let now = DispatchTime.now().uptimeNanoseconds
         guard now < deadline.uptimeNanoseconds else { return .inspectionIncomplete }
         let remaining = Float(Double(deadline.uptimeNanoseconds - now) / 1_000_000_000)
-        return press(current.buttons[index].element, remaining)
+        return press(element, remaining)
     }
 }

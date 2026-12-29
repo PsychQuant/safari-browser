@@ -52,7 +52,7 @@ final class DialogExpectationTests: XCTestCase {
             let result = DialogPressExecutor.perform(snapshot: snapshot(windowID: 71), deadline: .now() + 1,
                 session: .init { [:] }, expectedWindowID: expectedID,
                 decide: { current in
-                    if case .press(let index) = DialogDismissCommand.decidePress(title: "OK", expected: original, current: current) { return index }
+                    if case .press(let index) = DialogDismissCommand.decidePress(title: "OK", expected: original, current: current) { return .at(index) }
                     return nil
                 }, press: { element, _ in elements.append(element); return .pressed })
             XCTAssertEqual(result, .pressed)
@@ -71,7 +71,7 @@ final class DialogExpectationTests: XCTestCase {
         let changed = DialogPressExecutor.perform(snapshot: snapshot(windowID: 71), deadline: .now() + 1,
             session: .init { [:] }, expectedWindowID: 71,
             decide: { current in
-                if case .press(let index) = DialogDismissCommand.decidePress(title: "OK", expected: .init(message: "older", buttons: ["OK"]), current: current) { return index }
+                if case .press(let index) = DialogDismissCommand.decidePress(title: "OK", expected: .init(message: "older", buttons: ["OK"]), current: current) { return .at(index) }
                 return nil
             }, press: { _, _ in XCTFail("changed message must not press"); return .pressed })
         XCTAssertEqual(changed, .refused(current: .init(message: "nonce", buttons: ["OK"])))

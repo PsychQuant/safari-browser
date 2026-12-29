@@ -163,6 +163,7 @@ final class ScopedDialogInspectionTests: XCTestCase {
         func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { try base.valueIsSettable(node, timeout: timeout) }
         func text(_ node: Int, timeout: Float) throws -> String? { try base.text(node, timeout: timeout) }
         func buttonTitle(_ node: Int, timeout: Float) throws -> String? { try base.buttonTitle(node, timeout: timeout) }
+        func cancelButton(_ node: Int, timeout: Float) throws -> Int? { try base.cancelButton(node, timeout: timeout) }
     }
 
     func testTargetIdentityChangeDuringTraversalCannotAuthorizePress() {

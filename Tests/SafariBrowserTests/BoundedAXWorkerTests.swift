@@ -196,6 +196,7 @@ final class BoundedAXWorkerTests: XCTestCase {
         func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { nil }
         func text(_ node: Int, timeout: Float) throws -> String? { nil }
         func buttonTitle(_ node: Int, timeout: Float) throws -> String? { nil }
+        func cancelButton(_ node: Int, timeout: Float) throws -> Int? { nil }
     }
 
     func testInjectedAllowanceExcludesEntryProbeWithoutConstructingProvider() {

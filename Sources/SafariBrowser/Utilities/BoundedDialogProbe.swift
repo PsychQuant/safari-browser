@@ -17,6 +17,9 @@ protocol DialogProbeProvider: Sendable {
     func valueIsSettable(_ node: Node, timeout: Float) throws -> Bool?
     func text(_ node: Node, timeout: Float) throws -> String?
     func buttonTitle(_ node: Node, timeout: Float) throws -> String?
+    /// The button that a dialog itself names as the one that cancels it, nil when it names none. The print panel gives
+    /// it while its own buttons cannot be read (#339).
+    func cancelButton(_ node: Node, timeout: Float) throws -> Node?
 }
 
 enum DialogProbeReadError: Error { case unavailable, accessibilityDenied }
@@ -278,6 +281,17 @@ struct AXDialogProbeProvider: CurrentWindowDialogProvider {
 
     func buttonTitle(_ node: AXUIElement, timeout: Float) throws -> String? {
         try string(node, attribute: kAXTitleAttribute as CFString, timeout: timeout)
+    }
+
+    func cancelButton(_ node: AXUIElement, timeout: Float) throws -> AXUIElement? {
+        try prepare(node, timeout: timeout)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(node, kAXCancelButtonAttribute as CFString, &value)
+        if status == .attributeUnsupported || status == .noValue { return nil }
+        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            throw DialogProbeReadError.unavailable
+        }
+        return (value as! AXUIElement) // type ID validated above
     }
 
     private func prepare(_ node: AXUIElement, timeout: Float) throws {

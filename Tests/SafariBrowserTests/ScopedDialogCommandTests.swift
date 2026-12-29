@@ -22,7 +22,7 @@ final class ScopedDialogCommandTests: XCTestCase {
 
     // spectra-scenario: scoped-dialog-inspection / Visible but unexposed card / the message of an incomplete inspection
     func testIncompleteDiagnosticDoesNotRecommendIdenticalRetry() {
-        let message = SafariBrowserError.dialogInspectionIncomplete.localizedDescription
+        let message = SafariBrowserError.dialogInspectionIncomplete().localizedDescription
         XCTAssertFalse(message.contains("dialog list again"))
         XCTAssertTrue(message.contains("--window-id"))
         XCTAssertTrue(message.contains("manually"))
