@@ -30,7 +30,7 @@ struct SetMedia: AsyncParsableCommand {
         // before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .changes)
 
-        _ = try await SafariBridge.doJavaScript("""
+        try await SafariBridge.carryOut("""
             (function(){
                 var id = '__sb_color_scheme';
                 var existing = document.getElementById(id);

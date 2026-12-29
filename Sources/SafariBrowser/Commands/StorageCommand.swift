@@ -58,8 +58,8 @@ struct StorageLocalGet: AsyncParsableCommand {
     func run() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .reads)
-        print(try await SafariBridge.doJavaScript(
-            StorageScripts.get("localStorage", key: key),
+        print(try await SafariBridge.value(
+            of: StorageScripts.get("localStorage", key: key),
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         ))
     }
@@ -73,7 +73,7 @@ struct StorageLocalSet: AsyncParsableCommand {
     func run() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .changes)
-        _ = try await SafariBridge.doJavaScript(
+        try await SafariBridge.carryOut(
             StorageScripts.set("localStorage", key: key, value: value),
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
@@ -87,7 +87,7 @@ struct StorageLocalRemove: AsyncParsableCommand {
     func run() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .changes)
-        _ = try await SafariBridge.doJavaScript(
+        try await SafariBridge.carryOut(
             StorageScripts.remove("localStorage", key: key),
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
@@ -100,7 +100,7 @@ struct StorageLocalClear: AsyncParsableCommand {
     func run() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .changes)
-        _ = try await SafariBridge.doJavaScript(StorageScripts.clear("localStorage"), target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile())
+        try await SafariBridge.carryOut(StorageScripts.clear("localStorage"), target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile())
     }
 }
 
@@ -113,8 +113,8 @@ struct StorageSessionGet: AsyncParsableCommand {
     func run() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .reads)
-        print(try await SafariBridge.doJavaScript(
-            StorageScripts.get("sessionStorage", key: key),
+        print(try await SafariBridge.value(
+            of: StorageScripts.get("sessionStorage", key: key),
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         ))
     }
@@ -128,7 +128,7 @@ struct StorageSessionSet: AsyncParsableCommand {
     func run() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .changes)
-        _ = try await SafariBridge.doJavaScript(
+        try await SafariBridge.carryOut(
             StorageScripts.set("sessionStorage", key: key, value: value),
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
@@ -142,7 +142,7 @@ struct StorageSessionRemove: AsyncParsableCommand {
     func run() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .changes)
-        _ = try await SafariBridge.doJavaScript(
+        try await SafariBridge.carryOut(
             StorageScripts.remove("sessionStorage", key: key),
             target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile()
         )
@@ -155,6 +155,6 @@ struct StorageSessionClear: AsyncParsableCommand {
     func run() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .changes)
-        _ = try await SafariBridge.doJavaScript(StorageScripts.clear("sessionStorage"), target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile())
+        try await SafariBridge.carryOut(StorageScripts.clear("sessionStorage"), target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile())
     }
 }

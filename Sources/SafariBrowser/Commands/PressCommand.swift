@@ -83,6 +83,6 @@ struct PressCommand: AsyncParsableCommand {
                 return 'OK';
             })()
             """
-        _ = try await SafariBridge.doJavaScript(js, target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+        _ = try await SafariBridge.act(js, target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
     }
 }

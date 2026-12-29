@@ -47,7 +47,17 @@ final class NamedScriptTests: XCTestCase {
     /// Runs a script of the library as `script run` does. Every process it would start is recorded, and nothing starts.
     private final class Machine: @unchecked Sendable {
         var safari = PinFakeSafari()
-        let page = FakePage()
+        /// A page with one field, which every selector finds: a page that throws at a step is an error (#569).
+        let page: FakePage = {
+            let page = FakePage()
+            _ = page.evaluate("""
+                function Event() {}
+                var field = { value: '', focus: function() {}, dispatchEvent: function() { return true; } };
+                var document = { querySelector: function() { return field; }, activeElement: field };
+                var localStorage = { setItem: function() {}, getItem: function() { return null; } };
+                """)
+            return page
+        }()
         private(set) var steps: [[String]] = [], osascript: [(arguments: [String], input: String)] = [], notes: [String] = []
         /// Whether the process of each step keeps away from the daemon.
         private(set) var avoided: [Bool] = []

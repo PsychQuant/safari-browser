@@ -215,11 +215,11 @@ final class ExecMoreStepsInProcessTests: XCTestCase, @unchecked Sendable {
 
     /// A `get` returns the stored value, an empty string for a missing key, as the CLI prints it.
     func testAStorageGetReturnsTheValueTheCLIPrints() async throws {
-        for answer in ["stored value", ""] {
-            let cliOut = try await withFake(Fake(), javaScriptAnswer: answer) {
+        for answer in ["stored value", "", "=x", "!x"] {
+            let cliOut = try await withFake(Fake(), javaScriptAnswer: "=" + answer) {   // the page puts a mark before a text (#569)
                 try await printed { try await runCLI("storage local get", ["k"] + targetArgs) }
             }
-            let stepOut = try await withFake(Fake(), javaScriptAnswer: answer) {
+            let stepOut = try await withFake(Fake(), javaScriptAnswer: "=" + answer) {
                 try await InProcessStepDispatcher().dispatch(cmd: "storage local get", args: ["k"], sharedTargetArgs: targetArgs)
             }
             XCTAssertEqual(stepOut, cliOut.trimmingCharacters(in: .newlines), "answer \"\(answer)\"")
