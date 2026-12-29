@@ -81,6 +81,13 @@ Unknown keys SHALL be rejected with error code `invalidStepSchema`. This is stri
 - **WHEN** the script is read
 - **THEN** each is refused with a message that names the key, and nothing runs
 
+
+<!-- @trace
+source: script-exec-command
+updated: 2026-04-25
+code:
+-->
+
 ---
 ### Requirement: Variable capture and substitution
 
