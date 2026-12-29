@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-554-preferred-profile'. Update Purpose after archive.
+The Safari profile that a command without `--profile` keeps to, when the person has set one: where it is set, what counts first, and what happens when it cannot be used. A command never goes on in another profile because of a setting that is missing or broken.
 
 ## Requirements
 
