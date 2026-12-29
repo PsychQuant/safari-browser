@@ -891,7 +891,7 @@ enum SafariBridge {
     /// next to it would only be a second one. Else the answer is `crossSpaceNewTab`.
     static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (match: TabMatch, action: FocusAction)? {
         let matches = findExactMatches(url: url, in: try await listAllWindows(), profile: profile)
-        let current = matches.isEmpty ? nil : getCurrentSpace()
+        let current = matches.isEmpty ? nil : currentSpace()
         func space(_ match: TabMatch) -> UInt64? { windowSpace(match.window, match.windowID) }
         let here = matches.first { match in
             guard let current, let other = space(match) else { return true }
@@ -1013,6 +1013,9 @@ enum SafariBridge {
         }
         return detectSpace(cgWindowID: cgID)
     }
+
+    /// The Space that the person looks at. A test seam: a person who changes it during a test run changes no result (#550).
+    @TaskLocal static var currentSpace: @Sendable () -> UInt64? = { getCurrentSpace() }
 
     /// The Space of a window by its id, or by its position when the listing gave none. A test seam too.
     @TaskLocal static var windowSpace: @Sendable (_ position: Int, _ id: Int?) -> UInt64? = { position, id in
@@ -5357,12 +5360,27 @@ enum SafariBridge {
         warnWriter: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         return try await PerformanceTrace.spanAsync(.fileDialog) {
+            if let fileDialogStandIn { return try await fileDialogStandIn(script) }
             let writer = FileDialogDiagnostics.writer(warnWriter)
             return try await runShell("/usr/bin/osascript", ["-e", script], timeout: timeout,
                                       stderrWriter: { raw in
                 if let line = FileDialogDiagnostics.trace(raw) { writer(line) }
             })
         }
+    }
+
+    /// Takes the place of `osascript` for the script of a file dialog. nil: the script runs.
+    ///
+    /// Under XCTest nothing runs unless the test says so. After a mistake in the program a script that reaches Safari would
+    /// raise a window of the person who runs the tests, and press keys there (#544).
+    @TaskLocal static var fileDialogStandIn = defaultFileDialogStandIn(inATest: NSClassFromString("XCTestCase") != nil)
+
+    static func defaultFileDialogStandIn(inATest: Bool) -> (@Sendable (String) async throws -> String)? {
+        inATest ? { @Sendable _ in throw FileDialogInATest() } : nil
+    }
+
+    struct FileDialogInATest: LocalizedError {
+        var errorDescription: String? { "The script of a file dialog was not run: this is a test that gave no stand-in for it." }
     }
 
     /// One pipe drains on a dispatch worker while the caller drains the other.
@@ -5907,6 +5925,12 @@ enum SafariBridge {
 // MARK: - String Escaping
 
 extension String {
+    /// In the single quotes of the shell, where nothing has a meaning. `.literal`, as below: a `'` with a combining mark
+    /// behind it is one character for Swift, and would be passed over and end the quotes (#552).
+    var singleQuotedForShell: String {
+        "'" + replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
+    }
+
     var escapedForAppleScript: String {
         self.replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
             .replacingOccurrences(of: "\"", with: "\\\"", options: .literal)
