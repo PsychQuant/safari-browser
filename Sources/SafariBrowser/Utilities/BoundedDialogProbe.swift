@@ -6,7 +6,8 @@ import Foundation
 private func dialogProbeWindowID(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
 
 /// A provider is constructed and used on one probe worker. Its nodes never
-/// leave that worker; only the Sendable verdict crosses back to the caller.
+/// leave that worker; only the Sendable verdict crosses back to the caller. What
+/// `BlockingDialog.Identity` holds can be compared there, and not taken out.
 protocol DialogProbeProvider: Sendable {
     associatedtype Node: Hashable
     func windows(timeout: Float) throws -> [Node]

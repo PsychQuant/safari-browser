@@ -352,21 +352,23 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         // One that cannot be read is as good as none: `--cancel` then has nothing to press, and `--button` does not need it.
         // So a read that does not answer may not use up the time of the rest.
         func brief() throws -> Float { min(try remaining(deadline) / 4, 0.1) }
-        var cancel: P.Node?
-        if !browser, let button = try? reads.provider.cancelButton(element, timeout: brief()),
-            (try? reads.provider.role(button, timeout: brief())) == "AXButton"
-        {
-            cancel = button
+        // That it could not be read is not the same as that there is none, for what is said of an empty sheet.
+        var cancel: P.Node?, cancelIsKnown = true
+        if !browser {
+            do {
+                if let button = try reads.provider.cancelButton(element, timeout: brief()),
+                    try reads.provider.role(button, timeout: brief()) == "AXButton" { cancel = button }
+            } catch { cancelIsKnown = false }
         }
         let cancelTitle = cancel.flatMap { try? reads.provider.buttonTitle($0, timeout: brief()) } ?? ""
         // #358: a sheet of which Safari has only the frame. Not said when the time ran out: then it was not looked at.
-        let isEmpty = inspected == 1 && messages.isEmpty && buttons.isEmpty && cancel == nil && (try? remaining(deadline)) != nil
+        let isEmpty = inspected == 1 && messages.isEmpty && buttons.isEmpty && cancel == nil && cancelIsKnown && (try? remaining(deadline)) != nil
         let dialog = SafariBridge.BlockingDialog(
             message: messages.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
             buttons: buttons.map(\.title), parts: messages, hasField: hasField,
             cancel: cancel.map { node in .init(title: cancelTitle, isListed: buttons.contains { $0.element == node }) },
             isEmptySheet: isEmpty && (try? reads.role(element, timeout: remaining(deadline))) == "AXSheet",
-            identity: .init(element: element))
+            identity: .init(element))
         return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons, cancel: cancel, isWindow: isWindow), nested, complete, browser)
     }
 }

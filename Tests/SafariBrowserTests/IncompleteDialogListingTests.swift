@@ -236,6 +236,8 @@ final class IncompleteDialogListingTests: XCTestCase {
         XCTAssertEqual(isEmpty { $0.nodes[2]!.children = [3]; $0.nodes[3] = Node(role: "AXGroup") }, false)
         XCTAssertEqual(isEmpty { $0.nodes[2]!.children = [3]; $0.nodes[3] = Node(); $0.unreadableNodes = [3] }, false)
         XCTAssertEqual(isEmpty { $0.nodes[2]!.cancel = 9; $0.nodes[9] = Node(role: "AXButton") }, false)
+        XCTAssertEqual(isEmpty { $0.fail = "cancel" }, false, "it may be a panel that prints")
+        XCTAssertEqual(isEmpty { $0.slowCancel = true }, false)
         let late = DialogTreeScanner<Provider>().scan(provider: { var p = savePanel; p.slowSubroleOf = 2; return p }(), deadline: .now() + 0.2)
         XCTAssertEqual(late.candidates.contains { $0.dialog.isEmptySheet }, false, "nobody had time to look into it")
     }
@@ -330,7 +332,7 @@ final class IncompleteDialogListingTests: XCTestCase {
     func testPanelsWithTheSameHashAreTwo() {
         struct Element: Hashable { let id: Int; func hash(into hasher: inout Hasher) {} }
         func panel(_ id: Int) -> SafariBridge.BlockingDialog {
-            .init(message: "", buttons: [], cancel: .init(title: "", isListed: false), identity: .init(element: Element(id: id)))
+            .init(message: "", buttons: [], cancel: .init(title: "", isListed: false), identity: .init(Element(id: id)))
         }
         XCTAssertEqual(DialogDismissCommand.decideCancel(expected: panel(1), current: panel(1)), .pressCancel)
         XCTAssertEqual(DialogDismissCommand.decideCancel(expected: panel(1), current: panel(2)), .refuseDialogChanged)

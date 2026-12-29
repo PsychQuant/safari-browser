@@ -28,14 +28,15 @@ struct WindowDialogStatus: Sendable {
     }
 }
 
-/// Only Sendable values cross the bounded worker boundary; AX nodes stay there.
+/// Only Sendable values cross the bounded worker boundary; AX nodes stay there, but for what
+/// `BlockingDialog.Identity` holds, which nobody can take out of it.
 /// The legacy verdict is preserved even when partial candidate details cannot
 /// safely be associated with listing rows.
 struct WindowDialogObservation: Sendable {
     @TaskLocal static var provider: (@Sendable () -> WindowDialogObservation)?
     let scanResult: SafariBridge.DialogScan
     /// Stable identity of the complete unique candidate, including a global
-    /// observation. Carries no AX nodes across the worker boundary.
+    /// observation. Carries no AX node.
     let singleDialogWindowID: Int?
     /// #489: the windows in which a dialog was seen, also by a look that was not complete.
     let windowIDsWithDialog: [Int]

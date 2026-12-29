@@ -5189,8 +5189,12 @@ enum SafariBridge {
         /// equality, because a dialog that Safari puts up anew with the same words may be pressed by name.
         let identity: Identity?
         /// The element itself. A hash would not do: two elements can share one, and it is this that keeps `--cancel` from
-        /// another panel. It is only compared, which asks Safari nothing, so it may leave the worker that read it.
-        struct Identity: @unchecked Sendable, Equatable { let element: AnyHashable }
+        /// another panel. Whoever has this can compare it, which asks Safari nothing, and cannot get at the element: the
+        /// elements themselves stay with the worker that read them.
+        struct Identity: @unchecked Sendable, Equatable {
+            private let element: AnyHashable
+            init(_ element: AnyHashable) { self.element = element }
+        }
 
         init(
             message: String, buttons: [String], path: [String] = [], parts: [String] = [], hasField: Bool = false,
