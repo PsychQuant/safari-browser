@@ -697,6 +697,21 @@ final class NamedScriptTests: XCTestCase {
         }
     }
 
+    /// What a page threw, and the text of a dialog, are shown with escapes in the place of control characters (#581).
+    // spectra-scenario: script-library / Secrets / a secret with a control character in an error
+    func testASecretIsFoundWhereItsControlCharactersAreEscaped() throws {
+        for secret in ["a\u{1B}b\"c", "tab\there\\n", "two\n\"lines\"", "sep\u{2028}\"x", "turn\u{202E}'s", "\u{9B}1m\\"] {
+            let secrets = ScriptSecrets([secret])
+            func json(_ text: String) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: text, options: .fragmentsAllowed), as: UTF8.self) }
+            for (shown, wanted) in [(TerminalText.visible("[" + secret + "]"), "[(secret)]"), (TerminalText.escaped("[" + secret + "]"), "[(secret)]"),
+                                    (TerminalText.visible(try json(secret)), "\"(secret)\""), (TerminalText.visible(secret.singleQuotedForShell), "'(secret)'")] {
+                XCTAssertEqual(secrets.redacted(shown), wanted, "\(secret.debugDescription): \(shown)")
+            }
+        }
+        // Only what is shown has these forms: a word of a step that looks like one is not the secret.
+        XCTAssertFalse(ScriptSecrets(["a\u{1B}b"]).isIn(#"a\u{1B}b"#))
+    }
+
     // spectra-scenario: script-exec / unknown key is rejected / a check with a key that it does not have
     func testACheckThatCannotWorkIsRefusedAndAScriptWithOneRunsStepByStep() throws {
         for (check, word) in [(#""before": {"js": "1"}"#, "equals"), (#""before": {"js": "1", "equals": "1", "within": 5}"#, "within"),

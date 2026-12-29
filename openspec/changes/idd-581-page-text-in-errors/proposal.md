@@ -6,6 +6,7 @@ What a page throws is part of the error of a command, and went to the terminal a
 
 - In the error of every command, a control character in a text that comes from the page is shown as an escape, such as `\u{1B}` or `\n`.
 - An ordinary message reads as it did: quotation marks and backslashes stay as they are.
+- `script run` takes a secret out of an error also where its control characters are shown as escapes.
 
 ## Non-Goals
 
@@ -21,10 +22,11 @@ What a page throws is part of the error of a command, and went to the terminal a
 ### Modified Capabilities
 
 - `js-execution`: a new requirement on the texts of a page in errors.
+- `script-library`: the forms in which a secret is taken out of an error.
 
 ## Impact
 
-- Affected specs: `js-execution`
+- Affected specs: `js-execution`, `script-library`
 - Affected code:
-  - Modified: Sources/SafariBrowser/Utilities/TerminalText.swift, Sources/SafariBrowser/Utilities/PageAnswer.swift, Sources/SafariBrowser/Utilities/Errors.swift, Sources/SafariBrowser/Utilities/URLText.swift, Sources/SafariBrowser/SafariBridge.swift, Sources/SafariBrowser/Commands/JSCommand.swift, Sources/SafariBrowser/Commands/UploadCommand.swift
+  - Modified: Sources/SafariBrowser/Utilities/TerminalText.swift, Sources/SafariBrowser/Utilities/PageAnswer.swift, Sources/SafariBrowser/Utilities/Errors.swift, Sources/SafariBrowser/Utilities/URLText.swift, Sources/SafariBrowser/SafariBridge.swift, Sources/SafariBrowser/Commands/JSCommand.swift, Sources/SafariBrowser/Commands/UploadCommand.swift, Sources/SafariBrowser/Scripts/ScriptSecrets.swift, Tests/SafariBrowserTests/NamedScriptTests.swift, CHANGELOG.md
   - New: Tests/SafariBrowserTests/PageTextInErrorsTests.swift

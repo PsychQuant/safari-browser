@@ -20,7 +20,7 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
     private func failure(of args: [String], on page: FakePage) async -> String {
         do {
             try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ $0 == SafariBridge.tabAnchorScript(windowID: 101) ? "101\u{1D}53" : try page.respond($0) }) {
                     var command = try XCTUnwrap(try SafariBrowser.parseAsRoot(args + ["--window-id", "101", "--tab-in-window", "53"]) as? AsyncParsableCommand)
                     try await command.run()
                 }
@@ -108,7 +108,7 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         let other = FakePage()
         other.forced = { js in
             if js.contains("s.done ?") { return "true" }
-            if js.contains("'E:' + s.error") { return "E:" + Self.raw }
+            if js.contains("'E:' + s.error") { return "E:" + Self.raw + "." }
             return js.contains("s.actualBytes : ") ? "0" : "started"
         }
         do {
@@ -116,6 +116,6 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
                 try await SafariBridge.fetchResourceWithCookies(url: "https://a.example/b.png", target: .frontWindow)
             }
             XCTFail("the download must fail")
-        } catch { XCTAssertTrue(says(error).contains("Reason: " + Self.shown + "\n"), says(error).debugDescription) }
+        } catch { XCTAssertTrue(says(error).contains("Reason: " + Self.shown + ".\n"), says(error).debugDescription) }
     }
 }

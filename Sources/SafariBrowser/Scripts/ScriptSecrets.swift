@@ -7,8 +7,9 @@ struct ScriptSecrets: Sendable {
     static let mark = "(secret)"
     private let forms: [String]
     /// The same, the text of a dialog, which is shown on one line with one space for each run of them, and a word in the
-    /// single quotes of the shell, as `find` quotes what it searched for (#570). They are taken out of what is written, and
-    /// make no word of a step a secret: `a b` is not the secret `a  b`.
+    /// single quotes of the shell, as `find` quotes what it searched for (#570). All of them also with escapes in the place of
+    /// control characters, as an error shows a text of a page (#581). They are taken out of what is written, and make no word
+    /// of a step a secret: `a b` is not the secret `a  b`.
     private let shown: [String]
     /// The parameters that the values belong to, where there are some.
     private let named: [String: String]
@@ -18,8 +19,9 @@ struct ScriptSecrets: Sendable {
     init(_ values: [String], named: [String: String] = [:]) {
         self.named = named
         forms = Self.written(values.flatMap(Self.asGivenBack))
-        let all = Self.written(values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] })
-        shown = Self.longestFirst(all + all.map(\.escapedForSingleQuotes))
+        let plain = values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] }, all = Self.written(plain)
+        let texts = all + all.map(\.escapedForSingleQuotes)
+        shown = Self.longestFirst(texts + texts.map(TerminalText.visible) + plain.map { TerminalText.escaped($0) })
     }
 
     /// The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with the
