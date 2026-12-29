@@ -700,7 +700,7 @@ final class NamedScriptTests: XCTestCase {
     /// What a page threw, and the text of a dialog, are shown with escapes in the place of control characters (#581).
     // spectra-scenario: script-library / Secrets / a secret with a control character in an error
     func testASecretIsFoundWhereItsControlCharactersAreEscaped() throws {
-        for secret in ["a\u{1B}b\"c", "tab\there\\n", "two\n\"lines\"", "sep\u{2028}\"x", "turn\u{202E}'s", "a'b\u{1B}\"c", "\u{9B}1m\\", "a\\\u{1B}b"] {
+        for secret in ["a\u{1B}b\"c", "tab\there\\n", "two\n\"lines\"", "sep\u{2028}\"x", "turn\u{202E}'s", "a'b\u{1B}\"c", "\u{301}a\u{1B}b\"", "\u{9B}1m\\", "a\\\u{1B}b"] {
             let secrets = ScriptSecrets([secret])
             func json(_ text: String) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: text, options: .fragmentsAllowed), as: UTF8.self) }
             for show in [TerminalText.visible, { TerminalText.escaped($0) }, UploadFrame.oneLine] as [(String) -> String] {

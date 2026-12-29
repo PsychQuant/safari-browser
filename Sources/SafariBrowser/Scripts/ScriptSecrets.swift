@@ -50,7 +50,7 @@ struct ScriptSecrets: Sendable {
     private static func literal(_ value: String, _ options: JSONEncoder.OutputFormatting) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = options
-        return (try? encoder.encode(value)).map { String(String(decoding: $0, as: UTF8.self).dropFirst().dropLast()) } ?? value
+        return (try? encoder.encode(value)).map { String(decoding: $0.dropFirst().dropLast(), as: UTF8.self) } ?? value
     }
 
     var isEmpty: Bool { forms.isEmpty }

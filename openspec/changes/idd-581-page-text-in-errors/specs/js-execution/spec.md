@@ -6,7 +6,7 @@ A page chooses the text of what it throws, and of its elements. In the error of 
 
 The texts of the page are these, a closed list:
 
-- What it threw, in `JavaScript error: `, in the error of `upload --js`, with `--frame` too, in that of `save-image --with-cookies`, and in that of a selector which `screenshot --element` or `save-image` cannot use.
+- What it threw, in `JavaScript error: `, its message in the error of `upload --js`, with `--frame` too, what it threw in that of `save-image --with-cookies`, and in that of a selector which `screenshot --element` or `save-image` cannot use.
 - The name, the id, the classes and the text of an element that such an error names or lists.
 - The address of a resource in the errors of `save-image`.
 
@@ -48,5 +48,5 @@ The texts of the tool in the same error, such as the hint about `eval()`, SHALL 
 
 ##### Example: upload and save-image
 
-- **WHEN** the page throws such a text while `upload --js` or `save-image --with-cookies` runs
+- **WHEN** the page throws an error with such a message while `upload --js` puts the file in the field, or `save-image --with-cookies` runs
 - **THEN** the error has escapes in the place of its control characters

@@ -3299,8 +3299,10 @@ enum SafariBridge {
         var isSilent = false
         /// What `body` answered, or nil from a page that is not the marked one, or that says nothing.
         func answer(in reply: String) throws -> String? {
-            if reply.hasPrefix("HERE") { return String(reply.dropFirst("HERE".count)) }
-            if reply.hasPrefix("FAILED") { throw SafariBrowserError.appleScriptFailed("JavaScript error: \(TerminalText.visible(String(reply.dropFirst("FAILED".count))))") }
+            // By its bytes: an accent at the beginning of the text makes one character with the last letter of the word.
+            func text(behind word: String) -> String? { reply.utf8.starts(with: word.utf8) ? String(decoding: reply.utf8.dropFirst(word.utf8.count), as: UTF8.self) : nil }
+            if let answer = text(behind: "HERE") { return answer }
+            if let error = text(behind: "FAILED") { throw SafariBrowserError.appleScriptFailed("JavaScript error: \(TerminalText.visible(error))") }
             if reply != "ELSEWHERE" { isSilent = true }
             return nil
         }

@@ -43,6 +43,16 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// The words of the program and the text of the page make one character, when that begins with an accent.
+    func testAMessageThatBeginsWithAnAccentIsShown() async throws {
+        for args in [["js", "(function(){ throw '\\u0301x\\ny' })()"], ["click", "#x"], ["click", "#x", "--mark-tab"]] {
+            let page = FakePage()
+            _ = page.evaluate("var document = { title: '', querySelector: function() { throw '\\u0301x\\ny'; } }; document.querySelectorAll = document.querySelector;")
+            let error = await failure(of: args, on: page)
+            XCTAssertTrue(error.unicodeScalars.reversed().starts(with: "JavaScript error: \u{301}x\\ny".unicodeScalars.reversed()), "\(args): \(error.debugDescription)")
+        }
+    }
+
     // spectra-scenario: js-execution / A page throws control characters / an ordinary message
     func testAnOrdinaryMessageIsWhatItWas() async throws {
         let page = FakePage()
@@ -111,6 +121,10 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         page.forced = { $0.contains("iframe") || $0.contains("contentDocument") ? "JS_FAILED:" + Self.raw : nil }
         let framed = await failure(of: ["upload", "--js", "input", path, "--frame", "iframe"], on: page)
         XCTAssertTrue(framed.hasSuffix("JS file injection failed: JS_FAILED:" + Self.shown), framed.debugDescription)
+        // The name of the element is in small letters, the escape is not.
+        page.forced = { $0.contains("contentDocument") ? "NOT_FRAME:A\u{202E}B" : nil }
+        let element = await failure(of: ["upload", "--js", "input", path, "--frame", "iframe"], on: page)
+        XCTAssertTrue(element.contains(#"<a\u{202E}b>"#), element.debugDescription)
 
         let other = FakePage()
         var said = Self.raw + "."
