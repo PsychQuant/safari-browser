@@ -161,6 +161,12 @@ agree_on() {
     fi
 }
 
+# Both ways agree on an empty title as well, while the page is still loading.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [[ "$("$SB" get title $WIN 2>/dev/null)" == *"Safari Browser Test Page"* ]] && break
+    sleep 0.5
+done
+
 # 1. documents
 agree_on "documents" "$MARK" documents
 
