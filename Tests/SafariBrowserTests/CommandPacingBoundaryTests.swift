@@ -156,13 +156,14 @@ final class CommandPacingBoundaryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(OwnedSyncCommand.recorder.snapshot, [true, false])
     }
 
+    // spectra-scenario: command-pacing / A container adds no wait / containers without steps
     func testExplicitWaitAndEmptyBatchHaveNoAdditionalSleep() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = directory.appendingPathComponent("empty.json")
         try Data("[]".utf8).write(to: source)
-        for arguments in [["wait", "0"], ["exec", "--script", source.path]] {
+        for arguments in [["wait", "0"], ["exec", "--script", source.path], ["script", "run", "empty", "--dir", directory.path]] {
             let command = try SafariBrowser.parseAsRoot(arguments)
             try await CLIExecution.runParsed(command, environment: enabled, sleep: { _ in XCTFail("Container or explicit wait added a sleep") })
         }
