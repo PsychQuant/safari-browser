@@ -42,7 +42,7 @@ struct WindowDialogObservation: Sendable {
     /// #359: the dialogs that were seen and the window of each, also by a look that was not complete. Only for saying what
     /// was seen: nothing may be pressed by it.
     let seenDialogs: [SeenDialog]
-    struct SeenDialog: Sendable, Equatable { let windowID: Int, dialog: SafariBridge.BlockingDialog }
+    struct SeenDialog: Sendable, Equatable { let windowID: Int, dialog: SafariBridge.BlockingDialog; var isWindow = false }
     /// The windows of which something could not be read, as far as their ids are known (#386).
     let unreadWindowIDs: [Int]
     /// Whether windows were looked at but not all of them could be read.
@@ -61,7 +61,7 @@ struct WindowDialogObservation: Sendable {
             ? snapshot.candidates[0].windowID : nil
         observedWindowIDs = snapshot.observedWindowIDs
         windowIDsWithDialog = Set(snapshot.candidates.map(\.windowID)).sorted()
-        seenDialogs = snapshot.candidates.map { .init(windowID: $0.windowID, dialog: $0.dialog) }
+        seenDialogs = snapshot.candidates.map { .init(windowID: $0.windowID, dialog: $0.dialog, isWindow: $0.isWindow) }
         unreadWindowIDs = snapshot.unreadWindowIDs.sorted()
         reason = snapshot.accessibilityDenied ? "denied" : (snapshot.isComplete ? nil : "incomplete")
         var dialogs: [Int: [SafariBridge.BlockingDialog]] = [:]

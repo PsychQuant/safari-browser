@@ -7,6 +7,8 @@ struct CapturedDialog<Node> {
     let buttons: [(element: Node, title: String)]
     /// The button that the dialog names as the one that cancels it (#339).
     var cancel: Node?
+    /// Whether it is a listed window itself. After an incomplete look that can be a page window (#333).
+    var isWindow = false
 }
 struct DialogTreeSnapshot<Node> {
     var candidates: [CapturedDialog<Node>] = []
@@ -348,13 +350,15 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         }
         if !pending.isEmpty { complete = false }
         // One that cannot be read is as good as none: `--cancel` then has nothing to press, and `--button` does not need it.
+        // So a read that does not answer may not use up the time of the rest.
+        func brief() throws -> Float { min(try remaining(deadline) / 4, 0.1) }
         var cancel: P.Node?
-        if !browser, let button = try? reads.provider.cancelButton(element, timeout: remaining(deadline)),
-            (try? reads.provider.role(button, timeout: remaining(deadline))) == "AXButton"
+        if !browser, let button = try? reads.provider.cancelButton(element, timeout: brief()),
+            (try? reads.provider.role(button, timeout: brief())) == "AXButton"
         {
             cancel = button
         }
-        let cancelTitle = cancel.flatMap { try? reads.provider.buttonTitle($0, timeout: remaining(deadline)) } ?? ""
+        let cancelTitle = cancel.flatMap { try? reads.provider.buttonTitle($0, timeout: brief()) } ?? ""
         // #358: a sheet of which Safari has only the frame. Not said when the time ran out: then it was not looked at.
         let isEmpty = inspected == 1 && messages.isEmpty && buttons.isEmpty && cancel == nil && (try? remaining(deadline)) != nil
         let dialog = SafariBridge.BlockingDialog(
@@ -362,7 +366,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             buttons: buttons.map(\.title), parts: messages, hasField: hasField,
             cancel: cancel.map { node in .init(title: cancelTitle, isListed: buttons.contains { $0.element == node }) },
             isEmptySheet: isEmpty && (try? reads.role(element, timeout: remaining(deadline))) == "AXSheet",
-            identity: element.hashValue)
-        return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons, cancel: cancel), nested, complete, browser)
+            identity: .init(element: element))
+        return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons, cancel: cancel, isWindow: isWindow), nested, complete, browser)
     }
 }

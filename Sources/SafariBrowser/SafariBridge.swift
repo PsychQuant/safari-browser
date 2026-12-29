@@ -5187,11 +5187,14 @@ enum SafariBridge {
         /// Tells it from another dialog of the same words, within this process; nil when the finder does not record it.
         /// Without a text and without buttons two dialogs are equal, so a press of `cancel` goes by this too. Not part of
         /// equality, because a dialog that Safari puts up anew with the same words may be pressed by name.
-        let identity: Int?
+        let identity: Identity?
+        /// The element itself. A hash would not do: two elements can share one, and it is this that keeps `--cancel` from
+        /// another panel. It is only compared, which asks Safari nothing, so it may leave the worker that read it.
+        struct Identity: @unchecked Sendable, Equatable { let element: AnyHashable }
 
         init(
             message: String, buttons: [String], path: [String] = [], parts: [String] = [], hasField: Bool = false,
-            cancel: Cancel? = nil, isEmptySheet: Bool = false, identity: Int? = nil
+            cancel: Cancel? = nil, isEmptySheet: Bool = false, identity: Identity? = nil
         ) {
             self.message = message
             self.buttons = buttons

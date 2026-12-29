@@ -72,10 +72,11 @@ struct DialogListCommand: AsyncParsableCommand {
 
     /// #359: what was seen by a look that was not complete. Such a dialog can be read in part only, or be a page window
     /// whose own parts could not be read, so it says "may". Several without a scope can belong to windows of any profile:
-    /// their text is not shown, as for `ambiguousBlockingDialog`.
+    /// their text is not shown, as for `ambiguousBlockingDialog`. Nor is that of a window itself: what was read can be the
+    /// side bar of a page window of another profile.
     static func describe(seen: [WindowDialogObservation.SeenDialog], scope: DialogScope?) -> String {
-        let hidden = scope == nil && seen.count > 1
         let blocks = seen.map { one -> String in
+            let hidden = scope == nil && (seen.count > 1 || one.isWindow)
             let look = scope == .window(one.windowID) ? "" : "\n  look at this window only: safari-browser dialog list --window-id \(one.windowID)"
             return (hidden ? "" : fields(one.dialog) + "\n") + "  window: Safari window id \(one.windowID)"
                 + (one.dialog.isEmptySheet ? "\n  \(emptySheetNote)" : "") + look
@@ -96,9 +97,13 @@ struct DialogListCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-        let scope = try await self.scope.resolve()
+        try Self.report(in: try await scope.resolve())
+    }
+
+    static func report(in scope: DialogScope?) throws {
         let observation = SafariBridge.observeBlockingDialogs(windowIDs: scope?.windowIDs), scan = observation.scanResult
-        if scan == .inspectionIncomplete {
+        // Also when several dialogs were seen: there can be more, and which windows they are in is what is asked next.
+        if observation.isIncomplete {
             // One window that does not answer can have taken all the time, and what was seen before it is lost when the
             // caller stops waiting. So it looks once more, with a share of the time for each window.
             let look = SafariBridge.observeBlockingDialogs(windowIDs: scope?.windowIDs, sharingTime: true)
@@ -415,7 +420,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
                 case .refuseButtonGone(let available):
                     throw SafariBrowserError.dialogButtonNotFound(titled: title ?? "", available: available)
                 case .refuseCancelGone:
-                    throw SafariBrowserError.dialogCancelNotFound(available: current.buttons, isEmptySheet: current.isEmptySheet)
+                    throw SafariBrowserError.dialogCancelNotFound(available: current.buttons, isEmptySheet: false)
                 case .refuseAmbiguous(let title, let count):
                     throw SafariBrowserError.dialogButtonAmbiguous(titled: title, count: count)
                 default:

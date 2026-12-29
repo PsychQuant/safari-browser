@@ -434,7 +434,7 @@ enum SafariBrowserError: LocalizedError {
                 """
 
         case .dialogCancelNotFound(let available, let isEmptySheet):
-            return "this dialog names no button that cancels it, so nothing was pressed. "
+            return "no button that cancels this dialog could be read, so nothing was pressed. "
                 + (isEmptySheet ? DialogListCommand.emptySheetNote
                     : "Its buttons: \(BlockingDialogWarning.buttonsText(available)). Name one with `--button`, or answer the dialog in Safari.")
 

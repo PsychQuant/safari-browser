@@ -726,7 +726,7 @@ existing maximum one-second termination grace, without requiring AX permission.
 
 `dialog list` waits up to 800 ms for a complete inspection of all windows. Unresponsive windows, failed reads or traversal limits produce a nonzero incomplete-inspection error, never a successful “no dialog” answer. `--window` and `--profile` first ask Safari for its windows, which has the time limit of any other script (30 s); when Safari does not answer that, use `--window-id` without `--profile`, which asks it nothing. Entry and global probes share one worker; retry after an in-flight inspection finishes. Dismissal re-reads synchronously and refuses an incomplete or expired observation before pressing a button.
 
-When the inspection is incomplete, `dialog list` looks once more, for up to 800 ms, with a share of the time for each window. It prints the dialogs that it saw and the window of each, says that there may be one and that the inspection is incomplete, and still ends with an error. The error names the windows that could not be read whole; `--window-id` looks at one of them only. Without a scope, the text of several dialogs is not shown. Nothing can be pressed until an inspection is complete.
+When the inspection is incomplete, `dialog list` looks once more, for up to 800 ms, with a share of the time for each window. It prints the dialogs that it saw and the window of each, says that there may be one and that the inspection is incomplete, and still ends with an error. The error names the windows that could not be read whole; `--window-id` looks at one of them only. Without a scope, the text of several dialogs, or of a window that may be a page, is not shown. Nothing can be pressed until an inspection is complete.
 
 Some panels are drawn by macOS and not by Safari, and nothing in them can be read. Of such a sheet `dialog list` says that it may be the panel that saves a file. Answer it in Safari yourself: safari-browser does not press or type there.
 
@@ -842,8 +842,8 @@ dialog. `dialog list`, `dialog dismiss`, `is dialog` and the dialog state in
 under it, and that toolbar are not taken for a dialog (#333). When Safari does
 not answer in time which of the two a window is, the answer says that it is
 incomplete, and `dialog dismiss` presses nothing; a toolbar and a tab bar directly
-under that window are not looked at, and with a sheet in it the answer is that
-there are two dialogs. With `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1` the debug line also names
+under that window are not looked at, and with a sheet in it `dialog dismiss` says
+that there are two dialogs. With `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1` the debug line also names
 where a found dialog sits, as a role path (`present at AXWindow/… > …`, roles
 only, never text).
 
@@ -899,7 +899,8 @@ A JavaScript `alert` / `confirm` blocks `js`, `get text` and anything else that
 runs script in that document — and it may be on a Space you are not looking at,
 so `dialog list` is often the fastest way to find out why a command hung.
 
-Dismissal deliberately makes you name the button, and there is no
+Dismissal deliberately makes you name the button, or say `--cancel` for the one
+that the dialog itself names as cancelling it, and there is no
 press-the-default shortcut: clicking an unread dialog can confirm an action you
 never saw. The dialog's full text is printed before the press so your log records
 what was dismissed. A title that matches nothing presses nothing and lists the

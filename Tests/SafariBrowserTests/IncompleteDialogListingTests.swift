@@ -29,8 +29,8 @@ final class IncompleteDialogListingTests: XCTestCase {
         return panel
     }
 
-    private func observation(_ provider: Provider) -> WindowDialogObservation {
-        WindowDialogObservation(snapshot: DialogTreeScanner<Provider>().scan(provider: provider, deadline: .now() + 5))
+    private func observation(_ provider: Provider, within: TimeInterval = 0.7) -> WindowDialogObservation {
+        WindowDialogObservation(snapshot: DialogTreeScanner<Provider>().scan(provider: provider, deadline: .now() + within))
     }
 
     private struct Ran { var output = "", error: (any Error)?, pressed: [Int] = [] }
@@ -63,6 +63,16 @@ final class IncompleteDialogListingTests: XCTestCase {
     private func list(_ args: [String] = [], in windows: Provider) async throws -> Ran {
         try await run(try DialogListCommand.parse(args), windows)
     }
+    private let work = DialogScope(windowIDs: [42, 99], label: "the windows of profile \"Work\"")
+    /// The command after its scope is known: the windows of a profile come from Safari, which is not asked here.
+    private struct Report: AsyncParsableCommand {
+        var scope: DialogScope?
+        init() {}
+        init(_ scope: DialogScope?) { self.scope = scope }
+        init(from decoder: any Decoder) throws {}
+        func run() async throws { try DialogListCommand.report(in: scope) }
+    }
+    private func report(in scope: DialogScope?, _ windows: Provider) async throws -> Ran { try await run(Report(scope), windows) }
     private func dismiss(_ args: [String], _ windows: Provider, atPress: Provider? = nil) async throws -> Ran {
         try await run(try DialogDismissCommand.parse(args), windows, atPress: atPress)
     }
@@ -98,17 +108,14 @@ final class IncompleteDialogListingTests: XCTestCase {
         windows.roots = [8, 1]
         windows.unreadableNodes = []
         windows.slowRoleOf = 8
-        for args in [[], ["--profile", "Work"]] {
+        for (scope, first) in [(DialogScope?.none, ""), (work, "the windows of profile \"Work\"\n")] {
             var ran = Ran()
             for _ in 0..<20 where !ran.output.contains("Source Body") {   // a busy machine can use up the share of a window
-                if args.isEmpty { ran = try await list(in: windows) } else {
-                    // The windows of a profile come from Safari, which is not asked here.
-                    let look = GlobalDialogProbe { [windows] in windows }.lookForDialogs(windowIDs: [42, 99])
-                    ran.output = DialogListCommand.describe(seen: look.seenDialogs, scope: .init(windowIDs: [42, 99], label: "the windows of profile \"Work\""))
-                    XCTAssertTrue(look.isIncomplete)
-                }
+                ran = try await report(in: scope, windows)
             }
+            XCTAssertTrue(ran.output.hasPrefix(first + "a blocking dialog may be present"), ran.output)
             XCTAssertTrue(ran.output.contains("  message: \"Source Body\"\n  buttons: \"Cancel\", \"Continue\"\n  window: Safari window id 42\n"), ran.output)
+            guard case SafariBrowserError.dialogInspectionIncomplete? = ran.error else { return XCTFail("\(String(describing: ran.error))") }
         }
     }
 
@@ -131,18 +138,64 @@ final class IncompleteDialogListingTests: XCTestCase {
     }
 
     // spectra-scenario: global-dialog-inspection / A late window cannot be read / several dialogs
-    func testSeveralAreCountedAndTheirTextIsShownOnlyInAScope() {
-        let seen: [WindowDialogObservation.SeenDialog] = [
-            .init(windowID: 42, dialog: .init(message: "First", buttons: ["OK"])), .init(windowID: 99, dialog: .init(message: "Second", buttons: ["No"]))]
-        let all = DialogListCommand.describe(seen: seen, scope: nil)
-        XCTAssertTrue(all.hasPrefix("2 blocking dialogs may be present"), all)
-        for hidden in ["First", "Second", "OK", "No\""] { XCTAssertFalse(all.contains(hidden), all) }
-        for id in [42, 99] { XCTAssertTrue(all.contains("safari-browser dialog list --window-id \(id)"), all) }
-        let work = DialogListCommand.describe(seen: seen, scope: .init(windowIDs: [42, 99], label: "the windows of profile \"Work\""))
-        XCTAssertTrue(work.hasPrefix("the windows of profile \"Work\"\n2 blocking"), work)
-        for shown in ["\"First\"", "\"Second\""] { XCTAssertTrue(work.contains(shown), work) }
-        let one = DialogListCommand.describe(seen: [seen[0]], scope: .window(42))
-        XCTAssertFalse(one.contains("--window-id"), "it is what was asked for already")
+    func testSeveralAreCountedAndTheirTextIsShownOnlyInAScope() async throws {
+        var windows = besideUnreadable
+        windows.roots = [1, 20, 8]
+        windows.nodes[20] = Node(role: "AXWindow", children: [21], id: 43)
+        windows.nodes[21] = Node(role: "AXSheet", children: [22, 23])
+        windows.nodes[22] = Node(role: "AXStaticText", text: "Second")
+        windows.nodes[23] = Node(role: "AXButton", title: "No")
+        let end = "\n\nNo button can be pressed before an inspection is complete.\n"
+        let all = try await report(in: nil, windows)
+        XCTAssertEqual(all.output, """
+            2 blocking dialogs may be present; the inspection is incomplete, and this is what was seen
+              window: Safari window id 42
+              look at this window only: safari-browser dialog list --window-id 42
+
+              window: Safari window id 43
+              look at this window only: safari-browser dialog list --window-id 43
+            """ + end)
+        guard case SafariBrowserError.dialogInspectionIncomplete(unread: [99])? = all.error else { return XCTFail("\(String(describing: all.error))") }
+        let scoped = try await report(in: .init(windowIDs: [42, 43, 99], label: work.label), windows)
+        XCTAssertEqual(scoped.output, """
+            the windows of profile "Work"
+            2 blocking dialogs may be present; the inspection is incomplete, and this is what was seen
+              message: "Source Body"
+              buttons: "Cancel", "Continue"
+              window: Safari window id 42
+              look at this window only: safari-browser dialog list --window-id 42
+
+              message: "Second"
+              buttons: "No"
+              window: Safari window id 43
+              look at this window only: safari-browser dialog list --window-id 43
+            """ + end)
+        // One dialog, and next to it something in the same window that cannot be read.
+        var one = DialogTreeScannerTests.dialog
+        one.nodes[1]!.children.append(30)
+        one.unreadableNodes = [30]
+        one.nodes[30] = Node()
+        let own = try await list(["--window-id", "42"], in: one)
+        XCTAssertEqual(own.output, """
+            Safari window id 42
+            a blocking dialog may be present; the inspection is incomplete, and this is what was seen
+              message: "Source Body"
+              buttons: "Cancel", "Continue"
+              window: Safari window id 42
+            """ + end)
+    }
+
+    /// It calls itself a dialog, and whether it has a toolbar cannot be read: it can be a page window of another profile.
+    // spectra-scenario: global-dialog-inspection / A late window cannot be read / a window that may be a page
+    func testTheTextOfAWindowItselfIsNotShownWithoutAScope() async throws {
+        let windows = Provider(nodes: [
+            1: Node(role: "AXWindow", subrole: "AXDialog", children: [2, 3], id: 42), 2: Node(),
+            3: Node(role: "AXStaticText", text: "Bank statements")], unreadableNodes: [2])
+        let all = try await list(in: windows)
+        XCTAssertFalse(all.output.contains("Bank"), all.output)
+        XCTAssertTrue(all.output.contains("dialog list --window-id 42"), all.output)
+        let own = try await list(["--window-id", "42"], in: windows)
+        XCTAssertTrue(own.output.contains("Bank statements"), own.output)
     }
 
     func testManyWindowsThatCannotBeReadAreNotAllNamed() {
@@ -231,7 +284,7 @@ final class IncompleteDialogListingTests: XCTestCase {
         let plain = DialogTreeScannerTests.dialog
         let none = try await dismiss(["--cancel"], plain)
         XCTAssertEqual(none.pressed, [])
-        XCTAssertTrue(none.error?.localizedDescription.contains("names no button that cancels it") == true)
+        XCTAssertTrue(none.error?.localizedDescription.contains("no button that cancels this dialog could be read") == true)
         XCTAssertTrue(none.error?.localizedDescription.contains("\"Cancel\", \"Continue\"") == true)
 
         // Another panel of the same kind: no text and no buttons, so it looks the same.
@@ -243,7 +296,10 @@ final class IncompleteDialogListingTests: XCTestCase {
         renamed.nodes[9]!.title = "Stop"
         notAButton.nodes[9]!.role = "AXGroup"
         unread.fail = "cancel"
-        for (name, atPress) in [("another", another), ("gone", gone), ("renamed", renamed), ("not a button", notAButton), ("unread", unread)] {
+        var rewritten = printPanel   // the same sheet, and it asks something else by now
+        rewritten.nodes[2]!.children = [3]
+        rewritten.nodes[3] = Node(role: "AXStaticText", text: "Save before closing?")
+        for (name, atPress) in [("rewritten", rewritten), ("another", another), ("gone", gone), ("renamed", renamed), ("not a button", notAButton), ("unread", unread)] {
             let ran = try await dismiss(["--cancel"], printPanel, atPress: atPress)
             XCTAssertEqual(ran.pressed, [], name)
             XCTAssertNotNil(ran.error, name)
@@ -262,6 +318,22 @@ final class IncompleteDialogListingTests: XCTestCase {
         failing.fail = "cancel"
         let named = try await dismiss(["--button", "Continue"], failing)
         XCTAssertEqual(named.pressed, [7])
+        var slow = plain
+        slow.slowCancel = true
+        var scan = observation(slow)
+        for _ in 0..<20 where scan.isIncomplete { scan = observation(slow, within: 0.7) }
+        XCTAssertFalse(scan.isIncomplete, "a read that does not answer leaves time for the rest")
+        XCTAssertNotNil(scan.singleDialogWindowID)
+    }
+
+    /// Two elements can share a hash (2026-12-30: 20000 made for one process had 4157), so they are compared themselves.
+    func testPanelsWithTheSameHashAreTwo() {
+        struct Element: Hashable { let id: Int; func hash(into hasher: inout Hasher) {} }
+        func panel(_ id: Int) -> SafariBridge.BlockingDialog {
+            .init(message: "", buttons: [], cancel: .init(title: "", isListed: false), identity: .init(element: Element(id: id)))
+        }
+        XCTAssertEqual(DialogDismissCommand.decideCancel(expected: panel(1), current: panel(1)), .pressCancel)
+        XCTAssertEqual(DialogDismissCommand.decideCancel(expected: panel(1), current: panel(2)), .refuseDialogChanged)
     }
 
     // spectra-scenario: global-dialog-inspection / The button that cancels / one of the two options

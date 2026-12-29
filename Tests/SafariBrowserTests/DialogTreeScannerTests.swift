@@ -81,6 +81,8 @@ final class DialogTreeScannerTests: XCTestCase {
         let subroles = CurrentWindowDialogProbeTests.Reads()
         /// A role that takes all the time it is given.
         var slowRoleOf: Int?
+        /// The same for the button that cancels.
+        var slowCancel = false
         /// The same for a subrole.
         var slowSubroleOf: Int?
         /// A role that is answered, but only after this time.
@@ -147,6 +149,10 @@ final class DialogTreeScannerTests: XCTestCase {
         }
         func cancelButton(_ node: Int, timeout: Float) throws -> Int? {
             try check("cancel")
+            if slowCancel {
+                Thread.sleep(forTimeInterval: TimeInterval(timeout))
+                throw DialogProbeReadError.unavailable
+            }
             return nodes[node]!.cancel
         }
     }
