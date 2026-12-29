@@ -42,8 +42,9 @@ struct PreferredProfile: Equatable, Sendable {
     }
 
     /// The home folder whose file counts. nil under XCTest, where the file of the person must not be read.
-    @TaskLocal static var home: URL? = ProcessInfo.processInfo.processName == "xctest" ? nil
-        : FileManager.default.homeDirectoryForCurrentUser
+    @TaskLocal static var home: URL? = home(inProcess: ProcessInfo.processInfo.processName)
+
+    static func home(inProcess name: String) -> URL? { name == "xctest" ? nil : FileManager.default.homeDirectoryForCurrentUser }
 
     static func file(in home: URL) -> URL { home.appendingPathComponent(".config/safari-browser/config.json") }
 
@@ -86,8 +87,21 @@ struct PreferredProfile: Equatable, Sendable {
         }
         guard let value = object[fileKey] else { return .none }
         guard let name = value as? String else { return .unusable("\"\(fileKey)\" in \(shown) is not a text. \(instead)") }
+        // Of two profiles the parser takes one and says nothing of the other.
+        guard isOneMember(data) else { return .unusable("\(shown) names a profile more than once. \(instead)") }
         if let problem = TargetOptions.problem(ofProfile: name) { return .unusable("\"\(fileKey)\" in \(shown) \(problem) \(instead)") }
         return .named(.init(name: name, source: .file(path)))
+    }
+
+    /// Whether the object, which has no other key and no other value than a text, has at most one member: outside of the
+    /// texts a comma then stands nowhere.
+    private static func isOneMember(_ json: Data) -> Bool {
+        var isText = false, isEscaped = false
+        for byte in json {
+            if isEscaped { isEscaped = false } else if isText, byte == UInt8(ascii: "\\") { isEscaped = true }
+            else if byte == UInt8(ascii: "\"") { isText.toggle() } else if byte == UInt8(ascii: ","), !isText { return false }
+        }
+        return true
     }
 
     /// The same for a message.
