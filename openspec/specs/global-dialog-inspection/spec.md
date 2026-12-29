@@ -7,9 +7,9 @@ TBD - created by archiving change 'bounded-dialog-scan'. Update Purpose after ar
 ## Requirements
 
 ### Requirement: Shared bounded worker
-Global dialog reads SHALL wait at most 800 ms for inspection and SHALL share one in-flight AX worker allowance with the existing 95 ms entry probes. A busy allowance SHALL return unknown without queueing. The one exception is the look at all windows after a timeout, of the requirement "A dialog in another window after a timeout" in `blocking-dialog-probe`: it waits for the allowance within its 800 ms, and it reads a window that it could not read whole a second time. Late results SHALL remain isolated from subsequent calls.
+Global dialog reads SHALL wait at most 800 ms for inspection and SHALL share one in-flight AX worker allowance with the existing 95 ms entry probes. A busy allowance SHALL return unknown without queueing. The one exception is the look that shares its time between the windows: after a timeout, of the requirement "A dialog in another window after a timeout" in `blocking-dialog-probe`, and in `dialog list` after an inspection that was not complete (#359). It waits for the allowance within its 800 ms, and it reads a window that it could not read whole a second time. Late results SHALL remain isolated from subsequent calls.
 
-No executable check: the exception added here points at the other requirement, whose examples test the wait and the second reading.
+No executable check: the exception points at the other requirement, whose examples test the wait and the second reading; that of `dialog list` is the same look, and is tested in "Complete global scanner".
 
 #### Scenario: A provider remains blocked
 - **WHEN** an AX read exceeds the global deadline and a second global or entry probe arrives
@@ -17,7 +17,7 @@ No executable check: the exception added here points at the other requirement, w
 
 ---
 ### Requirement: Complete global scanner
-A global answer of none or one SHALL require complete window enumeration, valid unique window IDs, complete native-tree traversal and complete candidate details. Read failures, deadlines, and depth/node/window truncation SHALL remain incomplete. WebArea subtrees SHALL be excluded from native dialog discovery and details. Multiple known candidates, including nested native dialog roots, SHALL remain ambiguous without combining their controls. Native dialog subroles on a window root SHALL be recognized, unless the window is a browser window: one of its direct children is a toolbar (role `AXToolbar`) or a tab bar (role `AXOpaqueProviderGroup` with subrole `AXOpaqueProviderList`), and nothing else makes it one (#333). A browser window SHALL be walked like any other window, so that a sheet or a dialog inside it is found. The role, the subrole and the list of children of a node SHALL be read once in a scan, in however many windows it is listed and a failed read included, so that the walk and the details go by what the window was judged by. Judging a window SHALL take at most half of the time that is left, so that a child that does not answer leaves time to find a sheet; a dialog window whose list of children, or one of whose children, needs longer than that to answer is therefore reported as incomplete, although it could have been read. A direct child of a listed window whose role is `AXToolbar` SHALL NOT itself be a dialog, whatever subrole it reports, also when that cannot be read, and whether or not the window reports one; what is below it SHALL be walked, unless the window itself stays a candidate, whose answer is then incomplete. When no direct child is found to be a toolbar or a tab bar and one of them, or the list of them, cannot be read, the window SHALL stay a candidate, the answer SHALL be incomplete, and nothing of a child that could not be read, or of a toolbar or a tab bar found later among the children that were not judged, SHALL be in the candidate. The answer SHALL be incomplete also when the children that were not judged are read afterwards. Repeated nodes and cycles SHALL remain incomplete without inventing additional candidates. The look at all windows after a timeout (`blocking-dialog-probe`) is an exception: it reads each window by itself, and some of them twice, so there both hold within one read of one window, and a node that two windows list makes the answer incomplete only when it is a dialog. In that look a window in which either of the two reads finds a toolbar or a tab bar is no candidate. Unsupported or absent optional text/title attributes SHALL remain absent rather than count as failed reads; unnamed buttons SHALL be omitted from both the title and element lists. Unknown text-area editability SHALL remain incomplete.
+A global answer of none or one SHALL require complete window enumeration, valid unique window IDs, complete native-tree traversal and complete candidate details. Read failures, deadlines, and depth/node/window truncation SHALL remain incomplete. WebArea subtrees SHALL be excluded from native dialog discovery and details. Multiple known candidates, including nested native dialog roots, SHALL remain ambiguous without combining their controls. Native dialog subroles on a window root SHALL be recognized, unless the window is a browser window: one of its direct children is a toolbar (role `AXToolbar`) or a tab bar (role `AXOpaqueProviderGroup` with subrole `AXOpaqueProviderList`), and nothing else makes it one (#333). A browser window SHALL be walked like any other window, so that a sheet or a dialog inside it is found. The role, the subrole and the list of children of a node SHALL be read once in a scan, in however many windows it is listed and a failed read included, so that the walk and the details go by what the window was judged by. Judging a window SHALL take at most half of the time that is left, so that a child that does not answer leaves time to find a sheet; a dialog window whose list of children, or one of whose children, needs longer than that to answer is therefore reported as incomplete, although it could have been read. A direct child of a listed window whose role is `AXToolbar` SHALL NOT itself be a dialog, whatever subrole it reports, also when that cannot be read, and whether or not the window reports one; what is below it SHALL be walked, unless the window itself stays a candidate, whose answer is then incomplete. When no direct child is found to be a toolbar or a tab bar and one of them, or the list of them, cannot be read, the window SHALL stay a candidate, the answer SHALL be incomplete, and nothing of a child that could not be read, or of a toolbar or a tab bar found later among the children that were not judged, SHALL be in the candidate. The answer SHALL be incomplete also when the children that were not judged are read afterwards. Repeated nodes and cycles SHALL remain incomplete without inventing additional candidates. The look that shares its time between the windows ("Shared bounded worker") is an exception: it reads each window by itself, and some of them twice, so there both hold within one read of one window, and a node that two windows list makes the answer incomplete only when it is a dialog. In that look a window in which either of the two reads finds a toolbar or a tab bar is no candidate. Unsupported or absent optional text/title attributes SHALL remain absent rather than count as failed reads; unnamed buttons SHALL be omitted from both the title and element lists. Unknown text-area editability SHALL remain incomplete. When the scan of `dialog list` is incomplete, also when it saw several dialogs, the command SHALL look once more in the same scope, with a share of the time for each window, SHALL print each dialog that was seen with the id of its window, SHALL say that it may be one, that the inspection is incomplete and that no button can be pressed before one is complete, and SHALL end with the error of an incomplete inspection, also when the second look is complete (#359). Without a scope the text and the buttons of several dialogs SHALL NOT be printed, as in the error about several dialogs, nor those of a dialog that is a listed window itself, which can be a page window whose toolbar could not be read. The error of an incomplete inspection SHALL name the windows of which something could not be read, as far as their ids are known, eight at most and then how many more (#386); that of the read just before a press names none. `dialog dismiss` SHALL NOT look a second time, and SHALL press nothing.
 
 #### Scenario: Fifteen readable windows
 - **WHEN** fifteen readable windows contain no native dialog
@@ -26,6 +26,39 @@ A global answer of none or one SHALL require complete window enumeration, valid 
 #### Scenario: A late window cannot be read
 - **WHEN** fourteen windows are clear and the fifteenth fails to respond
 - **THEN** dialog list exits nonzero with an incomplete-inspection diagnostic rather than reporting no dialog.
+
+##### Example: a dialog in the window before it
+
+- **GIVEN** window 42 with a confirm that says "Source Body" and has "Cancel" and "Continue", and window 99, which cannot be read
+- **WHEN** `dialog list` runs, and then `dialog dismiss --button Continue`
+- **THEN** the first prints that a dialog may be present and that the inspection is incomplete, the text, the buttons, window 42 and `safari-browser dialog list --window-id 42`, and fails with an error that names window 99
+- **AND** the second presses nothing and fails with the same error
+
+##### Example: a window that takes all the time
+
+- **GIVEN** window 99 first, whose role takes all the time that it is given, and window 42 with the confirm behind it
+- **WHEN** `dialog list` runs, without a scope and with a profile that has both windows
+- **THEN** the confirm in window 42 is printed
+
+##### Example: the windows that are looked at
+
+- **GIVEN** the confirm in window 42 and a sheet in window 99
+- **WHEN** the look that shares the time is confined to window 42, to 99, to 42 and a window that is not there, and to none
+- **THEN** it sees that of 42, that of 99, is incomplete, and sees both
+
+##### Example: several dialogs
+
+| Scope | Printed for each |
+| ----- | ---------------- |
+| none | the window and the command that looks at it, no text and no buttons |
+| profile Work | the text, the buttons, the window and the command |
+| window 42, with one dialog | the text, the buttons and the window |
+
+##### Example: a window that may be a page
+
+- **GIVEN** window 42 with subrole `AXDialog`, a child that cannot be read and the text "Bank statements"
+- **WHEN** `dialog list` runs, without a scope and with `--window-id 42`
+- **THEN** only the second prints the text, and the first prints the window and the command that looks at it
 
 #### Scenario: A complete native dialog
 - **WHEN** one complete native dialog is present and all other windows are fully inspected
@@ -55,7 +88,7 @@ Dismissal SHALL synchronously re-inspect using the complete scanner in the origi
 
 #### Scenario: The chosen snapshot remains valid
 - **WHEN** the complete re-read matches the original window ID, expected message and ordered titles
-- **THEN** the existing named-button rule selects the corresponding element from that same re-read, with existing uncertain-delivery errors preserved
+- **THEN** the existing named-button rule, or that of `--cancel`, selects the corresponding element from that same re-read, with existing uncertain-delivery errors preserved
 
 #### Scenario: Identical content moves to another window
 - **WHEN** the first scan finds window 42 and the second finds only window 99 with identical message and buttons
@@ -66,3 +99,64 @@ Dismissal SHALL synchronously re-inspect using the complete scanner in the origi
 - **GIVEN** a first scan that found "Source Body" in window 42
 - **WHEN** the second scan finds "Source Body" with the same buttons in window 99
 - **THEN** the press is refused and nothing is pressed
+
+---
+### Requirement: A panel that cannot be read
+A sheet SHALL be reported as one in which nothing can be read when it has no child that could be read, no text, no button and no button that cancels it, and there was time to look. The listing, complete or not, SHALL then say that it may be the panel that saves a file, that safari-browser cannot press or type in it, that the person has to answer it in Safari, and that cancelling can use up a download that the site offers only once; it SHALL say "may", because another panel can look the same, and SHALL NOT suggest naming a button (#358). A dialog that is not a sheet, or whose reading was cut short by the time, SHALL NOT be reported so. No key SHALL be sent to such a panel.
+
+#### Scenario: A panel of which only the frame can be read
+- **WHEN** the sheet of a window has nothing in it for other programs
+- **THEN** the listing says what it may be and who has to answer it
+
+##### Example: the panel that saves a file
+
+- **GIVEN** window 42 with a sheet without children, text and buttons, alone and next to a window that cannot be read
+- **WHEN** `dialog list` runs
+- **THEN** it prints the note and neither `--button` nor `--cancel`, and it succeeds in the first case and fails in the second
+- **AND** `dialog dismiss --cancel` presses nothing and fails with the same note
+
+##### Example: what is not one
+
+| What the window has | Is one |
+| ------------------- | ------ |
+| a sheet with nothing in it | yes |
+| a dialog that is not a sheet, with nothing in it | no |
+| a sheet with a group in it, also when the group cannot be read | no |
+| a sheet that names a button that cancels it | no |
+| a sheet, when the time ended before it was looked into | no |
+
+---
+### Requirement: The button that cancels a dialog
+`dialog dismiss` SHALL take either `--button` with a title or `--cancel`, and exactly one of them. `--cancel` SHALL press only the element that the dialog itself names as the button that cancels it (`AXCancelButton`), when its role is that of a button; when there is none, or it cannot be read, nothing SHALL be pressed and the error SHALL say so (#339). It SHALL hold to every condition of a named button: a complete inspection before the press and at it, one dialog, the same window, text and buttons, and the expectations that were given. It SHALL also press only when the dialog at the press is the same one as before, and not only one with the same words, because two panels without text and buttons read alike. There SHALL be no option that presses the default button. A failure to read the button that cancels, or a read of it that does not answer, SHALL NOT make an inspection incomplete, and SHALL NOT keep a named button from being pressed: each of these reads SHALL take at most 100 ms and a quarter of the time that is left. The listing SHALL name the button that cancels, its title when it has one, and the command, when it is not one of the buttons that are listed; otherwise it SHALL print what it prints without it.
+
+#### Scenario: The button that cancels
+- **WHEN** `dialog dismiss --cancel` runs
+- **THEN** the button that the dialog names is pressed, or none
+
+##### Example: a panel that shows no buttons
+
+- **GIVEN** window 42 with a sheet without children that names a button "取消"
+- **WHEN** `dialog list --window-id 42`, `dialog dismiss --cancel` and `dialog dismiss --button 取消` run
+- **THEN** the listing names the button and ends with `safari-browser dialog dismiss --window-id 42 --cancel`, the second presses it, and the third finds no button of that name
+
+##### Example: one of the buttons that are listed
+
+- **GIVEN** a confirm that names its listed button "Cancel" as cancelling it
+- **WHEN** `dialog list` and `dialog dismiss --cancel` run
+- **THEN** the listing is the same as without that, and "Cancel" is pressed
+- **AND** when that button has no title, the listing names it and `--cancel` after the other buttons
+
+##### Example: nothing is pressed
+
+| Case | Pressed |
+| ---- | ------- |
+| the dialog names none, or it cannot be read | nothing |
+| at the press it is another panel that reads the same | nothing |
+| at the press it is the same panel with another text | nothing |
+| at the press the button is gone, has another title or is no button | nothing |
+| a window next to it cannot be read, before the press or at it | nothing |
+
+##### Example: one of the two options
+
+- **WHEN** neither `--button` nor `--cancel` is given, or both
+- **THEN** the arguments are refused, and nothing is looked at
