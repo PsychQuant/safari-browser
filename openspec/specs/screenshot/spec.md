@@ -33,13 +33,17 @@ The system SHALL capture the full scrollable page content when `--full` flag is 
 ---
 ### Requirement: Screenshot command accepts full TargetOptions
 
-The `screenshot` command SHALL accept every targeting flag of `TargetOptions`: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window` and `--window-id` (each with or without `--tab-in-window`), `--tab`, `--document`, and `--profile`, which alone names the profile's first window; each of them, `--profile` given alone included, counts as a target (document-targeting, "Window-level commands act on the window they resolved"). When targeting flags are supplied, the system SHALL resolve the target through the native path resolver, after `--window <n>` was resolved to the window's id at command start (document-targeting, "Window number resolved to its id at command start"). The bounds and the name the command uses to find that window among the Accessibility windows SHALL be read in one AppleScript that names the window `window id <id>` and answers them as a list, so that no character of the name separates the two (document-targeting, "Window-level commands act on the window they resolved"). When the window is no longer open the command SHALL fail with a document-not-found error and capture nothing. No AppleScript of the command SHALL raise a window or make a tab current. The page steps of `--full` and `--element` (the size read, the scroll and its restore, the element-bounds read) SHALL run in the document that resolution fixed, as document-targeting, "Window-level commands act on the window they resolved", requires: `document of window id <id>` for a window target, and for a tab target that tab of `window id <id>`, each step after the three checks that requirement asks of a step in a named tab: the tab is still there, it is still the window's current tab, and, when it was found by its URL, it still shows the URL the resolution read for it. They SHALL NOT resolve the flags a second time. When the window is no longer open at a page step, or the window has no tab at the position the target named, the step SHALL fail with the document-not-found error of the resolved target; a tab position that no longer holds the window's current tab, or no longer shows that URL, gets the error that names the tab. A capture with a targeting flag needs Accessibility to find the window: without it the command SHALL fail with the Accessibility error, for every targeting flag (`--profile` given alone, `--url-exact`, `--url-endswith` and `--url-regex` included, which captured the front window without Accessibility before they counted as a target), and SHALL NOT capture the front window in the target's place. The fallback that "Hidden window capture via Accessibility bounds does not raise" describes for a targeted capture is not what the code does (safari-browser#382). When the scroll position cannot be restored after a `--full` capture, the command SHALL say so on stderr; the capture that was written stays, and the command does not fail for it. The subsequent capture behavior depends on whether the system has Accessibility permission, per the Hidden window capture requirement below.
+The `screenshot` command SHALL accept every targeting flag of `TargetOptions`: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window` and `--window-id` (each with or without `--tab-in-window`), `--tab`, `--document`, and `--profile`, which alone names the profile's first window; each of them, `--profile` given alone included, counts as a target (document-targeting, "Window-level commands act on the window they resolved"). When targeting flags are supplied, the system SHALL resolve the target through the native path resolver, after `--window <n>` was resolved to the window's id at command start (document-targeting, "Window number resolved to its id at command start"). The command SHALL ask for the bounds and the name of the window in one AppleScript that names it `window id <id>` and answers them as a list, so that no character of the name separates the two; its answer shows that the window is still open (document-targeting, "Window-level commands act on the window they resolved"). When the window is no longer open the command SHALL fail with a document-not-found error and capture nothing. No AppleScript of the command SHALL raise a window or make a tab current. The page steps of `--full` and `--element` (the size read, the scroll and its restore, the element-bounds read) SHALL run in the document that resolution fixed, as document-targeting, "Window-level commands act on the window they resolved", requires: `document of window id <id>` for a window target, and for a tab target that tab of `window id <id>`, each step after the three checks that requirement asks of a step in a named tab: the tab is still there, it is still the window's current tab, and, when it was found by its URL, it passes the URL check of that requirement. They SHALL NOT resolve the flags a second time. When the window is no longer open at a page step, or the window has no tab at the position the target named, the step SHALL fail with the document-not-found error of the resolved target; a tab position that no longer holds the window's current tab, or whose URL no longer passes the check, gets the error that names the tab.
+
+A target that names a tab SHALL be looked at once more right before the picture is taken, with the same checks, with `--full` and without it. When a check fails the command SHALL fail as a page step does, and SHALL capture nothing. For a target that names a window, and when the listing carried no id for the window, there is nothing to look at, and no such AppleScript is sent.
+
+ A capture with a targeting flag needs Accessibility to find the window: without it the command SHALL fail with the Accessibility error, for every targeting flag (`--profile` given alone, `--url-exact`, `--url-endswith` and `--url-regex` included, which captured the front window without Accessibility before they counted as a target), and SHALL NOT capture the front window in the target's place. When the scroll position cannot be restored after a `--full` capture, the command SHALL say so on stderr; the capture that was written stays, and the command does not fail for it. The subsequent capture behavior depends on whether the system has Accessibility permission, per the Hidden window capture requirement below.
 
 The `screenshot` command SHALL NOT reject `--url`, `--tab`, or `--document` at validation time. A target that resolves to a tab that is not its window's current tab SHALL be refused.
 
-The steps that read or scroll the page (`--full`, `--element`) SHALL address the target of that one resolution, so `--first-match` applies to them and warns once. For a target that names a tab, each step SHALL run only while the current tab of that window is still the one at the resolved position; for a target that names only a window, each step addresses the tab that is current in that window. A step before the capture, or the measurement of the element to crop to, that finds another position current SHALL fail the command; putting the scroll position back afterwards is best effort and does not. When the listing carried no window id, the steps address the resolved position instead and that check is not made.
+The steps that read or scroll the page (`--full`, `--element`) SHALL address the target of that one resolution, so `--first-match` applies to them and warns once. For a target that names a tab, each step SHALL run only while its three checks hold; for a target that names only a window, each step addresses the tab that is current in that window. A step before the capture, or the measurement of the element to crop to, whose checks fail SHALL fail the command; putting the scroll position back afterwards is best effort and does not. When the scroll position is not put back, the line on stderr SHALL speak of the capture only when a picture was taken. When the listing carried no window id, the steps address the resolved position instead and the checks are not made.
 
-The check and the step are separate Apple events, so a tab switch that lands between them is not detected. The check compares positions: Safari gives a tab no stable identity, so a tab that took the position of a closed one is not told apart. The URL of the tab is not checked again: a tab that navigates after the resolution is captured and measured as it is by then. The capture itself is of the window, whichever tab it shows at that moment.
+The checks of a page step and the step are one AppleScript. The last look and the capture are not: the capture is of the window, whichever tab it shows at that moment, so a tab switch that lands between the two is not detected. Safari gives a tab no stable identity: a tab that took the position of a closed one is told apart by its URL only, and not at all when the target named the tab by its position.
 
 #### Scenario: screenshot --url resolves target window
 
@@ -73,7 +77,20 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 | `screenshot --url work.example/a2 out.png` | none is sent: the target is a background tab and the command refuses |
 | `screenshot --window 2 out.png`, when window id 5822 closes after the id was read | none succeeds: document-not-found with the pattern `window 2 (window id 5822 at command start)` |
 
-How the window is then found among the Accessibility windows, and the capture itself, are not covered by this Example: they need Accessibility and a real Safari.
+The capture itself is not covered by this Example: it needs Accessibility and a real Safari.
+
+##### Example: the last look before the picture
+
+The same windows. Tab 1 of window id 5822 was resolved.
+
+| Flags | Before the picture | Result |
+| --- | --- | --- |
+| `--url work.example/a1` | nothing | captured |
+| `--url work.example/a1` | tab 2 becomes current | the error that names `tab 1 of window id 5822`; nothing is captured |
+| `--url work.example/a1` | tab 1 shows `https://other.example/` | the same error |
+| `--url work.example --first-match` | tab 1 closes, and `https://work.example/a2` takes its position | the same error |
+| `--window-id 5822 --tab-in-window 1` | tab 2 becomes current | the same error |
+| `--window-id 5822` | tab 2 becomes current | captured; no AppleScript is sent for the look |
 
 ##### Example: page steps by window id
 
@@ -90,6 +107,8 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 | `screenshot --full --url work.example/b1 out.png` | window id 6933 has no tab any more | fail with a document-not-found error whose pattern begins `window id 6933 tab 1` |
 | `screenshot --full --url work.example --first-match out.png` (three tabs match) | nothing | run in tab 1 of `window id 5822`, the tab the one resolution chose; the URL is not resolved a second time |
 | `screenshot --full --url work.example --first-match out.png` | tab 1 of window id 5822 is closed; `https://work.example/a2`, which the flag also matches, takes position 1 and is current | fail with the error that names `tab 1 of window id 5822`: the URL at that position is not the URL the resolution read |
+| `screenshot --full --url work.example/a1 out.png` | the page writes `#part` behind its own address | run in tab 1 of `window id 5822`: what is behind `#` may differ |
+| `screenshot --full --url work.example/a1 --first-match out.png` | the page writes `#part` behind its own address | fail with the error that names `tab 1 of window id 5822` |
 | `screenshot --full --url work.example/a1 out.png` | tab 1 of window id 5822 is closed; `https://work.example/a2` takes position 1 and is current | fail with the error that names `tab 1 of window id 5822`; nothing runs in the tab now at that position |
 | `screenshot --full --window-id 5822 --tab-in-window 1 out.png` | both tabs but one of window id 5822 are closed, then the last one | fail with a document-not-found error whose pattern is `window id 5822 tab 1` |
 | `screenshot --full --profile Work out.png` (windows 2 and 3 belong to `Work`) | nothing | run in `document of window id 5822`, the window that is captured |
@@ -143,7 +162,7 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 ---
 ### Requirement: Hidden window capture via Accessibility bounds does not raise
 
-When the system has Accessibility permission (`AXIsProcessTrusted()` returns true) and the user supplies a targeting flag that resolves to a window that is not currently frontmost, the screenshot command SHALL find that window among the Accessibility windows by its bounds, and by its name too when more than one window has those bounds, read its window number (`_AXUIElementGetWindow`), and capture it by that number (`screencapture -x -l <number>`) WITHOUT raising the window to the front. A capture by number shows the window itself, not what lies over it; `screencapture` includes windows that are attached to it, such as a sheet. Whether macOS gives the picture of a minimized window, or of a window on another Space, was not tried and is not promised.
+When the system has Accessibility permission (`AXIsProcessTrusted()` returns true) and the user supplies a targeting flag that resolves to a window that is not currently frontmost, the screenshot command SHALL find that window among the Accessibility windows by its id: the id Safari gives a window is the window number that `_AXUIElementGetWindow` reads (compared on three windows of Safari on macOS 27, 2026-12-29). It SHALL capture the window by that number (`screencapture -x -l <number>`) WITHOUT raising it to the front. When no Accessibility window has that number the command SHALL fail with an error that says so, and SHALL NOT capture another window that has the same place, size or title. Only when Safari gave no id for the window SHALL it be found by its bounds, and by its name too when more than one window has those bounds. A capture by number shows the window itself, not what lies over it; `screencapture` includes windows that are attached to it, such as a sheet. Whether macOS gives the picture of a minimized window, or of a window on another Space, was not tried and is not promised.
 
 When Accessibility permission is NOT granted, a screenshot with a targeting flag that finds its tab or window SHALL fail with `accessibilityNotGranted`, whose message names the targeting flags and says how to grant the permission, and SHALL capture nothing: without Accessibility the window cannot be told from another one. A target that is not found, is ambiguous or is a background tab fails with its own error first, except a `--window N` that does not exist, given without `--profile` and `--tab-in-window`: there the permission is looked at first. `--element` and `--content-only` need the permission with and without a targeting flag; without it they SHALL fail with `accessibilityRequired`, which names the flag, before a window is looked for. Any other screenshot without a targeting flag needs no Accessibility permission: it finds the front window by its Core Graphics name.
 
@@ -169,9 +188,23 @@ When Accessibility permission is NOT granted, a screenshot with a targeting flag
 - **THEN** the command SHALL fail with `accessibilityNotGranted`, and the message SHALL say how to grant the permission
 - **AND** no file SHALL be written
 
+#### Scenario: The window that is captured has the id that was resolved
+
+- **WHEN** the resolved window has the id 5822
+- **THEN** the Accessibility window with the number 5822 SHALL be captured, wherever it is in the list
+
+##### Example: which window of Accessibility is captured
+
+The numbers of the Accessibility windows are, in order: not readable, 4711, 5822.
+
+| Resolved id | Captured |
+| --- | --- |
+| 5822 | the third |
+| 6933 | none: an error that names the id and says that no other window was captured |
+
 #### Scenario: A window name cannot change which same-bounds window is captured
 
-- **WHEN** two Safari windows have identical bounds, their Accessibility titles are `Bank` and `Bank` followed by U+001F and `evil`, and the target resolves to the second window
+- **WHEN** Safari gives no id for the resolved window, two Safari windows have identical bounds, their Accessibility titles are `Bank` and `Bank` followed by U+001F and `evil`, and the target resolves to the second window
 - **THEN** the system SHALL compare the second window's name as AppleScript reported it, cut at no character, with the Accessibility titles, and SHALL capture the second window
 - **AND** the window's bounds and name SHALL be read as an AppleScript list in source form, so that no character in the name separates fields
 - **AND** when the name equals no Accessibility title, or more than one, among the windows with those bounds, the system SHALL fail with `windowIdentityAmbiguous` and capture nothing
