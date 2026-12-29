@@ -78,7 +78,7 @@ enum PDFCacheFailure: Equatable, Sendable {
             let unread = unreadNote.map { "\n\(t($0))" } ?? ""
             return """
                 No file in the WebKitPDFs folders matches \(t(subject)).\(unread)
-                `safari-browser pdf-cache list --source webkit-pdfs` shows them, by folder and name, so that a person can identify one; add --json for names exactly as they are. A row is not tied to any tab.
+                `safari-browser pdf-cache list --source webkit-pdfs` shows them, the newest 50 unless --limit N is given, by folder and name, so that a person can identify one; add --json for names exactly as they are. A row is not tied to any tab.
                 """
         case .noMatch(let subject, let unreadNote, let fromTab, false):
             let unread = unreadNote.map { "\n\(t($0))" } ?? ""
