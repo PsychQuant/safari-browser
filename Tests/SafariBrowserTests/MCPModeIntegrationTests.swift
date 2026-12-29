@@ -30,7 +30,7 @@ final class MCPModeIntegrationTests: XCTestCase, @unchecked Sendable {
     }
     private func session(_ runner: ShutdownProbe) throws -> MCPSession {
         MCPSession(catalog: try MCPToolCatalog(metadata: Data(SafariBrowser._dumpHelp().utf8)), runner: runner,
-                   expectedImage: "fixture", output: { _ in })
+                   expectedImage: "fixture", buildVersion: "test", output: { _ in })
     }
     func testIdleShutdownCallsRunnerOnceAndSurfacesCleanupFailure() async throws {
         let runner = ShutdownProbe(failure: "Worker cleanup is pending")

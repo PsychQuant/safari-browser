@@ -73,24 +73,30 @@ final class MCPReviewBoundaryTests: XCTestCase, @unchecked Sendable {
         let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
     }
 
+    /// A new budget for the second way would make each run at least 1.8 s long: 0.6 s and 1.2 s. On a busy machine the end of
+    /// a run in time can take as long, because a supervisor that is alone gets up to 1 s (#559). So one of ten is asked for.
     func testLargeArgumentRouteRetainsInvocationDeadlineAfterRetirementDelay() async throws {
         let image = try MCPExecutableIdentity.readImage(at: binary, architecture: MCPExecutableIdentity.currentArchitecture())
-        let delay = Delay()
-        var lifecycle = MCPPersistentRunner.Lifecycle()
-        lifecycle.retire = { delay.pending ? .pending : $0.retire(timeout: 0) }
-        let runner = MCPPersistentRunner(executable: binary, timeout: 1.2, lifecycle: lifecycle)
-        let warm = await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image)
-        XCTAssertNil(warm.failure)
         // A representable duration with many leading zeroes remains a valid wait,
         // while its argv reservation exceeds half this OS's ARG_MAX.
         let duration = String(repeating: "0", count: sysconf(_SC_ARG_MAX) / 2 + 4096) + "30000"
-        delay.arm(seconds: 0.6)
-        let start = ProcessInfo.processInfo.systemUptime
-        let result = await runner.run(arguments: ["wait", duration], input: Data(), expectedImage: image)
-        let elapsed = ProcessInfo.processInfo.systemUptime - start
-        XCTAssertTrue(result.failure?.contains("timed out") == true)
-        XCTAssertLessThan(elapsed, 1.6, "Preselection must not grant a new 1.2-second execution budget")
-        let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
+        var seconds: [TimeInterval] = []
+        repeat {
+            let delay = Delay()
+            var lifecycle = MCPPersistentRunner.Lifecycle()
+            lifecycle.retire = { delay.pending ? .pending : $0.retire(timeout: 0) }
+            let runner = MCPPersistentRunner(executable: binary, timeout: 1.2, lifecycle: lifecycle)
+            let warm = await runner.run(arguments: ["wait", "0"], input: Data(), expectedImage: image)
+            delay.arm(seconds: 0.6)
+            let start = ProcessInfo.processInfo.systemUptime
+            let result = await runner.run(arguments: ["wait", duration], input: Data(), expectedImage: image)
+            seconds.append(ProcessInfo.processInfo.systemUptime - start)
+            XCTAssertTrue(result.failure?.contains("timed out") == true, "\(result.failure ?? "no failure")")
+            let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
+            // Without a warm pair there was nothing to retire first, and the time says nothing.
+            if warm.failure != nil { seconds[seconds.count - 1] = .infinity }
+        } while seconds.last! >= 1.6 && seconds.count < 10
+        XCTAssertLessThan(seconds.last!, 1.6, "Preselection must not grant a new 1.2-second execution budget: \(seconds)")
     }
 
     func testExpiredInheritedDeadlineNeverLaunchesOriginalRunner() async throws {

@@ -720,7 +720,7 @@ their original error. Unknown/stale observations produce no background claim.
 A dialog in one Safari window can also keep the pages of all the others from
 answering. After a timeout of a command that runs JavaScript in a tab, reads its text or navigates it with `open`, or of a whole `exec` script that
 the daemon runs (not of `get source`, `get title` or a list of the tabs), and when Accessibility is granted and the probe is
-not switched off, stderr names each window in which it saw a dialog, by its id only, and says when not every window could be read: `safari-browser dialog list --window-id <id>` shows what it says (#489).
+not switched off, and the screen is not locked and shows your own session, stderr names each window in which it saw a dialog, by its id only, and says when not every window could be read: `safari-browser dialog list --window-id <id>` shows what it says (#489).
 
 Recheck the target, run `safari-browser tab focus` with the same target flags
 (it changes the tab that the window shows, so an agent asks the person first)
@@ -837,7 +837,9 @@ dialog. `dialog list`, `dialog dismiss`, `is dialog` and the dialog state in
 (#326); only a browser window itself, which has a toolbar or a tab bar directly
 under it, and that toolbar are not taken for a dialog (#333). When Safari does
 not answer in time which of the two a window is, the answer says that it is
-incomplete, and `dialog dismiss` presses nothing. With `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1` the debug line also names
+incomplete, and `dialog dismiss` presses nothing; a toolbar and a tab bar directly
+under that window are not looked at, and with a sheet in it the answer is that
+there are two dialogs. With `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1` the debug line also names
 where a found dialog sits, as a role path (`present at AXWindow/… > …`, roles
 only, never text).
 
@@ -880,7 +882,10 @@ that accept going back to the pre-#126 behaviour; `SAFARI_BROWSER_DIALOG_PROBE_D
 prints the probe's cost and verdict. A dialog that opens during an operation
 cannot be predicted by the entry probe. Target-aware timeout paths recheck
 that window when both probe time and invocation allowance remain, and when it has no dialog, look at all
-windows once (#489); the original error stays. Safari only renders a dialog in a window's
+windows once (#489). A dialog that is seen in the window of the target replaces the timeout as the error. The
+timeout stays, and a line names that dialog, when a daemon ran the command, for the navigation of `open`, and for the
+click of `upload --native`, which opens a dialog itself. For `js`, whose one check of that window was before the code
+ran, the timeout stays too, and the line names the window alone. A dialog in another window never replaces the error. Safari only renders a dialog in a window's
 *active* tab: an alert pending in a background tab freezes that tab's JavaScript
 without any dialog to find — `tab focus` the tab first (#131). Without the Accessibility grant the probe cannot run, and it
 says so once rather than staying quiet — no permission means no information,
@@ -1092,8 +1097,8 @@ safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, 
 - Up to 256 MiB; 50 MB took about 30 s on Safari, moved in chunks. The file goes through the same checks as `pdf-cache get` (`%PDF-`, readable pages, an existing
   destination kept unless `--force`). The scripts it writes contain no address, and only the protocol, host and
   path come back, printed without path parameters, so a signed query does not reach its output or errors. Finding
-  the tab is separate: `--url` reads the tabs' URLs as every command does, and with a live daemon its log keeps up
-  to 256 characters of those replies (#230). Prefer `--url` with part of the path: `--url-exact` needs the whole
+  the tab is separate: `--url` reads the tabs' URLs as every command does, and with a live daemon its log keeps the
+  start of those replies, with the addresses shortened to scheme, host and path (#230). Prefer `--url` with part of the path: `--url-exact` needs the whole
   address, query included, and the target check added to each step then carries it.
 
 ### Permissions
@@ -1498,9 +1503,17 @@ safari-browser wait --js "window.loaded" --document 2
 
 ### Automatic command pacing
 
-Automatic spacing is **off by default**. Enable it in the calling environment
-to add one bounded Cauchy delay after each ordinary command, including each
-executed `exec` step:
+Automatic spacing is **off by default**. Turn it on for one command, with a flag in front of
+the command, to add one bounded Cauchy delay after it; for `exec`, after each step that runs:
+
+```bash
+safari-browser --pacing cauchy click "#next"
+safari-browser --pacing cauchy --pacing-min-ms 1500 --pacing-median-ms 4000 --pacing-max-ms 20000 exec --script steps.json
+```
+
+A step of a script can have its own, `{"cmd": "click", "args": ["#next"], "pacing": "cauchy"}` or
+`"off"`, which wins for that step. The flags are read only in front of the command, and they win
+over the variables below, which do the same for everything that runs in their environment:
 
 ```bash
 export SAFARI_BROWSER_PACING=cauchy
@@ -1525,6 +1538,10 @@ unset SAFARI_BROWSER_PACING
 | `SAFARI_BROWSER_PACING_MEDIAN_MS` | 3000 ms, strictly between the bounds |
 | `SAFARI_BROWSER_PACING_SCALE_MS` | 0.8 times the distance from the median to the nearer bound |
 
+Each has its flag: `--pacing`, `--pacing-min-ms`, `--pacing-max-ms`, `--pacing-median-ms`,
+`--pacing-scale-ms`. A number flag needs pacing to be on. When a step of a script has
+`"pacing": "cauchy"`, the numbers are checked before the first step runs.
+
 The parameters use the same distribution, representability checks, and
 nearly-fixed warning as `wait --jitter`. There is no global seed or
 `allow-long-wait` setting. When pacing is disabled, its numeric parameters are
@@ -1542,14 +1559,16 @@ Command completion and command-duration traces include the wait; MCP responses
 and buffered output can therefore arrive after it. Tab switching and new-tab
 actions are ordinary paced operations.
 
-With pacing enabled, `exec` chooses its existing subprocess-per-step path
+With pacing enabled, for the run or for one of its steps, `exec` chooses its existing subprocess-per-step path
 before sending any batch RPC. Each child still has ordinary daemon routing,
 but this mode pays per-step process/connection overhead instead of using the
-single `exec.runScript` optimization. `off` restores the original batch path.
+single `exec.runScript` optimization. With `off` for the run and no step with `"cauchy"`, the
+original batch path is used.
 No transmitted batch is retried to change its pacing mode.
 
 MCP hosts inherit pacing from their launch environment; restart a host to
-change it. The existing tool timeout includes all pacing waits and is not
+change it. `--pacing` in front of `mcp` is an error, and the tools have no option for it; a step
+of a script given to the `exec` tool can have its own. The existing tool timeout includes all pacing waits and is not
 extended automatically. Budget command execution **plus the configured maximum
 delay**, and for an `exec` batch include every eligible step. For example,
 `SAFARI_BROWSER_PACING=cauchy safari-browser mcp --timeout=90` leaves room for
@@ -1612,6 +1631,15 @@ SAFARI_BROWSER_NAME=alpha safari-browser daemon start
 SAFARI_BROWSER_NAME=beta  safari-browser daemon start
 ```
 
+The log stays on disk. Of each text in a result it keeps the first 256 bytes, but only the size of the second and later
+pieces of a result above 256 KB, and of the arguments, values and errors of the steps of `exec`. The code
+that was run is replaced by its size, but an error of `js` can quote a piece of it, texts in it included, and that stays
+in the result. Addresses of the form `scheme://…` lose their query, fragment and credentials there
+(`https://h.example/p?…`), because those can sign someone in, and of a `data:` or `javascript:` address only that word (`data:` with a space, a `"`, a `<` or a `>` right behind it is taken for text and stays)
+stays. A secret that is part of a path, of an error, which has the address that you gave (`--url …`) as it is, of an address of another form (`/reset?token=…`, `mailto:…`, `about:blank#…`) or
+of the text of a page can still be in it, so look at it before you give it to someone.
+`SAFARI_BROWSER_DAEMON_LOG_FULL=1` logs everything.
+
 **Phase 1 command coverage** (routed through daemon when enabled):
 `snapshot`, `click`, `fill`, `type`, `press`, `js`, `documents`, `get url`, `get title`, `wait`, `storage`.
 
@@ -1629,7 +1657,8 @@ against replacement afterward.
 Ordinary daemon requests share one 15-second deadline across connection, handshake,
 transmission, and the complete response; `exec` has an explicit 60-second deadline.
 Partial bytes do not restart the clock. A connection failure, incompatible handshake,
-or unknown method before execution falls back with `[daemon fallback: <reason>]`.
+or unknown method before execution falls back with `[daemon fallback: <reason>]`, and so
+does a socket that belongs to another user.
 A daemon of another build is an incompatible handshake (#304): the CLI sends nothing and
 runs stateless. Since #320 the two compare the binary itself, so a rebuild that changes the
 compiled code counts as another build even without a version stamp, and a build from a changed working tree can use the
@@ -1694,9 +1723,9 @@ In the code of a `js` step and in the condition of `wait --js`, `$name` is a str
 ]
 ```
 
-`'Title: $title'`, with the reference inside a string, is an error that says how to write it. A captured number is a string too: `Number($n) + 1`; so is a captured `false`, which counts as true: compare it, `$ok === 'true'`. As the key of an object write `{[$k]: 1}`. Code that is only `$name` is that text and does not run it. `${raw:name}` inserts the text as it is, for a script that builds code on purpose; do not use it for text that comes from a page. A condition of `wait --js` with a reference in it has to be an expression, not a statement such as `return …` or `…;`. Every other argument gets the text itself.
+`'Title: $title'`, with the reference inside a string, is an error that says how to write it. A captured number is a string too: `Number($n) + 1`; so is a captured `false`, which counts as true: compare it, `$ok === 'true'`. As the key of an object write `{[$k]: 1}`. Code that is only `$name` is that text and does not run it. `${raw:name}` inserts the text as it is, for a script that builds code on purpose; do not use it for text that comes from a page. A condition of `wait --js` with a `$name` in it has to be an expression, not a statement such as `return …` or `…;`; a condition without `$name` is not checked for that, one with only `${raw:name}` neither. Every other argument gets the text itself.
 
-A captured text that begins with `-` would be read as an option of the step's command, so such a step stops with `valueReadAsOption` when the argument begins with the reference. Where the text may begin with `-`, a negative number for example, put `"--"` in front of the arguments that are not options: `{"cmd": "fill", "args": ["--", "#amount", "$n"]}`. For the value of an option write `--url=$v`. In the code of `js` and `wait --js` a reference is a string that begins with a quote, so this does not concern it.
+A captured text that begins with `-` would be read as an option of the step's command, so such a step stops with `valueReadAsOption` when the argument begins with the reference. Where the text may begin with `-`, a negative number for example, put `"--"` in front of the arguments that are not options: `{"cmd": "fill", "args": ["--", "#amount", "$n"]}`. For the value of an option write `--url=$v`. In the code of `js` and `wait --js`, `$name` is a string that begins with a quote, so this does not concern it; it does concern `${raw:name}` at the start of the code of a `js` step, or of the condition in `"cmd": "wait", "args": ["--js", "${raw:name}"]` or `"cmd": "wait --js"` (write `"cmd": "wait", "args": ["--js=${raw:name}"]`).
 
 Both exec paths preserve diagnostics on stderr while stdout remains a single JSON
 array. Daemon exec uses a request-local dialog gate and the internal compiled script
@@ -1712,7 +1741,7 @@ restart each existing daemon namespace with `daemon stop` followed by `daemon st
 before relying on these settings: a daemon still running the older executable
 ignores the new options.
 
-Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its position is reused while the tab there shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). The exit code is 1 when an entry has `"status": "error"`, whatever its `onError` says. Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its position is reused while the tab there shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
 
 ### Tab ownership marker (opt-in)
 
