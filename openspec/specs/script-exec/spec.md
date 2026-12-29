@@ -48,6 +48,7 @@ Each step object SHALL support the following keys, all optional except `cmd`:
 | `var` | string | no | Name under which to bind this step's result for later reference |
 | `if` | string | no | Expression evaluated against captured variables; step skipped when false |
 | `onError` | string | no (default `"abort"`) | `"abort"` or `"continue"` |
+| `pacing` | string | no | `"cauchy"` or `"off"`: the pacing of this step (see `command-pacing`); any other value is `invalidStepSchema` |
 
 Unknown keys SHALL be rejected with error code `invalidStepSchema`. This is strict by design — typos like `"command"` for `"cmd"` fail loudly rather than being silently ignored.
 
@@ -56,18 +57,21 @@ Unknown keys SHALL be rejected with error code `invalidStepSchema`. This is stri
 - **WHEN** a step is `{"cmd": "get url"}`
 - **THEN** the command SHALL execute `get url` with no args and no variable binding
 
+#### Scenario: a pacing that is not one
+
+- **WHEN** a step has a `pacing` that is neither `"cauchy"` nor `"off"`
+- **THEN** parsing fails with `invalidStepSchema`, and no step runs
+
+##### Example: the values
+
+- **WHEN** a script of one step has the pacing `"fast"`, `true` or `null`
+- **THEN** each is `invalidStepSchema`
+
 #### Scenario: unknown key is rejected
 
 - **WHEN** a step contains `{"cmd": "click", "command": "button"}`
 - **THEN** parsing SHALL fail with `{"error":{"code":"invalidStepSchema","message":"unknown key 'command' in step 0"}}`
 - **AND** no steps SHALL execute
-
-
-<!-- @trace
-source: script-exec-command
-updated: 2026-04-25
-code:
--->
 
 ---
 ### Requirement: Variable capture and substitution
@@ -76,11 +80,11 @@ When a step declares `"var": "<name>"`, the command SHALL store the step's resul
 
 Two things are code, a closed list: each argument of a `js` step that is neither an option nor the value of an option (the value of `--url`, `--file` or `--output`, for example, is not code), and the value of `--js` of a `wait` step, also written `--js=…`. The command is read as it is dispatched, by the words of `cmd`: `js --large` and `js` with a space after it are `js`. A page decides what its title and its address say, so in code a captured value SHALL never become code by itself: `$name` SHALL be replaced by the value as a JSON string literal, quotes included. A captured number is a string there as well (`Number($n) + 1`).
 
-A `$name` in code SHALL stand where a value can stand, and a condition of `wait --js` that has a `$name` SHALL be an expression, because `wait` asks whether its value is true: one that is a statement, such as `return document.title !== $t`, one with a `;` behind it, or two lines that are not one expression SHALL fail in the same way (#500). A condition without a `$name` is sent as it is written. When it is inside a string, a template, a regular expression or a comment, or when the code does not parse with the value in its place (a missing `+`, as in `'a' $x`), the step SHALL fail with error code `referenceIsNotAValue` and SHALL NOT be dispatched, on both paths; the message SHALL say how to write it and SHALL NOT contain the captured text. In a template, `${$name}` is a place for a value.
+A `$name` in code SHALL stand where a value can stand, and a condition of `wait --js` that has a `$name` SHALL be an expression, because `wait` asks whether its value is true: one that is a statement, such as `return document.title !== $t`, one with a `;` behind it, two lines that are not one expression, or one whose parentheses are not in pairs, such as `$t); (1`, which closes the ones that `wait` puts around it (#514), SHALL fail in the same way (#500). A condition without a `$name` is not checked for that, one that has only `${raw:name}` neither: the captured text is put in and it is sent. When it is inside a string, a template, a regular expression or a comment, or when the code does not parse with the value in its place (a missing `+`, as in `'a' $x`), the step SHALL fail with error code `referenceIsNotAValue` and SHALL NOT be dispatched, on both paths; the message SHALL say how to write it, that a condition is an expression whose parentheses are in pairs, and SHALL NOT contain the captured text. In a template, `${$name}` is a place for a value.
 
 `${raw:name}` in code SHALL insert the captured text as it is, for a script that builds code on purpose. Text that comes from a page then runs as code. An unbound name is `undefinedVariable`, as for `$name`. In any other argument `${raw:name}` is plain text.
 
-A step runs as a command, and its parser reads an argument that begins with `-` as an option. So the words of a page SHALL NOT become an option (#492): when an argument that does not begin with `-` as it is written begins with `-` once its values are in it, the step SHALL fail with error code `valueReadAsOption` and SHALL NOT be dispatched. The message SHALL name the argument as it is written and SHALL NOT contain the captured text. Three things are not such a case, a closed list: `-` alone, which is a value for the parser; an argument after `--`, where everything is text; and code in which the value is a string literal, which begins with a quote. The exec-level target flags of a step with `--` SHALL be put in front of it. A `--` counts wherever it is written, in `args` or in `cmd` (`fill --`), and only for what follows it.
+A step runs as a command, and its parser reads an argument that begins with `-` as an option. So the words of a page SHALL NOT become an option (#492): when an argument that does not begin with `-` as it is written begins with `-` once its values are in it, the step SHALL fail with error code `valueReadAsOption` and SHALL NOT be dispatched. The message SHALL name the argument as it is written, SHALL say what to write instead, for a value (`--` in front) and for the value of an option (`--url=$v`), and SHALL NOT contain the captured text. Three things are not such a case, a closed list: `-` alone, which is a value for the parser; an argument after `--`, where everything is text; and code in which the value is a string literal, which begins with a quote. The exec-level target flags of a step with `--` SHALL be put in front of it. A `--` counts wherever it is written, in `args` or in `cmd` (`fill --`), and only for what follows it.
 
 #### Scenario: capture and reuse
 
@@ -148,8 +152,8 @@ A step runs as a command, and its parser reads an argument that begins with `-` 
 
 ##### Example: a condition that is not an expression
 
-- **GIVEN** the conditions `return document.title !== $t`, `document.title === $t;`, `var a = $t`, and `document.title` with `$t` on the next line
-- **WHEN** each is the value of `--js` of a `wait` step
+- **GIVEN** the conditions `return document.title !== $t`, `document.title === $t;`, `var a = $t`, `$t); (1`, `$t]; [1`, and `document.title` with `$t` on the next line
+- **WHEN** each is the value of `--js` of a `wait` step, with the option in `args` or in `cmd`
 - **THEN** the step fails with `referenceIsNotAValue` and is not sent
 - **AND** `document.title !== $t // changed` is sent
 
@@ -171,9 +175,10 @@ A step runs as a command, and its parser reads an argument that begins with `-` 
 
 ##### Example: a page that names an option
 
-- **GIVEN** a captured text `--js=ran = 1`, `--url=https://other.example/`, `-5` or `--`
-- **WHEN** a step has it as `$v` in `wait $v`, `fill "#field" $v`, `get text --url $v` or `click $none$v` with `none` empty, or as `${raw:v}` at the start of the code of a `js` step
+- **GIVEN** a captured text `--js=ran = 1`, `--url=https://other.example/`, `-7531` or `--`
+- **WHEN** a step has it as `$v` in `wait $v`, `fill "#field" $v`, `get text --url $v` or `click $none$v` with `none` empty, or as `${raw:v}` at the start of the code of a `js` step or alone behind `wait --js`
 - **THEN** the step fails with `valueReadAsOption`, and nothing of it is sent
+- **AND** the message has the argument as it was written, and nothing of the captured text
 
 ##### Example: after two dashes, and where it is no option
 
@@ -483,7 +488,7 @@ code:
 ---
 ### Requirement: Daemon-routed execution when available
 
-When command pacing is disabled and a daemon is detected per the standard daemon opt-in rules (see `persistent-daemon` capability), the `exec` command SHALL open one daemon connection, send a single `exec.runScript` request containing the full step array plus the exec-level target arguments, and receive the result array. When the daemon is unavailable, its handshake does not announce the `sourceForm` capability (requirement "Client requires a capability before sending a request that needs it" of `persistent-daemon`: a daemon that predates the structured window enumeration would run the steps with its old one), the code of a `js` step has a `$name` or `${raw:name}` and the handshake does not announce `valuesInCode` (an older daemon would insert the text of a page as code; every daemon that announces it announces `sourceForm` as well, so the client asks for it alone), or a step cannot run in-process, the command SHALL execute through the subprocess path: every step runs as its own command, which resolves the exec-level target itself and rides the daemon when the daemon opt-in is active.
+When command pacing is disabled, no step has `"pacing": "cauchy"` (see `command-pacing`) and a daemon is detected per the standard daemon opt-in rules (see `persistent-daemon` capability), the `exec` command SHALL open one daemon connection, send a single `exec.runScript` request containing the full step array plus the exec-level target arguments, and receive the result array. When the daemon is unavailable, its handshake does not announce the `sourceForm` capability (requirement "Client requires a capability before sending a request that needs it" of `persistent-daemon`: a daemon that predates the structured window enumeration would run the steps with its old one), the code of a `js` step has a `$name` or `${raw:name}` and the handshake does not announce `valuesInCode` (an older daemon would insert the text of a page as code; every daemon that announces it announces `sourceForm` as well, so the client asks for it alone), or a step cannot run in-process, the command SHALL execute through the subprocess path: every step runs as its own command, which resolves the exec-level target itself and rides the daemon when the daemon opt-in is active. That command SHALL be the program file that runs, by its path, whatever name it was called by (#289).
 
 A step can run in-process only when its command is in the in-process set and, once its target flags are removed, its arguments have one of the following shapes (a closed list of shapes; no other shape is run in-process on the ground that it resembles one): for `js`, exactly one argument, the code, which does not start with `-`; for `documents`, no argument or only `--json`; for `get url`, `get title`, `get text` and `get source`, no argument; for `click`, `storage local get`, `storage local remove`, `storage session get` and `storage session remove`, exactly one argument that does not start with `-`; for `press`, the same, and the key SHALL have a name, that is some character of it is not `+` (an empty key or one made only of `+` is reported by the CLI command's own error, so a child process runs it); for `fill`, `type`, `storage local set` and `storage session set`, exactly two arguments, neither starting with `-`; for `storage local clear` and `storage session clear`, no argument. `wait` and `snapshot` are never run in-process, whatever their arguments: a script that has one runs as one child process per step. A target flag needs a value that does not start with `-`: a child's parser reads `--url --first-match` as a flag with no value, while the in-process dispatcher would take `--first-match` for the value. A step with a step-level `--first-match` and no target flag of its own is not run in-process either, because the in-process dispatcher would drop it. The client SHALL send a script to the daemon only when every step can run in-process, judged on the arguments as written in the script: a step with an argument that begins with a variable reference (`$name`) has no shape until it runs, because what it begins with is not known, so it is not sent to the daemon; `${raw:name}` at the start of the code of a `js` step counts as such a reference; a reference after the first character of an argument cannot change its shape and does not count, except in the key of a `press`, whose shape (whether it has a name) depends on every character: a `press` step with a reference anywhere in its key is not sent to the daemon either (`+$k` becomes nameless when `$k` is empty). The in-process dispatcher SHALL refuse a step whose command it supports but whose arguments are not one of these shapes — a `js` step with no code included — with `unsupportedArguments`, before it resolves anything; a step whose command is outside the in-process set keeps `unsupportedInExec`. A `js` step whose code starts with `-` is run by a child, where the CLI parser reads it as an option (`safari-browser js -1` fails as an unknown option; other text that is a real option is taken as that option); in-process it used to run. A `documents` step run by a child process SHALL be run with `--json`, so that it returns the same JSON rows (`[]` when there are none) as in-process. An in-process `get text` SHALL read the page's `innerText`, in chunks for a large page, when the native text is empty, as the CLI command does.
 
@@ -496,7 +501,7 @@ The two paths are not guaranteed to produce the same results outside what this r
 
 #### Scenario: the interaction and storage steps run in-process
 
-- **WHEN** a script is made of `click`, `fill`, `type`, `press`, `storage` subcommands and the read steps, each with a runnable shape and none with an argument that begins with a `$variable`, command pacing is off, and the daemon is available
+- **WHEN** a script is made of `click`, `fill`, `type`, `press`, `storage` subcommands and the read steps, each with a runnable shape and none with an argument that begins with a `$variable` or with `"pacing": "cauchy"`, command pacing is off, and the daemon is available
 - **THEN** the client SHALL send it to the daemon in one request
 - **AND** each such step SHALL send Safari the JavaScript the CLI command sends, return the value the CLI command prints (the stored value for `storage ... get`, an empty string for the others), and fail with `elementNotFound` for a missing element, as the CLI command does
 - **AND** the exec-level target SHALL be resolved and checked as for the read steps
@@ -513,7 +518,7 @@ The two paths are not guaranteed to produce the same results outside what this r
 
 #### Scenario: a variable after the first character
 
-- **WHEN** a script has `{"cmd":"js","args":["document.title + $u"]}` and every other step can run in-process
+- **WHEN** a script has `{"cmd":"js","args":["document.title + $u"]}`, every other step can run in-process, and no step has `"pacing": "cauchy"`
 - **THEN** the script is eligible for the daemon, because a reference that does not begin the argument cannot change its shape
 
 #### Scenario: a target flag whose value is an option
@@ -543,7 +548,7 @@ The two paths are not guaranteed to produce the same results outside what this r
 
 #### Scenario: daemon path shares one connection
 
-- **WHEN** command pacing is disabled, daemon mode is active and a 10-step script runs in which every step can run in-process
+- **WHEN** command pacing is disabled, daemon mode is active and a 10-step script runs in which every step can run in-process and none has `"pacing": "cauchy"`
 - **THEN** only one socket connection SHALL be opened for the lifetime of the `exec` invocation
 - **AND** no per-step connection overhead SHALL appear in telemetry
 
@@ -560,7 +565,18 @@ The two paths are not guaranteed to produce the same results outside what this r
 - **THEN** the daemon path SHALL dispatch step 2 against the resolved position, without a further enumeration
 - **AND** a subprocess step SHALL resolve afresh and report the ambiguous match, or with `--first-match` on a command that honours it take the first match
 
-When command pacing is enabled, the client SHALL choose the existing subprocess-per-step interpreter before transmitting any batch request. Each eligible child command SHALL perform its own pacing and SHALL retain the existing per-command daemon routing. The client SHALL NOT send `exec.runScript` in this mode, SHALL NOT add an outer batch wait, and SHALL NOT select this path as a retry after a transmitted request. Disabled pacing SHALL preserve the existing batch optimization.
+When command pacing is enabled, the client SHALL choose the existing subprocess-per-step interpreter before transmitting any batch request. Each eligible child command SHALL perform its own pacing and SHALL retain the existing per-command daemon routing. The client SHALL NOT send `exec.runScript` in this mode, SHALL NOT add an outer batch wait, and SHALL NOT select this path as a retry after a transmitted request. The same holds when only a step has `"pacing": "cauchy"`. Otherwise disabled pacing SHALL preserve the existing batch optimization.
+
+#### Scenario: the program of a step
+
+- **WHEN** a script runs step by step
+- **THEN** each step runs the same program file as `exec`
+
+##### Example: called by its name
+
+- **GIVEN** `safari-browser exec`, found through `PATH`, in a directory without a file of that name, and in one with another program of that name
+- **WHEN** a script of one step runs step by step
+- **THEN** in both the step runs the program found through `PATH`, and the other program does not run
 
 #### Scenario: Pacing selects the step boundary before dispatch
 - **WHEN** command pacing is enabled and every script step would otherwise qualify for daemon batching
@@ -569,18 +585,18 @@ When command pacing is enabled, the client SHALL choose the existing subprocess-
 - **AND** ordinary daemon routing SHALL remain available to each child command
 
 #### Scenario: Explicit off restores batching
-- **WHEN** `SAFARI_BROWSER_PACING=off` and the script qualifies for the existing daemon batch route
+- **WHEN** `SAFARI_BROWSER_PACING=off`, no step has `"pacing": "cauchy"`, and the script qualifies for the existing daemon batch route
 - **THEN** the client SHALL use the original single-request batch route without pacing waits
 
 #### Scenario: a daemon that does not announce the source form capability
 
-- **WHEN** pacing is off, every step can run in-process, and the daemon's handshake has no `capabilities` entry `"sourceForm"`
+- **WHEN** pacing is off, no step has `"pacing": "cauchy"`, every step can run in-process, and the daemon's handshake has no `capabilities` entry `"sourceForm"`
 - **THEN** no `exec.runScript` request is sent, and the steps run through the subprocess path
 - **AND** a `[daemon fallback: …]` line naming `safari-browser daemon stop` and `safari-browser daemon start` is printed for the withheld `exec.runScript`, one more for each step that enumerates windows (each step is its own command and checks the capability again), plus one when `exec --window N --profile P` resolves the window in the parent before routing (`pinWindowAtStart`)
 
 #### Scenario: a script with a value in code and an older daemon
 
-- **WHEN** the code of a `js` step has a `$name` or a `${raw:name}`, and the daemon announces `"sourceForm"` but not `"valuesInCode"`
+- **WHEN** the code of a `js` step has a `$name` or a `${raw:name}`, pacing is off, no step has `"pacing": "cauchy"`, and the daemon announces `"sourceForm"` but not `"valuesInCode"`
 - **THEN** no `exec.runScript` request is sent, one `[daemon fallback: …]` line is printed, and the script runs step by step
 
 ##### Example: the daemon does not announce it
