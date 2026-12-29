@@ -108,7 +108,7 @@ extension SafariBridge {
 
     // MARK: - The URL check before acting
 
-    /// How many characters of a URL the `--url-regex` check compares. A `data:` URL can be megabytes long, and
+    /// How many characters of a URL the comparison with the URL that was read looks at. A `data:` URL can be megabytes long, and
     /// the script that carries it is one `osascript` argument.
     static let tabGuardURLPrefixLength = 2_000
 
@@ -116,11 +116,16 @@ extension SafariBridge {
     /// the one the resolution matched. `nil` when the tab was not found by its URL: a tab named by its position
     /// (`--tab`, `--document`, `--tab-in-window`) has nothing to compare.
     ///
-    /// `--url`, `--url-exact` and `--url-endswith` reuse #79's clause: the tab still satisfies the flag.
-    /// AppleScript has no regular expressions, so `--url-regex` compares with the URL the resolution read.
-    static func tabGuardClause(named: TargetDocument, matchedURL: String?) -> String? {
+    /// `--url`, `--url-exact` and `--url-endswith` reuse #79's clause: the tab still satisfies the flag. Without
+    /// `--first-match` one tab did, so a neighbour that takes its position does not, and a page that rewrites its own
+    /// address (a fragment, a query, a redirect that ends) goes on being the one that was named. With `firstMatch`
+    /// several can satisfy the flag, and only the address that was read tells them apart. AppleScript has no regular
+    /// expressions, so `--url-regex` compares with that address in either case.
+    ///
+    /// One rule for every step of a command: the first script that acts, and each later step in the tab.
+    static func tabGuardClause(named: TargetDocument, matchedURL: String?, firstMatch: Bool) -> String? {
         guard case .urlMatch(let matcher) = named else { return nil }
-        if let clause = urlGuardClause(for: matcher) { return clause }
+        if !firstMatch, let clause = urlGuardClause(for: matcher) { return clause }
         guard let matchedURL else {
             // Nothing to compare with: refuse rather than act unchecked.
             return "error \"SB_TARGET_CHANGED\" number 9001"
@@ -233,23 +238,16 @@ extension SafariBridge {
     /// resolution: `screenshot`'s page steps, and the read and the click of a native `upload`.
     ///
     /// By position and current-tab alone, a tab cannot be told from the neighbour that took its position when
-    /// it closed (Safari gives tabs no stable id). A tab found by its URL has one more piece of evidence: the
-    /// URL the resolution read for it. `urlGuard` compares with that URL (`exactURLGuardClause`), for all four
-    /// URL flags, and not with the flag: a neighbour can satisfy the same flag (`--first-match` with several
-    /// matching tabs is the plain case), and only its URL differs. Two tabs showing the identical URL cannot
-    /// be told apart by anything Safari's AppleScript offers. `nil` for a tab named by its position.
+    /// it closed (Safari gives tabs no stable id). A tab found by its URL has one more piece of evidence, which
+    /// `urlGuard` looks at (`tabGuardClause`). Two tabs with the same URL, or with the same first 2,000 characters of
+    /// a longer one, cannot be told apart by it. `nil` for a tab named by its position.
     struct AnchoredStepChecks: Sendable, Equatable {
         let urlGuard: String?
     }
 
     /// The checks of a step in the tab `resolved` names.
-    static func stepChecks(for resolved: ResolvedWindowTarget, named: TargetDocument) -> AnchoredStepChecks {
-        guard case .urlMatch = named else { return AnchoredStepChecks(urlGuard: nil) }
-        guard let matchedURL = resolved.address else {
-            // Nothing to compare with: refuse rather than run the step unchecked.
-            return AnchoredStepChecks(urlGuard: "error \"SB_TARGET_CHANGED\" number \(WindowLevelMarker.targetChanged)")
-        }
-        return AnchoredStepChecks(urlGuard: exactURLGuardClause(matchedURL))
+    static func stepChecks(for resolved: ResolvedWindowTarget, named: TargetDocument, firstMatch: Bool) -> AnchoredStepChecks {
+        AnchoredStepChecks(urlGuard: tabGuardClause(named: named, matchedURL: resolved.address, firstMatch: firstMatch))
     }
 
     /// The statements an anchored script runs between binding `_w` and acting in `tab <tab> of _w`.
@@ -302,13 +300,15 @@ extension SafariBridge {
     /// read, and never a tab switch first.
     /// Answers where the closed tab was, when Safari said it.
     @discardableResult
-    static func closeResolvedTab(_ resolved: ResolvedWindowTarget, named: TargetDocument, profile: String?) async throws -> TabPlace? {
+    static func closeResolvedTab(
+        _ resolved: ResolvedWindowTarget, named: TargetDocument, firstMatch: Bool, profile: String?
+    ) async throws -> TabPlace? {
         let window = actingWindow(for: resolved, named: named, profile: profile)
         let target = actedTarget(for: resolved, named: named, profile: profile)
         let script = closeTabScript(
             windowReference: window.reference,
             tab: resolved.anchorTabIndex,
-            guardClause: tabGuardClause(named: named, matchedURL: resolved.address))
+            guardClause: tabGuardClause(named: named, matchedURL: resolved.address, firstMatch: firstMatch))
         return try await translatingWindowLevelMarkers(target: target, profile: profile) {
             TabPlace(answer: try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true))
         }
@@ -319,12 +319,18 @@ extension SafariBridge {
     /// Statements that stop when the window has no such tab (`SB_TAB_GONE`), bind the tab to `_t`, run the URL
     /// check when there is one, and make the tab the window's current tab when it is not. A tab that is already current is checked and left alone, so the
     /// check runs whether or not the tab was current when it was resolved.
-    static func bringTabForwardStatements(windowReference: String, tab: Int, guardClause: String?) -> [String] {
+    ///
+    /// With `readingURLInto` the address of the tab is read once, into that variable, and the check is made on it: what
+    /// the script compares with later is then the address that passed the check, not one that a redirect put there since.
+    static func bringTabForwardStatements(
+        windowReference: String, tab: Int, guardClause: String?, readingURLInto variable: String? = nil
+    ) -> [String] {
         var lines = [
             tabGoneCheck(windowReference: windowReference, tab: tab),
             "set _t to tab \(tab) of \(windowReference)",
         ]
-        if let guardClause { lines.append(guardClause) }
+        if let variable { lines.append("set \(variable) to URL of _t") }
+        if let guardClause { lines.append(variable.map { self.guardClause(guardClause, onValue: $0) } ?? guardClause) }
         lines.append("if (index of current tab of \(windowReference)) is not \(tab) then set current tab of \(windowReference) to _t")
         return lines
     }
@@ -340,14 +346,16 @@ extension SafariBridge {
     /// names no tab. Used by the native `upload` paths, whose file-input click has to come between this and the
     /// dialog script. The switch is a passively interfering side effect that `--native` / `--allow-hid`
     /// authorize (non-interference).
-    static func bringResolvedTabForward(_ resolved: ResolvedWindowTarget, named: TargetDocument, profile: String?) async throws {
+    static func bringResolvedTabForward(
+        _ resolved: ResolvedWindowTarget, named: TargetDocument, firstMatch: Bool, profile: String?
+    ) async throws {
         guard let tab = resolved.anchorTabIndex else { return }
         let window = actingWindow(for: resolved, named: named, profile: profile)
         let target = actedTarget(for: resolved, named: named, profile: profile)
         let script = bringTabForwardScript(
             windowReference: window.reference,
             tab: tab,
-            guardClause: tabGuardClause(named: named, matchedURL: resolved.address))
+            guardClause: tabGuardClause(named: named, matchedURL: resolved.address, firstMatch: firstMatch))
         try await translatingWindowLevelMarkers(target: target, profile: profile) {
             _ = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
         }

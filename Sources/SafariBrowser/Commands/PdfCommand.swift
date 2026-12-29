@@ -92,7 +92,7 @@ struct PdfCommand: AsyncParsableCommand {
             path: stagingPath,
             window: SafariBridge.actingWindow(for: resolved, named: named, profile: profile),
             tab: resolved.anchorTabIndex,
-            guardClause: SafariBridge.tabGuardClause(named: named, matchedURL: resolved.address),
+            guardClause: SafariBridge.tabGuardClause(named: named, matchedURL: resolved.address, firstMatch: target.firstMatch),
             timeout: try remaining())
         return ExportPlan(
             script: script,
@@ -185,9 +185,9 @@ struct PdfCommand: AsyncParsableCommand {
     ///
     /// #353: `window` is how the script names the window. By id, the first Safari block checks that the window
     /// still exists (a missing one ends the script with `SB_WINDOW_GONE` before any menu action). When the
-    /// resolution named a tab (`tab`), the block then binds it, runs `guardClause` when the tab was found by its
-    /// URL, and makes it current when it is not: a tab that was already current is checked too. Then it reads
-    /// the page URL, raises the window and activates. By position it is the block sent before #353, with the
+    /// resolution named a tab (`tab`), the block then binds it, reads its URL, runs `guardClause` on that value when the
+    /// tab was found by its URL, and makes it current when it is not: a tab that was already current is checked too.
+    /// Then it raises the window and activates. By position it is the block sent before #353, with the
     /// same tab statements folded in.
     static func exportScript(
         path: String,
@@ -205,11 +205,10 @@ struct PdfCommand: AsyncParsableCommand {
             open.append("set pdfWindowID to id of \(reference)")
         }
         if let tab {
-            open += SafariBridge.bringTabForwardStatements(windowReference: reference, tab: tab, guardClause: guardClause)
-            // The URL every later owner check compares with is read from the tab that was just bound and
-            // checked, not from whichever tab is current one statement later: a tab switch in between would
-            // make the other tab's URL the expected one.
-            open.append("set pdfPageURL to URL of _t")
+            // The URL every later owner check compares with is the one the check was made on, read once from the tab
+            // that is bound: neither a tab switch nor a redirect in between makes another URL the expected one.
+            open += SafariBridge.bringTabForwardStatements(
+                windowReference: reference, tab: tab, guardClause: guardClause, readingURLInto: "pdfPageURL")
         } else {
             open.append("set pdfPageURL to URL of current tab of \(reference)")
         }

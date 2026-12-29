@@ -347,7 +347,7 @@ final class DaemonGoneClientTests: XCTestCase {
             sent.append("\(DaemonRequestContext.isCleaningUp) \(script)")
             return "OK"
         }) {
-            await ScreenshotCommand.restoreScroll(x: 3, y: 120, docTarget: .windowID(71, tabInWindow: nil), capture: nil, warn: { said.append($0) })
+            await ScreenshotCommand.restoreScroll(x: 3, y: 120, docTarget: .windowID(71, tabInWindow: nil), capture: nil, wasCaptured: true, warn: { said.append($0) })
         }
         XCTAssertTrue(sent.text.hasPrefix("true ") && sent.text.contains("window.scrollTo(3,120)"), sent.text)
         XCTAssertEqual(said.text, "")

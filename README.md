@@ -1436,14 +1436,15 @@ any of these fails it stops and sends nothing further.
 resolved, in one step, and a background tab closes without changing the
 tab you are looking at (#348). A tab found by `--url` (or the other URL
 flags) is checked again in the step that acts on it: when the tab in
-that position no longer satisfies the flag (for `--url-regex`: no longer
-shows the URL that was matched), the command fails with a "Target tab
-changed" error and does not look for the tab again. The error says what
+that position no longer satisfies the flag (with `--first-match` or
+`--url-regex`: no longer shows the URL that was found), the command fails
+with a "Target tab changed" error and does not look for the tab again. The error says what
 had been done by then: nothing, for `close`, `pdf` and `open`; for a
 native upload, whether its tab script had already run or the file
-input had already been clicked. A tab that still satisfies `--url`,
-`--url-exact` or `--url-endswith` passes, even when it is another tab
-that took the position.
+input had already been clicked. So a page may write a fragment
+into its own address, unless `--first-match` is given: then several tabs
+matched, and the address is all that tells them apart. Two tabs with the
+same address cannot be told apart.
 
 `screenshot` deliberately does **not** tab-switch — it observes without
 interfering. A `--url` that resolves to a background tab is refused,
@@ -1454,9 +1455,9 @@ touching window focus. With `--full` or `--element` the page is read and
 scrolled in the window that was resolved. For a tab target each of those
 steps first checks, in the same script, that the tab is still there,
 that it is still the window's current tab and, for a tab found by its
-URL, that it still shows the URL it was found at; otherwise the step
-does not run. A plain capture has no such step: nothing checks the tab
-again between the resolution and the capture. Every targeting
+URL, that it passes the check above; otherwise the step does not run. The
+tab is checked in this way once more right before the picture is taken,
+also without `--full`. Every targeting
 flag counts as a target: `--profile` given alone, `--url-exact`,
 `--url-endswith` and `--url-regex` are resolved before anything is
 captured, and the window they name is the one captured (before #353
@@ -1481,10 +1482,12 @@ read/write also go through AX (`kAXPositionAttribute` /
 capture — eliminating the R6 cross-API mismatch where resize could
 hit a different window than the capture.
 
-Ambiguity is fail-closed: when several AX windows have the bounds of the
-requested one and their names do not tell them apart, the command throws
-`windowIdentityAmbiguous`; when none has them, it throws `noSafariWindow`.
-It does not guess. Previous rounds silently fell back to
+The window is found by the id that Safari gives it, which is its window
+number. When Accessibility lists no window with that number, the command
+says so and captures nothing. Only when Safari gives no id is it found by
+its bounds: when several AX windows have them and their names do not tell
+them apart, the command throws `windowIdentityAmbiguous`; when none has
+them, it throws `noSafariWindow`. It does not guess. Previous rounds silently fell back to
 "guess by AS-index = AX-index" — R7 removes that path entirely.
 
 ```bash

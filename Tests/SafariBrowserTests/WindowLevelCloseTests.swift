@@ -58,6 +58,16 @@ final class WindowLevelCloseTests: XCTestCase {
         XCTAssertEqual(moved.scripts.count, 2, "one enumeration, one close script, no second resolution:\n\(moved.transcript)")
     }
 
+    // spec-example: navigation / one behind the current tab
+    func testATabBehindTheCurrentOneIsClosedWhereItIs() async {
+        let fake = Fake(windows: [.init(id: 4711, profile: "個人", tabs: ["https://own.example/1", "https://own.example/2"])])
+        let error = await fake.run(CloseCommand.self, ["--url", "own.example/2"])
+        XCTAssertNil(error)
+        XCTAssertEqual(fake.actions, [.closed(windowID: 4711, tab: 2, url: "https://own.example/2")])
+        XCTAssertEqual(fake.window(id: 4711)?.current, 1)
+        XCTAssertFalse(fake.scripts.contains { $0.contains("set current tab") }, fake.transcript)
+    }
+
     /// The scenario of #348 as the old code handled it: the user's current tab was changed and then
     /// "the current tab" was closed. With a tab closing to the left in between, that was another tab.
     func testATabThatSlidIntoThePositionIsNotClosed() async {
@@ -121,7 +131,7 @@ final class WindowLevelCloseTests: XCTestCase {
     func testTheTabFormKeepsBothChecksInFrontOfTheClose() throws {
         let script = SafariBridge.closeTabScript(
             windowReference: "window id 5822", tab: 2,
-            guardClause: SafariBridge.tabGuardClause(named: .urlMatch(.contains("a2")), matchedURL: "https://work.example/a2"))
+            guardClause: SafariBridge.tabGuardClause(named: .urlMatch(.contains("a2")), matchedURL: "https://work.example/a2", firstMatch: false))
         let noWindows = try XCTUnwrap(script.range(of: "if (count of windows) = 0 then"))
         let noTabs = try XCTUnwrap(script.range(of: "if (count of tabs of window id 5822) = 0 then"))
         let bind = try XCTUnwrap(script.range(of: "set _t to tab 2 of window id 5822"))

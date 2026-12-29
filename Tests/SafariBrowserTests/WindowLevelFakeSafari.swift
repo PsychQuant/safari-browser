@@ -61,6 +61,9 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
     var anchorDoesNotAnswer = false
     /// What a `do JavaScript` returns.
     var javaScriptResult = "OK"
+    /// Where each `do JavaScript` ran: the window's id and the tab.
+    private(set) var javaScriptRanIn: [Place] = []
+    struct Place: Equatable { let window: Int, tab: Int }
 
     init(windows: [Window] = WindowLevelFakeSafari.threeWindows) { order = windows }
 
@@ -237,18 +240,19 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 guard let id = Self.int(after: "window id ", in: text) else { return false }
                 return !order.contains { $0.id == id }
             }
-            if text.hasPrefix("(URL of _t) ") || text.hasPrefix("uploadPageURL ") {
+            let read = ["uploadPageURL", "pdfPageURL"].first { text.hasPrefix($0 + " ") }
+            if text.hasPrefix("(URL of _t) ") || read != nil {
                 guard let bound, let expected = Self.literal(in: text) else {
                     throw Failure(message: "a URL check on a tab that was never bound:\n\(script)")
                 }
                 // AppleScript ignores case unless the comparison sits inside `considering case`.
-                // `uploadPageURL` is the value the script read from the bound tab (`set uploadPageURL to URL of _t`).
+                // `uploadPageURL` and `pdfPageURL` are what the script read from the bound tab (`set uploadPageURL to URL of _t`).
                 let shown: String
-                if text.hasPrefix("uploadPageURL ") {
-                    guard let read = variables["uploadPageURL"] else {
-                        throw Failure(message: "uploadPageURL is compared before it was read:\n\(script)")
+                if let read {
+                    guard let value = variables[read] else {
+                        throw Failure(message: "\(read) is compared before it was read:\n\(script)")
                     }
-                    shown = read
+                    shown = value
                 } else {
                     shown = order[bound.window].tabs[bound.tab - 1]
                 }
@@ -286,9 +290,9 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 bound = (index, tab)
                 return
             }
-            if line == "set uploadPageURL to URL of _t" {
+            if let name = ["uploadPageURL", "pdfPageURL"].first(where: { line == "set \($0) to URL of _t" }) {
                 guard let bound else { throw Failure(message: "URL of _t with no tab bound:\n\(script)") }
-                variables["uploadPageURL"] = order[bound.window].tabs[bound.tab - 1]
+                variables[name] = order[bound.window].tabs[bound.tab - 1]
                 return
             }
             if line == "close _t" {
@@ -304,7 +308,7 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
             }
             if line.hasPrefix("set current tab of "), line.hasSuffix(" to _t") {
                 guard let bound else { throw Failure(message: "set current tab with no tab bound:\n\(script)") }
-                _ = try windowIndex(in: line)
+                guard try windowIndex(in: line) == bound.window else { throw Failure(message: "a tab of another window is made current:\n\(script)") }
                 order[bound.window].current = bound.tab
                 done.append(.madeCurrent(windowID: order[bound.window].id, tab: bound.tab))
                 return
@@ -355,9 +359,10 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 // The JavaScript text is not AppleScript: check the reference it runs in, then stop reading.
                 // `_w` is the window the script bound (`set _w to window id W`).
                 if let range = line.range(of: " in ", options: .backwards), let index = try window(in: String(line[range.upperBound...])) {
-                    if let tab = Self.int(after: "tab ", in: String(line[range.upperBound...])), tab > order[index].tabs.count {
-                        throw Self.invalidIndex("tab \(tab)")
-                    }
+                    // `document of window id W` and `current tab of …` have no number: the current tab.
+                    let tab = Self.int(after: "tab ", in: String(line[range.upperBound...])) ?? order[index].current
+                    guard tab >= 1, tab <= order[index].tabs.count else { throw Self.invalidIndex("tab \(tab)") }
+                    javaScriptRanIn.append(Place(window: order[index].id, tab: tab))
                 }
                 return javaScriptResult
             }

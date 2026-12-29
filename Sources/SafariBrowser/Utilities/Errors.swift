@@ -124,6 +124,8 @@ enum SafariBrowserError: LocalizedError {
     case unsupportedURLScheme(url: RedactedURL, scheme: String)
     case axOperationFailed(String)
     case windowIdentityAmbiguous(reason: String)
+    /// #391: Safari has the window, and Accessibility lists none with its id. No other window is taken in its place.
+    case windowNotListedByAccessibility(windowID: Int)
     /// #227: `actualURL` is a `RedactedURL`, so the payload cannot hold a URL with its query.
     case targetTabChanged(expected: String, actualURL: RedactedURL?)
     /// #353: a window-level command (`close`, `pdf`, a native `upload`, `open` revealing a tab) checked its
@@ -187,7 +189,7 @@ enum SafariBrowserError: LocalizedError {
                     """
             case .afterTabSwitch:
                 return """
-                    Target tab changed before the upload read or clicked in it: expected \(expected), but that tab is no longer its window's current tab, or no longer shows a URL the target matches.
+                    Target tab changed before the upload read or clicked in it: expected \(expected), but that tab is no longer its window's current tab, or no longer passes the URL check.
                     The command's tab script had already run, so that tab was made current if it was not. The file input was not clicked, no window was raised and no keystroke was sent.
                     \(tail)
                     """
@@ -491,6 +493,11 @@ enum SafariBrowserError: LocalizedError {
                   - Exit fullscreen and unminimize the target window
                   - Use `safari-browser screenshot --window N` (without --full)
                     which does not require AX bounds mutation
+                """
+        case .windowNotListedByAccessibility(let id):
+            return """
+                Safari has the window with id \(id), and macOS Accessibility does not list it, so it cannot be captured. No other window was captured in its place.
+                Bring that window to the desktop you are looking at, and try again. `snapshot` and `get text` read its page without a picture.
                 """
         case .windowIdentityAmbiguous(let reason):
             return """

@@ -188,13 +188,13 @@ final class WindowLevelTargetTests: XCTestCase {
     // MARK: the URL check before acting
 
     /// Runs the close script for tab 2 of window id 5822, which shows `now`, with the check `named` gives.
-    private func closeTab2(named: SafariBridge.TargetDocument, read: String?, now: String) async -> (closed: Bool, error: Error?) {
+    private func closeTab2(named: SafariBridge.TargetDocument, read: String?, now: String, firstMatch: Bool = false) async -> (closed: Bool, error: Error?) {
         var windows = Fake.threeWindows
         windows[1].tabs[1] = now
         let fake = Fake(windows: windows)
         let script = SafariBridge.closeTabScript(
             windowReference: "window id 5822", tab: 2,
-            guardClause: SafariBridge.tabGuardClause(named: named, matchedURL: read))
+            guardClause: SafariBridge.tabGuardClause(named: named, matchedURL: read, firstMatch: firstMatch))
         // Through the translation the commands use, so that a failed check is the error a caller reads.
         let target = SafariBridge.TargetDocument.resolvedTab(windowID: 5822, tabInWindow: 2, rematch: nil, profile: nil)
         do {
@@ -243,9 +243,24 @@ final class WindowLevelTargetTests: XCTestCase {
                 XCTAssertTrue(expected.contains("window id 5822 tab 2"), expected)
             }
         }
+        // With --first-match the URL that was read is what counts, whichever flag found it.
+        for matcher in [SafariBridge.UrlMatcher.contains("work.example/a2"), .exact(read), .endsWith("/a2"), .regex(regex)] {
+            for (now, acts) in [(read, true), ("https://work.example/a2?x=1", false), ("https://other.example/a2", false)] {
+                let outcome = await closeTab2(named: .urlMatch(matcher), read: read, now: now, firstMatch: true)
+                XCTAssertEqual(outcome.closed, acts, "\(matcher) now \(now)")
+            }
+        }
+        // `close` itself, when the first of several tabs that match is gone: the neighbour stays open.
+        for flags in [["--url", "work.example", "--first-match"], ["--url-regex", "work.example", "--first-match"]] {
+            let fake = Fake()
+            fake.after(script: 1) { $0[1].tabs.removeFirst() }
+            let error = await fake.run(CloseCommand.self, flags)
+            guard case SafariBrowserError.targetChangedBeforeActing? = error else { XCTFail("\(flags): \(String(describing: error))"); continue }
+            XCTAssertEqual(fake.closed, [], "\(flags)")
+        }
         // A tab named by its position has no check; a regex with no URL to compare refuses.
-        XCTAssertNil(SafariBridge.tabGuardClause(named: .windowID(5822, tabInWindow: 2), matchedURL: nil))
-        XCTAssertNil(SafariBridge.tabGuardClause(named: .documentIndex(5), matchedURL: "https://x.example/"))
+        XCTAssertNil(SafariBridge.tabGuardClause(named: .windowID(5822, tabInWindow: 2), matchedURL: nil, firstMatch: false))
+        XCTAssertNil(SafariBridge.tabGuardClause(named: .documentIndex(5), matchedURL: "https://x.example/", firstMatch: false))
         let unread = await closeTab2(named: .urlMatch(.regex(regex)), read: nil, now: read)
         XCTAssertFalse(unread.closed)
         XCTAssertNotNil(unread.error)
@@ -570,12 +585,12 @@ final class WindowLevelTargetTests: XCTestCase {
         let long = "https://work.example/" + String(repeating: "x", count: 2_479)
         let clauses: [(String, String?)] = [
             ("no check", nil),
-            ("contains", SafariBridge.tabGuardClause(named: .urlMatch(.contains("work.example/\"a2")), matchedURL: nil)),
-            ("exact", SafariBridge.tabGuardClause(named: .urlMatch(.exact("https://work.example/a2")), matchedURL: nil)),
-            ("ends with", SafariBridge.tabGuardClause(named: .urlMatch(.endsWith("/a2")), matchedURL: nil)),
-            ("regex", SafariBridge.tabGuardClause(named: .urlMatch(.regex(regex)), matchedURL: "https://work.example/a2")),
-            ("regex, long URL", SafariBridge.tabGuardClause(named: .urlMatch(.regex(regex)), matchedURL: long)),
-            ("regex, nothing read", SafariBridge.tabGuardClause(named: .urlMatch(.regex(regex)), matchedURL: nil)),
+            ("contains", SafariBridge.tabGuardClause(named: .urlMatch(.contains("work.example/\"a2")), matchedURL: nil, firstMatch: false)),
+            ("exact", SafariBridge.tabGuardClause(named: .urlMatch(.exact("https://work.example/a2")), matchedURL: nil, firstMatch: false)),
+            ("ends with", SafariBridge.tabGuardClause(named: .urlMatch(.endsWith("/a2")), matchedURL: nil, firstMatch: false)),
+            ("regex", SafariBridge.tabGuardClause(named: .urlMatch(.regex(regex)), matchedURL: "https://work.example/a2", firstMatch: false)),
+            ("regex, long URL", SafariBridge.tabGuardClause(named: .urlMatch(.regex(regex)), matchedURL: long, firstMatch: false)),
+            ("regex, nothing read", SafariBridge.tabGuardClause(named: .urlMatch(.regex(regex)), matchedURL: nil, firstMatch: false)),
         ]
         var scripts: [(String, String)] = []
         for (name, clause) in clauses {
@@ -605,7 +620,7 @@ final class WindowLevelTargetTests: XCTestCase {
         let quoted = "https://work.example/quote?q=\"a\\b\"&r=\\"
         let cutAtAQuote = "https://work.example/quote/" + String(repeating: "x", count: 1_972) + "\"" + String(repeating: "y", count: 500)
         for (name, url) in [("quoted", quoted), ("cut at a quote", cutAtAQuote)] {
-            let clause = SafariBridge.tabGuardClause(named: .urlMatch(.regex(regex)), matchedURL: url)
+            let clause = SafariBridge.tabGuardClause(named: .urlMatch(.regex(regex)), matchedURL: url, firstMatch: false)
             scripts.append(("close, regex, \(name)", SafariBridge.closeTabScript(windowReference: "window id 5822", tab: 2, guardClause: clause)))
         }
         for (name, clause) in clauses {

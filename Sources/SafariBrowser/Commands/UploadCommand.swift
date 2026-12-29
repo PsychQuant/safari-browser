@@ -269,7 +269,7 @@ struct UploadCommand: AsyncParsableCommand {
         let jsTarget = SafariBridge.clickTarget(for: resolved, named: named, profile: profile)
         let missTarget = SafariBridge.actedTarget(for: resolved, named: named, profile: profile)
         var stepChecks: SafariBridge.AnchoredStepChecks?
-        if case .anchoredCurrentTab = jsTarget { stepChecks = SafariBridge.stepChecks(for: resolved, named: named) }
+        if case .anchoredCurrentTab = jsTarget { stepChecks = SafariBridge.stepChecks(for: resolved, named: named, firstMatch: target.firstMatch) }
 
         // Tab switch is a passively interfering side effect transitively
         // authorized by --native / --allow-hid. The keyboard warning is the
@@ -278,7 +278,7 @@ struct UploadCommand: AsyncParsableCommand {
         if resolved.tabIndexInWindow != nil {
             notice("ℹ️  Target tab will be brought to the front of its window before upload.\n")
         }
-        try await SafariBridge.bringResolvedTabForward(resolved, named: named, profile: profile)
+        try await SafariBridge.bringResolvedTabForward(resolved, named: named, firstMatch: target.firstMatch, profile: profile)
 
         // The read that checks the target exists. In a named tab it makes the three checks of such a step in
         // its own script (still there, still current, and the URL check of a tab found by its URL): a tab that
@@ -300,8 +300,8 @@ struct UploadCommand: AsyncParsableCommand {
             profile: profile,
             effects: UploadCommand.nativeUploadEffects(
                 selector: selector, path: expandedPath, window: window, tab: dialogTab,
-                // The same comparison the read and the click make: the URL the resolution read.
-                guardClause: dialogTab == nil ? nil : SafariBridge.stepChecks(for: resolved, named: named).urlGuard))
+                // The same comparison the read and the click make.
+                guardClause: dialogTab == nil ? nil : SafariBridge.stepChecks(for: resolved, named: named, firstMatch: target.firstMatch).urlGuard))
     }
 
     /// Whether a page that is not there gets the listing of open tabs. The front window of a command that names nothing

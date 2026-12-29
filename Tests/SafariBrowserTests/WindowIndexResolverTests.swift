@@ -407,7 +407,7 @@ final class WindowIndexResolverTests: XCTestCase {
             XCTFail("no script expected, got:\n\(script)")
             return ""
         }) {
-            try await SafariBridge.bringResolvedTabForward(resolved, named: .windowID(5822), profile: nil)
+            try await SafariBridge.bringResolvedTabForward(resolved, named: .windowID(5822), firstMatch: false, profile: nil)
         }
     }
 

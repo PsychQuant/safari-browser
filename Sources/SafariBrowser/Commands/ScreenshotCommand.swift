@@ -125,7 +125,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
             missTarget: SafariBridge.actedTarget(for: resolved, named: named, profile: profile),
             profile: profile,
             pageTarget: SafariBridge.pageTarget(for: resolved, named: named, profile: profile),
-            pageChecks: resolved.anchorTabIndex == nil ? nil : SafariBridge.stepChecks(for: resolved, named: named))
+            pageChecks: resolved.anchorTabIndex == nil ? nil : SafariBridge.stepChecks(for: resolved, named: named, firstMatch: target.firstMatch))
     }
 
     /// The window that is captured, and what the page steps need. The only place that finds either: which window reaches
@@ -215,11 +215,22 @@ struct ScreenshotCommand: AsyncParsableCommand {
         }
     }
 
-    /// Puts the page back where it was scrolled before a `--full` capture. The capture is already written, so
-    /// a restore that fails does not fail the command; it is said on stderr, because the page is then left
-    /// scrolled to the top (the checks of the step refused: the tab is no longer current, or is gone).
+    /// The last look before the picture is taken: a target that names a tab is captured only while that tab is the
+    /// current one of its window, with the checks of the page steps. The capture shows whichever tab is current, and a
+    /// tab can be switched after the resolution, or while `--full` waits for the page to be laid out. The look and the
+    /// capture are separate, so a switch between them is not seen. A target that names a window has nothing to look at.
+    static func checkBeforeCapture(_ capture: CaptureTarget?) async throws {
+        guard let capture, case .anchoredCurrentTab = capture.pageTarget else { return }
+        _ = try await pageStep(capture.pageTarget, capture: capture) {
+            try await SafariBridge.getCurrentURL(target: capture.pageTarget, stepChecks: capture.pageChecks)
+        }
+    }
+
+    /// Puts the page back where it was scrolled before a `--full` capture. A restore that fails does not fail the
+    /// command; it is said on stderr, because the page is then left scrolled to the top (the checks of the step refused:
+    /// the tab is no longer current, or is gone). `wasCaptured`: there is a picture that the line can speak of.
     static func restoreScroll(
-        x: Int, y: Int, docTarget: SafariBridge.TargetDocument, capture: CaptureTarget?,
+        x: Int, y: Int, docTarget: SafariBridge.TargetDocument, capture: CaptureTarget?, wasCaptured: Bool,
         warn: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
     ) async {
         do {
@@ -227,7 +238,8 @@ struct ScreenshotCommand: AsyncParsableCommand {
                 try await runPageJS("window.scrollTo(\(x),\(y))", docTarget: docTarget, capture: capture)
             }
         } catch {
-            warn("⚠️  The page's scroll position was not restored after the capture; the page may be left scrolled to the top. If the tab stopped being its window's current tab, check that the capture shows the page you meant.\n")
+            warn("⚠️  The page's scroll position was not restored; the page may be left scrolled to the top."
+                + (wasCaptured ? " If the tab stopped being its window's current tab, check that the capture shows the page you meant." : "") + "\n")
         }
     }
 
@@ -276,6 +288,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
 
         if !full {
             // Simple path: capture whatever CG ID resolved. Always silent (-x).
+            try await Self.checkBeforeCapture(capture)
             try await Self.runCapture(windowID: windowID, path: path)
             // Post-capture crop: --element takes precedence over
             // --content-only because element coords are already
@@ -382,6 +395,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
         var cropError: Error?
         if resizeError == nil {
             do {
+                try await Self.checkBeforeCapture(capture)
                 try await Self.runCapture(windowID: windowID, path: path)
             } catch {
                 captureError = error
@@ -472,7 +486,9 @@ struct ScreenshotCommand: AsyncParsableCommand {
         // Restore scroll position. Less critical (page state) so still
         // best-effort; a failure is said on stderr (#353 verify r2).
         if let sx = scrollX, let sy = scrollY {
-            await Self.restoreScroll(x: sx, y: sy, docTarget: docTarget, capture: capture)
+            await Self.restoreScroll(
+                x: sx, y: sy, docTarget: docTarget, capture: capture,
+                wasCaptured: resizeError == nil && captureError == nil && cropError == nil)
         }
 
         // R9 F58: if restore failed, warn on stderr regardless of

@@ -87,10 +87,10 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         assertOrder([
             "if not (exists window id 5822) then error \"SB_WINDOW_GONE\" number 9002",
             "set _t to tab 2 of window id 5822",
-            "does not contain \"work.example/a2\"",
+            "set pdfPageURL to URL of _t",
+            "if pdfPageURL does not contain \"work.example/a2\"",
             "SB_TARGET_CHANGED",
             "set current tab of window id 5822 to _t",
-            "set pdfPageURL to URL of _t",
             "set index of window id 5822 to 1",
             "activate",
         ], in: byURL.script)
@@ -107,11 +107,25 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         assertOrder([
             "if not (exists window id 5822) then error \"SB_WINDOW_GONE\" number 9002",
             "set _t to tab 1 of window id 5822",
-            "does not contain \"work.example/a1\"",
-            "SB_TARGET_CHANGED",
             "set pdfPageURL to URL of _t",
+            "if pdfPageURL does not contain \"work.example/a1\"",
+            "SB_TARGET_CHANGED",
             "set index of window id 5822 to 1",
         ], in: byCurrent.script)
+        // The address is read once: what the owner checks compare with is what passed the check.
+        for script in [byURL.script, byCurrent.script] { XCTAssertEqual(script.components(separatedBy: "URL of _t").count - 1, 1, script) }
+        // With --first-match the neighbour that matches as well is not exported.
+        let firstPlan = try await exportPlan(["--url", "work.example", "--first-match"], fake: Fake())
+        var shifted = Fake.threeWindows
+        shifted[1].tabs.removeFirst()
+        let neighbour = Fake(windows: shifted)
+        do {
+            _ = try await runOpeningBlock(of: firstPlan, on: neighbour)
+            XCTFail("the neighbour was exported")
+        } catch SafariBrowserError.appleScriptFailed(let message) {
+            XCTAssertTrue(message.contains("SB_TARGET_CHANGED"), message)
+            XCTAssertEqual(neighbour.actions, [])
+        }
         XCTAssertFalse(byCurrent.switchesTab)
         let byCurrentActions = try await runOpeningBlock(of: byCurrent, on: currentFake)
         XCTAssertEqual(byCurrentActions, [.raised(windowID: 5822), .activated], "tab 1 is current: no tab is made current")
@@ -136,8 +150,8 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             "if not (exists window id 5822) then error \"SB_WINDOW_GONE\" number 9002",
             "if (count of tabs of window id 5822) < 2 then error \"SB_TAB_GONE\" number 9003",
             "set _t to tab 2 of window id 5822",
-            "set current tab of window id 5822 to _t",
             "set pdfPageURL to URL of _t",
+            "set current tab of window id 5822 to _t",
             "set index of window id 5822 to 1",
             "activate",
         ], in: try openingBlock(of: byPosition.script))
@@ -236,7 +250,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             after: SafariBrowserError.targetChangedBeforeActing(expected: "window id 5822 tab 2")))
         // The owner check's own error, before or after the save sheet is on screen: the advice is printed.
         XCTAssertTrue(PdfCommand.needsRecoveryAdvice(after: SafariBrowserError.appleScriptFailed(
-            "execution error: PDF export target window is not Safari's front window; no further keystroke was sent. (-2700)")))
+            "execution error: PDF target window changed; cancel the save dialog before retrying (-2700)")))
         XCTAssertTrue(PdfCommand.needsRecoveryAdvice(
             after: SafariBrowserError.appleScriptFailed("execution error: Save dialog did not appear (-2700)")))
         XCTAssertTrue(PdfCommand.needsRecoveryAdvice(after: CancellationError()))
@@ -270,7 +284,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         XCTAssertEqual(stage, .beforeAnyAction, "pdf raises this error only before any action")
         XCTAssertTrue(expected.contains("window id 5822 tab 2"), expected)
         XCTAssertEqual(changed.printed, [])
-        let owner = await advice(after: "execution error: PDF export target window is not Safari's front window; no further keystroke was sent. (-2700)")
+        let owner = await advice(after: "execution error: PDF target window changed; cancel the save dialog before retrying (-2700)")
         guard case SafariBrowserError.appleScriptFailed? = owner.error else { return XCTFail("\(String(describing: owner.error))") }
         XCTAssertEqual(owner.printed, [PdfCommand.recoveryAdvice])
         let other = await advice(after: "execution error: Save dialog did not appear (-2700)")
@@ -421,10 +435,10 @@ final class WindowLevelNativeDialogTests: XCTestCase {
                 "if (count of tabs of _w) < 2 then error \"SB_TAB_GONE\" number 9003",
                 "(index of current tab of _w) is not 2",
                 "set _t to tab 2 of _w",
-                "(URL of _t) is not equal to \"https://work.example/a2\"",
+                "(URL of _t) does not contain \"work.example/a2\"",
             ], in: script)
         }
-        XCTAssertEqual(byURL.plan.stepChecks, SafariBridge.AnchoredStepChecks(urlGuard: SafariBridge.exactURLGuardClause("https://work.example/a2")))
+        XCTAssertEqual(byURL.plan.stepChecks, SafariBridge.AnchoredStepChecks(urlGuard: SafariBridge.urlGuardClause(for: .contains("work.example/a2"))))
         XCTAssertNil(byNumber.plan.stepChecks, "a window target names no tab")
         XCTAssertTrue(byURL.dialogScript.contains("set index of window id 5822 to 1"))
 
@@ -443,7 +457,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             "if (count of tabs of window id 5822) < 2 then error \"SB_TAB_GONE\" number 9003",
             "set _t to tab 2 of window id 5822",
             "set uploadPageURL to URL of _t",
-            "if uploadPageURL is not equal to \"https://work.example/a2\"",
+            "if uploadPageURL does not contain \"work.example/a2\"",
             "if (index of current tab of window id 5822) is not 2 then error \"SB_TARGET_CHANGED\" number 9001",
             "set index of window id 5822 to 1",
         ], in: try openingBlock(ofDialog: byURL.dialogScript))
@@ -472,9 +486,19 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         let tabGone = try await dialogOutcome { $0[1].tabs.removeLast(); $0[1].current = 1 }
         let windowGone = try await dialogOutcome { $0.removeAll { $0.id == 5822 } }
         XCTAssertEqual([navigated.0, notCurrent.0, tabGone.0, windowGone.0], [9001, 9001, 9003, 9002])
-        // A page that still satisfies --url but is another URL than the one the resolution read: stopped too.
-        let otherMatch = try await dialogOutcome { $0[1].tabs[1] = "https://work.example/a2?next" }
-        XCTAssertEqual(otherMatch.0, 9001)
+        // A page that rewrote its own address and still satisfies --url goes on; with --first-match it is stopped, as
+        // a neighbour would be, and nothing is raised.
+        let rewritten = try await dialogOutcome { $0[1].tabs[1] = "https://work.example/a2?next" }
+        XCTAssertNil(rewritten.0)
+        XCTAssertEqual(rewritten.1, [.raised(windowID: 5822)])
+        let byFirst = try await upload(["--url", "work.example/a2", "--first-match"], fake: Fake())
+        var rewrote = Fake.threeWindows
+        rewrote[1].current = 2
+        rewrote[1].tabs[1] = "https://work.example/a2?next"
+        let firstFake = Fake(windows: rewrote)
+        let firstOutcome = try await runOpeningBlock(ofDialog: byFirst.dialogScript, on: firstFake)
+        XCTAssertEqual(errorNumber(firstOutcome), 9001)
+        XCTAssertEqual(firstFake.actions, [])
         // For 9003 and 9002 the miss is followed on stderr by the advice about a file dialog: the click came first.
         for marker in ["execution error: SB_TAB_GONE (9003)", "execution error: SB_WINDOW_GONE (9002)"] {
             let fake = Fake()
@@ -726,6 +750,23 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         XCTAssertFalse(SafariBridge.fileDialogNavigationScript(path: uploadPath).contains("verify"))
     }
 
+    /// #531, #555: the window of the profile goes away before the page is read. Only pages of that profile are listed.
+    // spectra-scenario: document-targeting / The file dialog for a profile / its window closes
+    func testAMissOfAnUploadListsThePagesOfItsProfile() async throws {
+        for flags in [["--profile", "Work"], ["--profile", "Work", "--url", "work.example/a1"], ["--profile", "Work", "--window", "1"]] {
+            let fake = Fake()
+            let resolved = flags.contains("--window") ? 2 : 1
+            fake.after(script: resolved) { $0.removeAll { $0.id == 5822 } }
+            do {
+                _ = try await upload(flags, fake: fake)
+                XCTFail("\(flags): the window is gone")
+            } catch SafariBrowserError.documentNotFound(_, let listing) {
+                XCTAssertTrue(listing.contains { $0.contains("work.example/b1") }, "\(flags): \(listing)")
+                XCTAssertFalse(listing.contains { $0.contains("home.example") }, "\(flags): \(listing)")
+            }
+        }
+    }
+
     // spec-example: document-targeting / tab switch scripts
     func testTabSwitchScripts() async throws {
         /// The scripts that bind a tab and can make it current.
@@ -748,6 +789,17 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         XCTAssertEqual(switches(current).count, 1, current.transcript)
         assertOrder(["set _t to tab 1 of window id 5822", "SB_TARGET_CHANGED"], in: switches(current).first ?? "")
         XCTAssertEqual(madeCurrent(current), [])
+
+        // --first-match, and the tab that was chosen is gone: the neighbour that matches too does not come forward.
+        let shifted = Fake()
+        shifted.after(script: 1) { $0[1].tabs.removeFirst(); $0[1].tabs.append("https://work.example/a3"); $0[1].current = 2 }
+        do {
+            _ = try await upload(["--url", "work.example", "--first-match"], fake: shifted)
+            XCTFail("the neighbour was taken")
+        } catch SafariBrowserError.targetChangedBeforeActing(_, let stage) {
+            XCTAssertEqual(stage, .beforeAnyAction)
+            XCTAssertEqual(shifted.actions, [], shifted.transcript)
+        }
 
         // A tab named by its position: one script, no URL check, the tab is made current.
         let byPosition = Fake()
@@ -838,8 +890,8 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         let pdfFake = Fake()
         let plan = try await exportPlan(["--url", "work.example/a2"], fake: pdfFake)
         XCTAssertEqual(switches(pdfFake), [])
-        assertOrder(["SB_TARGET_CHANGED", "set current tab of window id 5822 to _t",
-                     "set pdfPageURL to URL of _t", "set index of window id 5822 to 1"], in: plan.script)
+        assertOrder(["set pdfPageURL to URL of _t", "SB_TARGET_CHANGED", "set current tab of window id 5822 to _t",
+                     "set index of window id 5822 to 1"], in: plan.script)
         XCTAssertFalse(try openingBlock(of: plan.script).contains("URL of current tab of"),
                        "the URL the owner checks compare with is read from the tab that was bound and checked")
         let pdfActions = try await runOpeningBlock(of: plan, on: pdfFake)

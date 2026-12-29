@@ -4919,7 +4919,8 @@ enum SafariBridge {
             throw SafariBrowserError.accessibilityNotGranted
         }
 
-        // Bounds and title of the window, read from Safari. Used to match against AX windows below.
+        // Bounds and title of the window, read from Safari. By id the read says that the window is still open; by
+        // position they are matched against the AX windows below.
         // #91: the window title comes along for the ride. Maximized windows
         // share bounds exactly, which is the daily state on a multi-profile
         // machine — bounds alone can never separate them, and the resulting
@@ -4953,6 +4954,15 @@ enum SafariBridge {
         let windowsErr = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsValue)
         guard windowsErr == .success, let axWindows = windowsValue as? [AXUIElement], !axWindows.isEmpty else {
             throw SafariBrowserError.noSafariWindow
+        }
+
+        // #391: by its id, which is the window number that `_AXUIElementGetWindow` gives and `screencapture -l` takes.
+        // Position, size and title are what several windows can share, and what a page can change.
+        if let id = window.windowID {
+            return (String(id), try listedWindow(id, among: axWindows) { element in
+                var number: CGWindowID = 0
+                return _AXUIElementGetWindow(element, &number) == .success ? number : nil
+            })
         }
 
         // Collect (axWindow, bounds, cgID) for every AX window.
@@ -5017,6 +5027,14 @@ enum SafariBridge {
 
         // Zero bounds match → AS and AX disagree. Fail loudly.
         throw SafariBrowserError.noSafariWindow
+    }
+
+    /// The window with that id, or an error: never one that only looks like it (#391).
+    static func listedWindow<Window>(_ id: Int, among windows: [Window], number: (Window) -> CGWindowID?) throws -> Window {
+        guard let found = windows.first(where: { number($0).map(Int.init) == id }) else {
+            throw SafariBrowserError.windowNotListedByAccessibility(windowID: id)
+        }
+        return found
     }
 
     /// The titles of windows for an error. A title is a text of the page (#581).
