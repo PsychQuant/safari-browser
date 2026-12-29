@@ -155,7 +155,7 @@ final class ScopedDialogInspectionTests: XCTestCase {
         func windowID(_ node: Int, timeout: Float) throws -> Int {
             guard node == self.node else { return try base.windowID(node, timeout: timeout) }
             idReads += 1
-            return idReads == 1 ? try base.windowID(node, timeout: timeout) : 900
+            return idReads == 1 ? try base.windowID(node, timeout: timeout) : 99
         }
         func role(_ node: Int, timeout: Float) throws -> String { try base.role(node, timeout: timeout) }
         func subrole(_ node: Int, timeout: Float) throws -> String? { try base.subrole(node, timeout: timeout) }

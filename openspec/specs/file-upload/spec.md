@@ -16,7 +16,7 @@ The native file dialog path SHALL:
 3. Use `repeat until exists` polling instead of fixed `delay` for all dialog state transitions
 4. Use `AXDefault` button attribute to click the confirm button (locale-independent), with `keystroke return` as fallback
 
-When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout, except when the click ran out of the time limit of its program and the check that follows sees a dialog in that window: what blocks the page is known then, for example an alert that the page opens in the click, and the error names it, as for every command. With a daemon the error stays, because it says that the click may have been carried out (`blocking-dialog-probe`); a line of its own names the dialog that is seen, and what follows is said too, since that check can take the file dialog for one of the page. In every case but that exception stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
+When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout. When the check that follows the click sees a dialog in that window, a line of its own SHALL name it (`blocking-dialog-probe`). It can be one that the page opened in the click, an alert for example, or the file dialog itself, and that check cannot tell them apart. So the error SHALL NOT say that a dialog blocks the tab, as it does for other commands (#548). In every case stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand: Cmd+Shift+G in the dialog, and the full path of the file (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
 
 The `--js` flag names the default and SHALL be kept for scripts that give it. `--allow-hid` SHALL mean the same as `--native`. In the rest of this specification a `--js` upload is one through JavaScript, also when the flag was not given; only `--frame` asks for the flag itself.
 
@@ -62,7 +62,7 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 #### Scenario: The time runs out in the file dialog
 
 - **WHEN** the click on the file field, or the script that drives the file dialog, does not end within its time limit
-- **THEN** the command fails with the timeout, and stderr says what to do about the dialog, unless the error names a dialog that is seen
+- **THEN** the command fails with the timeout, and stderr says what to do about the dialog, also when a dialog is seen
 
 ##### Example: what is said then
 
@@ -75,19 +75,14 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 | the click, because the connection to a daemon broke | that | no |
 | the click, because there is no such field | that | no |
 
-##### Example: a dialog of the page in the click
+##### Example: a dialog that is seen after the click
 
-- **GIVEN** no daemon, and a file field whose click opens an alert with the text `Which kind of file?`
-- **WHEN** the click gets no answer in time, and the check that follows sees that alert
-- **THEN** the error says that this dialog blocks the tab, and stderr says nothing of the file dialog
-- **AND** when the check sees none, the error is the timeout and stderr says that the file dialog may be open
-
-##### Example: a dialog of the page in the click, with a daemon
-
-- **GIVEN** the same field, and a click that a daemon carries out
-- **WHEN** the daemon does not answer in time, and the check that follows sees that alert
-- **THEN** the error is that of the daemon, which does not know whether the click was carried out
-- **AND** stderr has a line that names the dialog, and says that the file dialog may be open
+- **GIVEN** a click on the file field that gets no answer in time, without a daemon and with one, and a dialog in that window with the text `Which kind of file?`
+- **WHEN** the check that follows sees that dialog
+- **THEN** the error is the timeout, or that of the daemon, which does not know whether the click was carried out
+- **AND** stderr has one line that names the dialog and its text, and says that the file dialog may be open
+- **AND** when the check sees no dialog, or could not look at the whole window, no line gives the text of one, and stderr says that the file dialog may be open; the look at all windows of `blocking-dialog-probe` follows, and a dialog in another window has its line too
+- **AND** when the command had named another dialog before the click, which was closed, the line is written all the same
 
 #### Scenario: Clipboard preserved during upload
 
@@ -199,12 +194,29 @@ The `upload` command SHALL NOT reject `--url`, `--tab`, or `--document` at valid
 ---
 ### Requirement: Upload command preserves 10 MB JS hard cap under targeting flags
 
-The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (established by #24) regardless of targeting flags. An upload without `--native` and `--allow-hid` takes that path, so the cap holds for it too; the error SHALL name `--native`, and say that it needs Accessibility and brings Safari to the front (#494).
+The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (established by #24) regardless of targeting flags. An upload without `--native` and `--allow-hid` takes that path, so the cap holds for it too; the error SHALL name `--native`, and say that it needs Accessibility and brings Safari to the front (#494). The command that the error suggests SHALL have the selector and the file as it was given, each as one word in single quotes and behind `--`, so that it means the same when it is copied into sh, bash or zsh, whatever the file is called; one with a control character in it, such as a line break, SHALL be left out for the word `SELECTOR` or `FILE`, and the pattern of the tab is the word `PATTERN`; a shell reads a name in `<` and `>` as a redirection (#552).
 
 #### Scenario: A large file without --native is refused
 
 - **WHEN** user runs `safari-browser upload "input" "/tmp/131MB.mp3" --url plaud` without `--native` and `--allow-hid`
 - **THEN** the command fails before anything is sent to Safari, and the error names `--native`
+
+#### Scenario: A command that an error suggests
+
+- **WHEN** the error of a file above 10 MB suggests `safari-browser upload --native …`
+- **THEN** a shell that reads the line gets exactly the selector and the file that were given, and runs nothing of them
+
+##### Example: a name with quotes and a command in it
+
+- **GIVEN** the selector `input[name="f"]` and a file that is called `$(printf x)`, followed by a backtick, a `"`, a `'` and a backslash
+- **WHEN** the line is given to `/bin/sh`
+- **THEN** its words are `upload`, `--native`, `--url`, the pattern, `--`, the selector and the name of the file, as they were given; for a name with a line break the line has `FILE`, and for a selector with one `SELECTOR`
+
+##### Example: names that a reader of whole characters gets wrong
+
+- **GIVEN** a file that is called `x'` with a combining accent behind the quote, followed by `;echo INJECTED;'`, and one that is called `-big.bin`
+- **WHEN** the line is given to `/bin/sh`, and its words to the command
+- **THEN** nothing is run but the command, and it gets the two names as they are
 
 ---
 ### Requirement: Upload into a file field inside a frame of the page
@@ -239,8 +251,9 @@ The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit,
 ##### Example: a file above 5 MB
 
 - **GIVEN** files of 5, 6 and 11 MB
-- **WHEN** the size is checked with and without `--frame`
-- **THEN** 5 MB brings no warning, 6 MB brings the same one in both cases, without `--native` in it, and 11 MB is refused; only the error without `--frame` advises `--native`
+- **WHEN** each is uploaded, with and without `--frame`
+- **THEN** 5 MB brings no warning, 6 MB brings the same one in both cases, once the file was read and without `--native` in it, and 11 MB is refused before it is read; only the error without `--frame` advises `--native`
+- **AND** when the files cannot be read, 6 MB fails without the warning, and 11 MB is refused as before
 
 #### Scenario: A path that names no file
 

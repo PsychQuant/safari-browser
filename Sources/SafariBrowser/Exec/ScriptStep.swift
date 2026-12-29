@@ -10,6 +10,8 @@ struct ScriptStep: Equatable {
     var varName: String?
     var ifExpression: String?
     var onError: OnErrorMode
+    /// The pacing of this step (#289); nil for that of the run.
+    var pacing: CommandPacing.Mode?
     /// #493: what has to be true before the step runs, and after it ran.
     var before: StepCheck?
     var after: StepCheck?
@@ -24,13 +26,15 @@ struct ScriptStep: Equatable {
         args: [String] = [],
         varName: String? = nil,
         ifExpression: String? = nil,
-        onError: OnErrorMode = .abort
+        onError: OnErrorMode = .abort,
+        pacing: CommandPacing.Mode? = nil
     ) {
         self.cmd = cmd
         self.args = args
         self.varName = varName
         self.ifExpression = ifExpression
         self.onError = onError
+        self.pacing = pacing
     }
 }
 
@@ -46,6 +50,8 @@ extension ScriptStep {
         ]
         if let varName = varName { dict["var"] = varName }
         if let ifExpression = ifExpression { dict["if"] = ifExpression }
+        // "off" is what a daemon does anyway, and one from before #289 refuses a key that it does not know.
+        if pacing == .cauchy { dict["pacing"] = CommandPacing.Mode.cauchy.rawValue }
         if let before { dict["before"] = before.dictionary(isAfter: false) }
         if let after { dict["after"] = after.dictionary(isAfter: true) }
         return dict
@@ -59,6 +65,7 @@ extension ScriptStep: Decodable {
         case varName = "var"
         case ifExpression = "if"
         case onError
+        case pacing
         case before, after
     }
 
@@ -98,6 +105,13 @@ extension ScriptStep: Decodable {
         self.ifExpression = raw["if"]?.stringValue
         self.before = try raw["before"].map { try StepCheck($0, key: "before") }
         self.after = try raw["after"].map { try StepCheck($0, key: "after") }
+
+        if let given = raw["pacing"] {
+            guard let mode = given.stringValue.flatMap(CommandPacing.Mode.init(rawValue:)) else {
+                throw ScriptParseError.invalidStepSchema("'pacing' must be 'cauchy' or 'off'")
+            }
+            self.pacing = mode
+        }
 
         if let onErrRaw = raw["onError"]?.stringValue {
             guard let mode = OnErrorMode(rawValue: onErrRaw) else {
