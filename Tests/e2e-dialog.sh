@@ -307,7 +307,7 @@ steps = [{"cmd":"get title"}, {"cmd":"js", "args":["1+1"], "onError":"continue"}
 try:
     r = subprocess.run([binary, "exec", "--url", marker], input=json.dumps(steps),
                        text=True, capture_output=True, env=env, timeout=20)
-    assert r.returncode == 0, r.stderr
+    assert r.returncode == 1, (r.returncode, r.stderr)  # the js step fails (#558)
     rows = json.loads(r.stdout)
     assert rows[0]["status"] == "ok" and "Dialog Test Page" in rows[0]["value"], rows
     assert rows[1]["status"] == "error", rows

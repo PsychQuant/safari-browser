@@ -15,15 +15,11 @@ final class GlobalDialogProbeTests: XCTestCase {
 
     func testEveryBlockedGlobalReadHasABoundedCallerWait() {
         for operation in ["windows", "id", "role", "subrole", "children", "editable", "text", "title"] {
-            var p = DialogTreeScannerTests.dialog
-            p.delayedOperation = operation
-            p.delay = 0.25
-            let provider = p
-            let global = GlobalDialogProbe { provider }
-            let start = Date()
-            XCTAssertEqual(global.scan(budget: 0.02), .inspectionIncomplete, operation)
-            XCTAssertLessThan(Date().timeIntervalSince(start), 0.15, operation)
-            XCTAssertEqual(global.scan(), .inspectionIncomplete, "the same in-flight worker remains busy")
+            DialogTreeScannerTests.askWhileHeld(at: operation) { global, budget in
+                XCTAssertEqual(global.scan(budget: budget), .inspectionIncomplete, operation)
+            } then: { global in
+                XCTAssertEqual(global.scan(), .inspectionIncomplete, "the same in-flight worker remains busy")
+            }
         }
     }
 

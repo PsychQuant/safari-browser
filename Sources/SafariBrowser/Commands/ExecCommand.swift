@@ -9,6 +9,10 @@ struct ExecCommand: AsyncParsableCommand {
         Reads a JSON array of step objects from --script <path> or stdin and runs
         them serially with shared target resolution and variable capture.
 
+        Prints one JSON array with an entry for each step that was run or skipped.
+        A step that fails ends it, unless "onError": "continue" lets the script go
+        on. The exit code is not 0 when a step failed, in both cases.
+
         See the script-exec capability spec for the full schema.
         """
     )
@@ -46,6 +50,9 @@ struct ExecCommand: AsyncParsableCommand {
         }
     }
 
+    /// Test seam: what runs the steps of a script that the command line started.
+    @TaskLocal static var stepDispatcher: any StepDispatcher = SubprocessStepDispatcher()
+
     /// The part of `run()` after the script is read (#220). `viaDaemon` is the daemon request,
     /// injected so a test can see whether `run()` sends a script there or runs it locally.
     ///
@@ -70,26 +77,23 @@ struct ExecCommand: AsyncParsableCommand {
         viaDaemon: (ExecCommand, [ScriptStep]) async throws -> String?,
         note: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) },
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        stepDispatcher: any StepDispatcher = SubprocessStepDispatcher()
+        stepDispatcher: any StepDispatcher = Self.stepDispatcher
     ) async throws {
         let steps = try ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)
+        try Self.checkPacing(of: steps, environment: environment)
         var pinned = self
-        // The note of a read that failed is held back: on the daemon path the daemon makes one more attempt and
-        // speaks for itself (the note of a read that then succeeds would be untrue, and two notes would say one
-        // thing twice). It is written below, once, when the script runs step by step (verify round 2).
-        var pinNotes: [String] = []
+        // No note about a read that failed: the daemon makes one more attempt, and step by step each command makes its
+        // own. Whoever cannot read the id then says so; a note from here could be untrue by then (#377).
         if Self.usesExecLevelTarget(steps, marked: target.markTabResolved(env: environment) != .off) {
-            pinned.target = try await target.pinWindowAtStart(for: .stepsDecide, note: { pinNotes.append($0) })
+            pinned.target = try await target.pinWindowAtStart(for: .stepsDecide, note: { _ in })
         }
         let command = pinned
         let target = command.target
         if case .daemon(let parsed) = Self.route(
             source: source, maxSteps: maxSteps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn),
            let results = try await viaDaemon(command, parsed) {
-            print(results)
-            return
+            return try Self.finish(results)
         }
-        pinNotes.forEach(note)
 
         // Only the daemon wraps a whole run in the tab-ownership marker. A script that runs step by
         // step gets none around the run (the flags are not forwarded to a step's command; the
@@ -99,18 +103,33 @@ struct ExecCommand: AsyncParsableCommand {
         // never runs.
         if target.markTabResolved(env: environment) != .off,
            (try? ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)) != nil {
-            note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `safari-browser daemon stop` and then `safari-browser daemon start`), so no marker is applied around the run.\n")
+            note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process or has a `before` or an `after`, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `\(ProgramName.running) daemon stop` and then `\(ProgramName.running) daemon start`), so no marker is applied around the run.\n")
         }
         let interpreter = ScriptInterpreter(maxSteps: maxSteps, dispatcher: stepDispatcher)
         let results = try await interpreter.run(source: source, target: target)
-        printResults(results)
+        try Self.finish(StepResult.encodeArray(results))
+    }
+
+    /// A number that a paced step cannot use is an error before the first step, not when that step is reached (#289).
+    static func checkPacing(of steps: [ScriptStep], environment: [String: String]) throws {
+        guard steps.contains(where: { $0.pacing == .cauchy }) else { return }
+        _ = try CommandPacing(environment: environment.merging(CommandPacing.variables) { $1 }
+            .merging([CommandPacing.key: CommandPacing.Mode.cauchy.rawValue]) { $1 })
+    }
+
+    /// Prints the result array, and ends with an exit code that is not 0 when a step failed, whatever its `onError` said
+    /// (#558). The array has the reason, so nothing is said on stderr.
+    private static func finish(_ results: String) throws {
+        print(results)
+        if StepResult.hasError(in: results) { throw ExitCode.failure }
     }
 
     /// #354: whether anything in the run reads the exec-level target — the marker around a daemon run, or a step
     /// that names no target flag of its own and is not `documents` (which lists every tab).
     static func usesExecLevelTarget(_ steps: [ScriptStep], marked: Bool) -> Bool {
         marked || steps.contains { step in
-            step.cmd != "documents" && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
+            // A check of a `documents` step looks at a tab, though the step does not (#493).
+            (step.cmd != "documents" || step.before != nil || step.after != nil) && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
         }
     }
 
@@ -136,6 +155,10 @@ struct ExecCommand: AsyncParsableCommand {
     /// script whose steps would partially fail, or quietly differ, in the daemon path.
     static func allStepsRunInProcess(_ steps: [ScriptStep]) -> Bool {
         for step in steps {
+            // The daemon does not wait between the steps that it runs (#289).
+            if step.pacing == .cauchy { return false }
+            // An older daemon does not know the checks of a step, and none of them may be missed (#493).
+            if step.before != nil || step.after != nil { return false }
             // A step with an argument that begins with a variable has no shape until it runs
             // (`$code` may become `-1`), and a refusal at run time comes after earlier steps have
             // already run and cannot fall back — so such a step is not sent to the daemon (#220).
@@ -241,10 +264,5 @@ struct ExecCommand: AsyncParsableCommand {
             collected.append(chunk)
         }
         return String(data: collected, encoding: .utf8) ?? ""
-    }
-
-    private func printResults(_ results: [StepResult]) {
-        let json = StepResult.encodeArray(results)
-        print(json)
     }
 }

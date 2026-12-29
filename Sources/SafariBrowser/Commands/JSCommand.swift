@@ -33,6 +33,20 @@ struct JSCommand: AsyncParsableCommand {
         }
     }
 
+    /// What the code gives, as `run` would print it, for a caller in this process (#493); nil when the code took the page
+    /// to another address.
+    func value(of code: String) async throws -> String? {
+        try await PageVisibilityWatch.reading {
+            try await BlockingDialogGate.withSingleProbe { try await outcome(of: code) }
+        }
+    }
+
+    /// Where the notes of `value(of:)` go; stderr without it.
+    @TaskLocal static var note: (@Sendable (String) -> Void)?
+    private static func write(_ text: String) {
+        if let note { note(text) } else { FileHandle.standardError.write(Data(text.utf8)) }
+    }
+
     private func runCommand() async throws {
         let jsCode: String
         if let file {
@@ -45,6 +59,26 @@ struct JSCommand: AsyncParsableCommand {
             jsCode = code!
         }
 
+        // #82: the code navigated — reported, and there is no result. Printing nothing is right; writing
+        // nothing over a file the user named is too: `--output` used to truncate it to zero bytes and exit 0.
+        guard let result = try await outcome(of: jsCode) else {
+            if let output {
+                throw SafariBrowserError.appleScriptFailed(
+                    "The page navigated away while the code ran, so there is no result to write. \(output) was left as it was.")
+            }
+            return
+        }
+
+        if let output {
+            let path = (output as NSString).expandingTildeInPath
+            try result.write(toFile: path, atomically: true, encoding: .utf8)
+            FileHandle.standardError.write(Data("Written \(result.count) bytes to \(output)\n".utf8))
+        } else if !result.isEmpty {
+            print(result)
+        }
+    }
+
+    private func outcome(of jsCode: String) async throws -> String? {
         // Resolve once at the command boundary so (a) `--first-match`
         // multi-match fires its stderr warning at most once and (b)
         // downstream internal `doJavaScript` calls (store/read-length/
@@ -61,7 +95,8 @@ struct JSCommand: AsyncParsableCommand {
         // #255: the default path now needs one `do JavaScript` after the
         // anchor; `--large` / `--output` still issue several.
         try await BackgroundTabs.check(target, for: .changes)
-        let (initialTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
+        let (initialTarget, firstMatch, _) = target.resolveWithFirstMatch()
+        let warnWriter = Self.write
         let within = target.resolveProfile()
         let documentTarget = try await SafariBridge.resolveToAnchoredTarget(
             initialTarget,
@@ -69,6 +104,7 @@ struct JSCommand: AsyncParsableCommand {
             warnWriter: warnWriter,
             profile: within
         )
+        target.noteUnreadWindow(documentTarget)
         // #482: a window that Safari gives no id for is a number of Safari's own by now. The reads of the address would
         // count it within the profile once more.
         let profile: String?
@@ -76,35 +112,16 @@ struct JSCommand: AsyncParsableCommand {
         case .windowIndex, .windowTab: profile = nil
         default: profile = within
         }
-        let outcome: String?
         do {
             if large || output != nil {
-                outcome = try await runLargePath(jsCode, target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+                return try await runLargePath(jsCode, target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
             } else {
-                outcome = try await runNonLargePath(
+                return try await runNonLargePath(
                     jsCode, target: documentTarget, firstMatch: firstMatch,
                     warnWriter: warnWriter, profile: profile)
             }
         } catch let error as SafariBrowserError {
             throw Self.anchoredFailure(error, original: initialTarget, anchored: documentTarget)
-        }
-
-        // #82: the code navigated — reported, and there is no result. Printing nothing is right; writing
-        // nothing over a file the user named is too: `--output` used to truncate it to zero bytes and exit 0.
-        guard let result = outcome else {
-            if let output {
-                throw SafariBrowserError.appleScriptFailed(
-                    "The page navigated away while the code ran, so there is no result to write. \(output) was left as it was.")
-            }
-            return
-        }
-
-        if let output {
-            let path = (output as NSString).expandingTildeInPath
-            try result.write(toFile: path, atomically: true, encoding: .utf8)
-            FileHandle.standardError.write(Data("Written \(result.count) bytes to \(output)\n".utf8))
-        } else if !result.isEmpty {
-            print(result)
         }
     }
 
@@ -123,7 +140,7 @@ struct JSCommand: AsyncParsableCommand {
         anchored: SafariBridge.TargetDocument
     ) -> SafariBrowserError {
         switch anchored {
-        case .anchoredCurrentTab(let windowID, let tab, _):
+        case .anchoredCurrentTab(let windowID, let tab, let profile):
             // The current-tab guard trips as SB_TARGET_CHANGED; a closed tab or
             // window surfaces as -1719 / -1728. Both mean the anchored tab is
             // no longer where the command started.
@@ -137,6 +154,9 @@ struct JSCommand: AsyncParsableCommand {
                 // names the id, so the window is `window N` or `window id W`, not both forms.
                 let window = pinnedFrom.map { "window \($0.window)" } ?? "window id \(id)"
                 return .anchoredTargetChanged(target: "the current tab of \(window) (\(anchor))")
+            case .frontWindow where profile?.isEmpty == false:
+                // Another window can be in front of it.
+                return .anchoredTargetChanged(target: "the current tab of the front window of profile \"\(profile ?? "")\" (\(anchor))")
             default:
                 return .anchoredTargetChanged(target: "the front window's current tab (\(anchor))")
             }
@@ -435,7 +455,7 @@ struct JSCommand: AsyncParsableCommand {
     /// wrapper would have reported through are gone with the old document. Say
     /// so on stderr so stdout stays empty for scripts.
     static func reportNavigation(to url: String) {
-        FileHandle.standardError.write(Data(navigationNote(for: url).utf8))
+        write(navigationNote(for: url))
     }
 
     /// Pure message builder so the wording is testable without capturing stderr.
