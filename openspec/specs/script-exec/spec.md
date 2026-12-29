@@ -76,11 +76,11 @@ When a step declares `"var": "<name>"`, the command SHALL store the step's resul
 
 Two things are code, a closed list: each argument of a `js` step that is neither an option nor the value of an option (the value of `--url`, `--file` or `--output`, for example, is not code), and the value of `--js` of a `wait` step, also written `--js=…`. The command is read as it is dispatched, by the words of `cmd`: `js --large` and `js` with a space after it are `js`. A page decides what its title and its address say, so in code a captured value SHALL never become code by itself: `$name` SHALL be replaced by the value as a JSON string literal, quotes included. A captured number is a string there as well (`Number($n) + 1`).
 
-A `$name` in code SHALL stand where a value can stand, and a condition of `wait --js` that has a `$name` SHALL be an expression, because `wait` asks whether its value is true: one that is a statement, such as `return document.title !== $t`, one with a `;` behind it, or two lines that are not one expression SHALL fail in the same way (#500). A condition without a `$name` is sent as it is written. When it is inside a string, a template, a regular expression or a comment, or when the code does not parse with the value in its place (a missing `+`, as in `'a' $x`), the step SHALL fail with error code `referenceIsNotAValue` and SHALL NOT be dispatched, on both paths; the message SHALL say how to write it and SHALL NOT contain the captured text. In a template, `${$name}` is a place for a value.
+A `$name` in code SHALL stand where a value can stand, and a condition of `wait --js` that has a `$name` SHALL be an expression, because `wait` asks whether its value is true: one that is a statement, such as `return document.title !== $t`, one with a `;` behind it, two lines that are not one expression, or one whose parentheses are not in pairs, such as `$t); (1`, which closes the ones that `wait` puts around it (#514), SHALL fail in the same way (#500). A condition without a `$name` is not checked for that, one that has only `${raw:name}` neither: the captured text is put in and it is sent. When it is inside a string, a template, a regular expression or a comment, or when the code does not parse with the value in its place (a missing `+`, as in `'a' $x`), the step SHALL fail with error code `referenceIsNotAValue` and SHALL NOT be dispatched, on both paths; the message SHALL say how to write it, that a condition is an expression whose parentheses are in pairs, and SHALL NOT contain the captured text. In a template, `${$name}` is a place for a value.
 
 `${raw:name}` in code SHALL insert the captured text as it is, for a script that builds code on purpose. Text that comes from a page then runs as code. An unbound name is `undefinedVariable`, as for `$name`. In any other argument `${raw:name}` is plain text.
 
-A step runs as a command, and its parser reads an argument that begins with `-` as an option. So the words of a page SHALL NOT become an option (#492): when an argument that does not begin with `-` as it is written begins with `-` once its values are in it, the step SHALL fail with error code `valueReadAsOption` and SHALL NOT be dispatched. The message SHALL name the argument as it is written and SHALL NOT contain the captured text. Three things are not such a case, a closed list: `-` alone, which is a value for the parser; an argument after `--`, where everything is text; and code in which the value is a string literal, which begins with a quote. The exec-level target flags of a step with `--` SHALL be put in front of it. A `--` counts wherever it is written, in `args` or in `cmd` (`fill --`), and only for what follows it.
+A step runs as a command, and its parser reads an argument that begins with `-` as an option. So the words of a page SHALL NOT become an option (#492): when an argument that does not begin with `-` as it is written begins with `-` once its values are in it, the step SHALL fail with error code `valueReadAsOption` and SHALL NOT be dispatched. The message SHALL name the argument as it is written, SHALL say what to write instead, for a value (`--` in front) and for the value of an option (`--url=$v`), and SHALL NOT contain the captured text. Three things are not such a case, a closed list: `-` alone, which is a value for the parser; an argument after `--`, where everything is text; and code in which the value is a string literal, which begins with a quote. The exec-level target flags of a step with `--` SHALL be put in front of it. A `--` counts wherever it is written, in `args` or in `cmd` (`fill --`), and only for what follows it.
 
 #### Scenario: capture and reuse
 
@@ -148,8 +148,8 @@ A step runs as a command, and its parser reads an argument that begins with `-` 
 
 ##### Example: a condition that is not an expression
 
-- **GIVEN** the conditions `return document.title !== $t`, `document.title === $t;`, `var a = $t`, and `document.title` with `$t` on the next line
-- **WHEN** each is the value of `--js` of a `wait` step
+- **GIVEN** the conditions `return document.title !== $t`, `document.title === $t;`, `var a = $t`, `$t); (1`, `$t]; [1`, and `document.title` with `$t` on the next line
+- **WHEN** each is the value of `--js` of a `wait` step, with the option in `args` or in `cmd`
 - **THEN** the step fails with `referenceIsNotAValue` and is not sent
 - **AND** `document.title !== $t // changed` is sent
 
@@ -171,9 +171,10 @@ A step runs as a command, and its parser reads an argument that begins with `-` 
 
 ##### Example: a page that names an option
 
-- **GIVEN** a captured text `--js=ran = 1`, `--url=https://other.example/`, `-5` or `--`
-- **WHEN** a step has it as `$v` in `wait $v`, `fill "#field" $v`, `get text --url $v` or `click $none$v` with `none` empty, or as `${raw:v}` at the start of the code of a `js` step
+- **GIVEN** a captured text `--js=ran = 1`, `--url=https://other.example/`, `-7531` or `--`
+- **WHEN** a step has it as `$v` in `wait $v`, `fill "#field" $v`, `get text --url $v` or `click $none$v` with `none` empty, or as `${raw:v}` at the start of the code of a `js` step or alone behind `wait --js`
 - **THEN** the step fails with `valueReadAsOption`, and nothing of it is sent
+- **AND** the message has the argument as it was written, and nothing of the captured text
 
 ##### Example: after two dashes, and where it is no option
 
