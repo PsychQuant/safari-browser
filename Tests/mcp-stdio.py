@@ -174,6 +174,15 @@ class MCPStdioTests(unittest.TestCase):
         self.assertEqual(self.client.receive()['id'], 'after')
         self.client.send('tools/call', {'name': 'safari.wait', 'arguments': {'positionals': {'milliseconds': SLOW}}}, identifier='eof')
         self.assertEqual(self.client.close(), b'')  # it gives up after WAIT, long before the call would end
+    # spectra-scenario: mcp-cli-facade / The version of the server / the server that is started
+    def test_the_server_that_is_started_names_the_version_of_its_program(self):
+        version = subprocess.run([BIN, '--version'], capture_output=True, text=True, check=True, timeout=WAIT).stdout.strip()
+        self.assertTrue(version)
+        expected = {'name': 'safari-browser', 'version': version}
+        self.client.send('server/discover')
+        self.assertEqual(self.client.receive()['result']['_meta']['io.modelcontextprotocol/serverInfo'], expected)
+        self.client.send('initialize', {'protocolVersion': '2025-11-25', 'capabilities': {}, 'clientInfo': {'name': 'test', 'version': '1'}}, modern=False)
+        self.assertEqual(self.client.receive()['result']['serverInfo'], expected)
     def test_legacy_and_malformed_messages(self):
         self.client.send('initialize', {'protocolVersion': '2025-11-25', 'capabilities': {}, 'clientInfo': {'name': 'test', 'version': '1'}}, modern=False)
         self.assertEqual(self.client.receive()['result']['protocolVersion'], '2025-11-25')
