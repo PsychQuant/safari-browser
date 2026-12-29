@@ -557,10 +557,8 @@ class UnitRunnerTests(unittest.TestCase):
         finally: child.kill(); child.wait(); child.stdout.close(); os.close(passer.descriptor)
 
     def test_the_run_is_ended_when_its_reason_cannot_be_written(self):
-        class Closed:
-            def write(self,_): raise BrokenPipeError()
-            def flush(self): raise BrokenPipeError()
-        self.assertEqual(self.end(stderr=Closed())[0],-signal.SIGKILL)
+        reader,writer=os.pipe(); os.close(reader)
+        with open(writer,'w') as closed: self.assertEqual(self.end(stderr=closed)[0],-signal.SIGKILL)
 
     # spectra-scenario: unit-tests / The processes cannot be listed / ps fails
     def test_processes_that_cannot_be_listed_are_mentioned(self):
