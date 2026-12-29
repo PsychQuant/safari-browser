@@ -105,6 +105,7 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: document-listing / every read finds a tab or window gone
     func testAListThatKeepsChangingFailsAndSaysWhy() async throws {
         let flaky = FlakyListing(failures: SafariBridge.listingReadAttempts, error: Self.tabGone)
         do {
@@ -112,7 +113,7 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
             XCTFail("every read failed")
         } catch SafariBrowserError.appleScriptFailed(let message) {
             XCTAssertTrue(message.hasPrefix("Safari answered that a tab or window was not there on each of 3 reads"), message)
-            XCTAssertTrue(message.contains("If the same error comes back every time"), "the cause is not stated as known: \(message)")
+            XCTAssertTrue(message.contains("If the same error comes back every time, it can be a tab or window that Safari cannot read."), "the cause is not stated as known: \(message)")
             XCTAssertTrue(message.contains("Can’t get tab 12 of window 1"), "the last AppleScript error is kept: \(message)")
             XCTAssertTrue(message.hasSuffix("(-1719)"), message)
         }
@@ -138,6 +139,7 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
 
     /// Verify F1 of #389: the reads can fail for two reasons in one run. The error after the last read counts
     /// only the reads Safari answered "not there" on; it said "on each of 3 reads" whatever the others were.
+    // spectra-scenario: document-listing / the reads fail in two ways
     func testFailuresOfTwoKindsAreCountedByKind() async throws {
         let twice: Error? = nil
         let orders: [(failing: [Error?], notThere: Int, last: String)] = [
@@ -167,6 +169,7 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
 
     /// When the last read is the one that had a window twice, the error is the decoder's own, whatever the
     /// reads before it were; and reads of two kinds followed by a good one give the list.
+    // spectra-scenario: document-listing / the last read has one window at two positions
     func testTheLastReadDecidesTheErrorAndAGoodReadEndsTheReads() async throws {
         let twice: Error? = nil
         for failing in [[Self.tabGone, Self.tabGone, twice], [Self.tabGone, twice, twice]] {
@@ -190,6 +193,7 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
 
     /// A timeout or any other failure says nothing about a tab that went away; reading again would only
     /// make the user wait for the same failure several times.
+    // spectra-scenario: document-listing / a timeout is not read again
     func testAnyOtherFailureIsNotReadAgain() async throws {
         let others: [Error] = [
             SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)"),
@@ -209,6 +213,7 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The plain read, which the target resolvers use, is what it was: one read, and the error as it came.
+    // spectra-scenario: document-listing / a command that resolves a target reads once
     func testThePlainReadDoesNotReadAgain() async throws {
         let flaky = FlakyListing(failures: 1, error: Self.tabGone)
         do {
@@ -222,6 +227,7 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
 
     // MARK: - the two callers
 
+    // spectra-scenario: document-listing / a tab closes during the read
     func testDocumentsJSONSucceedsWhenATabClosesDuringTheRead() async throws {
         let flaky = FlakyListing(failures: 1, error: Self.tabGone)
         let output = try await drive(flaky) {
