@@ -66,6 +66,13 @@ Silent first-match behavior MAY be exposed as an opt-in through a `--first-match
 - **THEN** the command SHALL select the first matching tab deterministically
 - **AND** SHALL emit a stderr warning listing all matching tabs and indicating which was chosen
 
+
+<!-- @trace
+source: tab-targeting-v2
+updated: 2026-04-18
+code:
+-->
+
 ---
 ### Requirement: Focus-existing for known URLs
 
