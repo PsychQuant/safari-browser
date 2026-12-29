@@ -1,4 +1,5 @@
 import ArgumentParser
+import CoreGraphics
 import Foundation
 import XCTest
 @testable import SafariBrowser
@@ -153,14 +154,36 @@ final class DialogScopeTests: XCTestCase {
         XCTAssertEqual(scoped.pressed + all.pressed, [])
     }
 
+    /// A dialog that was closed between the look and the press did not change: there is none.
+    // spectra-scenario: scoped-dialog-inspection / The dialog is gone before the press / a dialog that is gone
+    func testADialogThatIsGoneBeforeThePressIsReportedAsGone() async {
+        var one = windows()
+        one.unreadableNodes = []
+        var gone = one
+        gone.nodes[1]!.children = []
+        for (args, says) in [(["--profile", "Work"], "no blocking dialog was found any more in the windows of profile \"Work\" — nothing was clicked"),
+                             (["--window-id", "42"], "no blocking dialog was found any more in Safari window id 42 — nothing was clicked"),
+                             ([], "no blocking dialog was found any more — nothing was clicked")] {
+            let refused = await run("dismiss", args, one, beforePress: gone)
+            XCTAssertTrue(refused.error?.contains(says) == true, "\(args): \(refused)")
+            XCTAssertTrue(refused.error?.contains(DialogListCommand.undetectedDialogGuidance) == true, "\(args): \(refused)")
+            for text in ["now reads", "no readable message", "Source Body", "dialog list"] { XCTAssertFalse(refused.error?.contains(text) == true, "\(args): \(refused)") }
+            XCTAssertEqual(refused.pressed, [], "\(args)")
+        }
+    }
+
     /// Behind a locked screen a window that Safari does not give is not missing.
     // spectra-scenario: scoped-dialog-inspection / A profile or a numbered window / a locked screen
     func testALockedScreenIsReportedBeforeAMissingWindow() async {
-        for args in [["--profile", "Play"], ["--window", "9"], ["--window", "9", "--profile", "Work"], ["--window-id", "42"]] {
+        for args in [["--profile", "Play"], ["--window", "9"], ["--window", "9", "--profile", "Work"], ["--window-id", "42"], []] {
             for command in ["list", "dismiss"] {
-                let locked = await run(command, args, session: ["CGSSessionScreenIsLocked": true])
-                XCTAssertEqual(locked.error, SafariBrowserError.guiSessionLocked.localizedDescription, "\(args)")
-                XCTAssertEqual(locked.pressed, [])
+                // The second one: another user is in front, or nobody is logged in.
+                for (session, error) in [(["CGSSessionScreenIsLocked": true], SafariBrowserError.guiSessionLocked),
+                                         ([kCGSessionOnConsoleKey as String: false], .guiSessionUnavailable), ([kCGSessionLoginDoneKey as String: false], .guiSessionUnavailable)] {
+                    let refused = await run(command, args, session: session)
+                    XCTAssertEqual(refused.error, error.localizedDescription, "\(command) \(args) \(session)")
+                    XCTAssertEqual(refused.pressed, [])
+                }
             }
         }
     }
@@ -184,7 +207,7 @@ final class DialogScopeTests: XCTestCase {
         moved.nodes[1]!.children = []
         let refused = await run("dismiss", ["--profile", "Work"], beforePress: moved)
         XCTAssertEqual(refused.pressed, [], "\(refused)")
-        XCTAssertTrue(refused.error?.contains("in another Safari window than the one it was read in") == true, "\(refused)")
+        XCTAssertTrue(refused.error?.contains("the dialog that is open now is in another Safari window than the one that was read") == true, "\(refused)")
         // None and two: all windows of the profile were looked at, and that is what is said.
         var none = after
         none.nodes[20]!.children = []

@@ -26,6 +26,7 @@ final class ScopedDialogCommandTests: XCTestCase {
         XCTAssertFalse(message.contains("dialog list again"))
         XCTAssertTrue(message.contains("--window-id"))
         XCTAssertTrue(message.contains("manually"))
+        XCTAssertTrue(message.contains("Safari does not expose every dialog"))
         XCTAssertTrue(message.contains("with the same `--profile` in both commands if one was given"))
     }
 
