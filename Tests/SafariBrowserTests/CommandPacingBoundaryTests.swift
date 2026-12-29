@@ -76,6 +76,7 @@ final class CommandPacingBoundaryTests: XCTestCase, @unchecked Sendable {
         XCTAssertLessThan(elapsed, 3, "Small configured waits must remain bounded")
     }
 
+    // spectra-scenario: command-pacing / Help remains available
     func testHelpRemainsAvailableWithInvalidPolicy() async {
         let result = await run(["SAFARI_BROWSER_PACING": "owned-invalid-value"], arguments: ["history", "--help"])
         XCTAssertEqual(result.0, 0)
