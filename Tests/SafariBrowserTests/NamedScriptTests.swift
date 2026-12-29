@@ -731,6 +731,8 @@ final class NamedScriptTests: XCTestCase {
         XCTAssertEqual(sink.all, ["JavaScript error: (secret)"])
         let many = ScriptSecrets((16..<48).map { String(repeating: "a", count: $0) })
         XCTAssertEqual(many.redacted("b" + String(repeating: "a", count: 300_000) + "b"), "b(secret)b")
+        XCTAssertEqual(ScriptSecrets(["ab", "ba"]).redacted(String(repeating: "ab", count: 200_000) + "c"), "(secret)c")
+        XCTAssertEqual(ScriptSecrets(["ab"]).redacted("éab"), "é(secret)")
         XCTAssertEqual(ScriptSecrets(["pa?s", "s#x"]).redactedInAddress("https://a.example/pa?s#x/y"), "https://a.example/(secret)?/y")
     }
 

@@ -75,28 +75,31 @@ struct ScriptSecrets: Sendable {
     /// other, the first could take the beginning of the next, and the rest of that one stayed (#581).
     private func replaced(_ text: String, with mark: (ArraySlice<UInt8>) -> String) -> String {
         let bytes = Array(text.utf8)
-        var places: [Range<Int>] = []
+        // For each place the length of the longest form that begins there. A list of the places can be far longer than the text.
+        var lengths: [UInt32] = []
         bytes.withUnsafeBytes { whole in
             guard let start = whole.baseAddress else { return }
             for form in shown {
-                let form = Array(form.utf8), before = places.count
+                let form = Array(form.utf8)
                 var at = 0
                 while at < whole.count, let found = memmem(start + at, whole.count - at, form, form.count) {
-                    let first = found - UnsafeMutableRawPointer(mutating: start)
-                    // Merged at once: of `aa` in a long row of `a` there would be a place for each letter.
-                    if places.count > before, let last = places.last, first < last.upperBound { places[places.count - 1] = last.lowerBound..<(first + form.count) } else { places.append(first..<(first + form.count)) }
+                    if lengths.isEmpty { lengths = .init(repeating: 0, count: whole.count) }
+                    let first = UnsafeRawPointer(found) - start
+                    lengths[first] = max(lengths[first], UInt32(clamping: form.count))
                     at = first + 1
                 }
             }
         }
-        guard !places.isEmpty else { return text }
-        var merged: [Range<Int>] = []
-        for place in places.sorted(by: { ($0.lowerBound, $1.upperBound) < ($1.lowerBound, $0.upperBound) }) {
-            if let last = merged.last, place.lowerBound < last.upperBound { merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, place.upperBound) } else { merged.append(place) }
+        guard !lengths.isEmpty else { return text }
+        var out: [UInt8] = [], at = 0
+        while at < bytes.count {
+            guard lengths[at] > 0 else { out.append(bytes[at]); at += 1; continue }
+            let first = at
+            var end = at
+            repeat { end = max(end, at + Int(lengths[at])); at += 1 } while at < end
+            out += Array(mark(bytes[first..<end]).utf8)
         }
-        var out: [UInt8] = [], end = 0
-        for place in merged { out += bytes[end..<place.lowerBound]; out += Array(mark(bytes[place]).utf8); end = place.upperBound }
-        return String(decoding: out + bytes[end...], as: UTF8.self)
+        return String(decoding: out, as: UTF8.self)
     }
 
     /// An address is shown up to its first `?` or `#`. When that is in a secret, the text without the secret has to have it

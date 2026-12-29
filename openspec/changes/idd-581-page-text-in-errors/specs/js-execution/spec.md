@@ -33,7 +33,7 @@ The texts of the tool in the same error, such as the hint about `eval()`, SHALL 
 ##### Example: what a command prints
 
 - **WHEN** the code of `js` or `js --large` answers with such a text
-- **THEN** stdout has it as the code gave it, character by character
+- **THEN** stdout has it as the code gave it, character by character, and the line end behind it as before
 
 ##### Example: a text that is shown twice
 
