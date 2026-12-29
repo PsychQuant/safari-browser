@@ -662,8 +662,9 @@ final class URLTextTests: XCTestCase {
                 #"return .url(src, page: SourcePage(url: obj["page"] as? String ?? "", userAgent: obj["agent"] as? String ?? ""))"#,
                 "let urls = window?.tabs.sorted { $0.tabIndex < $1.tabIndex }.map(\\.url)",
                 // The tab that `--mark-tab` marked is looked for by the address it had (#476).
-                "marked.url = JSWrapper.splitCapturedURL(reply).url",
-                "where index + 1 != place && (url == marked.url || matcher?.matches(url) == true) {",
+                "(marked.url, marked.isMarked) = (said.url, !said.output.isEmpty)",
+                "for (index, url) in urls.enumerated() where index + 1 != place.tab && (place.matcher?.matches(url) ?? (url == marked.url)) {",
+                "where index + 1 != place.tab && (url == marked.url || place.matcher?.matches(url) == true) {",
                 "self.index = index; self.title = title; self.url = url; self.windowID = windowID",
                 "self.url = url", "url: tab.url,", "for tab in window.tabs where matcher.matches(tab.url) {", "url: tab.url,",
                 "address: match.url", "for tab in window.tabs where matcher.matches(tab.url) {", "address: first.tab.url",

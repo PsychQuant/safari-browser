@@ -9,6 +9,10 @@ struct ExecCommand: AsyncParsableCommand {
         Reads a JSON array of step objects from --script <path> or stdin and runs
         them serially with shared target resolution and variable capture.
 
+        Prints one JSON array with an entry for each step that was run or skipped.
+        A step that fails ends it, unless "onError": "continue" lets the script go
+        on. The exit code is not 0 when a step failed, in both cases.
+
         See the script-exec capability spec for the full schema.
         """
     )
@@ -76,11 +80,7 @@ struct ExecCommand: AsyncParsableCommand {
         stepDispatcher: any StepDispatcher = Self.stepDispatcher
     ) async throws {
         let steps = try ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)
-        // A number that a paced step cannot use is an error before the first step, not when that step is reached (#289).
-        if steps.contains(where: { $0.pacing == .cauchy }) {
-            _ = try CommandPacing(environment: environment.merging(CommandPacing.variables, uniquingKeysWith: { _, own in own })
-                .merging([CommandPacing.key: CommandPacing.Mode.cauchy.rawValue], uniquingKeysWith: { _, own in own }))
-        }
+        try Self.checkPacing(of: steps, environment: environment)
         var pinned = self
         // The note about a read that failed is not written: the daemon makes one more attempt, and step by step each
         // command makes its own. Whoever cannot read the id then says so; that note could be untrue by then (#377).
@@ -93,8 +93,7 @@ struct ExecCommand: AsyncParsableCommand {
         if case .daemon(let parsed) = Self.route(
             source: source, maxSteps: maxSteps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn),
            let results = try await viaDaemon(command, parsed) {
-            print(results)
-            return
+            return try Self.finish(results)
         }
 
         // What stays true when the attempt of a step succeeds: the steps do not share it (#563).
@@ -110,11 +109,25 @@ struct ExecCommand: AsyncParsableCommand {
         // never runs.
         if target.markTabResolved(env: environment) != .off,
            (try? ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)) != nil {
-            note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `\(ProgramName.running) daemon stop` and then `\(ProgramName.running) daemon start`), so no marker is applied around the run.\n")
+            note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process or has a `before` or an `after`, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `\(ProgramName.running) daemon stop` and then `\(ProgramName.running) daemon start`), so no marker is applied around the run.\n")
         }
         let interpreter = ScriptInterpreter(maxSteps: maxSteps, dispatcher: stepDispatcher)
         let results = try await interpreter.run(source: source, target: target)
-        printResults(results)
+        try Self.finish(StepResult.encodeArray(results))
+    }
+
+    /// A number that a paced step cannot use is an error before the first step, not when that step is reached (#289).
+    static func checkPacing(of steps: [ScriptStep], environment: [String: String]) throws {
+        guard steps.contains(where: { $0.pacing == .cauchy }) else { return }
+        _ = try CommandPacing(environment: environment.merging(CommandPacing.variables) { $1 }
+            .merging([CommandPacing.key: CommandPacing.Mode.cauchy.rawValue]) { $1 })
+    }
+
+    /// Prints the result array, and ends with an exit code that is not 0 when a step failed, whatever its `onError` said
+    /// (#558). The array has the reason, so nothing is said on stderr.
+    private static func finish(_ results: String) throws {
+        print(results)
+        if StepResult.hasError(in: results) { throw ExitCode.failure }
     }
 
     /// Of the steps with the exec-level target, `documents` lists every tab, a `wait` for a time alone asks Safari for
@@ -132,7 +145,8 @@ struct ExecCommand: AsyncParsableCommand {
     /// that names no target flag of its own and is not `documents` (which lists every tab).
     static func usesExecLevelTarget(_ steps: [ScriptStep], marked: Bool) -> Bool {
         marked || steps.contains { step in
-            step.cmd != "documents" && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
+            // A check of a `documents` step looks at a tab, though the step does not (#493).
+            (step.cmd != "documents" || step.before != nil || step.after != nil) && !CommandDispatch.namesTarget(cmd: step.cmd, args: step.args)
         }
     }
 
@@ -160,6 +174,8 @@ struct ExecCommand: AsyncParsableCommand {
         for step in steps {
             // The daemon does not wait between the steps that it runs (#289).
             if step.pacing == .cauchy { return false }
+            // An older daemon does not know the checks of a step, and none of them may be missed (#493).
+            if step.before != nil || step.after != nil { return false }
             // A step with an argument that begins with a variable has no shape until it runs
             // (`$code` may become `-1`), and a refusal at run time comes after earlier steps have
             // already run and cannot fall back — so such a step is not sent to the daemon (#220).
@@ -265,10 +281,5 @@ struct ExecCommand: AsyncParsableCommand {
             collected.append(chunk)
         }
         return String(data: collected, encoding: .utf8) ?? ""
-    }
-
-    private func printResults(_ results: [StepResult]) {
-        let json = StepResult.encodeArray(results)
-        print(json)
     }
 }

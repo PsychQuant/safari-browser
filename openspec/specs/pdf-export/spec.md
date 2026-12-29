@@ -7,7 +7,7 @@ Define native Safari PDF export, shared file-dialog navigation, explicit overwri
 ## Requirements
 
 ### Requirement: Export page as PDF
-The PDF command SHALL export through one native script to a unique private staging `.pdf` path, using the same shared navigation generator as upload. It SHALL use clipboard path entry with restoration, named enabled initial confirmation without Return fallback, and polling under one shared deadline. Upload's default navigation behavior SHALL remain unchanged.
+The PDF command SHALL export through one native script to a unique private staging `.pdf` path, using the same shared navigation generator as upload. It SHALL use clipboard path entry with restoration as "Upload file via file dialog" of `file-upload` says, also what is said when the script is stopped before that (#549), named enabled initial confirmation without Return fallback, and polling under one shared deadline. Upload's default navigation behavior SHALL remain unchanged.
 
 The command SHALL observe native sheet closure and verify a complete independent PDF snapshot before atomically publishing to the effective destination. No extension SHALL resolve to `.pdf`; an explicit extension SHALL be preserved. Success SHALL identify the actual published path, not merely indicate that Save was dispatched.
 
@@ -36,6 +36,7 @@ The runner SHALL retain bounded escaped action traces after the subprocess compl
 - **THEN** the command atomically replaces the validated destination entry
 - **AND** Safari does not write directly to the published inode
 
+---
 ### Requirement: PDF export command accepts full TargetOptions
 
 The `pdf` command SHALL accept `--url <pattern>`, `--window <n>`, `--tab <n>`, and `--document <n>` targeting flags in addition to the existing `--allow-hid` requirement. When targeting flags are supplied, the system SHALL resolve the target to a physical window index via the native path resolver, switch to the target tab if needed, raise that window to the front, and dispatch the PDF file-dialog keystroke sequence against the resolved window.

@@ -364,5 +364,7 @@ final class SelfUpdateStrictnessTests: XCTestCase {
         XCTAssertEqual(SelfUpdateRunner.shellWord("a b"), "'a b'")
         XCTAssertEqual(SelfUpdateRunner.shellWord("it's"), "'it'\\''s'")
         XCTAssertEqual(SelfUpdateRunner.shellWord("x\ny"), "'x y'")
+        // A `'` with a combining mark is one character for Swift, and two for the shell.
+        XCTAssertEqual(Array(SelfUpdateRunner.shellWord("x'\u{301};").unicodeScalars), Array("'x'\\''\u{301};'".unicodeScalars))
     }
 }

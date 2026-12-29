@@ -110,7 +110,9 @@ final class FakePage: @unchecked Sendable {
         beforeRun?(appleScript)
         lock.lock(); sent.append(appleScript); lock.unlock()
         guard let js = Self.javaScript(in: appleScript) else {
-            // not a `do JavaScript` script (a target read, an anchor): nothing the page can answer
+            // The page is the only tab of the window in front.
+            if appleScript == SafariBridge.windowAnchorScript(index: 1) { return "1\u{1D}1" }
+            // not a `do JavaScript` script (a target read): nothing the page can answer
             return ""
         }
         var answer = forced?(js) ?? lock.withLock { run(js) }

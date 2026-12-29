@@ -113,7 +113,7 @@ struct PdfCommand: AsyncParsableCommand {
                 PdfCommand.exportScript(path: stagingPath, windowIndex: resolved.windowIndex, timeout: remaining),
                 timeout: remaining)
         } catch {
-            FileHandle.standardError.write(Data("PDF native export failed; inspect Safari and cancel any remaining save dialog before retrying. If the process was interrupted, the clipboard may need restoration.\n".utf8))
+            FileHandle.standardError.write(Data("PDF native export failed; inspect Safari and cancel any remaining save dialog before retrying.\n".utf8))
             throw error
         }
     }

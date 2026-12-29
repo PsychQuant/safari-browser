@@ -12,6 +12,9 @@ struct ScriptStep: Equatable {
     var onError: OnErrorMode
     /// The pacing of this step (#289); nil for that of the run.
     var pacing: CommandPacing.Mode?
+    /// #493: what has to be true before the step runs, and after it ran.
+    var before: StepCheck?
+    var after: StepCheck?
 
     enum OnErrorMode: String, Equatable {
         case abort
@@ -49,6 +52,8 @@ extension ScriptStep {
         if let ifExpression = ifExpression { dict["if"] = ifExpression }
         // "off" is what a daemon does anyway, and one from before #289 refuses a key that it does not know.
         if pacing == .cauchy { dict["pacing"] = CommandPacing.Mode.cauchy.rawValue }
+        if let before { dict["before"] = before.dictionary(isAfter: false) }
+        if let after { dict["after"] = after.dictionary(isAfter: true) }
         return dict
     }
 }
@@ -61,6 +66,7 @@ extension ScriptStep: Decodable {
         case ifExpression = "if"
         case onError
         case pacing
+        case before, after
     }
 
     init(from decoder: Decoder) throws {
@@ -97,6 +103,8 @@ extension ScriptStep: Decodable {
 
         self.varName = raw["var"]?.stringValue
         self.ifExpression = raw["if"]?.stringValue
+        self.before = try raw["before"].map { try StepCheck($0, key: "before") }
+        self.after = try raw["after"].map { try StepCheck($0, key: "after") }
 
         if let given = raw["pacing"] {
             guard let mode = given.stringValue.flatMap(CommandPacing.Mode.init(rawValue:)) else {

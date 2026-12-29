@@ -103,6 +103,38 @@ actor VariableStore {
         return false
     }
 
+    /// What stands in front of the first `$name` whose name is not one of `names`; the whole text when there is none (#493).
+    static func part(of input: String, before names: Set<String>) -> String {
+        let chars = Array(input)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "$" { i += 2; continue }
+            guard let (name, end) = reference(in: chars, at: i) else { i += 1; continue }
+            if !names.contains(name) { return String(chars[..<i]) }
+            i = end
+        }
+        return input
+    }
+
+    /// The names of the `$name` and `${raw:name}` references of a text (#493).
+    static func references(in input: String) -> [String] { scan(input).map(\.name) }
+
+    /// The names of the `${raw:name}` references alone.
+    static func rawReferences(in input: String) -> [String] { scan(input).filter(\.isRaw).map(\.name) }
+
+    private static func scan(_ input: String) -> [(name: String, isRaw: Bool)] {
+        let chars = Array(input)
+        var names: [(name: String, isRaw: Bool)] = [], i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "$" { i += 2; continue }
+            let plain = reference(in: chars, at: i)
+            guard let (name, end) = plain ?? ScriptCode.rawReference(in: chars, at: i) else { i += 1; continue }
+            names.append((name, plain == nil))
+            i = end
+        }
+        return names
+    }
+
     private static func isIdentStart(_ c: Character) -> Bool {
         c.isLetter || c == "_"
     }
@@ -123,6 +155,8 @@ enum ScriptDispatchError: Error, Equatable {
     case unsupportedArguments(String)
     /// #286: a `$name` in the code of a `js` step that stands where no value can stand.
     case referenceIsNotAValue(String)
+    /// #493: a secret in a step that has to run in a process of its own, and why it has to.
+    case secretInAnArgument(String)
     /// #492: a captured value that begins with `-`, where the step's command would read it as an option.
     case valueReadAsOption(String)
 
@@ -133,6 +167,7 @@ enum ScriptDispatchError: Error, Equatable {
         case .unsupportedInExec: return "unsupportedInExec"
         case .unsupportedArguments: return "unsupportedArguments"
         case .referenceIsNotAValue: return "referenceIsNotAValue"
+        case .secretInAnArgument: return "secretInAnArgument"
         case .valueReadAsOption: return "valueReadAsOption"
         }
     }
@@ -146,6 +181,8 @@ enum ScriptDispatchError: Error, Equatable {
         case .unsupportedArguments(let cmd):
             return "step '\(cmd)' is not one the in-process dispatcher runs exactly as the CLI command would (its arguments are not a shape it honours); "
                 + "run the script without the daemon (the same script then runs each step as its own command)"
+        case .secretInAnArgument(let why):
+            return "there is a secret in the arguments, so this was not run: \(why)"
         case .referenceIsNotAValue(let name):
             return "$\(name) is a string in code (a `js` step, `wait --js`), quotes included, and here it is inside a string, a template, a regular expression or a comment, "
                 + "or the code does not parse. Write 'Title: ' + $\(name) instead of 'Title: $\(name)'. ${raw:\(name)} inserts the text as it is; "
