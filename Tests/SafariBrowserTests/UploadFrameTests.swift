@@ -10,18 +10,19 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
     /// A page with one frame (`iframe.picker`) and one file field in it, each with its own constructors, so a
     /// test can tell which realm made the file. `log` records the events of the field.
     private static let page = """
-        var log = [];
+        var log = [], realms = [];
         function realm(name) {
           var w = { name: name };
           w.Uint8Array = Uint8Array;
           w.Blob = function(parts, o) { this.realm = name; this.bytes = parts[0]; this.type = o.type; };
           w.File = function(parts, n, o) { this.realm = name; this.name = n; this.type = o.type; this.size = parts[0].bytes.length; };
           w.DataTransfer = function() { var files = []; this.files = files; this.items = { add: function(f) { files.push(f); } }; };
-          w.Event = function(type, o) { this.type = type; this.bubbles = o.bubbles; };
+          w.Event = function(type, o) { this.realm = name; this.type = type; this.bubbles = o.bubbles; };
           return w;
         }
         function field(type) {
           return { tagName: 'INPUT', localName: 'input', namespaceURI: 'http://www.w3.org/1999/xhtml', type: type, files: [], dispatchEvent: function(e) {
+            realms.push(e.realm);
             log.push(e.type + (e.bubbles ? ':' : '(does not bubble):') + (this.files[0] ? this.files[0].realm + '/' + this.files[0].name + '/' + this.files[0].size + '/' + this.files[0].type : 'empty'));
             if (e.type === 'change') this.files = [];
           } };
@@ -72,6 +73,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         do { try await upload("input[type=file]", frame: "iframe.picker", page: page) } catch { _ = err.stop(); throw error }
         XCTAssertEqual(err.stop(), "Gave a'b.pdf (5 bytes) to input[type=file] in the frame iframe.picker. Look at the page to see what it did with the file.\n")
         XCTAssertEqual(page.evaluate("log.join(' ')"), "input:frame/a'b.pdf/5/application/pdf change:frame/a'b.pdf/5/application/pdf")
+        XCTAssertEqual(page.evaluate("realms.join(' ')"), "frame frame", "the frame's own Event makes both events")
         XCTAssertEqual(page.evaluate("fields['input[type=file]'][0].files.length"), "0", "the page took the file and emptied the field")
         XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "the chunks are removed")
     }
@@ -287,7 +289,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
                     XCTAssertEqual(said.contains("File is 6.0 MB"), megabytes == 6 && readable, "\(what): \(said)")
                     XCTAssertFalse(said.contains("--native"), "\(what): \(said)")
                     XCTAssertEqual(failure.contains("capped at 10 MB (file is 11.0 MB)"), megabytes == 11, "\(what): \(failure)")
-                    XCTAssertEqual(failure.contains("safari-browser upload --native"), megabytes == 11 && !options.contains("--frame"), "\(what): \(failure)")
+                    XCTAssertEqual(failure.contains("again with --native"), megabytes == 11 && !options.contains("--frame"), "\(what): \(failure)")
                 }
             }
         }
@@ -303,32 +305,20 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         // Nor is a file dialog advised where the file still goes through JavaScript: it takes the person's screen (#494).
         XCTAssertEqual(try inPage.jsSizeNotice(size: 6 * 1_048_576), slow)
         XCTAssertThrowsError(try inFrame.jsSizeNotice(size: 11 * 1_048_576)) {
-            XCTAssertTrue("\($0)".contains("--native cannot reach a field inside a frame") && !"\($0)".contains("safari-browser upload --native"), "\($0)")
+            XCTAssertTrue("\($0)".contains("--native cannot reach a field inside a frame") && !"\($0)".contains("again with --native"), "\($0)")
         }
-        XCTAssertThrowsError(try inPage.jsSizeNotice(size: 11 * 1_048_576)) { XCTAssertTrue("\($0)".contains("safari-browser upload --native"), "\($0)") }
+        XCTAssertThrowsError(try inPage.jsSizeNotice(size: 11 * 1_048_576)) { XCTAssertTrue("\($0)".contains("again with --native"), "\($0)") }
     }
 
-    /// The command that the error suggests is copied into a shell, with whatever the file is called.
-    // spectra-scenario: file-upload / A command that an error suggests / a name with quotes and a command in it
-    // spectra-scenario: file-upload / A command that an error suggests / names that a reader of whole characters gets wrong
-    func testTheSuggestedCommandNamesTheFileAndNothingElse() async throws {
-        func suggested(_ selector: String, _ path: String) throws -> String {
-            var text = ""
-            XCTAssertThrowsError(try UploadCommand.parse(["--", selector, path]).jsSizeNotice(size: 11 * 1_048_576)) { text = "\($0)" }
-            return try XCTUnwrap(text.split(separator: "\n").first { $0.contains("safari-browser upload --native") }).trimmingCharacters(in: .whitespaces)
+    /// Every flag of the call stays: a command that is written out would leave out what the person gave (#474).
+    // spectra-scenario: file-upload / A file above the limit names the way out / the same command with --native
+    func testTheAdviceForABigFileIsTheSameCommandWithNative() throws {
+        for (flags, advice) in [(["--profile", "Work", "--window-id", "7"], "run the same command again with --native, which takes the same targeting flags."),
+                                (["--js", "--url", "x.example"], "run the same command again with --native in the place of --js, which takes the same targeting flags.")] {
+            XCTAssertThrowsError(try UploadCommand.parse(flags + ["input", "/no/such/f.bin"]).jsSizeNotice(size: 11 * 1_048_576)) {
+                XCTAssertTrue("\($0)".contains(advice) && !"\($0)".contains("safari-browser upload"), "\($0)")
+            }
         }
-        let selector = #"input[name="f"]"#
-        for path in ["/no/such/a b.bin", #"/no/such/$(printf x)`printf y`"z"'\.bin"#, "/no/such/'", "/no/such/報告.bin", "-big.bin", "/no/such/x'\u{301};echo INJECTED;'", "/no/such/'\u{FF9E}"] {
-            let line = try suggested(selector, path)
-            let words = line.replacingOccurrences(of: "PATTERN", with: "example.com").dropFirst("safari-browser ".count)
-            let read = try await SafariBridge.runShell("/bin/sh", ["-c", "for w in \(words); do printf '%s\\n' \"$w\"; done"]).components(separatedBy: "\n")
-            XCTAssertEqual(read.map { Array($0.utf8) }, ["upload", "--native", "--url", "example.com", "--", selector, path].map { Array($0.utf8) }, line)
-            // The command takes them for what they are, also a name that looks like an option.
-            let again = try UploadCommand.parse(Array(read.dropFirst()))
-            XCTAssertEqual([again.selector, again.filePath], [selector, path])
-        }
-        XCTAssertEqual(try suggested("input", "/no/such/a\nb.bin"), "safari-browser upload --native --url PATTERN -- 'input' FILE")
-        XCTAssertEqual(try suggested("input,\nselect", "/no/such/a.bin"), "safari-browser upload --native --url PATTERN -- SELECTOR '/no/such/a.bin'")
     }
 
     /// The size is that of the file that is read. A link can be pointed at another one after it was checked.

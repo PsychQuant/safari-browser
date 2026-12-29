@@ -639,6 +639,30 @@ final class PDFCacheSafetyTests: XCTestCase {
         }
     }
 
+    /// When Safari gives no id for a window, the read names it by its position, and that position is the one that was found.
+    func testAWindowWithoutAnIdIsReadAtItsPosition() async throws {
+        let listing = FakeEnumeration.sourceForm([.titledTabs(id: nil, profile: nil, urls: ["https://e.org/plain.pdf"]),
+                                                  .titledTabs(id: nil, profile: "Work", urls: ["https://e.org/x", "https://e.org/work.pdf"])])
+        for target in [SafariBridge.TargetDocument.urlMatch(.contains("work")), .documentIndex(3)] {
+            let reads = WaitScripts()
+            _ = try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    guard script.contains("set _url to") else { return listing }
+                    reads.add(script)
+                    return "uhttps://e.org/work.pdf\nWork"
+                }) { try await SafariBridge.getCurrentURLAndProfilePrefix(target: target, firstMatch: false, warnWriter: nil) }
+            }
+            XCTAssertEqual(reads.all.count, 1, "\(target)")
+            XCTAssertTrue(reads.all.allSatisfy { $0.contains("window 2") && !$0.contains("window 1") && !$0.contains("window id") }, "\(target): \(reads.all)")
+        }
+    }
+
+    private final class WaitScripts: @unchecked Sendable {
+        private let lock = NSLock(); private var scripts: [String] = []
+        func add(_ script: String) { lock.withLock { scripts.append(script) } }
+        var all: [String] { lock.withLock { scripts } }
+    }
+
     // spectra-scenario: pdf-cache / the window of the tab looks like a named profile's / how the window is read
     // spectra-scenario: pdf-cache / the window of the tab looks like a named profile's / a tab without an address
     func testTheAddressAndTheNameOfTheWindowAreReadInOneScript() async throws {

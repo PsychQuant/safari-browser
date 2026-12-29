@@ -84,6 +84,10 @@ final class SaveImageAddressTests: XCTestCase {
             } catch { XCTAssertTrue(fails && error is Failure, "\(error)") }
             XCTAssertEqual(notes, asked && fails ? ["save-image: the address that failed: https://cdn.example/x?sig=1\n"] : [])
         }
+        do {
+            try await SaveImageCommand.sayingTheAddress("https://cdn.example/x", onFailure: true, note: { XCTFail($0) }) { throw CancellationError() }
+            XCTFail("cancelled")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
     }
 
     func testEveryErrorWithAnAddressShortensIt() {

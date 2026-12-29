@@ -90,9 +90,11 @@ enum ProfileWindow {
         let (now, sleep) = (surroundings.now, surroundings.sleep)
         try surroundings.session.requireAvailable()
         let listed = try await SafariBridge.listAllWindowsRereadingOnChange()
-        let before = Set(listed.compactMap(\.windowID))
-        // A window whose id could not be read now would look new later.
-        guard before.count == listed.count else { throw Failure.unread }
+        // A window whose id could not be read now would look new later, as would one that opened while they were listed:
+        // the ids are asked for once more, in one Apple event, and nothing but the press comes after it.
+        guard Set(listed.compactMap(\.windowID)).count == listed.count,
+              let asked = WindowChoice.ids(in: try await SafariBridge.runAppleScript(WindowChoice.idsScript)) else { throw Failure.unread }
+        let before = Set(listed.compactMap(\.windowID)).union(asked)
         try surroundings.session.requireAvailable() // listing takes time
         warn(warning)
         var candidate: Int?, search = Search(profile: profile, before: listed.filter { $0.profile == profile }.compactMap(\.windowID))

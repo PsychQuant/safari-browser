@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import SafariBrowser
 
@@ -50,6 +51,21 @@ final class ProcessOriginTests: XCTestCase {
         process.waitUntilExit()
         XCTAssertTrue(text.contains("Signature of this binary:") && text.contains("safari-browser (\(process.processIdentifier)) — this process"), text)
         XCTAssertTrue(text.contains("(\(getpid()))"), "this test started it: \(text)")
+        let program = SetupCommand.resolvedBinaryPath(executableURL: process.executableURL, argv0: nil)
+        XCTAssertTrue(text.contains("This program:\n  \(program)\n"), "\(program) is not in \(text)")
+    }
+
+    /// Of two real files: one that Apple signed, and the program as `swift build` leaves it, signed ad hoc by the linker.
+    func testTheSignatureOfAFileIsRead() throws {
+        func signature(_ url: URL) throws -> ProcessOrigin.Signature {
+            var code: SecStaticCode?
+            XCTAssertEqual(SecStaticCodeCreateWithPath(url as CFURL, [], &code), errSecSuccess)
+            return try XCTUnwrap(ProcessOrigin.signature(of: XCTUnwrap(code)))
+        }
+        let apple = try signature(URL(fileURLWithPath: "/bin/ls"))
+        XCTAssertEqual(apple.identifier, "com.apple.ls"); XCTAssertFalse(apple.isAdHoc)
+        let built = try signature(Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("safari-browser"))
+        XCTAssertTrue(built.isAdHoc); XCTAssertNil(built.team); XCTAssertEqual(built.identifier?.hasSuffix("safari-browser"), true, "\(built)")
     }
 
     func testThisProcessAndTheOneThatStartedItAreRead() throws {

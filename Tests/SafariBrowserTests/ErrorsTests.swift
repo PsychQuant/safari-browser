@@ -269,6 +269,24 @@ final class ErrorsTests: XCTestCase {
                       "Expected valid-range hint, got: \(description)")
     }
 
+    /// The commands that these two errors suggest are copied into a shell, with whatever the selector is.
+    // spectra-scenario: screenshot / A command that an error suggests / a selector with quotes and a command in it
+    func testTheSuggestedCommandsHaveTheCodeAsOneWord() async throws {
+        for selector in [#"input[name="f"] $(printf x)`printf y`'\"#, "x'\u{301};echo INJECTED;'", "'\u{FF9E}", "@e3"] {
+          for (error, code) in [
+            (SafariBrowserError.elementZeroSize(selector: selector), "getComputedStyle(\(selector.resolveRefJS)).display"),
+            (.elementOutsideViewport(selector: selector, rect: .zero, viewport: .zero), "\(selector.resolveRefJS).scrollIntoView()"),
+        ] {
+            let line = try XCTUnwrap((error.errorDescription ?? "").split(separator: "\n").first { $0.contains("safari-browser js") }).trimmingCharacters(in: .whitespaces)
+            let words = line.dropFirst("safari-browser ".count)
+            let read = try await SafariBridge.runShell("/bin/sh", ["-c", "for w in \(words); do printf '%s\\n' \"$w\"; done"]).components(separatedBy: "\n")
+            XCTAssertEqual(read.map { Array($0.utf8) }, ["js", code].map { Array($0.utf8) }, line)
+          }
+        }
+        let escape = SafariBrowserError.elementZeroSize(selector: "a\u{1B}[2J").errorDescription ?? ""
+        XCTAssertTrue(escape.contains("safari-browser js CODE"), escape)
+    }
+
     func testElementZeroSize() {
         let error = SafariBrowserError.elementZeroSize(selector: "#hidden")
         let description = error.errorDescription ?? ""
@@ -452,10 +470,8 @@ final class ErrorsTests: XCTestCase {
             reason: "DNS resolution failed"
         )
         let description = error.errorDescription ?? ""
-        XCTAssertTrue(description.contains("network error"),
-                      "Expected 'network error' label when statusCode is nil, got: \(description)")
-        XCTAssertTrue(description.contains("DNS resolution failed"),
-                      "Expected reason verbatim, got: \(description)")
+        // The reason is all that is known. It can be that Safari did not answer, which no advice about the network fits.
+        XCTAssertEqual(description, "Download failed for https://unreachable.example\nReason: DNS resolution failed")
     }
 
     func testDownloadSizeCapExceeded() {

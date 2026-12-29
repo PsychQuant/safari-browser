@@ -220,6 +220,8 @@ final class SaveImageTests: XCTestCase {
 
     func testSchemeExtractionNoColon() {
         XCTAssertEqual(SaveImageCommand.extractSchemeFrom("/just-a-path/no-scheme"), "")
+        for none in ["x.jpg?token=SECRET:1", "/a?t=SECRET:1", "1ab:x", ":x", "ä:x"] { XCTAssertEqual(SaveImageCommand.extractSchemeFrom(none), "", none) }
+        XCTAssertEqual(SaveImageCommand.extractSchemeFrom("Web+x-1.0:y"), "web+x-1.0")
     }
 
     // MARK: - decodeDataURL

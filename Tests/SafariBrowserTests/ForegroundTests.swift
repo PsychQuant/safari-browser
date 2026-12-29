@@ -540,6 +540,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
                 try await ProfileWindow.$surroundings.withValue(.init(session: GUISession { [:] }, sleep: { _ in })) {
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                         if script.contains("System Events") { pressed.now = true; return "PRESSED" }
+                        if script == WindowChoice.idsScript { return "ids:" }
                         return FakeEnumeration.sourceForm(pressed.now ? [.titledTabs(id: 300, profile: "Work", urls: [Self.page])] : [])
                     }) { try await OpenCommand.parse([Self.page, "--new-window", "--profile", "Work", "--allow-hid"]).run() }
                 }

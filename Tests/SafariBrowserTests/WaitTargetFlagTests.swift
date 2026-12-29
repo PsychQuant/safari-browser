@@ -10,15 +10,17 @@ final class WaitTargetFlagTests: XCTestCase, @unchecked Sendable {
     /// The two kinds of a wait. Neither condition ever holds.
     private let conditions = [["--for-url", "/never"], ["--js", "window.ready"]]
 
-    private func runWait(_ args: [String], on fake: FakeSafari) async throws -> (error: SafariBrowserError?, stderr: String) {
+    private func runWait(_ args: [String], on fake: FakeSafari, before: @escaping @Sendable (String) -> Void = { _ in }) async throws -> (error: SafariBrowserError?, stderr: String) {
         let command = try WaitCommand.parse(args + ["--timeout", "1200"])
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
         err.start()
         do {
             try await DaemonRequestContext.$current.withValue(context) {
-                try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) {
-                    try await command.run()
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ before($0); return try fake.respond($0) }) {
+                    // On a clock of its own, which only the pauses move: a busy machine takes no poll away.
+                    var time = Date(timeIntervalSince1970: 0)
+                    try await command.run(sleep: { time += Double($0) / 1_000_000_000 }, now: { time })
                 }
             }
             return (nil, err.stop())
@@ -90,13 +92,17 @@ final class WaitTargetFlagTests: XCTestCase, @unchecked Sendable {
         for condition in conditions {
             let fake = FakeSafari(tabCounts: [3, 3], failJSContaining: "window.ready")
             fake.profiles = ["工作", "個人"]
-            fake.windowURLReadError = SafariBrowserError.appleScriptFailed(
-                "execution error: Safari got an error: Can’t get window id 102. (-1728)")
-            let (error, stderr) = try await runWait(condition + ["--url", "example/2", "--profile", "個人"], on: fake)
+            let gone = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: Can’t get window id 102. (-1728)")
+            if condition[0] == "--for-url" { fake.windowURLReadError = gone }
+            // `--js` reads the address first, and finds the tab: it goes while the condition is asked.
+            let (error, stderr) = try await runWait(condition + ["--url", "example/2", "--profile", "個人"], on: fake) {
+                if $0.contains("window.ready") { fake.windowURLReadError = gone }
+            }
             switch error {
             case .anchoredTargetChanged(let target), .targetTabChanged(let target, _): XCTAssertTrue(target.contains("example/2"), target)
             default: XCTFail("\(condition): \(String(describing: error))")
             }
+            if condition[0] == "--js" { XCTAssertEqual(fake.javaScripts.count, 1, fake.transcript) }
             let text = (error?.localizedDescription ?? "") + stderr
             XCTAssertFalse(text.contains("w1.example"), "\(condition): a tab of another profile is named:\n\(text)")
         }

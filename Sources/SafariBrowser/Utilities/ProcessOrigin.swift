@@ -44,10 +44,15 @@ enum ProcessOrigin {
     }
 
     static func signature() -> Signature? {
-        var code: SecCode?, onDisk: SecStaticCode?, information: CFDictionary?
+        var code: SecCode?, onDisk: SecStaticCode?
         guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
-              SecCodeCopyStaticCode(code, [], &onDisk) == errSecSuccess, let onDisk,
-              SecCodeCopySigningInformation(onDisk, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              SecCodeCopyStaticCode(code, [], &onDisk) == errSecSuccess, let onDisk else { return nil }
+        return signature(of: onDisk)
+    }
+
+    static func signature(of onDisk: SecStaticCode) -> Signature? {
+        var information: CFDictionary?
+        guard SecCodeCopySigningInformation(onDisk, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
               let information = information as? [String: Any], let hash = information[kSecCodeInfoUnique as String] as? Data else { return nil }
         let flags = (information[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
         return Signature(identifier: information[kSecCodeInfoIdentifier as String] as? String,

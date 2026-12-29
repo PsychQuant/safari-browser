@@ -125,8 +125,9 @@ enum PreCompiledScripts {
             cache[Array(source.utf8)] != nil
         }
 
-        private func evictIfOverCapacity() {
-            while cache.count > capacity,
+        /// Before the insertion, so that the count is never above the capacity.
+        private func makeRoomForOne() {
+            while cache.count >= capacity,
                   let oldest = cache.min(by: { $0.value.lastUse < $1.value.lastUse })?.key {
                 cache.removeValue(forKey: oldest)
             }
@@ -150,8 +151,8 @@ enum PreCompiledScripts {
                 if !script.compileAndReturnError(&errorInfo) {
                     throw Error.compilationFailed(errorInfo.map(Self.describe) ?? "compilation failed")
                 }
+                makeRoomForOne()
                 cache[key] = Entry(script: script, lastUse: useClock)
-                evictIfOverCapacity()
                 return script
             }
         }

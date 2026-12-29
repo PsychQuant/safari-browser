@@ -142,8 +142,8 @@ else
   SUBSTR=$(echo "$SHARED_URL" | sed -E 's|https?://([^/]+).*|\1|' | head -c 30)
 
   # Test 4: --profile A --url disambiguates to A's tab
-  TITLE_A=$("$SB" get title --profile "$PROFILE_A" --url "$SUBSTR" 2>&1 || echo "ERR")
-  TITLE_B=$("$SB" get title --profile "$PROFILE_B" --url "$SUBSTR" 2>&1 || echo "ERR")
+  TITLE_A=$("$SB" get title --profile "$PROFILE_A" --url "$SUBSTR" || echo "ERR")
+  TITLE_B=$("$SB" get title --profile "$PROFILE_B" --url "$SUBSTR" || echo "ERR")
   if [ "$TITLE_A" != "ERR" ] && [ "$TITLE_B" != "ERR" ] && [ "$TITLE_A" != "$TITLE_B" ]; then
     pass "--profile + --url $SUBSTR resolves to different tabs in different profiles"
   else

@@ -3,6 +3,7 @@
 
 Also records the machine's state for a slow run (#274); that part is evidence only.
 """
+import io
 import json
 import math
 import os
@@ -103,10 +104,24 @@ def silence_limit():
 def say(message):
     """To stderr, which can be gone as well: that decides nothing."""
     try:
-        sys.stderr.write(message + '\n')
+        try:
+            descriptor = sys.stderr.fileno()
+        except io.UnsupportedOperation:
+            sys.stderr.write(message + '\n')
+            sys.stderr.flush()
+            return
         sys.stderr.flush()
+        write_all(descriptor, (message + '\n').encode(sys.stderr.encoding or 'utf-8', sys.stderr.errors or 'strict'))
     except (OSError, ValueError):
         pass
+
+
+def write_all(descriptor, data):
+    while data:
+        try:
+            data = data[os.write(descriptor, data):]
+        except BlockingIOError:  # a pipe that was set not to block, and is full
+            select.select([], [descriptor], [])
 
 
 def refuse(message):
@@ -542,11 +557,7 @@ class Passer(threading.Thread):
                 continue
             data = line.encode('utf-8', 'surrogateescape')
             try:
-                while data:
-                    try:
-                        data = data[os.write(self.descriptor, data):]
-                    except BlockingIOError:  # a pipe that was set not to block, and is full
-                        select.select([], [self.descriptor], [])
+                write_all(self.descriptor, data)
             except OSError as error:
                 self.failure = error
                 return

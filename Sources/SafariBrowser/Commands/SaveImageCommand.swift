@@ -27,7 +27,7 @@ struct SaveImageCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Fetch via Safari's own fetch() to inherit cookies/session (10 MB hard cap)")
     var withCookies = false
 
-    @Flag(name: .customLong("show-url"), help: "When the download fails, also print the resource's whole address on stderr (errors shorten it: a query can be a credential)")
+    @Flag(name: .customLong("show-url"), help: "When the download fails, also print the resource's whole address on stderr (errors shorten it: a query can be a credential). A data: address is not printed: it is the resource itself")
     var showURL = false
 
     @OptionGroup var target: TargetOptions
@@ -92,7 +92,8 @@ struct SaveImageCommand: AsyncParsableCommand {
         do {
             return try await download()
         } catch {
-            if asked, let line = wholeAddressLine(urlString) { note(line) }
+            // A download that was cancelled did not fail.
+            if asked, !(error is CancellationError), let line = wholeAddressLine(urlString) { note(line) }
             throw error
         }
     }
@@ -220,10 +221,13 @@ struct SaveImageCommand: AsyncParsableCommand {
     /// data:, blob:, javascript: URLs often fail URLComponents parsing
     /// but still start with `<scheme>:` — split on first colon.
     internal static func extractSchemeFrom(_ urlString: String) -> String {
-        if let colon = urlString.firstIndex(of: ":") {
-            return String(urlString[..<colon]).lowercased()
-        }
-        return ""
+        guard let colon = urlString.firstIndex(of: ":") else { return "" }
+        // Only what can be a scheme: in an address without one, the text before a `:` can be the start of a query.
+        let scheme = urlString[..<colon].utf8
+        func isLetter(_ byte: UInt8) -> Bool { (0x61...0x7A).contains(byte | 0x20) }
+        guard scheme.first.map(isLetter) == true,
+              scheme.allSatisfy({ isLetter($0) || (0x30...0x39).contains($0) || [0x2B, 0x2D, 0x2E].contains($0) }) else { return "" }
+        return String(urlString[..<colon]).lowercased()
     }
 
     private func extractScheme(_ urlString: String) -> String {

@@ -286,6 +286,20 @@ final class PreCompiledScriptsTests: XCTestCase {
         XCTAssertTrue(newest)
     }
 
+    /// `daemon status` reads the number while a script is compiled, and never sees one above the bound (#474).
+    func testTheNumberOfScriptsIsNeverAboveTheBound() async throws {
+        let cache = PreCompiledScripts.CompileCache(capacity: 2)
+        final class Seen: @unchecked Sendable {
+            private let lock = NSLock(); private var most = 0, ended = false
+            func note(_ n: Int) -> Bool { lock.withLock { most = max(most, n); return !ended } }
+            func end() -> Int { lock.withLock { ended = true; return most } }
+        }
+        let seen = Seen(), reader = Thread { while seen.note(cache.count.value) {} }
+        reader.start()
+        for index in 0..<400 { try await cache.compile(source: "return \(index)") }
+        XCTAssertEqual(seen.end(), 2)
+    }
+
     /// The test above builds its own cache; this one ties it to the daemon's. The daemon's server must
     /// construct its cache with the default capacity: a literal `capacity:` argument there (an unbounded
     /// cache, say) would pass every other test.

@@ -107,10 +107,10 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         // An address that cannot be parsed is the text of the attribute, as it stands there.
         XCTAssertEqual(RedactedURL("http://[\u{1B}[2J\u{202E}").text, #"http://[\u{1B}[2J\u{202E}"#)
         XCTAssertEqual(RedactedURL("https://a.example/b?c").text, "https://a.example/b?…")
-        // Up to its first colon it is a scheme for the tool, whatever stands there.
+        // What stands before its first colon is no scheme, and is not said to be one: it can be the start of a query (#474).
         let address = "x" + Self.raw + ":y"
         let scheme = says(SafariBrowserError.unsupportedURLScheme(url: RedactedURL(address), scheme: SaveImageCommand.extractSchemeFrom(address)))
-        XCTAssertEqual(scheme.components(separatedBy: #""x\u{1B}[2jno\nsaved\u{1B}]0;t\u{7}\u{9B}1m\u{202E}\u{2028}:""#).count, 3, scheme.debugDescription)
+        XCTAssertTrue(scheme.hasPrefix("The address has no scheme") && !scheme.contains("scheme \""), scheme.debugDescription)
         XCTAssertFalse(scheme.unicodeScalars.contains("\u{1B}"), scheme.debugDescription)
     }
 
@@ -165,7 +165,7 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
             } catch { return says(error) }
         }
         let failed = await download()
-        XCTAssertTrue(failed.contains("Reason: " + Self.shown + ".\n"), failed.debugDescription)
+        XCTAssertTrue(failed.hasSuffix("Reason: " + Self.shown + "."), failed.debugDescription)
         said = "HTTP:403 " + said
         let refused = await download()
         XCTAssertTrue(refused.contains("HTTP 403") && refused.contains("Reason: HTTP:403 " + Self.shown + ".\n"), refused.debugDescription)

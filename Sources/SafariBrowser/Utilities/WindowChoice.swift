@@ -28,6 +28,14 @@ enum WindowChoice {
         end tell
         """
 
+    /// The ids in the answer of `idsScript`; nil when it is not one, or an id is missing.
+    static func ids(in answer: String) -> [Int]? {
+        let answer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ids = answer.dropFirst("ids:".count).split(separator: ",").compactMap { Int($0) }
+        guard answer.range(of: "^ids:([1-9][0-9]{0,17},)*$", options: .regularExpression) != nil, Set(ids).count == ids.count else { return nil }
+        return ids
+    }
+
     /// Only windows with tabs count: the settings of Safari are a window for AppleScript as well. When Safari does not
     /// answer, the error of the question is that of the command: nobody knows then which window is meant.
     ///
@@ -36,9 +44,8 @@ enum WindowChoice {
     static func check(_ target: TargetOptions, for use: Use = .page) async throws -> Int? {
         guard isRequired, !target.hasExplicitTarget, target.tabInWindow == nil, target.resolveProfile()?.isEmpty != false else { return nil }
         // Of the front window, so that a dialog is named that keeps Safari from answering.
-        let answer = try await SafariBridge.runTargetedAppleScript(idsScript, target: .frontWindow, dialogKey: .front).trimmingCharacters(in: .whitespacesAndNewlines)
-        let before = answer.dropFirst("ids:".count).split(separator: ",").compactMap { Int($0) }
-        guard answer.range(of: "^ids:([1-9][0-9]{0,17},)*$", options: .regularExpression) != nil, Set(before).count == before.count else {
+        let answer = try await SafariBridge.runTargetedAppleScript(idsScript, target: .frontWindow, dialogKey: .front)
+        guard let before = ids(in: answer) else {
             throw SafariBrowserError.appleScriptFailed("Safari did not say which windows it has, so nothing was done")
         }
         guard before.count > 1 else { return before.first }

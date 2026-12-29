@@ -90,7 +90,7 @@ churn() {
 }
 
 echo "## baseline (no churn)"
-T=$($SB js "document.title" --url "$URL_A" 2>&1)
+T=$($SB js "document.title" --url "$URL_A")
 if [ "$T" = "Safari Browser Test Page" ]; then
     pass "js resolves target by URL"
 else
@@ -99,7 +99,7 @@ fi
 
 echo "## multi-roundtrip js under z-order churn (the #79 incident)"
 churn & CHURN_PID=$!
-T=$($SB js "var t = document.title; return t;" --url "$URL_A" 2>&1)
+T=$($SB js "var t = document.title; return t;" --url "$URL_A")
 wait $CHURN_PID
 if [ "$T" = "Safari Browser Test Page" ]; then
     pass "js statement body hits the ORIGINAL tab despite z-order churn"
@@ -108,7 +108,7 @@ else
 fi
 
 churn & CHURN_PID=$!
-T=$($SB js --large "document.title" --url "$URL_B" 2>&1)
+T=$($SB js --large "document.title" --url "$URL_B")
 wait $CHURN_PID
 if [ "$T" = "CSP Strict Test Page" ]; then
     pass "js --large chunked read hits the ORIGINAL tab despite z-order churn"
@@ -118,8 +118,8 @@ fi
 
 echo "## cross-target discrimination under churn"
 churn & CHURN_PID=$!
-TA=$($SB js "document.title" --url "$URL_A" 2>&1)
-TB=$($SB js "document.title" --url "$URL_B" 2>&1)
+TA=$($SB js "document.title" --url "$URL_A")
+TB=$($SB js "document.title" --url "$URL_B")
 wait $CHURN_PID
 if [ "$TA" = "Safari Browser Test Page" ] && [ "$TB" = "CSP Strict Test Page" ]; then
     pass "two interleaved targets each get their own tab's result"

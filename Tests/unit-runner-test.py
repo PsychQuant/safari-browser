@@ -541,7 +541,7 @@ class UnitRunnerTests(unittest.TestCase):
         runner=importlib.util.module_from_spec(spec); spec.loader.exec_module(runner)
         return runner
 
-    def end(self, tree=None, stderr=None, spoil=lambda runner: contextlib.nullcontext()):
+    def end(self, tree=None, stderr=None, spoil=lambda runner: contextlib.nullcontext(), lines=('one\n',)):
         """What the runner does with a `swift` that hangs, in this process: (its exit status, what was written)."""
         runner=self.runner(); written=stderr or io.StringIO(); self.kept=self.temporary()
         child=subprocess.Popen(['/bin/sleep','300'],stdout=subprocess.PIPE)
@@ -552,7 +552,7 @@ class UnitRunnerTests(unittest.TestCase):
             with unittest.mock.patch.object(runner.sys,'stderr',written), \
                  unittest.mock.patch.object(runner.tempfile,'tempdir',self.kept), spoil(runner), \
                  unittest.mock.patch.object(runner.subprocess,'run',lambda command,**k: real(tree or command,**k)):
-                self.assertEqual(runner.end_run(child,why,['one\n'],rest,passer),1)
+                self.assertEqual(runner.end_run(child,why,list(lines),rest,passer),1)
             return child.wait(timeout=60),None if stderr else written.getvalue()
         finally: child.kill(); child.wait(); child.stdout.close(); os.close(passer.descriptor)
 
@@ -564,12 +564,33 @@ class UnitRunnerTests(unittest.TestCase):
 
     # spectra-scenario: unit-tests / The processes cannot be listed / ps fails
     def test_processes_that_cannot_be_listed_are_mentioned(self):
-        for tree in (['/usr/bin/false'],['/usr/bin/true'],['/bin/echo','no list'],['/nonexistent/ps']):
+        full='/bin/ps -axo pid=,ppid=,lstart=; exit 1'  # the whole list, but `ps` says that it failed
+        for tree in (['/usr/bin/false'],['/usr/bin/true'],['/bin/echo','no list'],['/nonexistent/ps'],['/bin/sh','-c',full]):
             with self.subTest(tree=tree):
                 code,text=self.end(tree=tree)
                 self.assertEqual(code,-signal.SIGKILL)
                 self.assertIn('some of them may still run',text)
         self.assertNotIn('may still run',self.end()[1])
+
+    def test_the_last_five_lines_are_shown(self):
+        said=self.end(lines=[f'line {n}\n' for n in range(1,8)])[1]
+        self.assertTrue(said.endswith('The last lines:\nline 3\nline 4\nline 5\nline 6\nline 7\n'),said)
+
+    def test_what_the_runner_says_waits_for_a_reader(self):
+        # A pipe that does not block and is full: the words are the only thing that tells why the run was ended.
+        runner=self.runner(); read,write=os.pipe(); os.set_blocking(write,False)
+        try:
+            filled=0
+            with contextlib.suppress(BlockingIOError):
+                while True: filled+=os.write(write,b'.'*4096)
+            with os.fdopen(os.dup(write),'w') as stderr,unittest.mock.patch.object(runner.sys,'stderr',stderr):
+                speaker=threading.Thread(target=runner.say,args=('why \u00e9',),daemon=True); speaker.start()
+                speaker.join(.3); self.assertTrue(speaker.is_alive(),'it does not wait')
+                got=b''
+                while len(got)<filled+len('why \u00e9\n'.encode()): got+=os.read(read,65536)
+                speaker.join(10); self.assertFalse(speaker.is_alive())
+            self.assertEqual(got[filled:].decode(),'why \u00e9\n')
+        finally: os.close(read); os.close(write)
 
     # spectra-scenario: unit-tests / A test never returns / the time for the output to end
     def test_the_output_of_an_ended_run_has_15_seconds(self):
@@ -667,23 +688,32 @@ class UnitRunnerTests(unittest.TestCase):
     def test_the_last_bytes_of_a_run_that_is_ended_are_kept(self):
         for last,written in ((b'50%\r',b'50%\n'),(b'HALF\xe4\xb8',b'HALF\xe4\xb8')):
             with self.subTest(last=last):
-                runner=self.runner(); read,write=os.pipe(); lines=[]
-                child=subprocess.Popen(['/bin/sleep','300'],stdout=subprocess.PIPE)
-                passer=runner.Passer(write); passer.start()
-                try:
-                    child.stdout.close(); source,sink=os.pipe(); child.stdout=os.fdopen(source,'rb')
-                    os.write(sink,b'one\n'+last)
-                    why,rest=runner.follow(child,1,lambda text:(lines.append(text),passer.lines.put(text)))
-                    with unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said:
-                        self.assertEqual(runner.end_run(child,why,lines,rest,passer),1)
-                    self.assertEqual(os.read(read,100),b'one\n'+written)
-                    self.assertIn(last.rstrip(b'\r').decode('utf-8','surrogateescape'),said.getvalue())
-                    self.assertEqual(self.output_kept(said.getvalue()).read_bytes(),b'one\n'+written)
-                finally:
-                    child.kill(); child.wait(); os.close(sink)
-                    for thread in threading.enumerate():
-                        if isinstance(thread,runner.Output): thread.join(10)
-                    child.stdout.close(); os.close(read); os.close(write)
+                for limit in (1,10,60):  # a busy machine can need longer than a second for the first bytes
+                    if self.ended_after(last,written,limit): break
+                else: self.fail('nothing was read within 60 s')
+
+    def ended_after(self, last, written, limit):
+        """Whether the bytes were read before the run was ended; if they were, all of them are where they belong."""
+        runner=self.runner(); read,write=os.pipe(); lines=[]
+        child=subprocess.Popen(['/bin/sleep','300'],stdout=subprocess.PIPE)
+        passer=runner.Passer(write); passer.start()
+        try:
+            child.stdout.close(); source,sink=os.pipe(); child.stdout=os.fdopen(source,'rb')
+            os.write(sink,b'one\n'+last)
+            why,rest=runner.follow(child,limit,lambda text:(lines.append(text),passer.lines.put(text)))
+            read_in_time=bool(lines and rest)
+            with unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said:
+                self.assertEqual(runner.end_run(child,why,lines,rest,passer),1)
+            if read_in_time:
+                self.assertEqual(os.read(read,100),b'one\n'+written)
+                self.assertIn(last.rstrip(b'\r').decode('utf-8','surrogateescape'),said.getvalue())
+                self.assertEqual(self.output_kept(said.getvalue()).read_bytes(),b'one\n'+written)
+            return read_in_time
+        finally:
+            child.kill(); child.wait(); os.close(sink)
+            for thread in threading.enumerate():
+                if isinstance(thread,runner.Output): thread.join(10)
+            child.stdout.close(); os.close(read); os.close(write)
 
     # spectra-scenario: unit-tests / What is read / the verdict comes last
     def test_the_verdict_is_the_last_line(self):
