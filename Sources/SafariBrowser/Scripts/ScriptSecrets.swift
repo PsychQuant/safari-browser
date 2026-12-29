@@ -132,7 +132,7 @@ struct SecretStepDispatcher: StepDispatcher {
         let context = DaemonRequestContext(environment: environment), osascript = processes.osascript
         // What the step has to say comes when it is over, as from a process of its own.
         defer { context.diagnostics.forEach(write) }
-        let value = try await CommandPacing(environment: environment).perform {
+        let value = try await CommandPacing(environment: environment.merging(CommandPacing.variables) { $1 }).perform {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ try await osascript(["-"], $0) }) {
                 try await DaemonRequestContext.$appleScriptSourceFormRunner.withValue({ try await osascript(["-s", "s", "-"], $0) }) {
                     try await DaemonRequestContext.$current.withValue(context) {

@@ -330,7 +330,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
             case .accessibilityDenied:
                 throw SafariBrowserError.accessibilityRequired(flag: "dialog dismiss")
             case .noDialogFound:
-                throw SafariBrowserError.dialogChangedBeforePress(nowMessage: "", nowButtons: [])
+                throw SafariBrowserError.dialogGoneBeforePress(scope: scope?.label)
             case .ambiguous(let messages):
                 throw SafariBrowserError.ambiguousBlockingDialog(messages: messages, scope: scope?.label)
             case .refused(let current):

@@ -49,6 +49,11 @@ struct ScriptInterpreter {
         results.reserveCapacity(steps.count)
 
         for (index, step) in steps.enumerated() {
+            // The step and the questions of its checks have the pacing of the step (#289, #493).
+            let paced = ScriptInterpreter(maxSteps: maxSteps, dispatcher: PacedStepDispatcher(dispatcher: dispatcher, own: step.pacing), values: values, redact: redact)
+            func failed(_ error: any Error, args: [String]?) async throws -> (result: StepResult, endsTheRun: Bool) {
+                try await paced.failed(error, at: index, step, args: args, sharedTargetArgs: sharedTargetArgs, store: store)
+            }
             // A cancelled run starts no further step: a step with side effects must not run for a
             // caller that has gone. The daemon cancels an in-flight request when it shuts down, when its
             // listener fails, and when the client of that request is gone (#242).
@@ -62,7 +67,7 @@ struct ScriptInterpreter {
                         continue
                     }
                 } catch let err as ScriptDispatchError {
-                    let end = try await failed(err, at: index, step, args: nil, sharedTargetArgs: sharedTargetArgs, store: store)
+                    let end = try await failed(err, args: nil)
                     results.append(end.result)
                     if end.endsTheRun { break }
                     continue
@@ -90,7 +95,7 @@ struct ScriptInterpreter {
                 }
                 substitutedArgs = collected
             } catch let err as ScriptDispatchError {
-                let end = try await failed(err, at: index, step, args: nil, sharedTargetArgs: sharedTargetArgs, store: store)
+                let end = try await failed(err, args: nil)
                 results.append(end.result)
                 if end.endsTheRun { break }
                 continue
@@ -99,11 +104,11 @@ struct ScriptInterpreter {
             // Dispatch and bind the result.
             do {
                 if let check = step.before,
-                   let fault = try await fault(of: check, at: CommandDispatch.targetWords(cmd: step.cmd, args: substitutedArgs), sharedTargetArgs: sharedTargetArgs, store: store) {
+                   let fault = try await paced.fault(of: check, at: CommandDispatch.targetWords(cmd: step.cmd, args: substitutedArgs), sharedTargetArgs: sharedTargetArgs, store: store) {
                     results.append(.error(step: index, code: "checkFailed", message: "the step was not run: \(fault)"))
                     break
                 }
-                let value = try await dispatcher.dispatch(
+                let value = try await paced.dispatcher.dispatch(
                     cmd: step.cmd,
                     args: substitutedArgs,
                     sharedTargetArgs: sharedTargetArgs
@@ -112,7 +117,7 @@ struct ScriptInterpreter {
                     await store.bind(name: varName, value: value)
                 }
                 if let check = step.after,
-                   let fault = try await fault(of: check, at: CommandDispatch.targetWords(cmd: step.cmd, args: substitutedArgs), sharedTargetArgs: sharedTargetArgs, store: store) {
+                   let fault = try await paced.fault(of: check, at: CommandDispatch.targetWords(cmd: step.cmd, args: substitutedArgs), sharedTargetArgs: sharedTargetArgs, store: store) {
                     results.append(.error(step: index, code: "readBackFailed", message: "the step ran, but \(fault)"))
                     break
                 }
@@ -122,7 +127,7 @@ struct ScriptInterpreter {
                 // `onError: continue`, followed by the next step.
                 throw CancellationError()
             } catch {
-                let end = try await failed(error, at: index, step, args: substitutedArgs, sharedTargetArgs: sharedTargetArgs, store: store)
+                let end = try await failed(error, args: substitutedArgs)
                 results.append(end.result)
                 if end.endsTheRun { break }
             }

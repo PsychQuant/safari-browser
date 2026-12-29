@@ -71,16 +71,12 @@ final class WindowDialogObservationTests: XCTestCase {
     }
 
     func testObserveHasBoundedWaitAndSharesBusyAllowanceWithLegacyScan() {
-        var provider = DialogTreeScannerTests.dialog
-        provider.delayedOperation = "windows"
-        provider.delay = 0.25
-        let capturedProvider = provider
-        let global = GlobalDialogProbe { capturedProvider }
-        let start = Date()
-        let result = global.observe(budget: 0.02)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 0.15)
-        XCTAssertEqual(result.status(for: 42).reason, "incomplete")
-        XCTAssertEqual(global.scan(), .inspectionIncomplete)
+        DialogTreeScannerTests.askWhileHeld(at: "windows") { global, budget in
+            XCTAssertEqual(global.observe(budget: budget).status(for: 42).reason, "incomplete")
+        } then: { global in
+            XCTAssertEqual(global.scan(), .inspectionIncomplete)
+        }
+        let global = GlobalDialogProbe { DialogTreeScannerTests.dialog }
         for budget in [0.0, -1.0, Double.nan, Double.infinity] {
             XCTAssertEqual(global.observe(budget: budget).status(for: 42).state, .unknown)
         }

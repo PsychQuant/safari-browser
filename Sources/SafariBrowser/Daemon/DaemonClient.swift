@@ -47,6 +47,8 @@ enum DaemonClient {
             case .connectFailed(let r): return "daemon connect failed: \(r)"
             case .ioError(let r):       return "daemon io error: \(r)"
             case .protocolError(let r): return "daemon protocol error: \(r)"
+            // The text that the command prints without the daemon (#379): nothing is put in front of it.
+            case .remoteError("handlerError", let m): return m
             case .remoteError(let c, let m): return "daemon remote error [\(c)]: \(m)"
             }
         }
@@ -102,7 +104,7 @@ enum DaemonClient {
             switch self {
             case .requestOutcomeUnknown, .invalidTimeout, .requestTooLarge: return nil
             case .missingCapability(let capability):
-                return "the running daemon predates \(capability); run `safari-browser daemon stop` and then `safari-browser daemon start` to replace it"
+                return "the running daemon predates \(capability); run `\(ProgramName.running) daemon stop` and then `\(ProgramName.running) daemon start` to replace it"
             case .connectFailed(let r):  return "connect: \(r)"
             case .ioError(let r):        return "io: \(r)"
             case .protocolError(let r):  return "protocol: \(r)"
@@ -187,7 +189,8 @@ enum DaemonClient {
         diagnosticsWriter: (@Sendable (String) -> Void)? = nil,
         responseLineLimit: Int = maxResponseLineBytes,
         handshakeObserver: (@Sendable (DaemonProtocol.Version) -> Void)? = nil,
-        requiredCapability: DaemonProtocol.Capability? = nil
+        requiredCapability: DaemonProtocol.Capability? = nil,
+        expectedUser: uid_t = geteuid()
     ) async throws -> Data {
         return try await PerformanceTrace.spanAsync(.daemonRequest) {
             guard timeout.isFinite, (0.001...86400).contains(timeout) else {
@@ -208,7 +211,7 @@ enum DaemonClient {
                                          diagnosticsWriter: diagnosticsWriter,
                                          responseLineLimit: responseLineLimit,
                                          handshakeObserver: handshakeObserver,
-                                         requiredCapability: requiredCapability)
+                                         requiredCapability: requiredCapability, expectedUser: expectedUser)
                         }
                         continuation.resume(returning: reply)
                     } catch {
@@ -225,10 +228,17 @@ enum DaemonClient {
         deadline: Deadline, diagnosticsWriter: (@Sendable (String) -> Void)?,
         responseLineLimit: Int,
         handshakeObserver: (@Sendable (DaemonProtocol.Version) -> Void)? = nil,
-        requiredCapability: DaemonProtocol.Capability? = nil
+        requiredCapability: DaemonProtocol.Capability? = nil,
+        expectedUser: uid_t = geteuid()
     ) throws -> Data {
         let fd = try connectUnixSocket(path: path, deadline: deadline)
         defer { close(fd) }
+        // #379: without TMPDIR the socket is looked for in /tmp, where anyone can put one and answer with windows that
+        // do not exist. The server never listens there; this is the same rule on the side that asks.
+        var user = uid_t(), group = gid_t()
+        guard getpeereid(fd, &user, &group) == 0, user == expectedUser else {
+            throw Error.connectFailed("the socket belongs to another user")
+        }
         var reader = LineReader()
         let handshake = try reader.readLine(fd: fd, deadline: deadline, maxBytes: maxHandshakeLineBytes)
         guard let metadata = DaemonProtocol.decodeHandshake(handshake) else {

@@ -27,6 +27,10 @@ struct SnapshotCommand: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
+    /// The label of an `input` that has nothing but its value: JavaScript, for `el`. A password is never in it, also when
+    /// Safari filled it in: what is printed ends up in a transcript or a log (#560).
+    private static let valueLabelJS = #"(el.type === 'password' ? 'value=(hidden)' : 'value="' + el.value.substring(0, 40) + '"')"#
+
     func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
 
     private func read() async throws {
@@ -93,7 +97,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                     if (el.placeholder) label = 'placeholder="' + el.placeholder + '"';
                     else if (el.getAttribute('aria-label')) label = 'aria-label="' + el.getAttribute('aria-label') + '"';
                     else if (el.textContent && el.textContent.trim().length > 0 && el.textContent.trim().length < 60) label = '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
-                    else if (el.value && tag === 'input') label = 'value="' + el.value.substring(0, 40) + '"';
+                    else if (el.value && tag === 'input') label = \(Self.valueLabelJS);
                     else if (el.href) label = 'href="' + el.href.substring(0, 60) + '"';
                     results.push('@e' + idx + '  ' + tag + desc + idStr + clsStr + (label ? '  ' + label : ''));
                     var jo = {ref: '@e' + idx, tag: tag};
@@ -211,7 +215,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                     if (el.placeholder) return 'placeholder="' + el.placeholder + '"';
                     if (el.tagName === 'A' && el.textContent.trim().length < 60) return '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
                     if (el.tagName === 'BUTTON' && el.textContent.trim().length < 60) return '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
-                    if (el.tagName === 'INPUT' && el.value) return 'value="' + el.value.substring(0, 40) + '"';
+                    if (el.tagName === 'INPUT' && el.value) return \(Self.valueLabelJS);
                     return '';
                 }
 

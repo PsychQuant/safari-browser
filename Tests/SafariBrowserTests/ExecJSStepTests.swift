@@ -112,7 +112,7 @@ final class ExecJSStepTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: script-exec / one answer for the same code / a tab that is gone
     func testAStepNamesTheTabThatIsGoneAsTheCommandDoes() async throws {
         for (target, name) in [(["--document", "53"], "document 53 "), (["--window", "1", "--tab-in-window", "53"], "window 1 tab 53 "),
-                               (["--window-id", "101", "--tab-in-window", "53"], "window id 101"), (["--profile", "個人"], "s current tab (window id 101 tab 1 "),
+                               (["--window-id", "101", "--tab-in-window", "53"], "window id 101"), (["--profile", "個人"], "the current tab of the front window of profile "),
                                (["--profile", "個人", "--window", "1"], "the current tab of window 1 ")] {
             func fake() -> JSCommandRoundTripTests.FakeSafari { .init(failJSContaining: "window id 101") }
             let stepped = await step("1", in: target, page: nil, fake: fake()), ran = try await command("1", in: target, page: nil, fake: fake())

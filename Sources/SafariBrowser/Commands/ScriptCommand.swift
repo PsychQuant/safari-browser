@@ -71,6 +71,7 @@ struct ScriptCommand: AsyncParsableCommand {
                 note("note: the tab-ownership marker (SAFARI_BROWSER_MARK_TAB) is not applied around a script. A `click` step marks its tab for its own duration, unless it has a secret in it.\n")
             }
             let script = try NamedScript(Data(contentsOf: entry.file), maxSteps: maxSteps)
+            try ExecCommand.checkPacing(of: script.steps, environment: environment)
             let given = try script.values(arguments: arg, fromEnvironment: argEnv, environment: environment)
             try await script.check(given)
             let secrets = ScriptSecrets(given.secrets)

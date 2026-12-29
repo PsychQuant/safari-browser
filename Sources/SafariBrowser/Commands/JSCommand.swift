@@ -74,7 +74,8 @@ struct JSCommand: AsyncParsableCommand {
         try await BackgroundTabs.check(target, for: .changes)
         let (named, firstMatch, _) = target.resolveWithFirstMatch()
         return try await Self.value(of: jsCode, in: named, firstMatch: firstMatch, warnWriter: Self.write,
-                                    profile: target.resolveProfile(), inChunks: large || output != nil)
+                                    profile: target.resolveProfile(), inChunks: large || output != nil,
+                                    settled: target.noteUnreadWindow)   // #377; `exec` says it for its steps
     }
 
     /// What the code gives, as `run` prints it; nil when the code took the page to another address. A `js` step that `exec`
@@ -82,7 +83,8 @@ struct JSCommand: AsyncParsableCommand {
     /// Its target was settled before, and against the profile. `given` is what the user gave.
     static func value(
         of jsCode: String, in initialTarget: SafariBridge.TargetDocument, given: (target: SafariBridge.TargetDocument, profile: String?)? = nil,
-        firstMatch: Bool, warnWriter: ((String) -> Void)?, profile within: String? = nil, inChunks: Bool = false
+        firstMatch: Bool, warnWriter: ((String) -> Void)?, profile within: String? = nil, inChunks: Bool = false,
+        settled: ((SafariBridge.TargetDocument) -> Void)? = nil
     ) async throws -> String? {
         // Resolve once at the command boundary so (a) `--first-match`
         // multi-match fires its stderr warning at most once and (b)
@@ -112,6 +114,7 @@ struct JSCommand: AsyncParsableCommand {
             default: throw SafariBridge.currentTabNotRead(ofWindowID: id, pinnedFrom: pinnedFrom, profile: given.profile)
             }
         }
+        settled?(documentTarget)
         // #482: a window that Safari gives no id for is a number of Safari's own by now. The reads of the address would
         // count it within the profile once more.
         let profile: String?
@@ -131,7 +134,9 @@ struct JSCommand: AsyncParsableCommand {
             // A window id that was read for `--window N` knows that N, and what the user gave may not any more.
             var original = given?.target ?? initialTarget
             if case .windowID(_, _, .some) = initialTarget { original = initialTarget }
-            throw Self.anchoredFailure(error, original: original, anchored: documentTarget)
+            var anchored = documentTarget   // a step has its profile in `given` only, and the error names it (#534)
+            if case .anchoredCurrentTab(let id, let tab, nil) = documentTarget { anchored = .anchoredCurrentTab(windowID: id, tabInWindow: tab, profile: given?.profile) }
+            throw Self.anchoredFailure(error, original: original, anchored: anchored)
         }
     }
 
@@ -150,7 +155,7 @@ struct JSCommand: AsyncParsableCommand {
         anchored: SafariBridge.TargetDocument
     ) -> SafariBrowserError {
         switch anchored {
-        case .anchoredCurrentTab(let windowID, let tab, _):
+        case .anchoredCurrentTab(let windowID, let tab, let profile):
             // The current-tab guard trips as SB_TARGET_CHANGED; a closed tab or
             // window surfaces as -1719 / -1728. Both mean the anchored tab is
             // no longer where the command started.
@@ -164,6 +169,9 @@ struct JSCommand: AsyncParsableCommand {
                 // names the id, so the window is `window N` or `window id W`, not both forms.
                 let window = pinnedFrom.map { "window \($0.window)" } ?? "window id \(id)"
                 return .anchoredTargetChanged(target: "the current tab of \(window) (\(anchor))")
+            case .frontWindow where profile?.isEmpty == false:
+                // Another window can be in front of it.
+                return .anchoredTargetChanged(target: "the current tab of the front window of profile \"\(profile ?? "")\" (\(anchor))")
             default:
                 return .anchoredTargetChanged(target: "the front window's current tab (\(anchor))")
             }

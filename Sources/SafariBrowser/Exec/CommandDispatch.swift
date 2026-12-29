@@ -48,7 +48,9 @@ enum CommandDispatch {
         }
 
         let invocation = invocation(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs)
-        return try await runner(currentExecutablePath(), invocation)
+        // The file that runs, not the name it was called by: called through PATH, that name would be looked up in the
+        // current directory (#289).
+        return try await runner(MCPWorkerContext.executableURL().path, invocation)
     }
 
     /// The argument list of the child that runs one step. Pure, so the shape is testable.
@@ -126,13 +128,14 @@ enum CommandDispatch {
             FileHandle.standardError.write(Data($0.utf8))
         }
     ) async throws -> String {
-        let environment = avoidsDaemon ? ProcessInfo.processInfo.environment.merging([MCPWorkerContext.directKey: "1"]) { $1 } : nil
+        // What the run says of the pacing (#289), and that this command keeps away from the daemon (#493).
+        let own = CommandPacing.variables.merging(avoidsDaemon ? [MCPWorkerContext.directKey: "1"] : [:]) { $1 }
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = MCPCommandProcess()
-                process.environment = environment
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
+                if !own.isEmpty { process.environment = ProcessInfo.processInfo.environment.merging(own) { $1 } }
                 let stdoutPipe = Pipe()
                 let stderrPipe = Pipe()
                 process.standardOutput = stdoutPipe
@@ -161,7 +164,7 @@ enum CommandDispatch {
                         let errorText = PerformanceTrace.isEnabled(ProcessInfo.processInfo.environment)
                             ? PerformanceTrace.removingOwnSummaryLines(from: stderrText, processID: process.processIdentifier)
                             : stderrText
-                        let combined = errorText.isEmpty ? stdoutText : errorText
+                        let combined = errorText.isEmpty ? stdoutText : withoutLeadingNotes(errorText)
                         throw SafariBrowserError.appleScriptFailed(
                             combined.trimmingCharacters(in: .whitespacesAndNewlines))
                     }
@@ -173,13 +176,24 @@ enum CommandDispatch {
         }
     }
 
+    /// What the message of a failed step is made of: not what the command said on the way to its error (#377, #379),
+    /// the lines that this program itself begins with `note: ` or `[daemon fallback: `. Only at the front, because
+    /// behind the first line of an error the text can be that of a page. They stay on stderr.
+    static func withoutLeadingNotes(_ text: String) -> String {
+        var rest = text[...]
+        while rest.hasPrefix("note: ") || rest.hasPrefix("[daemon fallback: ") {
+            guard let end = rest.firstIndex(of: "\n") else { return text }
+            rest = rest[rest.index(after: end)...]
+        }
+        return rest.allSatisfy(\.isWhitespace) ? text : String(rest)
+    }
+
     private final class PipeData: @unchecked Sendable {
         private let lock = NSLock()
         private var data = Data()
         func set(_ value: Data) { lock.lock(); defer { lock.unlock() }; data = value }
         var value: Data { lock.lock(); defer { lock.unlock() }; return data }
     }
-
 }
 
 /// Adapter that wraps the subprocess `CommandDispatch` enum as a
@@ -196,6 +210,19 @@ struct SubprocessStepDispatcher: StepDispatcher {
             args: args,
             sharedTargetArgs: sharedTargetArgs
         )
+    }
+}
+
+/// Runs what belongs to one step with the pacing of that step, which wins over that of the run (#289).
+struct PacedStepDispatcher: StepDispatcher {
+    let dispatcher: any StepDispatcher
+    let own: CommandPacing.Mode?
+
+    func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
+        let step = own.map { [CommandPacing.key: $0.rawValue] } ?? [:]
+        return try await CommandPacing.$variables.withValue(CommandPacing.variables.merging(step) { $1 }) {
+            try await dispatcher.dispatch(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs)
+        }
     }
 }
 
