@@ -31,6 +31,32 @@ final class ExecSubprocessOutputTests: XCTestCase {
         XCTAssertEqual(warnings.text, String(repeating: "e", count: 262144))
     }
 
+    /// #493: a step whose dialog did not come ends the run, and its command must not go on with the page then.
+    func testTheCommandOfACancelledStepIsEnded() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ended-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let began = folder.appendingPathComponent("began").path, ended = folder.appendingPathComponent("ended").path
+        let step = Task {
+            try await CommandDispatch.runSubprocess(executable: "/bin/sh", arguments: ["-c", "echo > \"$0\"; i=0; while [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done; echo > \"$1\"", began, ended])
+        }
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: began) { try await Task.sleep(for: .milliseconds(10)) }
+        step.cancel()
+        let result = await step.result
+        XCTAssertThrowsError(try result.get())
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ended))
+        // One that is cancelled before does not begin.
+        let never = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return try await CommandDispatch.runSubprocess(executable: "/usr/bin/touch", arguments: [ended])
+        }
+        never.cancel()
+        let none = await never.result
+        XCTAssertThrowsError(try none.get())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ended))
+    }
+
     func testFailedStepStillForwardsStderrAndPreservesError() async {
         let warnings = Output()
         do {
