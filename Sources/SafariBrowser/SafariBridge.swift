@@ -891,7 +891,7 @@ enum SafariBridge {
     /// next to it would only be a second one. Else the answer is `crossSpaceNewTab`.
     static func findExactMatchingTab(url: String, profile: String? = nil) async throws -> (match: TabMatch, action: FocusAction)? {
         let matches = findExactMatches(url: url, in: try await listAllWindows(), profile: profile)
-        let current = matches.isEmpty ? nil : getCurrentSpace()
+        let current = matches.isEmpty ? nil : currentSpace()
         func space(_ match: TabMatch) -> UInt64? { windowSpace(match.window, match.windowID) }
         let here = matches.first { match in
             guard let current, let other = space(match) else { return true }
@@ -1014,6 +1014,9 @@ enum SafariBridge {
         return detectSpace(cgWindowID: cgID)
     }
 
+    /// The Space that the person looks at. A test seam: a person who changes it during a test run changes no result (#550).
+    @TaskLocal static var currentSpace: @Sendable () -> UInt64? = { getCurrentSpace() }
+
     /// The Space of a window by its id, or by its position when the listing gave none. A test seam too.
     @TaskLocal static var windowSpace: @Sendable (_ position: Int, _ id: Int?) -> UInt64? = { position, id in
         id.flatMap { CGWindowID(exactly: $0) }.map { detectSpace(cgWindowID: $0) } ?? detectWindowSpace(windowIndex: position)
@@ -1117,6 +1120,11 @@ enum SafariBridge {
         if !named, let missing = try await noTabInFront() { throw missing }
     }
 
+    /// For a call that can itself open a dialog of Safari: `upload --native` clicks a file field. When a dialog is seen
+    /// after its timeout, it can be the one that was asked for. So it gets a line of its own, and the error stays the
+    /// timeout (#548).
+    @TaskLocal static var canOpenADialogOfSafari = false
+
     /// Run an AppleScript against a target document, translating "not found"
     /// errors from `.urlContains` / `.windowIndex` / `.documentIndex` into
     /// the user-friendly `documentNotFound` error that lists all available
@@ -1128,6 +1136,7 @@ enum SafariBridge {
         timeout: TimeInterval = SafariBridge.defaultProcessTimeout,
         dialogKey: BlockingDialogGate.WindowKey? = nil,
         dialogReplacesTimeout: Bool = true,
+        looksAtOtherWindows: Bool = true,
         diagnosticTarget: BackgroundTabDiagnosticTarget? = nil,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil
@@ -1136,11 +1145,12 @@ enum SafariBridge {
         func explainTimeout(refusing: Bool) throws {
             guard let key = dialogKey else { return }
             let gate = BlockingDialogGate.shared
-            let after = gate.check(key, forceRefresh: true)
-            if refusing { try gate.throwIfBlocked(key) }
+            // Before a click that can open a dialog there was none, or it would have been refused: the one now is new.
+            let after = gate.check(key, forceRefresh: true, namesItAgain: canOpenADialogOfSafari)
+            if refusing, !canOpenADialogOfSafari { try gate.throwIfBlocked(key) }
             if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
                 emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
-            } else if let line = gate.otherWindowLine(than: key, after: after) {
+            } else if looksAtOtherWindows, let line = gate.otherWindowLine(than: key, after: after) {
                 emitDiagnosticLine(line, warnWriter: warnWriter)
             }
         }
@@ -2694,7 +2704,7 @@ enum SafariBridge {
     /// dispatch is far narrower than resolve-to-execute was, and a miss still lands on the
     /// dangle/retry path via the thrown sentinel. Nothing for any other target.
     private static func checkRegexTarget(
-        _ target: TargetDocument, docRef: String, dialogKey: BlockingDialogGate.WindowKey,
+        _ target: TargetDocument, docRef: String, dialogKey: BlockingDialogGate.WindowKey, looksAtOtherWindows: Bool = true,
         diagnosticTarget: BackgroundTabDiagnosticTarget?, warnWriter: ((String) -> Void)?, profile: String?
     ) async throws {
         guard case .resolvedTab(_, _, .some(let matcher), _) = target, urlGuardClause(for: matcher) == nil else { return }
@@ -2702,7 +2712,8 @@ enum SafariBridge {
             tell application "Safari"
                 return URL of \(docRef)
             end tell
-            """, target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
+            """, target: target, dialogKey: dialogKey, looksAtOtherWindows: looksAtOtherWindows,
+            diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
             profile: profile)
         guard matcher.matches(currentURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
             throw SafariBrowserError.appleScriptFailed(
@@ -3500,7 +3511,8 @@ enum SafariBridge {
     ) async throws -> String {
         var target = initialTarget
         return try await withTabRetry(following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { target, script in
-            try await checkRegexTarget(target, docRef: script.reference, dialogKey: script.key,
+            // `get source` runs nothing in the page, so a dialog in another window does not hold it (#553).
+            try await checkRegexTarget(target, docRef: script.reference, dialogKey: script.key, looksAtOtherWindows: false,
                                        diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, profile: profile)
             return try await readProperty("source", of: script.reference, checking: target) {
                 try await runTargetedAppleScript($0, target: target, profile: profile)
@@ -5508,12 +5520,27 @@ enum SafariBridge {
         warnWriter: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         return try await PerformanceTrace.spanAsync(.fileDialog) {
+            if let fileDialogStandIn { return try await fileDialogStandIn(script) }
             let writer = FileDialogDiagnostics.writer(warnWriter)
             return try await runShell("/usr/bin/osascript", ["-e", script], timeout: timeout,
                                       stderrWriter: { raw in
                 if let line = FileDialogDiagnostics.trace(raw) { writer(line) }
             })
         }
+    }
+
+    /// Takes the place of `osascript` for the script of a file dialog. nil: the script runs.
+    ///
+    /// Under XCTest nothing runs unless the test says so. After a mistake in the program a script that reaches Safari would
+    /// raise a window of the person who runs the tests, and press keys there (#544).
+    @TaskLocal static var fileDialogStandIn = defaultFileDialogStandIn(inATest: NSClassFromString("XCTestCase") != nil)
+
+    static func defaultFileDialogStandIn(inATest: Bool) -> (@Sendable (String) async throws -> String)? {
+        inATest ? { @Sendable _ in throw FileDialogInATest() } : nil
+    }
+
+    struct FileDialogInATest: LocalizedError {
+        var errorDescription: String? { "The script of a file dialog was not run: this is a test that gave no stand-in for it." }
     }
 
     /// One pipe drains on a dispatch worker while the caller drains the other.
@@ -5566,11 +5593,12 @@ enum SafariBridge {
     /// On timeout: SIGTERM → 1s grace → SIGKILL → throws `.processTimedOut`.
     /// Prevents `process.waitUntilExit()` from hanging forever when the child
     /// (osascript, /bin/sh) is blocked on Safari / System Events (see #19).
-    private static func runProcessWithTimeout(
+    static func runProcessWithTimeout(
         _ executable: String,
         _ arguments: [String],
         timeout: TimeInterval,
-        stderrWriter: (@Sendable (String) -> Void)? = nil
+        stderrWriter: (@Sendable (String) -> Void)? = nil,
+        input: Data? = nil
     ) async throws -> String {
         // #19 F1 + R2-F1' + R2-F1'': reject any timeout that can't survive the
         // UInt64(timeout * 1e9) conversion or that rounds to 0 nanoseconds.
@@ -5592,8 +5620,16 @@ enum SafariBridge {
         let stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
+        // #493: a script that must not be in an argument. It is written on a thread of its own, because a child that
+        // does not read would stop the writer before the watchdog below exists.
+        let stdin = input.map { _ in Pipe() }
+        if let stdin { process.standardInput = stdin }
 
         try PerformanceTrace.span(.processSpawn) { try process.run() }
+        if let input, let writer = stdin?.fileHandleForWriting {
+            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+            DispatchQueue.global().async { try? writer.write(contentsOf: input); try? writer.close() }
+        }
 
         // Watchdog: terminate subprocess if timeout expires.
         // Killing the process causes its stdout/stderr pipes to close, which unblocks
@@ -5966,8 +6002,8 @@ enum SafariBridge {
 
     // MARK: - AppleScript Runner
 
-    /// The limit that the caller of `runAppleScript` set, for a runner that is asked in place of `osascript`. The one of
-    /// the daemon's `exec` applies none.
+    /// The limit that the caller of `runAppleScript` or `runAppleScriptSourceForm` set, for a runner that is asked in place
+    /// of the process. The one of the daemon's `exec` applies none.
     @TaskLocal static var scriptTimeLimit: TimeInterval?
 
     @discardableResult
@@ -6033,7 +6069,9 @@ enum SafariBridge {
         warnWriter: ((String) -> Void)? = nil
     ) async throws -> String {
         if let runner = DaemonRequestContext.appleScriptSourceFormRunner ?? DaemonRequestContext.appleScriptRunner {
-            return try await PerformanceTrace.spanAsync(.appleScriptInProcess) { try await runner(script) }
+            return try await PerformanceTrace.spanAsync(.appleScriptInProcess) {
+                try await $scriptTimeLimit.withValue(timeout) { try await runner(script) }
+            }
         }
         return try await runViaRouter(
             source: script,
@@ -6058,6 +6096,12 @@ enum SafariBridge {
 // MARK: - String Escaping
 
 extension String {
+    /// In the single quotes of the shell, where nothing has a meaning. `.literal`, as below: a `'` with a combining mark
+    /// behind it is one character for Swift, and would be passed over and end the quotes (#552).
+    var singleQuotedForShell: String {
+        "'" + replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
+    }
+
     var escapedForAppleScript: String {
         self.replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
             .replacingOccurrences(of: "\"", with: "\\\"", options: .literal)

@@ -472,11 +472,9 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         let other = await run([["open", "https://work.example/1"], reload])
         XCTAssertTrue(other[1].error?.localizedDescription.contains("--window-id 202 --tab-in-window 1") == true, "\(String(describing: other[1].error))")
         // Found in another Space: the tab is the current one there, and the person does not see it.
-        if SafariBridge.getCurrentSpace() != nil {
-            let away = await SafariBridge.$windowSpace.withValue({ _, _ in .max }) { await run([["open", own + "2", "--profile", "個人", "--foreground"], reload]) }
-            XCTAssertNil(away[0].error)
-            XCTAssertTrue(away[1].error?.localizedDescription.contains("--window-id 101 --tab-in-window 2") == true, "\(String(describing: away[1].error))")
-        }
+        let away = await Spaces.run({ _, _ in .max }) { await run([["open", own + "2", "--profile", "個人", "--foreground"], reload]) }
+        XCTAssertNil(away[0].error)
+        XCTAssertTrue(away[1].error?.localizedDescription.contains("--window-id 101 --tab-in-window 2") == true, "\(String(describing: away[1].error))")
         for (name, commands, shown, says) in cases {
             let ran = await run(commands, on: Fake(windows: three), shown: shown)
             XCTAssertNil(ran[commands.count - 2].error, name)
@@ -741,6 +739,22 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         }
         let (_, none) = await upload(["--window-id", "202"], on: Fake())
         XCTAssertEqual(none, [], "without a flag there is no dialog")
+    }
+
+    /// `--profile` alone: the page in front is one of another profile. The field is clicked in the window of the profile that
+    /// was named, and that window is raised for the keys.
+    // spectra-scenario: document-targeting / The file dialog for a profile / a page of another profile in front
+    func testTheFileDialogOfAProfileIsForAWindowOfThatProfile() async throws {
+        // Two windows of the profile: it is the first of them.
+        let fake = Fake(windows: [(101, "個人", ["https://own.example/1"]), (202, "Work", ["https://work.example/1"]), (303, "Work", ["https://work.example/2"])])
+        let (ran, dialogs) = await upload(["--native", "--profile", "Work"], on: fake)
+        XCTAssertNil(ran.error, String(describing: ran.error))
+        let clicks = fake.scripts.filter { $0.contains(".click()") }, click = try XCTUnwrap(clicks.first, "\(fake.scripts)")
+        XCTAssertEqual(clicks.count, 1)
+        XCTAssertNotNil(click.range(of: #"window (id 202|2)\b"#, options: .regularExpression), click)
+        XCTAssertNil(click.range(of: #"front window|window (id 101|id 303|1|3)\b"#, options: .regularExpression), click)
+        XCTAssertEqual(dialogs.count, 1)
+        XCTAssertTrue(dialogs.allSatisfy { $0.hasPrefix(#"tell application "Safari" to set index of window 2 to 1"#) }, "\(dialogs)")
     }
 
     /// `upload --native` for a page that is shown already: no switch, and then the window is raised for the keys.

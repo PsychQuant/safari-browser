@@ -25,7 +25,7 @@ No executable check: the sentence added here only points at the other requiremen
 
 ---
 ### Requirement: Bounded complete probing
-The entry probe SHALL bound each caller wait below 100 ms and SHALL share a total 200 ms probe budget across one logical command and SHALL keep at most one AX worker in flight. A busy worker SHALL cause immediate unprobed without queuing. WebArea descendants SHALL be excluded from native UI inspection; a page ARIA dialog MUST NOT be treated as a native blocker. Deadline, failed native-UI reads, and unexamined truncated native-UI branches SHALL produce unprobed, never clear. Window chrome left out under Requirement: Window chrome exclusion is not a truncated branch. Late results MUST NOT modify a timed-out request's gate cache.
+The entry probe SHALL bound each caller wait below 100 ms and SHALL share a total 200 ms probe budget across one logical command and SHALL keep at most one AX worker in flight. A busy worker SHALL cause immediate unprobed without queuing. WebArea descendants SHALL be excluded from native UI inspection; a page ARIA dialog MUST NOT be treated as a native blocker. The probe SHALL look at the window and the eight levels below it, as the global scanner does; a node of the eighth level that has children is a truncated branch. It SHALL look at the window and the five levels below it before anything further down, and what is further down takes none of the 128 nodes that one look may read from them. The text and the buttons of a dialog SHALL come from the dialog and the five levels below it. Deadline, failed native-UI reads, and unexamined truncated native-UI branches SHALL produce unprobed, never clear. Window chrome left out under Requirement: Window chrome exclusion is not a truncated branch. Late results MUST NOT modify a timed-out request's gate cache.
 
 #### Scenario: Provider blocks
 - **WHEN** window ID, role, children, text, or button reading stops responding
@@ -39,6 +39,31 @@ The entry probe SHALL bound each caller wait below 100 ms and SHALL share a tota
 - **WHEN** an AXDialog exists at depth 3 and all preceding reads succeed
 - **THEN** the probe returns present.
 
+##### Example: a side bar before the page
+
+- **GIVEN** a window whose side bar comes before the page in the tree, with 35, 60 or 100 rows at level 5 and three nodes below each, and with 20 rows whose nodes below take 20 ms each to answer
+- **WHEN** a sheet is open at the fifth level, in the tab or at the window
+- **THEN** the probe returns present each time, also for a sheet at the fifth level when the side bar comes behind the page
+- **AND** without a sheet it returns clear for 20 rows that answer at once, and unprobed for 35 rows, which are more than 128 nodes
+- **AND** it returns unprobed also when the nodes that are left are all below the fifth level
+
+#### Scenario: A window without a dialog
+
+- **WHEN** a Safari window with a page and no dialog is probed, every read is answered in time, and what is looked at has at most 128 nodes and nothing below the eighth level
+- **THEN** the probe returns clear, and nothing is printed
+
+##### Example: the levels of a plain window
+
+- **GIVEN** a window as Safari 27.4 has it: split group, tab group, two groups, scroll area, and in it at level 6 the page and a scroll bar
+- **WHEN** the window is probed
+- **THEN** the answer is clear, also when the page has an ARIA dialog; with a sheet at any level down to the eighth, outside of the page, it is present; and with something below the eighth level it is unprobed
+
+##### Example: the text of a dialog
+
+- **GIVEN** a sheet with a text at its fifth level and another text below that
+- **WHEN** the window is probed
+- **THEN** the message is the first text alone
+
 ---
 ### Requirement: Window chrome exclusion
 This requirement covers the entry probe only. The global scanner (`dialog list`, `dialog dismiss`, `is dialog`, and the dialog state in `documents`, `tabs` and exec `documents` steps) keeps its own copy of the same dialog test and walks the whole window including the toolbar, tab bar and tabs. It recognises a dialog subrole on a window root only when the window is not a browser window, which it tells by a toolbar or a tab bar directly under the window (`global-dialog-inspection`, #333). The scanner therefore still sees everything the entry probe leaves out, except that neither takes a browser window itself, or the toolbar directly under a listed window, for a dialog. When it could not tell in time whether a window root with a dialog subrole is a browser window, that root stays a candidate, a toolbar or tab bar directly under it is not walked, and the answer is incomplete.
@@ -47,7 +72,7 @@ The entry probe SHALL NOT enter window chrome, neither while looking for a dialo
 
 The entry probe SHALL NOT treat its target window itself as the blocking dialog, whatever role or subrole the window reports; only nodes below it can be. The target is a browser window, and on Safari 27.2 a JavaScript dialog appears below it (in the tab content), never as the window itself. #326 recorded an unrelated web page window reporting subrole `AXDialog`; reading such a window as a dialog collects chrome text and buttons.
 
-The list was measured on Safari 27.2 (2026-11-01, #328). The cause of the reported false positive is not known: the node was not reproduced, and the tree at the moment of the report (two of the four buttons appear only while the pointer is over the address field) was never measured. This requirement covers two shapes that would produce a dialog made of chrome: a dialog-like node inside the toolbar, tab bar or a tab, and the target window itself reporting a dialog subrole. Neither is confirmed; reading a whole multi-tab window as a dialog would collect every tab's title, not the single title reported. Known limits: (1) a dialog-like node below the window that contains both the tab bar and the toolbar is not covered — the probe still reports it as present with empty text and JavaScript commands still refuse; the debug line names its path, so a recurrence of that shape can be identified; (2) a blocking sheet that a future Safari attached under the toolbar would go unreported by the entry gate (`dialog list` still sees it); (3) prompts Safari anchors in the address field (site permissions, downloads — see #240) are not inspected by the entry probe if they sit under the toolbar; they do not suspend JavaScript (not measured); (4) a genuine sheet's own tab view or toolbar is left out of the warning's text. Draft PR #200 (#187) changes how this walk reads nodes; the conflicts are recorded on #187.
+The list was measured on Safari 27.2 (2026-11-01, #328). The cause of the reported false positive is not known: the node was not reproduced, and the tree at the moment of the report (two of the four buttons appear only while the pointer is over the address field) was never measured. This requirement covers two shapes that would produce a dialog made of chrome: a dialog-like node inside the toolbar, tab bar or a tab, and the target window itself reporting a dialog subrole. Neither is confirmed; reading a whole multi-tab window as a dialog would collect every tab's title, not the single title reported. Known limits: (1) a dialog-like node below the window that contains both the tab bar and the toolbar is not covered — the probe still reports it as present with empty text and JavaScript commands still refuse; the debug line names its path, so a recurrence of that shape can be identified; (2) a blocking sheet that a future Safari attached under the toolbar would go unreported by the entry gate (`dialog list` still sees it); (3) prompts Safari anchors in the address field (site permissions, downloads — see #240) are not inspected by the entry probe if they sit under the toolbar; they do not suspend JavaScript (not measured); (4) a genuine sheet's own tab view or toolbar is left out of the warning's text.
 
 #### Scenario: Dialog-like node in the chrome
 - **WHEN** a node with a dialog role or subrole is inside the toolbar, the tab bar or a tab button, and nothing else in the window is a dialog
@@ -67,7 +92,7 @@ The list was measured on Safari 27.2 (2026-11-01, #328). The cause of the report
 
 #### Scenario: Window with many tabs
 - **WHEN** the tab bar holds more tab buttons than the node budget and the rest of the window is read completely
-- **THEN** the probe returns clear rather than unprobed. (On Safari 27.2 a normal window is not read completely yet: the page's scroll area sits at the depth limit, #187, so it still answers unprobed until that is fixed.)
+- **THEN** the probe returns clear rather than unprobed.
 
 ---
 ### Requirement: Debug match path
@@ -165,7 +190,7 @@ It SHALL NOT print the arguments of any process. A name SHALL be printed with it
 ---
 ### Requirement: A dialog in another window after a timeout
 
-While a JavaScript dialog is open in one Safari window, `do JavaScript` in the pages of other windows can stay without an answer (seen with Safari 27.4: a `confirm` in one window and `js` in another window of the same profile). When a call that runs JavaScript in a targeted tab or reads its text times out, the navigation of `open` included, also when a daemon ran it and the client's wait for the daemon ended, and the check made after it found no dialog in the target's window and was not refused for lack of Accessibility, the command SHALL look once at all Safari windows, for at most 800 ms and outside the budget of the entry probes, and at most once per command. The single probe of `js` can be used up by then, so the dialog can be in the target's own window. A check that still holds the reader of the windows SHALL be waited for within that time. Each window SHALL have the same share of the time, the last one too, so that one that does not answer neither hides a dialog in another nor takes away what was seen. The windows that were not read whole in their share SHALL be looked at once more, with the time that is left shared between them: with twenty windows a share is less than 40 ms, and a window can need more. When a dialog is seen in any window, one line on stderr SHALL say that the target did not answer, name each such window by its id, say that a dialog keeps the page of its own window from answering and can keep the pages of all others from it, and name `safari-browser dialog list --window-id <id>`, with the target's own window when it is among them. When not every window could be read, the line SHALL say so, and that a dialog *may be* open in the windows that it names, because a page window whose own parts could not be read counts as one too. A dialog that two windows list SHALL count once, for the first of them, and the look SHALL count as one that could not read every window. When none is seen and not every window could be read, the line SHALL say that instead, and name `safari-browser dialog list`. The line SHALL NOT contain any text of a dialog, because the window can be one of another profile. The error SHALL stay the timeout, of the script or of the daemon, and nothing SHALL be pressed. A whole `exec` script that a daemon runs as one request SHALL do the same when the wait for it ends. Its steps have no time limit of their own there, so the line says that the script did not answer, and without Accessibility it is the one about a possible dialog. When the check after a timeout of the daemon, or of the navigation of `open`, does find a dialog in the target's own window, it SHALL print the warning that the check at the start prints, with the text and the buttons of that dialog, and the error SHALL stay the timeout: the script may have run, or the navigation may have been sent. No line SHALL be printed when a complete look finds no dialog, when the probe is switched off (`SAFARI_BROWSER_NO_DIALOG_PROBE=1`), when the session is locked or not available, or for a failure that is not a timeout. Three things are not covered: a dialog of a tab in the background, which Safari does not show; the look of `open` at a tab that showed a PDF, after its navigation, which has a line of its own when it gets no answer; and `get source`, which reads what the server sent and runs JavaScript only to ask whether the page is drawn, with a limit of two seconds that is no error.
+While a JavaScript dialog is open in one Safari window, `do JavaScript` in the pages of other windows can stay without an answer (seen with Safari 27.4: a `confirm` in one window and `js` in another window of the same profile). When a call that runs JavaScript in a targeted tab or reads its text times out, the navigation of `open` included, also when a daemon ran it and the client's wait for the daemon ended, and the check made after it found no dialog in the target's window and was not refused for lack of Accessibility, the command SHALL look once at all Safari windows, for at most 800 ms and outside the budget of the entry probes, and at most once per command. The single probe of `js` can be used up by then, so the dialog can be in the target's own window. A check that still holds the reader of the windows SHALL be waited for within that time. Each window SHALL have the same share of the time, the last one too, so that one that does not answer neither hides a dialog in another nor takes away what was seen. The windows that were not read whole in their share SHALL be looked at once more, with the time that is left shared between them: with twenty windows a share is less than 40 ms, and a window can need more. When a dialog is seen in any window, one line on stderr SHALL say that the target did not answer, name each such window by its id, say that a dialog keeps the page of its own window from answering and can keep the pages of all others from it, and name `safari-browser dialog list --window-id <id>`, with the target's own window when it is among them. When not every window could be read, the line SHALL say so, and that a dialog *may be* open in the windows that it names, because a page window whose own parts could not be read counts as one too. A dialog that two windows list SHALL count once, for the first of them, and the look SHALL count as one that could not read every window. It SHALL count as such, too, when two windows have one id, and when the id of the target's window is known and Accessibility does not list it (#553). A page window that reports itself as a dialog SHALL NOT be named when its toolbar or its tab bar was read in one of the two looks; a dialog inside it SHALL be named all the same. When none is seen and not every window could be read, the line SHALL say that instead, and name `safari-browser dialog list`. The line SHALL NOT contain any text of a dialog, because the window can be one of another profile. The error SHALL stay the timeout, of the script or of the daemon, and nothing SHALL be pressed. A whole `exec` script that a daemon runs as one request SHALL do the same when the wait for it ends. Its steps have no time limit of their own there, so the line says that the script did not answer, and without Accessibility it is the one about a possible dialog. When the check after a timeout of the daemon, or of the navigation of `open`, does find a dialog in the target's own window, it SHALL print the warning that the check at the start prints, with the text and the buttons of that dialog, and the error SHALL stay the timeout: the script may have run, or the navigation may have been sent. No line SHALL be printed when a complete look finds no dialog, when the probe is switched off (`SAFARI_BROWSER_NO_DIALOG_PROBE=1`), when the session is locked or not available, or for a failure that is not a timeout. Three things are not covered: a dialog of a tab in the background, which Safari does not show; the look of `open` at a tab that showed a PDF, after its navigation, which has a line of its own when it gets no answer; and `get source`, which reads what the server sent and runs JavaScript only to ask whether the page is drawn, with a limit of two seconds that is no error; the address that it reads first, for a regular expression, is no exception. The window of its own tab is checked after a timeout of that step, as after any other.
 
 #### Scenario: A dialog in another window
 
@@ -185,6 +210,8 @@ While a JavaScript dialog is open in one Safari window, `do JavaScript` in the p
 | no dialog seen, one window could not be read | says that not every window could be read |
 | no dialog, every window read | none |
 | the session is locked | none |
+| a dialog in window 202, and window 71 is not in the list | says `a dialog may be open in window id 202`, and that not every window could be read |
+| no dialog, and window 71 is not in the list | says that not every window could be read |
 
 ##### Example: a timeout of the daemon
 
@@ -233,6 +260,25 @@ While a JavaScript dialog is open in one Safari window, `do JavaScript` in the p
 - **WHEN** the windows are looked at
 - **THEN** one dialog counts, in window 71, and not every window counts as read
 
+##### Example: two windows with one id
+
+- **GIVEN** two windows that both report the id 71, and no dialog
+- **WHEN** the windows are looked at
+- **THEN** not every window counts as read
+
+##### Example: a page window that calls itself a dialog
+
+- **GIVEN** window 202, which reports itself as a dialog and has a part that cannot be read, and a toolbar or a tab bar that is read in only one of the two looks, also when the part that cannot be read comes first and uses the time for judging the window
+- **WHEN** the windows are looked at
+- **THEN** window 202 is not named, and not every window counts as read
+- **AND** when a sheet in it was read in one of the looks, it is named
+
+##### Example: a reader that stays busy
+
+- **GIVEN** an earlier check that holds the reader of the windows and does not end
+- **WHEN** the windows are looked at
+- **THEN** the look ends after the 800 ms, and not every window counts as read
+
 ##### Example: a window that stops answering
 
 - **GIVEN** a dialog in window 202, beside a part of that window that cannot be read
@@ -241,6 +287,6 @@ While a JavaScript dialog is open in one Safari window, `do JavaScript` in the p
 
 ##### Example: when nothing is looked at
 
-- **GIVEN** a call that fails with another error, a call that times out while Accessibility is not granted, and one that times out with `SAFARI_BROWSER_NO_DIALOG_PROBE=1`
+- **GIVEN** a call that fails with another error, a call that times out while Accessibility is not granted, one that times out with `SAFARI_BROWSER_NO_DIALOG_PROBE=1`, and `get source` with `--url-regex` that times out
 - **WHEN** each fails
 - **THEN** the windows are not looked at

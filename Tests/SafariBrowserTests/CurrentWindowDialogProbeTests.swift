@@ -86,11 +86,20 @@ final class CurrentWindowDialogProbeTests: XCTestCase {
         worker.withExclusive(fallback: ()) {
             XCTAssertEqual(probe.observe(session: Self.available).state, .unknown)
         }
-        let slow = CurrentWindowDialogProbe { Provider(contextDelay: 0.2) }
-        let start = Date()
-        XCTAssertEqual(slow.observe(budget: 0.02, session: Self.available).state, .unknown)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 0.15)
-        XCTAssertEqual(slow.observe(session: Self.available).state, .unknown)
+        // A busy machine makes one wait long, or lets the budget pass before the read begins. A probe that waits for the
+        // read is late every time, so one try of ten has to be back before it, with the worker still at it (#559). The
+        // read ends after half a second. The second look is a quick one: if it waited for its turn, the worker would be done.
+        var waits: [TimeInterval] = [], held = false
+        repeat {
+            let busy = BoundedAXWorker(), start = ProcessInfo.processInfo.systemUptime
+            let slow = CurrentWindowDialogProbe(worker: busy) { Provider(contextDelay: 0.25) }
+            XCTAssertEqual(slow.observe(budget: 0.02, session: Self.available).state, .unknown)
+            waits.append(ProcessInfo.processInfo.systemUptime - start)
+            let next = CurrentWindowDialogProbe(worker: busy) { Provider() }.observe(session: Self.available).state
+            held = !busy.isQuiescent
+            if held { XCTAssertEqual(next, .unknown, "the worker was at the first read all the time") }
+        } while !(waits.last! < 0.15 && held) && waits.count < 10
+        XCTAssertTrue(held && waits.last! < 0.15, "\(waits)")
     }
     func testUnavailableSessionNeverReadsAX() {
         let probe = CurrentWindowDialogProbe { () -> Provider in XCTFail("session gate must precede AX"); return Provider() }
