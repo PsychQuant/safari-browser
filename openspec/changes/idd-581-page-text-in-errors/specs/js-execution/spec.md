@@ -10,7 +10,7 @@ The texts of the page are these, a closed list:
 - The name, the id, the classes and the text of an element that such an error names or lists.
 - The address of a resource in the errors of `save-image`.
 
-The texts of the tool in the same error, such as the hint about `eval()`, SHALL stay as they are, and SHALL be chosen by what the page said, before it is escaped. What a command prints on stdout SHALL NOT change.
+The texts of the tool in the same error, such as the hint about `eval()`, SHALL stay as they are, and SHALL be chosen by what the page said, before it is escaped. The text that a command prints on stdout SHALL be the one that the page gave, without escapes. An answer whose text begins with a character that joins the one in front of it, such as a combining accent, SHALL be read as an answer.
 
 #### Scenario: A page throws control characters
 

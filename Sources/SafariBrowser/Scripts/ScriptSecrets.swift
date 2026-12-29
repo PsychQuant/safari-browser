@@ -21,7 +21,9 @@ struct ScriptSecrets: Sendable {
         forms = Self.written(values.flatMap(Self.asGivenBack))
         let all = Self.written(values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] })
         let written = all + all.map(\.escapedForSingleQuotes), texts = written + written.map(BlockingDialogWarning.oneLine)
-        shown = Self.longestFirst(texts + texts.map(TerminalText.visible) + texts.map(UploadFrame.oneLine) + texts.map { TerminalText.escaped($0) })
+        let escaped = texts.map(TerminalText.visible) + texts.map(UploadFrame.oneLine) + texts.map { TerminalText.escaped($0) }
+        // The message of a step loses the spaces at its ends after that.
+        shown = Self.longestFirst(texts + escaped + escaped.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
     }
 
     /// The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with the
@@ -74,6 +76,7 @@ struct ScriptSecrets: Sendable {
     /// All places are looked for in the text as it is, and those that overlap are one: when one form was taken out after the
     /// other, the first could take the beginning of the next, and the rest of that one stayed (#581).
     private func replaced(_ text: String, with mark: (ArraySlice<UInt8>) -> String) -> String {
+        guard !shown.isEmpty else { return text }
         let bytes = Array(text.utf8)
         // For each place the length of the longest form that begins there. A list of the places can be far longer than the text.
         var lengths: [UInt32] = []

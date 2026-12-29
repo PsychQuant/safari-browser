@@ -712,6 +712,11 @@ final class NamedScriptTests: XCTestCase {
         // The dialog has one space for several, also in the JSON of the secret.
         let folded = ScriptSecrets(["alpha  beta\n\"gamma"]).redacted(TerminalText.escaped(#""alpha beta\n\"gamma""#))
         XCTAssertEqual(folded, #"\"(secret)\""#)
+        // The message of a step has no spaces at its ends, and lost them after the escapes were written.
+        for secret in ["key\t ", "\talpha ", "vault\u{C} ", "end\u{2028} "] {
+            let message = TerminalText.visible("JavaScript error: " + secret).trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertEqual(ScriptSecrets([secret]).redacted(message), "JavaScript error: (secret)", message)
+        }
         // Only what is shown has these forms: a word of a step that looks like one is not the secret.
         XCTAssertFalse(ScriptSecrets(["a\u{1B}b"]).isIn(#"a\u{1B}b"#))
     }

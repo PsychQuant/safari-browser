@@ -10,7 +10,7 @@ What a page throws is part of the error of a command, and went to the terminal a
 
 ## Non-Goals
 
-- What `js`, `get`, `console`, `errors` and the other commands print on stdout stays what the page gave. A script reads it.
+- What `js`, `get`, `console`, `errors` and the other commands print on stdout stays what the page gave. A script reads it. (An answer that begins with a joining character was taken for none by some commands. It is read now.)
 - The texts of the tool itself, some with line breaks, stay as they are.
 
 ## Capabilities
