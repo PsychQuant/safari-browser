@@ -41,7 +41,7 @@ A target that names a tab SHALL be looked at once more right before the picture 
 
 The `screenshot` command SHALL NOT reject `--url`, `--tab`, or `--document` at validation time. A target that resolves to a tab that is not its window's current tab SHALL be refused.
 
-The steps that read or scroll the page (`--full`, `--element`) SHALL address the target of that one resolution, so `--first-match` applies to them and warns once. For a target that names a tab, each step SHALL run only while its three checks hold; for a target that names only a window, each step addresses the tab that is current in that window. A step before the capture, or the measurement of the element to crop to, whose checks fail SHALL fail the command; putting the scroll position back afterwards is best effort and does not. When the scroll position is not put back, the line on stderr SHALL speak of the capture only when a picture was taken. When the listing carried no window id, the steps address the resolved position instead and the checks are not made.
+The steps that read or scroll the page (`--full`, `--element`) SHALL address the target of that one resolution, so `--first-match` applies to them and warns once. For a target that names a tab, each step SHALL run only while its three checks hold; for a target that names only a window, each step addresses the tab that is current in that window. A step before the capture, or the measurement of the element to crop to, whose checks fail SHALL fail the command; putting the scroll position back afterwards is best effort and does not. When the scroll position is not put back, the line on stderr SHALL speak of the capture only when a picture was taken. When the id of a window named by `--window` could not be read at the start, the steps run in the window that was found for the capture, by its number, and not in whichever window is at that position by then. When the listing carried no window id, the steps address the resolved position instead and the checks are not made.
 
 The checks of a page step and the step are one AppleScript. The last look and the capture are not: the capture is of the window, whichever tab it shows at that moment, so a tab switch that lands between the two is not detected. Safari gives a tab no stable identity: a tab that took the position of a closed one is told apart by its URL only, and not at all when the target named the tab by its position.
 
@@ -147,6 +147,17 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 - **GIVEN** the pattern `w1.example` matches three tabs of window id 101, the first being its current tab
 - **WHEN** the target of `screenshot --full --url w1.example --first-match` is resolved and a script is sent to it, as the page steps do
 - **THEN** the script addresses tab 1 of window id 101, the tabs were listed once, and one warning was printed by both together
+
+#### Scenario: The id of a window could not be read at the start
+
+- **WHEN** `screenshot --full --window 2` cannot read the id of window 2 at the start, and another window is raised after the window was found for the capture
+- **THEN** the page steps run in the window that is captured
+
+##### Example: the page steps follow the capture
+
+- **GIVEN** the window at position 2 is found with number 5822 for the capture
+- **WHEN** another window is raised before the size of the page is read
+- **THEN** the size is read in `window id 5822`, and so is the scroll
 
 #### Scenario: A listing without window ids
 
