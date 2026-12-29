@@ -146,7 +146,8 @@ final class WindowChoiceTests: XCTestCase {
                                     ("ids:4711,4711,", Self.one, "did not say which windows"), ("ids:4711,9223372036854775808,", Self.one, "did not say which windows"),
                                     // It is not known which of the two has no id now.
                                     ("ids:4711,9,", Self.one + [(0, "", [])], "it did not account for all of them"),
-                                    ("ids:4711,9,", Self.one + [(9, "", []), (0, "", [])], "it did not account for all of them")] {
+                                    ("ids:4711,9,", Self.one + [(9, "", []), (0, "", [])], "it did not account for all of them"),
+                                    ("ids:4711,9,", Self.one + [(9, "", []), (-1, "", [])], "it did not account for all of them")] {
             let fake = PinFakeSafari(windows: left)
             let sent = Sent()
             do {

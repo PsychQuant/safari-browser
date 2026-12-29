@@ -115,7 +115,7 @@ final class PinFakeSafari: @unchecked Sendable {
                 throw enumerationError
             }
             return FakeEnumeration.sourceForm(windows.map {
-                .titledTabs(id: withoutIDs ? nil : $0.id, profile: $0.profile, urls: $0.tabs)
+                .titledTabs(id: withoutIDs || $0.id < 0 ? nil : $0.id, profile: $0.profile, urls: $0.tabs)
             })
         }
         if script == WindowChoice.idsScript { return "ids:" + windows.map { "\($0.id)," }.joined() }
