@@ -104,6 +104,9 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         page.forced = { $0.contains("DataTransfer") ? "JS_FAILED:" + Self.raw : nil }
         let upload = await failure(of: ["upload", "--js", "input", path], on: page)
         XCTAssertTrue(upload.hasSuffix("JS file injection failed: JS_FAILED:" + Self.shown), upload.debugDescription)
+        page.forced = { $0.contains("iframe") || $0.contains("contentDocument") ? "JS_FAILED:" + Self.raw : nil }
+        let framed = await failure(of: ["upload", "--js", "input", path, "--frame", "iframe"], on: page)
+        XCTAssertTrue(framed.hasSuffix("JS file injection failed: JS_FAILED:" + Self.shown), framed.debugDescription)
 
         let other = FakePage()
         other.forced = { js in

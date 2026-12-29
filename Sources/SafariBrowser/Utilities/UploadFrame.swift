@@ -201,7 +201,7 @@ struct UploadFrame {
         return data
     }
 
-    /// Text of a page or a file name for a line of output: control characters and line ends are written as `\u{…}`.
+    /// A selector or a file name for a line of output: control characters and line ends are written as `\u{…}`.
     /// Backslashes directly before such a sequence, or before a `u{` of the text itself, are doubled, so that no two
     /// texts print the same. Any other backslash stays as it is, the one in a CSS selector for example.
     static func oneLine(_ text: String) -> String {
@@ -221,7 +221,7 @@ struct UploadFrame {
     /// Turns a script's answer into the error it names; `OK` is no error.
     private func check(_ answer: String) throws {
         let parts = answer.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-        let detail = Self.oneLine(parts.count > 1 ? parts[1] : "")
+        let detail = TerminalText.visible(parts.count > 1 ? parts[1] : "")
         let selector = Self.oneLine(selector), frame = Self.oneLine(frame)
         switch parts[0] {
         case "OK": return
@@ -239,7 +239,7 @@ struct UploadFrame {
         case "GONE": throw UploadFrameFailure.pageReplaced
         case "INCOMPLETE": throw UploadFrameFailure.incomplete
         case "": throw SafariBrowserError.appleScriptFailed("JS file injection failed: the page did not answer")
-        default: throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(Self.oneLine(answer))")
+        default: throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(TerminalText.visible(answer))")
         }
     }
 }
