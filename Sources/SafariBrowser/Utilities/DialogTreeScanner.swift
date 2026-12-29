@@ -361,8 +361,8 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             } catch { cancelIsKnown = false }
         }
         let cancelTitle = cancel.flatMap { try? reads.provider.buttonTitle($0, timeout: brief()) } ?? ""
-        // #358: a sheet of which Safari has only the frame. Not said when the time ran out: then it was not looked at.
-        let isEmpty = inspected == 1 && messages.isEmpty && buttons.isEmpty && cancel == nil && cancelIsKnown && (try? remaining(deadline)) != nil
+        // #358: a sheet of which Safari has only the frame. When the time ran out it is not known whether it can be cancelled.
+        let isEmpty = inspected == 1 && messages.isEmpty && buttons.isEmpty && cancel == nil && cancelIsKnown
         let dialog = SafariBridge.BlockingDialog(
             message: messages.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
             buttons: buttons.map(\.title), parts: messages, hasField: hasField,

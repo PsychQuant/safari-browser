@@ -115,7 +115,7 @@ final class IncompleteDialogListingTests: XCTestCase {
             }
             XCTAssertTrue(ran.output.hasPrefix(first + "a blocking dialog may be present"), ran.output)
             XCTAssertTrue(ran.output.contains("  message: \"Source Body\"\n  buttons: \"Cancel\", \"Continue\"\n  window: Safari window id 42\n"), ran.output)
-            guard case SafariBrowserError.dialogInspectionIncomplete? = ran.error else { return XCTFail("\(String(describing: ran.error))") }
+            guard case SafariBrowserError.dialogInspectionIncomplete(unread: [99])? = ran.error else { return XCTFail("\(String(describing: ran.error))") }
         }
     }
 
@@ -132,6 +132,9 @@ final class IncompleteDialogListingTests: XCTestCase {
             return seen
         }
         XCTAssertEqual(look([42]).seenDialogs.map(\.windowID), [42])
+        var alone = look([42])
+        for _ in 0..<20 where alone.isIncomplete { alone = look([42]) }
+        XCTAssertFalse(alone.isIncomplete, "a window that was not asked for does not count")
         XCTAssertEqual(look([99]).seenDialogs.map(\.dialog.message), ["Of another profile"])
         XCTAssertEqual(look(nil).windowIDsWithDialog, [42, 99])
         XCTAssertTrue(look([42, 7]).isIncomplete, "window 7 is not there")
@@ -326,6 +329,15 @@ final class IncompleteDialogListingTests: XCTestCase {
         for _ in 0..<20 where scan.isIncomplete { scan = observation(slow, within: 0.7) }
         XCTAssertFalse(scan.isIncomplete, "a read that does not answer leaves time for the rest")
         XCTAssertNotNil(scan.singleDialogWindowID)
+    }
+
+    /// Whatever decides: without such a button nothing else is pressed in its place.
+    func testTheExecutorPressesNoOtherButtonForTheOneThatCancels() {
+        let snapshot = DialogTreeScanner<Provider>().scan(provider: DialogTreeScannerTests.dialog, deadline: .now() + 0.7)
+        let outcome = DialogPressExecutor.perform(
+            snapshot: snapshot, deadline: .now() + 0.7, session: .init { [:] }, decide: { _ in .cancel },
+            press: { _, _ in XCTFail("there is none"); return .pressed })
+        guard case .refused = outcome else { return XCTFail("\(outcome)") }
     }
 
     /// Two elements can share a hash (2026-12-30: 20000 made for one process had 4157), so they are compared themselves.
