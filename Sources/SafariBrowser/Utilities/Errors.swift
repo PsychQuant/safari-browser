@@ -622,7 +622,8 @@ enum SafariBrowserError: LocalizedError {
 
                 A zero-size crop produces an empty PNG, so the command
                 fails closed rather than silently emitting broken output.
-                Verify the element is visible:
+                Verify the element is visible. Add the flags that named the
+                tab; the command looks at the first match:
                   \(Self.jsCommand("getComputedStyle(\(selector.resolveRefJS)).display"))
                 """
         case .elementOutsideViewport(let selector, let rect, let viewport):
@@ -634,7 +635,8 @@ enum SafariBrowserError: LocalizedError {
                 `--element` captures pixels from the window's visible
                 region; an off-screen element cannot be rendered into
                 the captured PNG. Options:
-                  - Scroll the element into view first, then re-run:
+                  - Scroll the element into view first, then re-run. Add the
+                    flags that named the tab; this scrolls to the first match:
                     \(Self.jsCommand("\(selector.resolveRefJS).scrollIntoView()"))
                   - Use `--full` to resize the window to the scrollable
                     page dimensions — if the element fits inside the
@@ -707,7 +709,7 @@ enum SafariBrowserError: LocalizedError {
         case .unsupportedURLScheme(let url, let raw):
             let scheme = TerminalText.visible(raw) // the page writes its address (#581)
             guard !scheme.isEmpty else {
-                return "The address has no scheme, so nothing was downloaded: \(url)\(url.shownInFullBy)\n`--track currentSrc` (the default) reads the whole address."
+                return "The address has no scheme, so nothing was downloaded: \(url)\(url.shownInFullBy)"
             }
             return """
                 URL scheme "\(scheme):" is not supported: \(url)\(url.shownInFullBy)

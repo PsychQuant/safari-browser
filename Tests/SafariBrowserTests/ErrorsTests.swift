@@ -272,11 +272,12 @@ final class ErrorsTests: XCTestCase {
     /// The commands that these two errors suggest are copied into a shell, with whatever the selector is.
     // spectra-scenario: screenshot / A command that an error suggests / a selector with quotes and a command in it
     func testTheSuggestedCommandsHaveTheCodeAsOneWord() async throws {
-        for selector in [#"input[name="f"] $(printf x)`printf y`'\"#, "x'\u{301};echo INJECTED;'", "'\u{FF9E}", "@e3"] {
+        for selector in [#"input[name="f"] $(printf x)`printf y`'\"#, "x'\u{301};echo INJECTED;'", "'\u{FF9E}", "a,\nb", "@e3"] {
           for (error, code) in [
             (SafariBrowserError.elementZeroSize(selector: selector), "getComputedStyle(\(selector.resolveRefJS)).display"),
             (.elementOutsideViewport(selector: selector, rect: .zero, viewport: .zero), "\(selector.resolveRefJS).scrollIntoView()"),
         ] {
+            XCTAssertTrue((error.errorDescription ?? "").replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).contains("Add the flags that named the tab;"))
             let line = try XCTUnwrap((error.errorDescription ?? "").split(separator: "\n").first { $0.contains("safari-browser js") }).trimmingCharacters(in: .whitespaces)
             let words = line.dropFirst("safari-browser ".count)
             let read = try await SafariBridge.runShell("/bin/sh", ["-c", "for w in \(words); do printf '%s\\n' \"$w\"; done"]).components(separatedBy: "\n")

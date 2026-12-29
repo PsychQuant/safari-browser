@@ -4,6 +4,8 @@
 
 The system SHALL capture the Safari front window using `screencapture -l <windowID>` and save it to the specified path (default: `screenshot.png`). Without a targeting flag and without Accessibility the window is found by the name of Safari's front window; when no name of a window can be read, which is commonly the missing Screen Recording permission, the first Safari window that is higher than 100 points is taken, and a warning on stderr SHALL say so and name `--window N`. When there is none, the command SHALL fail.
 
+No executable check: which window is taken is decided from the list of windows of the machine that runs the tests.
+
 #### Scenario: Screenshot with default path
 
 - **WHEN** user runs `safari-browser screenshot`
@@ -27,7 +29,7 @@ The system SHALL define six distinct fail-closed error paths for `--element`, ea
 
 For each error path the system SHALL NOT write any file to the output path.
 
-The `js` command that the errors `elementZeroSize` and `elementOutsideViewport` suggest SHALL have its code as one word in single quotes, so that it means the same when it is copied into sh, bash or zsh, whatever the selector holds. Code with a control character in it, such as a line break, SHALL be left out for the word `CODE`.
+The `js` command that the errors `elementZeroSize` and `elementOutsideViewport` suggest SHALL have its code as one word in single quotes, so that it means the same when it is copied into sh, bash or zsh, whatever the selector holds. A line break in the selector is written as an escape of JavaScript. Code with another control character in it, such as an escape character, SHALL be left out for the word `CODE`. Each of the two errors SHALL say that the command needs the flags that named the tab, and that it looks at the first match.
 
 #### Scenario: --element with no match fails closed
 
@@ -84,4 +86,4 @@ The `js` command that the errors `elementZeroSize` and `elementOutsideViewport` 
 
 - **GIVEN** the selector `a[title="$(printf x)"]`, followed by a `'` and a backtick
 - **WHEN** the line is given to `/bin/sh`
-- **THEN** its words are `safari-browser`, `js` and the code with that selector; for a selector with a line break the code is the word `CODE`
+- **THEN** its words are `safari-browser`, `js` and the code with that selector; for a selector with an escape character the code is the word `CODE`

@@ -129,7 +129,7 @@ The subcommand SHALL cap the resource size at 10 MB. It SHALL emit a stderr warn
 
 The base64 payload transfer from Safari to Swift SHALL reuse the existing chunked read of `SafariBridge.doJavaScriptLarge` (`readResultSlot`) to avoid V8 O(n²) string-concatenation pathology (the same safety pattern established by #24 for `upload --js`).
 
-The transfer SHALL be kept in a page slot of the call's own (`ResultSlot`, #190), never in fixed page globals: the fetch's progress, error, size and data URL SHALL be written to that slot only, and the slot SHALL be removed (best effort) when the call ends, whether it succeeded or failed (#341). After a step of the transfer that the page did not answer in time, that of a request to a daemon included, the page is busy and SHALL NOT be asked to remove it, which would be waited for again; the slot then stays until the page is left or a later command that keeps something in the page removes it. When the slot is gone before the fetch completes (the page was replaced), the subcommand SHALL fail with `downloadFailed` instead of waiting for the timeout.
+The transfer SHALL be kept in a page slot of the call's own (`ResultSlot`, #190), never in fixed page globals: the fetch's progress, error, size and data URL SHALL be written to that slot only, and the slot SHALL be removed (best effort) when the call ends, whether it succeeded or failed (#341). After a step of the transfer that the page did not answer in time, that of a request to a daemon included, the page is busy and SHALL NOT be asked to remove it, which would be waited for again; the slot then stays until the page is left or a later command that keeps something in the page removes it. When the slot is gone before the fetch completes (the page was replaced), the subcommand SHALL fail with `downloadFailed` instead of waiting for the timeout. When Safari answers that a dialog stands in front of the page, before or during the transfer, the error SHALL be the one that names the dialog, and not `downloadFailed`.
 
 #### Scenario: Two --with-cookies downloads on one page each get their own bytes
 
@@ -265,11 +265,12 @@ The subcommand SHALL define three additional fail-closed error paths specific to
 
 - When the resolved element's tagName is supported (`img`, `source`, `picture`, `video`, `audio`, `svg`) but the chosen resource attribute (`currentSrc`, `src`, or `poster`) is empty, the subcommand SHALL throw `elementHasNoSrc(selector:, tagName:)`.
 - When the resolved element's tagName is NOT in the supported list (e.g., `div`, `canvas`, `iframe`, `object`, `embed`), the subcommand SHALL throw `unsupportedElement(selector:, tagName:)`.
-- When an HTTP request fails (non-2xx status code, network error, or timeout), the subcommand SHALL throw `downloadFailed(url:, statusCode:, reason:)` where `statusCode` is nil for network errors and `reason` captures the specific failure.
+- When an HTTP request fails (non-2xx status code, network error, or timeout), the subcommand SHALL throw `downloadFailed(url:, statusCode:, reason:)` where `statusCode` is nil when no HTTP status arrived, as for a failed connection or a page that did not answer in time, and `reason` captures the specific failure. Without a status the message SHALL be the address and the reason, and SHALL NOT call it a network error or advise what only fits a status.
+- When the address has no scheme, the subcommand SHALL throw `unsupportedURLScheme(url:, scheme:)` with an empty scheme, and the message SHALL say that the address has none. A scheme is a letter and then letters, digits, `+`, `-` and `.`, up to the first colon; text before a colon that is anything else, such as the start of a query, SHALL NOT be printed as one.
 
 The address of a resource is chosen by the page and can carry a credential, so every error of the subcommand that names one (`downloadFailed`, `downloadSizeCapExceeded`, `unsupportedURLScheme`) SHALL carry it only in the shortened form that `document-targeting` defines for the addresses of tabs: without query, fragment, credentials and path parameters, and a `data:` address without its content. This holds for the message and for the value of the error, which a log prints. Any error of the network layer, whatever its type, and a script of `--with-cookies` that runs out of time, with and without the daemon, SHALL be turned into `downloadFailed`, because their own text can hold the whole address; a download that was cancelled is not a failure and stays a cancellation. When the text of an error that the page raised holds the address, it SHALL be shortened there too. When something was left out of the address, the message SHALL say that `--show-url` prints it whole; for a `data:` address it SHALL NOT.
 
-With `--show-url`, a failed download (not a file that cannot be written after it) SHALL also print the whole address on stderr, with control characters escaped, and a `data:` address SHALL NOT be printed. The error itself stays the same.
+With `--show-url`, a failed download (not a file that cannot be written after it) SHALL also print the whole address on stderr, with control characters escaped, and a `data:` address SHALL NOT be printed; the help of the flag SHALL say that. A download that was cancelled prints no address. The error itself stays the same.
 
 Each of these errors SHALL NOT leave a partial file at the output path.
 
@@ -334,5 +335,3 @@ Each of these errors SHALL NOT leave a partial file at the output path.
 - **GIVEN** an address with a query and an escape character, and a `data:` address
 - **WHEN** the line for each is made
 - **THEN** the first has the whole address with the escape character escaped, and there is none for the second
-
----

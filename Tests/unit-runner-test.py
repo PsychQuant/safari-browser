@@ -735,6 +735,30 @@ class UnitRunnerTests(unittest.TestCase):
         passer.join(30); os.close(read); os.close(write)
         self.assertEqual((got,passer.failure),(300_000,None))
 
+    # The words before the verdict met the full pipe first, and what they left behind stopped the verdict (#474).
+    def test_the_verdict_waits_for_a_full_error_pipe_as_well(self):
+        runner=self.runner()
+        for read_it in (True,False):
+            read,write=os.pipe(); os.set_blocking(write,False)
+            with self.assertRaises(BlockingIOError):
+                while True: os.write(write,b'x'*65536)
+            with self.assertRaises(BlockingIOError):
+                while True: os.write(write,b'x')
+            stream=os.fdopen(write,'w')
+            def words():
+                runner.report_slowest(["Test Case '-[S.A testOne]' passed (0.010 seconds).\n"])
+                runner.say('FAIL: the verdict')
+            with unittest.mock.patch.object(runner.sys,'stderr',stream):
+                if read_it:
+                    speaker=threading.Thread(target=words,daemon=True); speaker.start(); got=b''
+                    while b'FAIL: the verdict\n' not in got and select.select([read],[],[],30)[0]: got+=os.read(read,65536)
+                    speaker.join(30)
+                    self.assertTrue(got.endswith(b"-[S.A testOne] (passed)\nFAIL: the verdict\n"),got[-200:])
+                else:  # who pressed Ctrl-C does not wait for a reader
+                    started=time.monotonic(); runner.say('FAIL: the verdict',.2)
+                    self.assertLess(time.monotonic()-started,20)
+            os.close(read); stream.close()
+
     def test_a_last_line_without_an_end_is_passed_on(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake=Path(tmp)/'swift'

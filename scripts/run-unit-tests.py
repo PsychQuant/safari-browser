@@ -60,8 +60,7 @@ def capture_machine_state(label):
                           f'{spawn_seconds([]):.4f} s with none')
         except Exception as error:
             report.append(f'  reference spawn: unavailable ({type(error).__name__}: {error})')
-        sys.stderr.write('\n'.join(report) + '\n')
-        sys.stderr.flush()
+        say('\n'.join(report))
     except Exception:
         pass
 
@@ -78,8 +77,7 @@ def report_slowest(lines, count=10):
         timed.sort(key=lambda entry: -entry[0])
         report = [f'[run-unit-tests] slowest tests ({min(count, len(timed))} of {len(timed)}):']
         report.extend(f'  {seconds:9.3f} s  {name} ({outcome})' for seconds, name, outcome in timed[:count])
-        sys.stderr.write('\n'.join(report) + '\n')
-        sys.stderr.flush()
+        say('\n'.join(report))
     except Exception:
         pass
 
@@ -101,8 +99,8 @@ def silence_limit():
     return seconds
 
 
-def say(message):
-    """To stderr, which can be gone as well: that decides nothing."""
+def say(message, limit=None):
+    """To stderr, which can be gone as well: that decides nothing. A full pipe is waited for, `limit` seconds at most."""
     try:
         try:
             descriptor = sys.stderr.fileno()
@@ -111,17 +109,21 @@ def say(message):
             sys.stderr.flush()
             return
         sys.stderr.flush()
-        write_all(descriptor, (message + '\n').encode(sys.stderr.encoding or 'utf-8', sys.stderr.errors or 'strict'))
+        write_all(descriptor, (message + '\n').encode(sys.stderr.encoding or 'utf-8', sys.stderr.errors or 'strict'), limit)
     except (OSError, ValueError):
         pass
 
 
-def write_all(descriptor, data):
+def write_all(descriptor, data, limit=None):
+    end = None if limit is None else time.monotonic() + limit
     while data:
         try:
             data = data[os.write(descriptor, data):]
         except BlockingIOError:  # a pipe that was set not to block, and is full
-            select.select([], [descriptor], [])
+            left = None if end is None else end - time.monotonic()
+            if left is not None and left <= 0:
+                raise TimeoutError('nobody reads what is written') from None
+            select.select([], [descriptor], [], left)
 
 
 def refuse(message):
@@ -528,7 +530,8 @@ def end_run(child, why, lines, rest, passer, output=None, events=None):
     passer.lines.put(rest)
     passer.lines.put(None)
     passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
-    say(f"FAIL: {why}.{left} {not_ended([*lines, rest], events)}\n{doing}{keep(''.join(lines) + rest)}\nThe last lines:\n{last.rstrip()}")
+    say(f"FAIL: {why}.{left} {not_ended([*lines, rest], events)}\n{doing}{keep(''.join(lines) + rest)}\nThe last lines:\n{last.rstrip()}",
+        GRACE if look and look.interrupted else None)
     if look and look.interrupted:
         return 130  # who pressed Ctrl-C does not wait for a reader; the whole output is in the file
     passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it

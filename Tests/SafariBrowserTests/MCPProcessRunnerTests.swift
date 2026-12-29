@@ -67,7 +67,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
             let seconds = ProcessInfo.processInfo.systemUptime - started
             // Here for the attempt that counts; `runUntilStarted` looks at the ones that are given up.
             XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout, "the \(timeout) s run ended early: \(result.failure ?? "no failure")")
-            XCTAssertLessThan(seconds, timeout + 10, "the timeout took effect late")
+            XCTAssertLessThan(seconds, timeout + mcpStartupBudget, "the timeout took effect late")
             return (result, !result.stdout.isEmpty, result.failure)
         }
         XCTAssertEqual(result.stdout, Data("stopped-fixture\n".utf8))
@@ -86,7 +86,7 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
             let seconds = ProcessInfo.processInfo.systemUptime - started
             // Here for the attempt that counts; `runUntilStarted` looks at the ones that are given up.
             XCTAssertGreaterThanOrEqual(seconds, 0.8 * timeout, "the \(timeout) s run ended early: \(result.failure ?? "no failure")")
-            XCTAssertLessThan(seconds, timeout + 10, "the timeout took effect late")
+            XCTAssertLessThan(seconds, timeout + mcpStartupBudget, "the timeout took effect late")
             return (result, !result.stdout.isEmpty, result.failure)
         }
         XCTAssertEqual(result.stdout, Data("stopped-supervisor\n".utf8))
