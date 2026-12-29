@@ -10,6 +10,8 @@ struct ScriptStep: Equatable {
     var varName: String?
     var ifExpression: String?
     var onError: OnErrorMode
+    /// The pacing of this step (#289); nil for that of the run.
+    var pacing: CommandPacing.Mode?
 
     enum OnErrorMode: String, Equatable {
         case abort
@@ -21,13 +23,15 @@ struct ScriptStep: Equatable {
         args: [String] = [],
         varName: String? = nil,
         ifExpression: String? = nil,
-        onError: OnErrorMode = .abort
+        onError: OnErrorMode = .abort,
+        pacing: CommandPacing.Mode? = nil
     ) {
         self.cmd = cmd
         self.args = args
         self.varName = varName
         self.ifExpression = ifExpression
         self.onError = onError
+        self.pacing = pacing
     }
 }
 
@@ -43,6 +47,8 @@ extension ScriptStep {
         ]
         if let varName = varName { dict["var"] = varName }
         if let ifExpression = ifExpression { dict["if"] = ifExpression }
+        // "off" is what a daemon does anyway, and one from before #289 refuses a key that it does not know.
+        if pacing == .cauchy { dict["pacing"] = CommandPacing.Mode.cauchy.rawValue }
         return dict
     }
 }
@@ -54,6 +60,7 @@ extension ScriptStep: Decodable {
         case varName = "var"
         case ifExpression = "if"
         case onError
+        case pacing
     }
 
     init(from decoder: Decoder) throws {
@@ -90,6 +97,13 @@ extension ScriptStep: Decodable {
 
         self.varName = raw["var"]?.stringValue
         self.ifExpression = raw["if"]?.stringValue
+
+        if let given = raw["pacing"] {
+            guard let mode = given.stringValue.flatMap(CommandPacing.Mode.init(rawValue:)) else {
+                throw ScriptParseError.invalidStepSchema("'pacing' must be 'cauchy' or 'off'")
+            }
+            self.pacing = mode
+        }
 
         if let onErrRaw = raw["onError"]?.stringValue {
             guard let mode = OnErrorMode(rawValue: onErrRaw) else {
