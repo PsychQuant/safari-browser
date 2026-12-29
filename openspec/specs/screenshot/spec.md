@@ -8,7 +8,9 @@ TBD - created by archiving change 'phase2-advanced-features'. Update Purpose aft
 
 ### Requirement: Take window screenshot
 
-The system SHALL capture the Safari front window using `screencapture -l <windowID>` and save it to the specified path (default: `screenshot.png`).
+The system SHALL capture the Safari front window using `screencapture -l <windowID>` and save it to the specified path (default: `screenshot.png`). Without a targeting flag and without Accessibility the window is found by the name of Safari's front window; when no name of a window can be read, which is commonly the missing Screen Recording permission, the first Safari window that is higher than 100 points is taken, and a warning on stderr SHALL say so and name `--window N`. When there is none, the command SHALL fail.
+
+No executable check: which window is taken is decided from the list of windows of the machine that runs the tests.
 
 #### Scenario: Screenshot with default path
 
@@ -473,6 +475,8 @@ The system SHALL define six distinct fail-closed error paths for `--element`, ea
 
 For each error path the system SHALL NOT write any file to the output path.
 
+The `js` command that the errors `elementZeroSize` and `elementOutsideViewport` suggest SHALL have its code as one word in single quotes, so that it means the same when it is copied into sh, bash or zsh, whatever the selector holds. A line break in the selector is written as an escape of JavaScript. Code with another control character in it, such as an escape character, SHALL be left out for the word `CODE`. Each of the two errors SHALL say that the command needs the flags that named the tab, and that it looks at the first match.
+
 #### Scenario: --element with no match fails closed
 
 - **WHEN** the user runs `safari-browser screenshot /tmp/out.png --element "#does-not-exist"`
@@ -519,18 +523,16 @@ For each error path the system SHALL NOT write any file to the output path.
 - **THEN** the system SHALL throw `elementSelectorInvalid(selector:, reason:)` with `reason` containing the JavaScript error message
 - **AND** SHALL NOT write any file
 
+#### Scenario: A command that an error suggests
 
-<!-- @trace
-source: screenshot-element-crop
-updated: 2026-04-19
-code:
-  - Sources/SafariBrowser/Commands/ScreenshotCommand.swift
-  - Tests/SafariBrowserTests/ElementCropTests.swift
-  - Sources/SafariBrowser/Utilities/Errors.swift
-  - Sources/SafariBrowser/SafariBridge.swift
-  - Tests/SafariBrowserTests/ErrorsTests.swift
-  - Tests/Fixtures/element-crop-test.html
--->
+- **WHEN** the error of an element without a size, or outside of the viewport, suggests a `js` command
+- **THEN** a shell that reads the line gets `js` and the code, and runs nothing of the selector
+
+##### Example: a selector with quotes and a command in it
+
+- **GIVEN** the selector `a[title="$(printf x)"]`, followed by a `'` and a backtick
+- **WHEN** the line is given to `/bin/sh`
+- **THEN** its words are `safari-browser`, `js` and the code with that selector; for a selector with an escape character the code is the word `CODE`
 
 ---
 ### Requirement: --element-index disambiguates multi-match deterministically
