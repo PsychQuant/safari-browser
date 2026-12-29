@@ -410,7 +410,8 @@ The texts of the page are these, a closed list:
 
 - What it threw, in `JavaScript error: `, its message in the error of `upload --js`, with `--frame` too, what it threw in that of `save-image --with-cookies`, and in that of a selector which `screenshot --element` or `save-image` cannot use.
 - The name, the id, the classes and the text of an element that such an error names or lists.
-- The address of a resource in the errors of `save-image`.
+- The address of a resource in the errors of `save-image`, and its scheme by itself.
+- The titles of the windows that `screenshot` cannot tell apart.
 
 The texts of the tool in the same error, such as the hint about `eval()`, SHALL stay as they are, and SHALL be chosen by what the page said, before it is escaped. The text that a command prints on stdout SHALL be the one that the page gave, without escapes. An answer whose text begins with a character that joins the one in front of it, such as a combining accent, SHALL be read as an answer.
 
@@ -447,6 +448,17 @@ The texts of the tool in the same error, such as the hint about `eval()`, SHALL 
 - **GIVEN** a page that answers a selector which is not valid, an element without an address, an element that is not supported, or several elements, with control characters in its texts
 - **WHEN** `screenshot --element` or `save-image` reads the answer
 - **THEN** the error has escapes in their place
+
+##### Example: the titles of windows
+
+- **GIVEN** two windows with the same bounds and the same title, which has control characters in it
+- **WHEN** `screenshot --window 1` cannot tell them apart
+- **THEN** the error lists the titles with escapes in their place
+
+##### Example: a check of a script
+
+- **WHEN** the code of a `before` or an `after` throws such a text
+- **THEN** the error of the check has each escape once: `\n`, and not `\\n`
 
 ##### Example: upload and save-image
 
