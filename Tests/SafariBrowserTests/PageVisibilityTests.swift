@@ -216,6 +216,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
     /// `wait --for-url` reads no page, and a condition that does not parse gives no state: both ask once, at the end,
     /// in the tab the wait looked at last.
     // spectra-scenario: page-visibility / wait times out on a hidden page / asked at the end
+    // spectra-scenario: page-visibility / The state cannot be tied to the page that was read / the question by itself
     func testAWaitThatHasNoStateAsksForItAtItsTimeout() async throws {
         for args in [["--for-url", "never"], ["--js", "window.ready;"]] {
             for state in ["hidden", "visible", ""] {
@@ -241,6 +242,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
                 let asked = scripts.all.filter { $0.hasSuffix("return _v") }
                 XCTAssertEqual(asked.count, 1, "\(args) \(state)")
                 XCTAssertTrue(asked.allSatisfy { $0.contains("in tab 53 of window id") }, "\(asked)")
+                XCTAssertEqual(asked.map { $0.contains("URL of") }, [args[0] == "--for-url"], "an address that nothing is compared with is not asked for")
             }
         }
     }
@@ -416,9 +418,9 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
     }
 
     func testTheStateGoesInFrontOfATextReplyAndNothingElseChanges() throws {
-        let plain = PageVisibilityWatch.beginStatement(in: "x", captured: false) + "\n"
+        let plain = PageVisibilityWatch.clockStatement + "\n" + PageVisibilityWatch.addressStatement(in: "x", captured: false) + "\n"
             + SafariBridge.doJavaScriptStatement("code", in: "x", captureURL: false, visibility: true)
-        let captured = "set _u to \"https://a.example/\"\n" + PageVisibilityWatch.beginStatement(in: "x", captured: true) + "\n" + SafariBridge.doJavaScriptStatement("code", in: "x", captureURL: true, visibility: true)
+        let captured = PageVisibilityWatch.clockStatement + "\nset _u to \"https://a.example/\"\n" + PageVisibilityWatch.addressStatement(in: "x", captured: true) + "\n" + SafariBridge.doJavaScriptStatement("code", in: "x", captureURL: true, visibility: true)
         for (state, seen) in [("\"hidden\"", "hidden"), ("delay 0", ""), ("item 5 of {}", ""), ("{\"hidden\"}", ""), ("missing value", ""),
                               ("(\"hidden\" & (character id 29) & \"forged\")", "")] { // a page can replace the property
             XCTAssertEqual(try run(plain, state: state, reply: "\"abc\""), " SBV:\(seen)\u{1D}abc")
@@ -437,11 +439,49 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
         ] {
             XCTAssertEqual(try run(plain, state: "\"hidden\"", reply: "\"abc\"", before: before, after: after, seconds: seconds), " SBV:\(seen)\u{1D}abc", "\(before) \(after) \(seconds)")
         }
+        // Safari can take the time to give the address as well: 9 seconds go by in that question here, and none in the read.
+        XCTAssertTrue(plain.contains(PageVisibilityWatch.clockStatement + "\n") && plain.contains("(current date) - _s"))
+        let slow = plain.replacingOccurrences(of: PageVisibilityWatch.clockStatement, with: "set _s to my clock()")
+            .replacingOccurrences(of: "(current date) - _s", with: "(my clock()) - _s") + """
+
+            property _t : 0
+            on clock()
+                return _t
+            end clock
+            on address_(seconds_)
+                set _t to _t + seconds_
+                return "https://a.example/x"
+            end address_
+            """
+        for (seconds, seen) in [(9, ""), (8, "hidden")] {
+            XCTAssertEqual(try run(slow, state: "\"hidden\"", reply: "\"abc\"", before: "my address_(\(seconds))", after: "\"https://a.example/x\""), " SBV:\(seen)\u{1D}abc", "\(seconds)")
+        }
         // After a long read the page is not asked at all, nor behind a number: this would wait past the test.
         let begun = Date()
         XCTAssertEqual(try run(plain, state: "(do shell script \"sleep 5\")", reply: "3.0"), "3")
         XCTAssertEqual(try run(plain, state: "(do shell script \"sleep 5\")", reply: "\"abc\"", seconds: 9), " SBV:\u{1D}abc")
         XCTAssertLessThan(Date().timeIntervalSince(begun), 4)
+    }
+
+    /// The question of a command whose answer cannot carry the state, with values in the place of Safari's answers.
+    // spectra-scenario: page-visibility / The state cannot be tied to the page that was read / the question by itself
+    func testTheQuestionByItselfGivesTheStateAndTheAddress() async {
+        for (state, url, seen, at) in [
+            ("\"hidden\"", "\"https://a.example/x\"", "hidden", "https://a.example/x"), ("\"visible\"", "missing value", "visible", ""),
+            ("(\"hidden\" & (character id 29) & \"forged\")", "\"https://a.example/x\"", "", ""), ("missing value", "\"https://a.example/x\"", "", ""),
+            ("\"HIDDEN2\"", "\"https://a.example/x\"", "", ""),
+        ] {
+            for (question, address) in [("document.visibilityState", true), ("document.visibilityState", false), (PageVisibilityWatch.markedQuestion, false)] {
+                let answer = await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    try await SafariBridge.runShell("/usr/bin/osascript", ["-e", script
+                        .replacingOccurrences(of: "tell application \"Safari\"", with: "tell me")
+                        .replacingOccurrences(of: "do JavaScript \"\(question.escapedForAppleScript)\" in x", with: state)
+                        .replacingOccurrences(of: "URL of x", with: url)], timeout: 60)
+                }) { await SafariBridge.readVisibility(in: "x", asking: question, address: address) }
+                XCTAssertEqual(answer.state, seen, "\(state) \(question)")
+                XCTAssertEqual(answer.url, address ? at : "", "\(state) \(question)")
+            }
+        }
     }
 
     /// The whole scripts that the commands send, with values in the place of Safari's answers.
@@ -462,6 +502,11 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             func at(_ text: String) throws -> String.Index { try XCTUnwrap(script.range(of: text), "\(text) in \(name): \(script)").lowerBound }
             let checks = script.range(of: "then error \"")?.lowerBound, read = try at("set _r to ")
             for noted in ["set _s to current date", "set _a to "] { XCTAssertLessThan(try at(noted), min(checks ?? read, read), "\(noted) in \(name)") }
+            // The time counts from before anything is asked of Safari (#541).
+            let clock = try at("set _s to current date")
+            for asks in [" of _w", "window id", "URL of"] {
+                if let first = script.range(of: asks)?.lowerBound { XCTAssertLessThan(clock, first, "\(asks) in \(name)") }
+            }
             let bare = script.replacingOccurrences(of: ref, with: "x").replacingOccurrences(of: "tab 2 of _w", with: "x")
                 .replacingOccurrences(of: "index of current tab of _w", with: "2").replacingOccurrences(of: "window id 7\n", with: "7\n")
                 .replacingOccurrences(of: "set _t to x\n", with: "\n").replacingOccurrences(of: "of _t", with: "of x").replacingOccurrences(of: "in _t", with: "in x")

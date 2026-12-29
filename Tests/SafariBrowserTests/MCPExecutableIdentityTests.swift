@@ -228,10 +228,25 @@ final class MCPExecutableIdentityTests: XCTestCase {
                                                            architecture: MCPExecutableIdentity.currentArchitecture()),
                        try MCPWorkerContext.currentImageIdentifier())
     }
-    func testCurrentArchitectureUsesLoadedHeader() throws {
-        let pointer = try XCTUnwrap(_dyld_get_image_header(0))
+    /// The program is the image that the process was started from, wherever dyld lists it (#543).
+    func testCurrentArchitectureIsThatOfTheProgram() throws {
+        func real(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+        let program = real(try XCTUnwrap(Bundle.main.executablePath))
+        let index = try XCTUnwrap((0..<_dyld_image_count()).first { _dyld_get_image_name($0).map { real(String(cString: $0)) } == program }, program)
+        let pointer = try XCTUnwrap(_dyld_get_image_header(index))
         let actual = try MCPExecutableIdentity.currentArchitecture()
         XCTAssertEqual(actual.cpuType, pointer.pointee.cputype)
         XCTAssertEqual(actual.cpuSubtype, pointer.pointee.cpusubtype)
+    }
+
+    /// A library that the environment has loaded first can be of another architecture than the program: those of the
+    /// system are arm64e. Its architecture taken for that of the program, the file of the program has no such part, and
+    /// no call is made (#543).
+    func testALibraryThatIsLoadedFirstDoesNotStopTheCalls() throws {
+        let environment = ProcessInfo.processInfo.environment.merging(["DYLD_INSERT_LIBRARIES": "/usr/lib/libz.1.dylib"]) { $1 }
+        for mode in ["persistent", "isolated"] {
+            let (result, reply) = try MCPRunnerLimitTests.waitThroughTheCommand(milliseconds: 0, ["--worker-mode", mode], environment: environment)
+            XCTAssertEqual(result?["isError"], .bool(false), "\(mode): \(reply)")
+        }
     }
 }
