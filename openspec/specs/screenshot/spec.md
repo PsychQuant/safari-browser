@@ -534,6 +534,19 @@ The `js` command that the errors `elementZeroSize` and `elementOutsideViewport` 
 - **WHEN** the line is given to `/bin/sh`
 - **THEN** its words are `safari-browser`, `js` and the code with that selector; for a selector with an escape character the code is the word `CODE`
 
+
+<!-- @trace
+source: screenshot-element-crop
+updated: 2026-04-19
+code:
+  - Sources/SafariBrowser/Commands/ScreenshotCommand.swift
+  - Tests/SafariBrowserTests/ElementCropTests.swift
+  - Sources/SafariBrowser/Utilities/Errors.swift
+  - Sources/SafariBrowser/SafariBridge.swift
+  - Tests/SafariBrowserTests/ErrorsTests.swift
+  - Tests/Fixtures/element-crop-test.html
+-->
+
 ---
 ### Requirement: --element-index disambiguates multi-match deterministically
 
