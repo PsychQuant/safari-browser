@@ -15,7 +15,8 @@ enum CLIExecution {
     static func diagnostic(for error: Error) -> Diagnostic {
         let code = SafariBrowser.exitCode(for: error).rawValue
         let message = SafariBrowser.fullMessage(for: error)
-        if let hint = SafariBrowser.gluedFlagHint(forErrorMessage: SafariBrowser.message(for: error)) {
+        let plain = SafariBrowser.message(for: error)
+        if let hint = SafariBrowser.gluedFlagHint(forErrorMessage: plain) ?? CommandPacing.placeHint(forErrorMessage: plain) {
             return Diagnostic(exitCode: code, stream: .stderr, bytes: Data((message + "\n" + hint + "\n").utf8))
         }
         // ArgumentParser's nonempty success messages are help/CleanExit; bare
@@ -46,14 +47,23 @@ enum CLIExecution {
                 try await PerformanceTrace.$context.withValue(context) {
                     try MCPWorkerContext.validate(environment: environment,
                                                   currentImage: MCPWorkerContext.currentImageIdentifier)
-                    let command = try SafariBrowser.parseAsRoot(arguments)
+                    let given = try CommandPacing.takeFlags(arguments ?? Array(CommandLine.arguments.dropFirst()), environment: environment)
+                    let command = try SafariBrowser.parseAsRoot(given.rest)
                     try validate(command, mode: mode)
+                    // The server starts commands of its own long after this run; it would lose the flag without a word.
+                    if command is MCPCommand, !given.variables.isEmpty {
+                        let variables = given.variables.merging([CommandPacing.key: "cauchy"], uniquingKeysWith: { flag, _ in flag })
+                            .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+                        throw ValidationError("--pacing is for one command. For the commands that the MCP server runs, start it with the variables: \(variables) safari-browser mcp")
+                    }
                     // Long-lived hosts own no command-wide timing collector.
                     if command is DaemonServeCommand || command is MCPCommand
                         || command is MCPSupervisorCommand || command is MCPPersistentWorkerCommand {
                         _ = timing?.finish(status: .ok)
                     }
-                    try await runParsed(command, environment: environment)
+                    try await CommandPacing.$variables.withValue(given.variables) {
+                        try await runParsed(command, environment: environment.merging(given.variables, uniquingKeysWith: { _, flag in flag }))
+                    }
                 }
             }
             finish(0)
@@ -84,7 +94,7 @@ enum CLIExecution {
         if exempt { return try await invoke(command, environment: environment, sleep: sleep) }
         let policy = try CommandPacing(environment: environment)
         try await CommandPacing.$currentEnabled.withValue(policy.isEnabled) {
-            if command is ExecCommand { try await invoke(command, environment: environment, sleep: sleep) }
+            if command is ExecCommand || command is ScriptCommand.Run { try await invoke(command, environment: environment, sleep: sleep) }
             else { try await policy.perform(sleep: sleep) { try await invoke(command, environment: environment, sleep: sleep) } }
         }
     }
