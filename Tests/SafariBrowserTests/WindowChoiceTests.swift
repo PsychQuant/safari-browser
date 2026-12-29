@@ -245,6 +245,37 @@ final class WindowChoiceTests: XCTestCase {
         }
     }
 
+    /// The person should not have to guess what Safari waits for.
+    func testAnAnswerThatADialogHoldsBackNamesTheDialog() async throws {
+        let context = DaemonRequestContext(probe: { _ in .present(.init(message: "確定離開？", buttons: ["好"])) }, environment: [:])
+        var said: (any Error)?
+        do {
+            try await WindowChoice.$isRequired.withValue(true) {
+                try await DaemonRequestContext.$current.withValue(context) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 5) }) {
+                        var click = try ClickCommand.parse(["#a"])
+                        try await click.run()
+                    }
+                }
+            }
+        } catch { said = error }
+        XCTAssertTrue(said?.localizedDescription.contains("確定離開？") == true, "\(String(describing: said))")
+    }
+
+    /// Each command keeps to the profile that is set: no script names a window of another one, and none the front one.
+    func testEachCommandKeepsToThePreferredProfile() async throws {
+        let skip = "SAFARI_BROWSER_SKIP_SR_PREFLIGHT", before = ProcessInfo.processInfo.environment[skip]
+        setenv(skip, "1", 1)
+        defer { if let before { setenv(skip, before, 1) } else { unsetenv(skip) } }
+        for words in Self.stopped where !["screenshot", "pdf"].contains(words[0]) && !words.contains("--new-window") {
+            let (_, fake) = try await run(words, preferred: "Work")
+            XCTAssertFalse(fake.scripts.contains(WindowChoice.idsScript), "\(words)")
+            for script in fake.scripts where !PinFakeSafari.isEnumeration(script) {
+                XCTAssertFalse(["window id 4711", "front window", "window 1 ", "window 1\n", "document 1"].contains(where: script.contains), "\(words): \(script)")
+            }
+        }
+    }
+
     // spectra-scenario: document-targeting / Several windows need a target / the steps of a script
     func testAStepIsStoppedForItself() async throws {
         let steps = try ScriptInterpreter.parseScript(source: ##"[{"cmd": "click", "args": ["#a"], "onError": "continue"}, {"cmd": "click", "args": ["#a", "--window-id", "4711"]}, {"cmd": "documents"}]"##, maxSteps: 9)
@@ -261,6 +292,7 @@ final class WindowChoiceTests: XCTestCase {
 
     func testTestsOfOtherThingsAreNotStopped() async throws {
         XCTAssertFalse(WindowChoice.isRequired)
+        XCTAssertTrue(WindowChoice.isRequired(inProcess: "safari-browser"), "the program does")
         let (error, _) = try await run(["click", "#a"], required: false)
         XCTAssertNil(error)
     }

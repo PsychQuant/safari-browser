@@ -100,7 +100,8 @@ struct StepDialog: Equatable {
     static func address(in heading: String) -> String? {
         let sides = heading.components(separatedBy: "://")
         guard sides.count == 2 else { return nil }
-        func isSpace(_ character: Unicode.Scalar) -> Bool { CharacterSet.whitespacesAndNewlines.contains(character) }
+        // A space without a width is none here: an address does not end there.
+        func isSpace(_ character: Unicode.Scalar) -> Bool { character.properties.isWhitespace }
         func text(_ characters: some Sequence<Unicode.Scalar>) -> String { String(String.UnicodeScalarView(characters)) }
         let front = Array(sides[0].unicodeScalars), behind = Array(sides[1].unicodeScalars)
         let scheme = front.reversed().prefix { $0.isASCII && ($0.properties.isAlphabetic || $0.properties.numericType != nil || "+.-".unicodeScalars.contains($0)) }.reversed()
@@ -198,10 +199,16 @@ struct StepDialogAnswer {
         try await prepare()
         try DaemonRequestContext.checkStillWanted()
         let end = Ended()
-        // Not a child of this task: a step that waits for a dialog which nobody answers must not hold the run.
+        // Not a child of this task: a step that waits for a dialog which nobody answers must not hold the run. When the run
+        // ends without it, its process is ended, so that it does not begin to act on the page afterwards.
         let work = Task {
             end.begun = ContinuousClock.now
-            do { try Task.checkCancellation(); end.value = .success(try await step()) } catch { end.value = .failure(error) }
+            do {
+                try Task.checkCancellation()
+                // Not through the daemon: it runs one script after the other, and would stand still with this one until the
+                // dialog is answered, while the questions to Safari below wait behind it.
+                end.value = .success(try await CommandDispatch.$avoidsDaemon.withValue(true) { try await step() })
+            } catch { end.value = .failure(error) }
         }
         defer { work.cancel() }
         // A dialog that is there before the command runs is not that of the command.
@@ -254,7 +261,8 @@ struct StepDialogAnswer {
             } else if late {
                 throw StepDialogFault.notPressed(seen == .notWhole
                     ? "the window could not be looked at whole for \(dialog.within) ms after the step began, so nothing was pressed; a dialog may be open"
-                    : "no dialog came within \(dialog.within) ms after the step began")
+                    : "no dialog came within \(dialog.within) ms after the step began"
+                        + (end.value == nil ? "; its command had not ended and was stopped, and what it did by then is not known" : ""))
             }
             try await Task.sleep(for: interval)
         }

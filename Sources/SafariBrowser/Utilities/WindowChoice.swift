@@ -10,7 +10,9 @@ import Foundation
 /// work on a window, ask themselves.
 enum WindowChoice {
     /// Off under XCTest: most tests are about what a command does in the window in front.
-    @TaskLocal static var isRequired = ProcessInfo.processInfo.processName != "xctest"
+    @TaskLocal static var isRequired = isRequired(inProcess: ProcessInfo.processInfo.processName)
+
+    static func isRequired(inProcess name: String) -> Bool { name != "xctest" }
 
     /// What the command would do in the window, which decides what its error can advise.
     enum Use: Sendable { case page, window, newPage, newWindow }
@@ -33,7 +35,8 @@ enum WindowChoice {
     @discardableResult
     static func check(_ target: TargetOptions, for use: Use = .page) async throws -> Int? {
         guard isRequired, !target.hasExplicitTarget, target.tabInWindow == nil, target.resolveProfile()?.isEmpty != false else { return nil }
-        let answer = try await SafariBridge.runAppleScript(idsScript).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Of the front window, so that a dialog is named that keeps Safari from answering.
+        let answer = try await SafariBridge.runTargetedAppleScript(idsScript, target: .frontWindow, dialogKey: .front).trimmingCharacters(in: .whitespacesAndNewlines)
         let before = answer.dropFirst("ids:".count).split(separator: ",").compactMap { Int($0) }
         guard answer.range(of: "^ids:([1-9][0-9]{0,17},)*$", options: .regularExpression) != nil, Set(before).count == before.count else {
             throw SafariBrowserError.appleScriptFailed("Safari did not say which windows it has, so nothing was done")

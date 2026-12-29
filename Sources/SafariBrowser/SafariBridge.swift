@@ -1105,7 +1105,7 @@ enum SafariBridge {
     /// the user-friendly `documentNotFound` error that lists all available
     /// Safari documents. Without this wrapper, the user would see a raw
     /// AppleScript error whose text ends in its error number (-1719 / -1728).
-    private static func runTargetedAppleScript(
+    static func runTargetedAppleScript(
         _ script: String,
         target: TargetDocument,
         timeout: TimeInterval = SafariBridge.defaultProcessTimeout,
