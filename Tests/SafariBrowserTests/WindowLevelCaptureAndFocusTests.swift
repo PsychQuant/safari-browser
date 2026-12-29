@@ -975,6 +975,18 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         }
     }
 
+    /// The command itself says which profile it is (#555).
+    func testOpenListsThePagesOfItsProfileWhenThePageItFoundIsGone() async throws {
+        for (name, change) in Self.goneInWork {
+            let gone = Fake()
+            gone.after(script: 1, change)
+            let error = await gone.run(OpenCommand.self, ["https://work.example/a2", "--profile", "Work"])
+            guard case SafariBrowserError.documentNotFound(_, let listing)? = error else { XCTFail("\(name): \(String(describing: error))\n\(gone.transcript)"); continue }
+            XCTAssertTrue(listing.contains { $0.contains("work.example") } && !listing.contains { $0.contains("home.example") }, "\(name): \(listing)")
+            XCTAssertEqual(gone.actions, [])
+        }
+    }
+
     private static var goneInWork: [(String, (inout [Fake.Window]) -> Void)] {
         [("the tab", { $0[1].tabs.removeLast() }), ("the window", { $0.removeAll { $0.id == 5822 } })]
     }

@@ -926,6 +926,50 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         }
     }
 
+    /// Several tabs satisfied the flag, so the whole address is compared, also what is behind `#`, in each step of each
+    /// command. With one tab that fits, only the page is.
+    func testFirstMatchComparesTheWholeAddressInEachCommand() async throws {
+        let moved: (inout [Fake.Window]) -> Void = { $0[1].tabs[0] = "https://work.example/a1#part" }
+        for (flags, stops) in [(["--url", "work.example", "--first-match"], true), (["--url", "work.example/a1"], false)] {
+            func check(_ error: Error?, _ step: String) {
+                let changed: Bool
+                switch error {
+                case nil: changed = false
+                case SafariBrowserError.targetChangedBeforeActing?: changed = true
+                case let other?:
+                    changed = "\(other)".contains("SB_TARGET_CHANGED")
+                    XCTAssertTrue(changed, "\(step): \(other)")
+                }
+                XCTAssertEqual(changed, stops, "\(step) \(flags)")
+            }
+            let closing = Fake()
+            closing.after(script: 1, moved)
+            check(await closing.run(CloseCommand.self, flags), "close")
+
+            let exporting = Fake(), export = try await exportPlan(flags, fake: exporting)
+            exporting.after(script: exporting.scripts.count + 1, moved)
+            _ = try await exporting.drive { try await SafariBridge.runAppleScript("tell application \"Safari\"\nend tell") }
+            do { _ = try await runOpeningBlock(of: export, on: exporting); check(nil, "pdf") } catch { check(error, "pdf") }
+
+            // The page has its address back after the step that brings the tab forward, which is the one that is looked at.
+            let bringing = Fake()
+            bringing.after(script: 1, moved)
+            bringing.after(script: 2) { $0[1].tabs[0] = "https://work.example/a1" }
+            let command = try UploadCommand.parse(["--native", "input[type=file]", uploadPath] + flags)
+            do {
+                _ = try await bringing.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
+                check(nil, "upload, the tab")
+            } catch { check(error, "upload, the tab") }
+
+            let resolved = SafariBridge.tabGuardClause(named: .urlMatch(.contains(flags[1])), matchedURL: "https://work.example/a1", firstMatch: stops)
+            let uploading = Fake(), plan = try await upload(flags, fake: uploading).plan
+            XCTAssertEqual(plan.stepChecks?.urlGuard, resolved, "upload, the read and the click")
+            let taking = Fake(), screenshot = try ScreenshotCommand.parse(["/tmp/out.png"] + flags)
+            let capture = try await taking.drive { try await screenshot.resolveCaptureTarget() }
+            XCTAssertEqual(capture?.pageChecks?.urlGuard, resolved, "screenshot")
+        }
+    }
+
     // spec-example: non-interference / tab switch notice and script
     func testTabSwitchNoticeAndScript() async throws {
         let background = Fake()
