@@ -4580,8 +4580,8 @@ enum SafariBridge {
     /// one window was read twice (`windowsChanged`: a window opened or was raised during the read) is read again
     /// for the same reason.
     ///
-    /// The two codes do not say why the object was not there. A tab that Safari cannot read at all answers the
-    /// same way on every read, so the error after the last read states what was seen and names both causes. It
+    /// The two codes do not say why the object was not there. A tab that Safari cannot read at all can answer
+    /// the same way on every read, so the error after the last read states what was seen and names both causes. It
     /// counts the reads that ended that way: the reads before the last can have had one window twice instead
     /// (verify F1). When the last read is the one with a window twice, the decoder's error is thrown as it is.
     /// Any other failure (a timeout, an answer that is not a list) is not read again: it is thrown as it is, by
@@ -4612,7 +4612,7 @@ enum SafariBridge {
                         throw SafariBrowserError.appleScriptFailed(
                             "Safari answered that a tab or window was not there \(seen), "
                                 + "so no list was read. A tab or window that closes during a read does this: run the command again. "
-                                + "If the same error comes back every time, Safari has a tab or window it cannot read. "
+                                + "If the same error comes back every time, it can be a tab or window that Safari cannot read. "
                                 + "Last error: \(message)")
                     }
                 case .windowEnumerationCorrupt(_, .windowsChanged):
