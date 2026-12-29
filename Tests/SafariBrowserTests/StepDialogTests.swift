@@ -213,7 +213,7 @@ final class StepDialogTests: XCTestCase {
         for (heading, fits) in [("From “https://forms.example”:", true), ("https://forms.example says", true), ("From:https://forms.example:", true), ("https://forms.example:：", true), ("From [https://forms.example]:", true), ("Witryna „https://forms.example” wyświetla komunikat:", true), ("Von „https://forms.example“:", true), ("Från ”https://forms.example”:", true), ("„https://forms.example”x“:", false), ("來自【https://forms.example】", true), ("來自：https://forms.example", true), ("１https://forms.example:", false), ("(https://forms.example)", true), ("From “https://forms.example)”:", false), ("From “https://forms.example”.other”:", false), ("(https://forms.example).other", false), ("https://forms.example):", false), ("來自「https://forms.example」」：", false), ("https://forms.example:", true), ("「https://forms.example」の内容:", true),
                                 ("來自https://forms.example：", true), ("https://forms.example:8443", false), ("https://forms.example例", false), ("https://forms.example/a", false),
                                 ("xhttps://forms.example", false), ("From “https://forms.example;other”:", false), ("From “https://forms.example).other.example”:", false), ("From “https://forms.example”: a", true), ("https://forms.example~other", false),
-                                ("From “https://forms.example?mode=delete”:", false), ("https://forms.example#a", false), ("https://forms.example:x", false), ("/https://forms.example", false), ("https://a.https://forms.example", false), ("", false)] {
+                                ("From “https://forms.example?mode=delete”:", false), ("https://forms.example#a", false), ("https://forms.example:x", false), ("/https://forms.example", false), ("https://a.https://forms.example", false), ("https://forms.example https://other.example", false), ("From “https://forms.example” https://other.example", false), ("", false)] {
             XCTAssertEqual(meant.button(on: .init(message: "", buttons: ["取消", "好"], parts: [heading, Self.question])), fits ? 1 : nil, heading)
         }
         for (heading, address) in [("From [http://[::1]:8080]:", "http://[::1]:8080"), ("From [http://[::1]]:", "http://[::1]"), ("From “http://[::1]”:", "http://[::1]"), ("From http://[::1]:", "http://[::1]")] {
@@ -293,6 +293,21 @@ final class StepDialogTests: XCTestCase {
         XCTAssertEqual(lingering.map(\.status), [.ok, .ok], "\(lingering)")
         XCTAssertEqual(slow.presses, ["好"], "a dialog that is on its way out is not pressed twice")
 
+        // One that is still there after that is not on its way out.
+        let stays = Page()
+        stays.lingers = 40
+        let staying = try await stays.run()
+        XCTAssertEqual(staying.map(\.errorCode), ["dialogNotOver"], "\(staying)")
+        XCTAssertEqual(stays.presses, ["好"])
+
+        // Neither is one that comes after a look that saw none, also when it says the same.
+        let again = Page()
+        again.opens = [.init(), .init()]
+        again.instead = [.init(), .init(), nil]
+        let start = ContinuousClock.now, back = try await again.run()
+        XCTAssertEqual(back.map(\.errorCode), ["dialogNotOver"], "\(back)")
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(3), "it is not waited for")
+
         // One that says something else is a second one, whenever it is seen.
         let changed = Page()
         changed.opens = [.init(), .init(texts: [Self.heading, "真的？"])]
@@ -306,6 +321,8 @@ final class StepDialogTests: XCTestCase {
                      .init(texts: [Self.heading, Self.question, Self.question], buttons: []), .init(texts: [Self.heading], buttons: ["好", "好"]), .init(texts: [Self.heading], buttons: ["好"])] {
             let half = Page()
             half.opens = [.init(), next]
+            // No look between the two: only what it says tells that it is another one.
+            half.instead = [.init(), .init(), next]
             let start = ContinuousClock.now, ended = try await half.run()
             XCTAssertEqual(ended.map(\.errorCode), ["dialogNotOver"], "\(ended)")
             XCTAssertLessThan(ContinuousClock.now - start, .seconds(3))
@@ -483,6 +500,15 @@ final class StepDialogTests: XCTestCase {
             let page = Page(), results = try await page.run(Self.meant, args)
             XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"], "\(results)")
             XCTAssertTrue(results.first?.errorMessage?.contains("was not run") == true, "\(results)")
+            XCTAssertEqual(page.calls, [])
+        }
+        // Without a target it is not known whether the page is meant that was opened in the background (#494).
+        let notes = FileManager.default.temporaryDirectory.appendingPathComponent("notes-\(UUID().uuidString).json").path
+        defer { [notes, notes + ".lock"].forEach { try? FileManager.default.removeItem(atPath: $0) } }
+        try await BackgroundTabs.$file.withValue(notes) {
+            XCTAssertTrue(BackgroundTabs.add(.init(window: 5822, tab: 2)))
+            let page = Page(), results = try await page.run(Self.meant, ##""#send""##)
+            XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"], "\(results)")
             XCTAssertEqual(page.calls, [])
         }
         let secret = try await Page().run(Self.meant, ##""#send", "--url", "nowhere.example""##, secrets: ScriptSecrets(["nowhere"]))
