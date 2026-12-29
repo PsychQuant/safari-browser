@@ -4,6 +4,8 @@
 
 The system SHALL capture the Safari front window using `screencapture -l <windowID>` and save it to the specified path (default: `screenshot.png`). Without a targeting flag and without Accessibility the window is found by the name of Safari's front window; when no name of a window can be read, which is commonly the missing Screen Recording permission, the first Safari window that is higher than 100 points is taken, and a warning on stderr SHALL say so and name `--window N`. When there is none, the command SHALL fail.
 
+No executable check: which window is taken is decided from the list of windows of the machine that runs the tests.
+
 #### Scenario: Screenshot with default path
 
 - **WHEN** user runs `safari-browser screenshot`
