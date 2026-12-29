@@ -1625,6 +1625,8 @@ SAFARI_BROWSER_PROFILE= safari-browser documents     # an empty one: every profi
 - `pdf-cache get` refuses a tab, as it refuses `--profile`: it reads the cache of the default
   profile only. `save-pdf` saves what the tab shows.
 - Looking for the windows of a profile is one more question to Safari in most commands.
+- `is dialog` takes no `--profile` and does not look at the setting: it says what is open in
+  the window in front, whoever it belongs to. `dialog list` takes `--window-id`.
 - Without a setting nothing changes, but that a `--profile` of nothing but spaces is refused.
 
 ### Debug
