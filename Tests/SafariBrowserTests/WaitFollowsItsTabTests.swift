@@ -34,6 +34,10 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         private var _askedForVisibility: [String] = []
         /// The URL of each tab that was asked, by itself, whether it is hidden.
         var askedForVisibility: [String] { lock.withLock { _askedForVisibility } }
+        private var lookups = 0
+        private var _lookupsBeforeTheQuestion: [Int] = []
+        /// For each such question: how many windows were looked up by their number after the poll before it.
+        var lookupsBeforeTheQuestion: [Int] { lock.withLock { _lookupsBeforeTheQuestion } }
         private var _diagnosed = 0
         /// How often a script that ran out of time was followed by the question about its tab.
         var diagnosed: Int { lock.withLock { _diagnosed } }
@@ -73,6 +77,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
                 return "\(id)\u{1D}\(script.contains("count of tabs") ? named.urls.count : 1)"
             }
             if let n = number("to get id of window [0-9]+", in: script) {  // no page is read here either
+                lookups += 1
                 guard n <= _windows.count, let id = _windows[n - 1].id else { throw gone }
                 return String(id)
             }
@@ -88,7 +93,8 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             guard let window, let tab, tab >= 1, tab <= window.urls.count else { throw gone }
             let url = window.urls[tab - 1]
             _pages.append(url)
-            if script.hasSuffix("return _v") { _askedForVisibility.append(url); return "" }
+            defer { lookups = 0 }
+            if script.hasSuffix("return _v") { _askedForVisibility.append(url); _lookupsBeforeTheQuestion.append(lookups); return "" }
             if let found = script.range(of: "does not contain \"[^\"]*\"", options: .regularExpression),
                !url.contains(String(script[found].split(separator: "\"")[1])) {
                 throw SafariBrowserError.appleScriptFailed("execution error: SB_TARGET_CHANGED (9001)")
@@ -283,8 +289,8 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// The question for the visibility at the end goes to the same place as the polls: a lookup of the windows would have
-    /// a limit of its own, far above the 2 s of the question.
+    /// The question for the visibility at the end goes to the same place as the polls: to look the window
+    /// up first has a limit of its own, which would come on top of the 2 s of the question.
     func testTheQuestionAtTheEndLooksNothingUp() async throws {
         for (target, page) in [([], "https://w1.example/"), (["--window", "2"], "https://w2.example/")] {
             let world = World([(nil, "工作", ["https://w1.example/"]), (nil, "P", ["https://w2.example/"])])
@@ -292,6 +298,7 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             assertTimeout(error, "\(target)")
             XCTAssertEqual(world.askedForVisibility, [page], "\(target)")
             XCTAssertEqual(world.enumerations, 0, "\(target)")
+            XCTAssertEqual(world.lookupsBeforeTheQuestion, [0], "\(target)")
         }
     }
 
