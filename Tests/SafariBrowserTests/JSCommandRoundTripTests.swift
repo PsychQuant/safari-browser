@@ -100,6 +100,11 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         /// enumeration alike.
         var navigateTab53AfterFirstURLRead = false
         private var tab53Navigated = false
+        /// #283: tab 5 of window 1 shows another page once a guarded script has found that its tab has left the pattern.
+        var tab5LeavesWithTheGuard = false
+        private var tab5Left = false
+        /// #283: Safari answers no question for the current tab of a window.
+        var noWindowAnchors = false
         /// #168 verify R1: after the first whole-window URL read, tab 1 of
         /// window 1 closes, so every later tab of that window moves left.
         var closeWindow1Tab1AfterFirstWindowRead = false
@@ -130,10 +135,11 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
 
         /// What `listAllWindowsScript` returns (`FakeEnumeration`, #355).
         var enumeration: String {
-            FakeEnumeration.sourceForm(tabCounts.enumerated().map { offset, count in
+            let tab5Left = lock.withLock { self.tab5Left }
+            return FakeEnumeration.sourceForm(tabCounts.enumerated().map { offset, count in
                 let w = offset + 1
                 let urls = (1...count).map { t in
-                    (w == 1 && t == 53 && tab53HasNavigated) ? "https://w1.example/done" : "https://w\(w).example/\(t)"
+                    (w == 1 && t == 53 && tab53HasNavigated) || (w == 1 && t == 5 && tab5Left) ? "https://w1.example/done" : "https://w\(w).example/\(t)"
                 }
                 return .titledTabs(id: legacyEnumeration ? nil : idBase + w, profile: profiles?[offset] ?? "個人", urls: urls)
             })
@@ -203,13 +209,15 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 return answer
             }
             if script.contains("count of tabs of window id _id") {
-                guard let n = Self.firstInt(after: "set _id to id of window ", in: script),
+                // By the position of the window, or by its id when it was read before (#283).
+                guard let n = Self.firstInt(after: "set _id to id of window ", in: script) ?? Self.firstInt(after: "set _id to ", in: script).map({ $0 - idBase }),
                       n >= 1, n <= tabCounts.count else {
                     throw SafariBrowserError.appleScriptFailed("execution error: Invalid index. (-1719)")
                 }
                 return "\(idBase + n)\u{1D}\(tabCounts[n - 1])"
             }
             if script.contains("index of current tab of window id _id") {
+                if noWindowAnchors { throw SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)") }
                 if let n = Self.firstInt(after: "set _id to id of window ", in: script) { return "\(idBase + n)\u{1D}1" }
                 if let id = Self.firstInt(after: "set _id to ", in: script) { return "\(id)\u{1D}1" }
                 return ""
@@ -251,6 +259,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 if script.contains("'SB1:OK:'") {
                     let dispatch = lock.withLock { () -> Int in wrapperDispatches += 1; return wrapperDispatches }
                     if dispatch <= guardTripsOnFirstWrapperDispatches {
+                        if tab5LeavesWithTheGuard { lock.withLock { tab5Left = true } }
                         throw SafariBrowserError.appleScriptFailed(
                             "execution error: SB_TARGET_CHANGED: URL of target tab no longer matches (9001)")
                     }

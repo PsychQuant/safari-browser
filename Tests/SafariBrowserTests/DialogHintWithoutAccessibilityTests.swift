@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 @testable import SafariBrowser
 
@@ -122,9 +123,9 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
 
     // MARK: - #489: a dialog in another window
 
-    private func windows(withDialog ids: [Int], complete: Bool = true) -> WindowDialogObservation {
+    func windows(withDialog ids: [Int], complete: Bool = true, listed: Set<Int> = [71, 202, 303]) -> WindowDialogObservation {
         var snapshot = DialogTreeSnapshot<Int>()
-        snapshot.observedWindowIDs = [71, 202, 303]
+        snapshot.observedWindowIDs = listed
         snapshot.isComplete = complete
         snapshot.candidates = ids.map {
             CapturedDialog(windowID: $0, element: 1, dialog: .init(message: "SECRET", buttons: ["SECRET"]), buttons: [])
@@ -144,6 +145,8 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             (windows(withDialog: [50, 71]), ["a dialog is open in window id 50 and window id 71", line, "dialog list --window-id 71"]),
             (windows(withDialog: [], complete: false), ["not every Safari window could be read", line, "safari-browser dialog list"]),
             (windows(withDialog: []), []), (.unavailable(reason: "locked"), []),
+            (windows(withDialog: [202], listed: [202, 303]), ["a dialog may be open in window id 202 (not every Safari window could be read)", line, "dialog list --window-id 202"]),
+            (windows(withDialog: [], listed: [202, 303]), ["did not answer, and not every Safari window could be read", line, "safari-browser dialog list"]),
         ]
         for (windows, says) in cases {
             for (state, single) in [(BlockingDialogState.clear, false), (.clear, true), (.unprobed, false)] {
@@ -225,17 +228,22 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
     /// Windows of a dialog each, and one whose reads use all the time they are given.
     private struct Desktop: DialogProbeProvider {
         var windows: [Int], withDialog: Set<Int>, stuck: Int?
+        /// Windows that report the id of another one.
+        var sameIDAs: [Int: Int] = [:]
         /// The window whose list of children takes this many seconds, and is not read in less.
         var slow: (window: Int, seconds: Double)?
         /// A dialog that two windows list.
         var shared: (windows: Set<Int>, dialog: Int)?
         /// The window whose dialog is seen beside a part that cannot be read, and that does not answer the second time.
         var fades: (window: Int, looks: Counter)?
+        /// A node that is no dialog, and that is read.
+        static let group = -7777
         // A node is a window, or its sheet: the negative number.
         func windows(timeout: Float) throws -> [Int] { windows }
-        func windowID(_ node: Int, timeout: Float) throws -> Int { node }
+        func windowID(_ node: Int, timeout: Float) throws -> Int { sameIDAs[node] ?? node }
         func role(_ node: Int, timeout: Float) throws -> String {
             if node == -9999 { throw DialogProbeReadError.unavailable }
+            if node == Self.group { return "AXGroup" }
             if node == stuck { Thread.sleep(forTimeInterval: Double(timeout)); throw DialogProbeReadError.unavailable }
             return node < 0 ? "AXSheet" : "AXWindow"
         }
@@ -282,6 +290,17 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         }
         XCTAssertTrue(line([71, 202], stuck: nil, busyFor: 0.1)?.contains("a dialog is open in window id 202") == true)
         XCTAssertNil(line([71], stuck: nil))
+        // The window of the target is one of Safari's: a list without it is not the list of all windows (#553).
+        XCTAssertTrue(line([202], stuck: nil)?.contains("a dialog may be open in window id 202 (not every Safari window could be read)") == true)
+        XCTAssertTrue(line([303], stuck: nil)?.contains("not every Safari window could be read") == true)
+    }
+
+    /// Without an id of the target nothing is known to be missing, and a look that was not made says nothing.
+    func testAWindowIsMissingOnlyWhenItsIdIsKnownAndTheOthersWereRead() {
+        for (key, seen, says) in [(BlockingDialogGate.WindowKey.id(5), windows(withDialog: []), true), (.id(71), windows(withDialog: []), false),
+                                  (.front, windows(withDialog: []), false), (.id(5), .unavailable(reason: "locked"), false)] {
+            XCTAssertEqual(BlockingDialogWarning.otherWindowLine(windowKey: key, observation: seen) != nil, says, "\(key)")
+        }
     }
 
     /// With twenty windows the first one's share is 36 ms. One that needs more is looked at again with what is left.
@@ -307,13 +326,124 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         }
     }
 
-    /// A node that two windows list is one dialog, and which window has it is not known.
+    /// A node that two windows list is one dialog, and which window has it is not known. Any other node says nothing.
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / a dialog that two windows list
     func testADialogThatTwoWindowsListCountsOnce() {
         let desktop = Desktop(windows: [71, 202], withDialog: [], stuck: nil, shared: ([71, 202], -5))
         let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs()
         XCTAssertEqual(seen.windowIDsWithDialog, [71])
         XCTAssertTrue(seen.isIncomplete)
+        let plain = Desktop(windows: [71, 202], withDialog: [], stuck: nil, shared: ([71, 202], Desktop.group))
+        let read = GlobalDialogProbe(worker: BoundedAXWorker()) { plain }.lookForDialogs()
+        XCTAssertEqual(read.windowIDsWithDialog, [])
+        XCTAssertFalse(read.isIncomplete)
+    }
+
+    /// Which of the two windows was read is not known then, and one of them may not have been.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / two windows with one id
+    func testTwoWindowsWithOneIdAreNotAllWindows() {
+        for (same, incomplete) in [([72: 71], true), ([:], false)] {
+            let desktop = Desktop(windows: [71, 72], withDialog: [], stuck: nil, sameIDAs: same)
+            XCTAssertEqual(GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs().isIncomplete, incomplete)
+        }
+    }
+
+    /// A window that reports itself as a dialog, with a toolbar or a tab bar that is read in only one of the two looks, a sheet that is
+    /// read only in the first, and a part that cannot be read at all, so that there is a second look. That part can come
+    /// first and use all the time that it is given.
+    private struct CallsItselfADialog: DialogProbeProvider {
+        let bar: (role: String, subrole: String?), readIn: Int, sheet: Bool, slow: Bool, looks = Counter()
+        func windows(timeout: Float) throws -> [Int] { [202] }
+        func windowID(_ node: Int, timeout: Float) throws -> Int { looks.next(); return node }
+        func role(_ node: Int, timeout: Float) throws -> String {
+            switch node {
+            case 202: return "AXWindow"
+            case 1 where looks.count == readIn: return bar.role
+            case 2 where looks.count == 1: return "AXSheet"
+            case 3 where slow: Thread.sleep(forTimeInterval: Double(timeout)); throw DialogProbeReadError.unavailable
+            default: throw DialogProbeReadError.unavailable
+            }
+        }
+        func subrole(_ node: Int, timeout: Float) throws -> String? { node == 202 ? "AXDialog" : node == 1 ? bar.subrole : nil }
+        func children(_ node: Int, timeout: Float) throws -> [Int] { node == 202 ? (slow ? [3] : []) + (sheet ? [2, 1, 3] : [1, 3]) : [] }
+        func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { false }
+        func text(_ node: Int, timeout: Float) throws -> String? { nil }
+        func buttonTitle(_ node: Int, timeout: Float) throws -> String? { nil }
+    }
+
+    /// Its toolbar or its tab bar shows that it is a browser window, in whichever look it was read; only a sheet inside it is
+    /// a dialog.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / a page window that calls itself a dialog
+    func testAPageWindowThatCallsItselfADialogIsNotNamed() {
+        for bar in [("AXToolbar", nil), ("AXOpaqueProviderGroup", "AXOpaqueProviderList")] as [(String, String?)] {
+            for (readIn, sheet, slow, named) in [(1, false, false, []), (2, false, false, []), (1, true, false, [202]), (2, true, false, [202]),
+                                                 (0, false, false, [202]), (1, false, true, []), (1, true, true, [202])] {
+                let window = CallsItselfADialog(bar: bar, readIn: readIn, sheet: sheet, slow: slow)
+                let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { window }.lookForDialogs()
+                XCTAssertEqual(seen.windowIDsWithDialog, named, "\(bar.0) in look \(readIn), sheet \(sheet), slow \(slow)")
+                XCTAssertTrue(seen.isIncomplete)
+                XCTAssertEqual(window.looks.count, 2, "looked at twice")
+            }
+        }
+    }
+
+    /// The look ends by itself, while the check that was made before it still holds the reader.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / a reader that stays busy
+    func testTheLookEndsWhileTheReaderStaysBusy() {
+        /// How many seconds it took.
+        func look() -> Double {
+            let worker = BoundedAXWorker(), done = DispatchSemaphore(value: 0), begun = DispatchSemaphore(value: 0)
+            defer { done.signal() }
+            // Work that is not begun within its time is not begun at all, and leaves the reader free.
+            repeat { _ = worker.run(budget: 0.05, fallback: 0) { _ in begun.signal(); done.wait(); return 0 } } while begun.wait(timeout: .now()) != .success
+            let desktop = Desktop(windows: [71], withDialog: [], stuck: nil), start = DispatchTime.now(), end = OSAllocatedUnfairLock(initialState: start)
+            let ended = expectation(description: "the look ended")
+            DispatchQueue.global().async {
+                let seen = GlobalDialogProbe(worker: worker) { desktop }.lookForDialogs()
+                end.withLock { $0 = DispatchTime.now() }
+                XCTAssertTrue(seen.isIncomplete)
+                XCTAssertFalse(worker.isQuiescent, "the check before it still runs")
+                ended.fulfill()
+            }
+            wait(for: [ended], timeout: 20)
+            return Double(end.withLock { $0.uptimeNanoseconds } - start.uptimeNanoseconds) / 1_000_000_000
+        }
+        // On a busy machine one of them can take longer than the 0.8 seconds for a reason of its own.
+        var took: [Double] = []
+        repeat { took.append(look()) } while took.last! > 2 && took.count < 4
+        XCTAssertGreaterThanOrEqual(took.min()!, 0.7, "it is waited for: \(took)")
+        XCTAssertLessThanOrEqual(took.min()!, 2, "\(took)")
+    }
+
+    /// `get source` runs nothing in the page, so no other window is looked at, also not after its check of the address for a
+    /// regular expression (#553). The window of the tab is, as after any other step that times out.
+    // spectra-scenario: blocking-dialog-probe / A dialog in another window / when nothing is looked at
+    func testGetSourceLooksAtNoWindow() async throws {
+        let matcher = SafariBridge.UrlMatcher.regex(try NSRegularExpression(pattern: "a\\.example"))
+        let listed: [FakeEnumeration.Window] = [.titledTabs(id: 71, profile: "Work", urls: ["https://a.example/"])]
+        for (reads, expected) in [("source", 0), ("text", 1)] {
+            let looks = Counter()
+            let printed = await failedCall(probe: { _ in .clear }, windows: windows(withDialog: [202]), looks: looks, listed: listed, call: { _ in
+                reads == "source" ? try await SafariBridge.getCurrentSource(target: .urlMatch(matcher)) : try await SafariBridge.getCurrentText(target: .urlMatch(matcher))
+            })
+            XCTAssertEqual(looks.count, expected, "\(reads): \(printed)")
+            XCTAssertEqual(printed.contains("window id 202"), expected > 0, "\(reads): \(printed)")
+        }
+        let source: @Sendable (SafariBridge.TargetDocument) async throws -> String = { _ in try await SafariBridge.getCurrentSource(target: .urlMatch(matcher)) }
+        let printed = await failedCall(probe: { _ in .accessibilityDenied }, windows: windows(withDialog: [202]), listed: listed, call: source)
+        XCTAssertTrue(printed.contains("may be blocking this tab"), printed)
+        let checks = Counter(), context = DaemonRequestContext(probe: { _ in
+            checks.next(); return checks.count == 1 ? .clear : .present(.init(message: "Sure?", buttons: ["OK"]))
+        }, environment: [:])
+        do {
+            _ = try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    guard script == SafariBridge.listAllWindowsScript else { throw SafariBrowserError.processTimedOut(command: "fixture", seconds: 30) }
+                    return FakeEnumeration.sourceForm(listed)
+                }) { try await source(.frontWindow) }
+            }
+            XCTFail("it timed out")
+        } catch { XCTAssertTrue("\(error)".contains("Sure?"), "\(error)") }
     }
 
     /// What the first look saw stays, when the second one sees less.

@@ -6,8 +6,8 @@ import XCTest
 /// an OAuth callback keeps its code or token in the query or fragment), so those places show
 /// scheme, host and path with a marker where something was removed.
 ///
-/// The redaction happens where the error payload is BUILT. A daemon's wire error and log line
-/// print `"\(error)"`, not `errorDescription`, so these tests drive the real producers and check
+/// The redaction happens where the error payload is BUILT. The log line of a daemon prints
+/// `"\(error)"`, not `errorDescription`, so these tests drive the real producers and check
 /// the payload's own description as well as the rendered text.
 final class URLTextTests: XCTestCase {
     private let secret = "SECRETVALUE"
@@ -437,8 +437,8 @@ final class URLTextTests: XCTestCase {
     }
 
     /// `targetTabChanged` carries its URL as a `RedactedURL`, which redacts what it is built from:
-    /// a raw string cannot get into the payload, so what `"\(error)"` (a daemon's wire error and log
-    /// line) prints and what `errorDescription` prints are both redacted. No producer in Sources
+    /// a raw string cannot get into the payload, so what `"\(error)"` (the log line of a
+    /// daemon) prints and what `errorDescription` prints are both redacted. No producer in Sources
     /// passes a URL yet (all three pass `nil`); this is the guarantee for the first one that does.
     func testTargetTabChangedCannotCarryAnUnredactedURL() {
         let error = SafariBrowserError.targetTabChanged(
@@ -664,8 +664,9 @@ final class URLTextTests: XCTestCase {
                 #"return .url(src, page: SourcePage(url: obj["page"] as? String ?? "", userAgent: obj["agent"] as? String ?? ""))"#,
                 "let urls = window?.tabs.sorted { $0.tabIndex < $1.tabIndex }.map(\\.url)",
                 // The tab that `--mark-tab` marked is looked for by the address it had (#476).
-                "marked.url = JSWrapper.splitCapturedURL(reply).url",
-                "where index + 1 != place && (url == marked.url || matcher?.matches(url) == true) {",
+                "(marked.url, marked.isMarked) = (said.url, !said.output.isEmpty)",
+                "for (index, url) in urls.enumerated() where index + 1 != place.tab && (place.matcher?.matches(url) ?? (url == marked.url)) {",
+                "where index + 1 != place.tab && (url == marked.url || place.matcher?.matches(url) == true) {",
                 "self.index = index; self.title = title; self.url = url; self.windowID = windowID",
                 "self.url = url", "url: tab.url,", "for tab in window.tabs where matcher.matches(tab.url) {", "url: tab.url,",
                 "address: match.url", "for tab in window.tabs where matcher.matches(tab.url) {", "address: first.tab.url",

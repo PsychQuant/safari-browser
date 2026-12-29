@@ -50,6 +50,6 @@ final class EnumerationGateRound1Tests: XCTestCase {
         XCTAssertEqual(recorder.commands, ["get url"])
         let marker = try XCTUnwrap(notes.first { $0.contains("tab-ownership marker") }, "\(notes)")
         XCTAssertTrue(marker.contains("the daemon does not announce a capability this script needs"), marker)
-        XCTAssertTrue(marker.contains("safari-browser daemon stop"), marker)
+        XCTAssertTrue(marker.contains("run `\(ProgramName.running) daemon stop` and then `\(ProgramName.running) daemon start`"), marker)
     }
 }

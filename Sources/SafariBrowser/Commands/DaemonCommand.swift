@@ -107,8 +107,7 @@ struct DaemonStartCommand: AsyncParsableCommand {
         }
         process.arguments = serveArgs
         process.standardInput = nil
-        let logFd = open(logPath, O_WRONLY | O_CREAT | O_APPEND, 0o644)
-        if logFd >= 0 {
+        if let logFd = DaemonLogFile.open(logPath) {
             let logHandle = FileHandle(fileDescriptor: logFd, closeOnDealloc: true)
             process.standardOutput = logHandle
             process.standardError = logHandle
@@ -290,10 +289,10 @@ struct DaemonLogsCommand: AsyncParsableCommand {
 
 /// Return the absolute path of the currently-running binary via
 /// `_NSGetExecutablePath`. Used by `daemon start` to spawn itself as the
-/// serve child. `CommandLine.arguments[0]` is unreliable because it
+/// serve child, and for the steps of `exec` and `script run` (#493). `CommandLine.arguments[0]` is unreliable because it
 /// carries whatever form the shell resolved, and `URL(fileURLWithPath:)`
 /// reinterprets relative paths against the process cwd rather than PATH.
-private func currentExecutablePath() -> String {
+func currentExecutablePath() -> String {
     var size: UInt32 = 0
     _ = _NSGetExecutablePath(nil, &size)
     var buf = [CChar](repeating: 0, count: Int(size))

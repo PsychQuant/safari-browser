@@ -284,6 +284,7 @@ final class FirstMatchResolutionTests: XCTestCase, @unchecked Sendable {
         let known: [String: String] = [
             "DocumentsCommand": "discovery command: it lists every tab and takes no single target",
             "ExecCommand": "resolves the exec-level target itself, per step",
+            "ScriptCommand": "gives the target to every step, as exec does",
         ]
         let optionGroup = try NSRegularExpression(pattern: #"@OptionGroup var \w+: TargetOptions"#)
         var missing: [String] = []
