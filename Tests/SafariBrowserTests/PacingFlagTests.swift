@@ -68,10 +68,11 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
             (["--pacing", "off", "--pacing-min-ms", "5"], ["history", "--limit", "0"], "--pacing-min-ms needs --pacing cauchy"),
             (["--pacing", "cauchy"], ["mcp"], "SAFARI_BROWSER_PACING=cauchy safari-browser mcp"),
             (["--pacing", "off"], ["mcp"], "SAFARI_BROWSER_PACING=off safari-browser mcp"),
+            (["--pacing", "cauchy"], ["mcp", "--timeout=600"], "SAFARI_BROWSER_PACING=cauchy safari-browser mcp '--timeout=600'"),
             (["--pacing", "cauchy", "--pacing-min-ms", "500", "--pacing-median-ms=800", "--pacing-max-ms", "1000"], ["mcp"],
              "variables: SAFARI_BROWSER_PACING=cauchy SAFARI_BROWSER_PACING_MAX_MS=1000 SAFARI_BROWSER_PACING_MEDIAN_MS=800 SAFARI_BROWSER_PACING_MIN_MS=500 safari-browser mcp"),
             (["--pacing", "fast"], ["--help"], "--pacing must be cauchy or off"),
-            (["--pacing", "cauchy", "--pacing-max-ms", "3600001"], ["history", "--limit", "0"], "SAFARI_BROWSER_PACING_MAX_MS (--pacing-max-ms) must not exceed"),
+            (["--pacing", "cauchy", "--pacing-max-ms", "3600001"], ["history", "--limit", "0"], "SAFARI_BROWSER_PACING_MAX_MS must not exceed 3600000 milliseconds. With --pacing cauchy, --pacing-max-ms sets it for one run."),
             (["--pacing", "cauchy", "--pacing-max-ms", "2500"], ["history", "--limit", "0"], "< SAFARI_BROWSER_PACING_MAX_MS, got 2000.0 < 3000.0 < 2500.0. The numbers are in SAFARI_BROWSER_PACING_MIN_MS, _MAX_MS, _MEDIAN_MS and _SCALE_MS; with --pacing cauchy, --pacing-min-ms, --pacing-max-ms"),
             // This error of the sampler names none of the numbers itself.
             (["--pacing", "cauchy", "--pacing-min-ms", "1", "--pacing-median-ms", "1.0000001", "--pacing-max-ms", "1.0000002"], ["history", "--limit", "0"], "The numbers are in SAFARI_BROWSER_PACING_MIN_MS"),
@@ -92,14 +93,18 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         let help = await run(["--pacing", "cauchy"], ["--help"])
         XCTAssertEqual(help.code, 0)
         let words = help.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        XCTAssertTrue(words.contains("With --pacing-min-ms, --pacing-max-ms, --pacing-median-ms and --pacing-scale-ms the wait is another one."), help.text)
         XCTAssertTrue(words.contains("--pacing cauchy before the command waits a random while after it, and --pacing off does not wait. exec waits after each step; wait, mcp and the daemon commands get no wait."), help.text)
     }
 
     private struct Recorder: StepDispatcher {
-        final class Seen: @unchecked Sendable { let lock = NSLock(); var modes: [String] = [] }
+        final class Seen: @unchecked Sendable { let lock = NSLock(); var modes: [String] = [], numbers: [[String: String]] = [] }
         let seen = Seen()
         func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
-            seen.lock.withLock { seen.modes.append(CommandPacing.variables["SAFARI_BROWSER_PACING"] ?? "-") }
+            seen.lock.withLock {
+                seen.modes.append(CommandPacing.variables["SAFARI_BROWSER_PACING"] ?? "-")
+                seen.numbers.append(CommandPacing.variables.filter { $0.key != "SAFARI_BROWSER_PACING" })
+            }
             return ""
         }
     }
@@ -110,10 +115,11 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         let seen = Seen()
         func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
             let numbers = ["SAFARI_BROWSER_PACING_MIN_MS": "600", "SAFARI_BROWSER_PACING_MEDIAN_MS": "610", "SAFARI_BROWSER_PACING_MAX_MS": "620"]
-            let start = ContinuousClock.now
-            _ = await CLIExecution.execute(arguments: ["history", "--limit", "0"], environment: numbers.merging(CommandPacing.variables, uniquingKeysWith: { $1 }), diagnosticSink: { _, _ in })
-            let spent = start.duration(to: .now)
-            seen.lock.withLock { seen.waited.append(spent >= .milliseconds(600)) }
+            var waits: [UInt64] = []   // what it was to wait: the time is not measured, so a busy machine changes nothing
+            _ = await CLIExecution.execute(arguments: ["history", "--limit", "0"], environment: numbers.merging(CommandPacing.variables, uniquingKeysWith: { $1 }),
+                                           sleep: { waits.append($0) }, diagnosticSink: { _, _ in })
+            XCTAssertTrue(waits.allSatisfy { (600_000_000...620_000_000).contains($0) } && waits.count < 2, "\(waits)")
+            seen.lock.withLock { seen.waited.append(!waits.isEmpty) }
             return ""
         }
     }
@@ -158,6 +164,7 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: command-pacing / A flag for one run / a step with its own pacing
     func testAStepCanHaveItsOwnPacing() async throws {
         let source = #"[{"cmd":"get url"},{"cmd":"get url","pacing":"cauchy"},{"cmd":"get url","pacing":"off"}]"#
         let recorder = Recorder()
@@ -168,6 +175,7 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
             try await ScriptInterpreter(dispatcher: recorder).run(source: source, target: TargetOptions.parse([]))
         }
         XCTAssertEqual(recorder.seen.modes, ["cauchy", "cauchy", "off"])
+        XCTAssertEqual(recorder.seen.numbers.suffix(3), Array(repeating: ["SAFARI_BROWSER_PACING_MIN_MS": "7"], count: 3), "a step with its own pacing keeps the numbers of the run")
         // The process of a step gets the variables.
         // The rest of what `env` prints stays out of the message of a failure: it can hold a credential.
         let shown = try await CommandPacing.$variables.withValue(["SAFARI_BROWSER_PACING": "cauchy", "SAFARI_BROWSER_PACING_MIN_MS": "7"]) {

@@ -46,6 +46,10 @@ final class DaemonLogAddressTests: XCTestCase {
             (#"{"next":"https:\/\/h.example\/p?sig=SECRET","n":1}"#, #"{"next":"https:\/\/h.example\/p?…","n":1}"#),
             ("see https://h.example/p?a=SECRET and http://i.example/?b=SECRET\nend", "see https://h.example/p?… and http://i.example/?…\nend"),
             ("https://h.example/p?a=SECRET\u{1D}hello", "https://h.example/p?…\\x1Dhello"),
+            // White space that is not ASCII ends an address, and U+007F does.
+            ("https://h.example/p?a=SECRET\u{3000}hello", "https://h.example/p?…\u{3000}hello"),
+            ("https://h.example/p?a=SECRET\u{A0}hello", "https://h.example/p?…\u{A0}hello"),
+            ("https://h.example/p?a=SECRET\u{7F}hello", "https://h.example/p?…\\x7Fhello"),
             ("plain text, 3:4, data: none, C:\\x", "plain text, 3:4, data: none, C:\\x"),
             ("https://h.example/p", "https://h.example/p"),
         ] { XCTAssertEqual(try logged(result), expected, result) }
