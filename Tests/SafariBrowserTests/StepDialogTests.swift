@@ -356,6 +356,12 @@ final class StepDialogTests: XCTestCase {
         let halves = try await half.run(Self.dialog(within: 400))
         XCTAssertEqual(halves.map(\.errorCode), ["dialogNotPressed"])
         XCTAssertTrue(halves[0].errorMessage?.contains("not the one of the script") == true, "\(halves)")
+        // The same one with a part missing is looked at again.
+        let fading = Page()
+        fading.beforePress = .init(buttons: [])
+        let faded = try await fading.run(Self.dialog(within: 400))
+        XCTAssertTrue(faded[0].errorMessage?.contains("could not be answered within 400 ms") == true, "\(faded)")
+        XCTAssertEqual(fading.presses, [])
         // Also when it would do for the script: it is not the one that was looked at.
         let other = Page()
         other.beforePress = .init(buttons: ["好"])
@@ -481,10 +487,10 @@ final class StepDialogTests: XCTestCase {
         help.opens = []
         // A timer of the page brings the very dialog, which is not that of the command.
         help.later = true
-        help.instead = [.init(), .init()]
         let told = try await help.run(Self.meant, ##""--help""##)
         XCTAssertEqual(help.presses, [])
         XCTAssertEqual(told.map(\.errorCode), ["dialogNotPressed"], "it is no error, but there was no dialog either: \(told)")
+        XCTAssertTrue(told[0].errorMessage?.contains("only told about itself") == true, "\(told)")
         // What the step says of its target stays a word of the step: there, and only there, a secret in it is seen.
         let secret = Page()
         secret.opens = []
@@ -549,7 +555,7 @@ final class StepDialogTests: XCTestCase {
         for from in ["", "forms.example", "https://forms.example/", "https://forms.example/a", "https://", "HTTPS://forms.example", "https://a b", #"https://a\\b"#, "https://a.example:123456", "https://[:::]", "https://[.]", "https://bad%zz.example", "https://a\u{200B}"] {
             XCTAssertTrue(refusal(click(Self.dialog(from: from)))?.contains("'from'") == true, from)
         }
-        for (dialog, part) in [(Self.dialog(""), "'message'"), (Self.dialog(" "), "'message'"), (Self.dialog("\u{200D}"), "'message'"), (Self.dialog("x", "\u{2060}"), "'button'"), (Self.dialog(from: "http://127.0.0.1:99999"), "port"), (Self.dialog("x", " "), "'button'"), (#"{"from": "https://a.example", "button": "OK"}"#, "needs 'from'"),
+        for (dialog, part) in [(Self.dialog(""), "'message'"), (Self.dialog(" "), "'message'"), (Self.dialog("\u{200D}"), "'message'"), (Self.dialog("\u{2800}"), "'message'"), (Self.dialog("x", "\u{2060}"), "'button'"), (Self.dialog(from: "http://127.0.0.1:99999"), "port"), (Self.dialog("x", " "), "'button'"), (#"{"from": "https://a.example", "button": "OK"}"#, "needs 'from'"),
                                (Self.dialog(within: 0), "'within'"), (Self.dialog(from: "forms.example", "$text"), "'from'"), (Self.dialog(from: "$site", "x", " "), "'button'"), (#"{"from": "https://a.example", "message": "x", "button": "OK", "text": "y"}"#, "no key 'text'"), (#""OK""#, "an object")] {
             XCTAssertTrue(refusal(click(dialog))?.contains(part) == true, "\(dialog): \(refusal(click(dialog)) ?? "nil")")
         }
@@ -569,6 +575,9 @@ final class StepDialogTests: XCTestCase {
             XCTAssertEqual(results.map(\.errorCode), ["dialogNotPressed"], "\(values)")
             XCTAssertEqual(other.calls, [], "\(values)")
         }
+        // A name can have a secret in it.
+        let unknown = try await Page().run(Self.dialog("$hunter22"), secrets: ScriptSecrets(["hunter22"]))
+        XCTAssertTrue(unknown[0].errorMessage?.contains("(secret)") == true && unknown[0].errorMessage?.contains("hunter22") == false, "\(unknown)")
         // A secret is not in the message.
         let secret = Page()
         secret.opens = [.init(texts: [Self.heading, "密碼 hunter22？"])]
