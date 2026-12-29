@@ -7,6 +7,26 @@ enum TerminalText {
     static let truncationMarker = "…[truncated]"
     static let dialogFieldLimit = 256
 
+    /// A text of a page for an error (#581): each control character, line breaks included, as an escape, and all else as it
+    /// is. A backslash stays one, so a text that is shown twice, as one that crosses the daemon can be, is escaped once.
+    static func visible(_ raw: String) -> String {
+        var text = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars { if let escape = escape(for: scalar) { text.append(contentsOf: escape.unicodeScalars) } else { text.append(scalar) } }
+        return String(text)
+    }
+
+    /// How a character that acts on the terminal is shown, or nil for one that does not.
+    private static func escape(for scalar: UnicodeScalar) -> String? {
+        switch scalar.value {
+        case 0x09: "\\t"
+        case 0x0A: "\\n"
+        case 0x0D: "\\r"
+        case 0...0x1F, 0x7F...0x9F, 0x2028, 0x2029, 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069:
+            "\\u{\(String(scalar.value, radix: 16).uppercased())}"
+        default: nil
+        }
+    }
+
     static func escaped(_ raw: String, limit: Int? = nil, localField: Bool = false, foldDialogWhitespace: Bool = false) -> String {
         var tokens: [String] = []
         var size = 0
@@ -25,17 +45,11 @@ enum TerminalText {
             switch value {
             case 0x22: token = "\\\""
             case 0x5C: token = "\\\\"
-            case 0x09: token = "\\t"
-            case 0x0A: token = "\\n"
-            case 0x0D: token = "\\r"
-            case 0...0x1F, 0x7F...0x9F, 0x2028, 0x2029,
-                 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069:
-                token = "\\u{\(String(value, radix: 16).uppercased())}"
             case 0x2014 where localField, 0x2190 where localField:
                 token = "\\u{\(String(value, radix: 16).uppercased())}"
             case 0x20 where localField && previousSpace:
                 token = "\\u{20}"
-            default: token = String(scalar)
+            default: token = escape(for: scalar) ?? String(scalar)
             }
             let count = token.unicodeScalars.count
             if let limit, size + count > limit {

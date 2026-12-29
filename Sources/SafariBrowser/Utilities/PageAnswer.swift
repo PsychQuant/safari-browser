@@ -24,7 +24,7 @@ enum PageAnswer {
         switch reply.unicodeScalars.first {
         case nil: return nil
         case "=": return rest
-        case "!": throw SafariBrowserError.appleScriptFailed("JavaScript error: " + rest)
+        case "!": throw SafariBrowserError.appleScriptFailed("JavaScript error: " + TerminalText.visible(rest))
         default: return reply
         }
     }

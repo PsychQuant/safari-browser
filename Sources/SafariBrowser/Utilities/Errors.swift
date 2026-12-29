@@ -552,8 +552,8 @@ enum SafariBrowserError: LocalizedError {
 
         case .elementAmbiguous(let selector, let matches):
             let lines = matches.enumerated().map { (i, m) -> String in
-                let text = m.textSnippet.map { "    text=\"\($0)\"" } ?? ""
-                return "  [\(i + 1)] rect={x:\(Int(m.rect.origin.x)), y:\(Int(m.rect.origin.y)), w:\(Int(m.rect.size.width)), h:\(Int(m.rect.size.height))}    \(m.attributes)\(text)"
+                let text = m.textSnippet.map { "    text=\"\(TerminalText.visible($0))\"" } ?? ""
+                return "  [\(i + 1)] rect={x:\(Int(m.rect.origin.x)), y:\(Int(m.rect.origin.y)), w:\(Int(m.rect.size.width)), h:\(Int(m.rect.size.height))}    \(TerminalText.visible(m.attributes))\(text)"
             }.joined(separator: "\n")
             return """
                 Multiple elements match "\(selector)":
@@ -605,7 +605,7 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .elementHasNoSrc(let selector, let tagName):
             return """
-                Element "\(selector)" (<\(tagName)>) has no resource URL.
+                Element "\(selector)" (<\(TerminalText.visible(tagName))>) has no resource URL.
                 For `<img>` / `<source>` / `<picture>` the command reads
                 `element.currentSrc || element.src`; for `<video>` /
                 `<audio>` it reads `element.currentSrc` (or
@@ -620,7 +620,7 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .unsupportedElement(let selector, let tagName):
             return """
-                Element "\(selector)" has tagName "<\(tagName)>" which is
+                Element "\(selector)" has tagName "<\(TerminalText.visible(tagName))>" which is
                 not supported by `save-image`.
                 Supported tags:
                   - `<img>` / `<source>` / `<picture>` — reads currentSrc or src
@@ -691,7 +691,7 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .elementSelectorInvalid(let selector, let reason):
             return """
-                Invalid CSS selector "\(selector)": \(reason)
+                Invalid CSS selector "\(selector)": \(TerminalText.visible(reason))
                 `querySelectorAll` rejected the selector with a SyntaxError.
                 Common causes:
                   - Unescaped special characters (use backslash or CSS.escape)
