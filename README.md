@@ -1445,7 +1445,8 @@ input had already been clicked. With `--url` a page may write
 something else behind the `#` of its address until the file dialog of
 `upload` or the export of `pdf` begins; from then on, and with
 `--first-match` or `--url-regex`, the whole address has to stay. Two tabs
-with the same address cannot be told apart.
+with the same address cannot be told apart, nor, where that part may
+change, two that differ only there.
 
 `screenshot` deliberately does **not** tab-switch — it observes without
 interfering. A `--url` that resolves to a background tab is refused,

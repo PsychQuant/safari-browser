@@ -451,9 +451,9 @@ extension SafariBridge {
     /// what this resolution found: the flags are not resolved a second time (#233).
     static func pageTarget(for resolved: ResolvedWindowTarget, named: TargetDocument, profile: String?) -> TargetDocument {
         guard case .id(let id) = actingWindow(for: resolved, named: named, profile: profile) else {
-            // The window that is captured is named this way too. An id that was read after the pin gave up is not used: the
-            // window at the position can be another one by now.
-            return actedTarget(for: resolved, named: named, profile: profile)
+            // The window that is captured is looked up this way too; `CaptureTarget.settled(on:)` then names it for the
+            // steps. An id that was read after the pin gave up is not used: the window at the position can be another one.
+            return .windowIndex(resolved.windowIndex)
         }
         if let tab = resolved.anchorTabIndex {
             return .anchoredCurrentTab(windowID: id, tabInWindow: tab, profile: profile)

@@ -1136,6 +1136,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertEqual(got?.window, .position(2))
         XCTAssertEqual(got?.pageTarget, .windowIndex(2))
+        XCTAssertEqual(got?.settled(on: 77).pageTarget, .windowIndex(2), "Safari knows no window by such a number")
     }
 
     /// A flag names a window, and without the permission it cannot be told from another one.

@@ -182,6 +182,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
     }
 
     // spec-example: screenshot / page steps by window id
+    // spectra-scenario: screenshot / The id of a window could not be read at the start / the page steps follow the capture
     func testPageStepsByWindowID() async throws {
         // --window 2: the page steps run in window id 5822, whatever is in position 2 by then.
         let pinnedFake = Fake()
@@ -423,7 +424,18 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         let unread = try await captureWindow(["--window", "2"], fake: unreadFake)
         XCTAssertEqual(unread.received, [.position(2)])
         let unreadPage = unread.page
-        XCTAssertEqual(unreadPage, .windowIndex(2), "the window that is captured is named this way too")
+        XCTAssertEqual(unreadPage, .windowID(77), "the window that is captured, whatever is at the position by then")
+        try await self.change(unreadFake) { $0.append($0.remove(at: 1)) }
+        let unreadCapture = unread.capture
+        do { _ = try await unreadFake.drive { try await ScreenshotCommand.runPageJS("1", docTarget: unreadPage, capture: unreadCapture) } } catch {}
+        XCTAssertTrue(unreadFake.scripts.last?.contains("window id 77") == true, unreadFake.transcript)
+        let unreadTabFake = Fake()
+        unreadTabFake.anchorDoesNotAnswer = true
+        let unreadTab = try await captureWindow(["--window", "2", "--tab-in-window", "1"], fake: unreadTabFake)
+        XCTAssertEqual(unreadTab.received, [.position(2)])
+        let unreadTabPage = unreadTab.page
+        XCTAssertEqual(unreadTabPage, .anchoredCurrentTab(windowID: 77, tabInWindow: 1, profile: nil))
+        XCTAssertEqual(unreadTab.capture?.pageChecks, SafariBridge.AnchoredStepChecks(urlGuard: nil))
     }
 
     /// `screenshot` never makes a tab current and never raises a window, whatever the target: what it sends
@@ -996,7 +1008,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         XCTAssertEqual(SafariBridge.pageTarget(for: found, named: .windowIndex(2), profile: nil), .windowIndex(2))
         XCTAssertEqual(SafariBridge.actingWindow(for: found, named: .windowIndex(2), profile: nil), .position(2))
         let tab = SafariBridge.ResolvedWindowTarget(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822, anchorTabIndex: 1)
-        XCTAssertEqual(SafariBridge.pageTarget(for: tab, named: .windowTab(window: 2, tabInWindow: 1), profile: nil), .windowTab(window: 2, tabInWindow: 1))
+        XCTAssertEqual(SafariBridge.pageTarget(for: tab, named: .windowTab(window: 2, tabInWindow: 1), profile: nil), .windowIndex(2), "its current tab, which the capture shows")
     }
 
     func testAMatchWithoutAWindowIDFallsBackToThePosition() async throws {

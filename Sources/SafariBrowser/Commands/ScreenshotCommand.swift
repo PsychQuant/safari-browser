@@ -88,6 +88,19 @@ struct ScreenshotCommand: AsyncParsableCommand {
         /// The checks each page step makes before it runs, when `pageTarget` names a tab
         /// (`SafariBridge.AnchoredStepChecks`); `nil` for a window target and by position.
         let pageChecks: SafariBridge.AnchoredStepChecks?
+        /// What the resolution read of the window and the tab; the page steps of a window named by its position need it
+        /// once the window that is captured is known (`settled(on:)`).
+        var found: SafariBridge.ResolvedWindowTarget?
+
+        /// The same capture with its page steps in the window that Accessibility found, whose number is Safari's id (#391).
+        /// A position is looked up anew by every step, so a window raised in between would be measured and scrolled in the
+        /// place of the one that is captured. A window for which Safari gives no id stays a position.
+        func settled(on number: Int?) -> CaptureTarget {
+            guard case .position = window, let number, let found, (found.windowID ?? 0) > 0 else { return self }
+            let page: SafariBridge.TargetDocument = found.anchorTabIndex
+                .map { .anchoredCurrentTab(windowID: number, tabInWindow: $0, profile: profile) } ?? .windowID(number)
+            return CaptureTarget(window: window, missTarget: missTarget, profile: profile, pageTarget: page, pageChecks: pageChecks, found: found)
+        }
     }
 
     /// Resolve an explicit target to the window to capture; `nil` when no targeting flag was given.
@@ -125,7 +138,8 @@ struct ScreenshotCommand: AsyncParsableCommand {
             missTarget: SafariBridge.actedTarget(for: resolved, named: named, profile: profile),
             profile: profile,
             pageTarget: SafariBridge.pageTarget(for: resolved, named: named, profile: profile),
-            pageChecks: resolved.anchorTabIndex == nil ? nil : SafariBridge.stepChecks(for: resolved, named: named, firstMatch: target.firstMatch))
+            pageChecks: resolved.anchorTabIndex == nil ? nil : SafariBridge.stepChecks(for: resolved, named: named, firstMatch: target.firstMatch),
+            found: resolved)
     }
 
     /// The window that is captured, and what the page steps need. The only place that finds either: which window reaches
@@ -156,7 +170,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
         let (cgID, axWindow) = try await SafariBridge.resolveWindowForCapture(
             window: capture?.window, missTarget: capture?.missTarget, profile: capture?.profile,
             session: session, trusted: trusted, resolve: resolve)
-        return (capture, cgID, axWindow)
+        return (capture?.settled(on: Int(cgID)), cgID, axWindow)
     }
 
     /// Runs one page step. A step in a named tab fails in one of two ways, told apart by the number the
