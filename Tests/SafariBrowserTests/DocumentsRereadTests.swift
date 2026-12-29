@@ -172,7 +172,7 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: document-listing / the last read has one window at two positions
     func testTheLastReadDecidesTheErrorAndAGoodReadEndsTheReads() async throws {
         let twice: Error? = nil
-        for failing in [[Self.tabGone, Self.tabGone, twice], [Self.tabGone, twice, twice]] {
+        for failing in [[Self.tabGone, Self.tabGone, twice], [Self.tabGone, twice, twice], [twice, Self.tabGone, twice]] {
             let flaky = FlakyListing(failing: failing)
             do {
                 _ = try await drive(flaky) { try await SafariBridge.listAllWindowsRereadingOnChange() }
@@ -209,6 +209,18 @@ final class DocumentsRereadTests: XCTestCase, @unchecked Sendable {
                 XCTAssertEqual(thrown.localizedDescription, (error as? SafariBrowserError)?.localizedDescription)
             }
             XCTAssertEqual(flaky.listings, 1, "\(error)")
+        }
+        // Nor on a later read, whatever the reads before it were.
+        let timeout = SafariBrowserError.processTimedOut(command: "osascript", seconds: 9)
+        for before in [[Self.tabGone], [nil], [Self.tabGone, nil]] as [[Error?]] {
+            let flaky = FlakyListing(failing: before + [timeout])
+            do {
+                _ = try await drive(flaky) { try await SafariBridge.listAllWindowsRereadingOnChange() }
+                XCTFail("the timeout must be thrown")
+            } catch let thrown as SafariBrowserError {
+                XCTAssertEqual(thrown.localizedDescription, timeout.localizedDescription)
+            }
+            XCTAssertEqual(flaky.listings, before.count + 1)
         }
     }
 

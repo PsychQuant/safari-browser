@@ -41,10 +41,11 @@ echo "Binary: $SB"
 echo ""
 
 # Run-unique marker. PID is stable within the run and distinct across runs, so
-# a crashed prior run's tabs (different PID) can never collide with this one.
-NONCE="sbtf$$"
-MARK_A="${NONCE}=AAA"
-MARK_B="${NONCE}=BBB"
+# a crashed prior run's tabs (different PID) can never collide with this one. It has an end of its own: the
+# address is looked for as a part, and the mark of run 123 would be in that of run 1234 as well (#582).
+NONCE="sbtf-$$-$RANDOM-"
+MARK_A="${NONCE}AAA"
+MARK_B="${NONCE}BBB"
 URL_A="${FIXTURE}?${MARK_A}"
 URL_B="${FIXTURE}?${MARK_B}"
 
@@ -99,19 +100,20 @@ else
 fi
 
 # Switch back to B by URL — confirms it's a real switch, not a one-way fluke.
+ON_B=""
 if focus "$MARK_B"; then
-    pass "tab focus --url switches back to B"
+    pass "tab focus --url switches back to B"; ON_B=1
 else
     fail "tab focus did not switch back to B" "current url: $CUR"
 fi
 
 echo "## idempotent — focusing the already-current tab is a no-op (exit 0)"
-"$SB" tab focus --url "$MARK_B" >/dev/null 2>&1
-RC=$?
-if [[ "$RC" -eq 0 ]]; then
-    pass "tab focus on already-current tab exits 0"
+if [[ -z "$ON_B" ]]; then
+    fail "tab focus on the current tab was not tried, because B is not the current one"
+elif focus "$MARK_B"; then
+    pass "tab focus on already-current tab exits 0 and stays there"
 else
-    fail "tab focus idempotent no-op should exit 0" "got exit $RC"
+    fail "tab focus idempotent no-op should exit 0 and stay" "current url: $CUR"
 fi
 
 echo "## state-preservation: no re-navigation (form/scroll survive)"

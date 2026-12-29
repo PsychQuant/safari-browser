@@ -4590,8 +4590,9 @@ enum SafariBridge {
     /// the tab opened before the window's tabs were read (the count is one too low), the new one when it
     /// opened after.
     ///
-    /// For callers that only list (`documents`, `listAllDocuments`). A command that resolves a target reads
-    /// with `listAllWindows`.
+    /// For callers that only list (`documents`, `listAllDocuments`), and for `open --new-window --profile` before it
+    /// presses the menu item, which needs to know every window that is there. A command that resolves a target
+    /// reads with `listAllWindows`.
     static func listAllWindowsRereadingOnChange() async throws -> [WindowInfo] {
         var attempt = 1
         // Reads that ended with -1719 or -1728. When the last read is one of them, every read not counted here
