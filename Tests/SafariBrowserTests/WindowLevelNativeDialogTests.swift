@@ -438,7 +438,8 @@ final class WindowLevelNativeDialogTests: XCTestCase {
                 "(URL of _t) does not contain \"work.example/a2\"",
             ], in: script)
         }
-        XCTAssertEqual(byURL.plan.stepChecks, SafariBridge.AnchoredStepChecks(urlGuard: SafariBridge.urlGuardClause(for: .contains("work.example/a2"))))
+        XCTAssertEqual(byURL.plan.stepChecks, SafariBridge.AnchoredStepChecks(urlGuard: SafariBridge.tabGuardClause(
+            named: .urlMatch(.contains("work.example/a2")), matchedURL: "https://work.example/a2", firstMatch: false)))
         XCTAssertNil(byNumber.plan.stepChecks, "a window target names no tab")
         XCTAssertTrue(byURL.dialogScript.contains("set index of window id 5822 to 1"))
 
@@ -488,13 +489,13 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         XCTAssertEqual([navigated.0, notCurrent.0, tabGone.0, windowGone.0], [9001, 9001, 9003, 9002])
         // A page that rewrote its own address and still satisfies --url goes on; with --first-match it is stopped, as
         // a neighbour would be, and nothing is raised.
-        let rewritten = try await dialogOutcome { $0[1].tabs[1] = "https://work.example/a2?next" }
+        let rewritten = try await dialogOutcome { $0[1].tabs[1] = "https://work.example/a2#next" }
         XCTAssertNil(rewritten.0)
         XCTAssertEqual(rewritten.1, [.raised(windowID: 5822)])
         let byFirst = try await upload(["--url", "work.example/a2", "--first-match"], fake: Fake())
         var rewrote = Fake.threeWindows
         rewrote[1].current = 2
-        rewrote[1].tabs[1] = "https://work.example/a2?next"
+        rewrote[1].tabs[1] = "https://work.example/a2#next"
         let firstFake = Fake(windows: rewrote)
         let firstOutcome = try await runOpeningBlock(ofDialog: byFirst.dialogScript, on: firstFake)
         XCTAssertEqual(errorNumber(firstOutcome), 9001)

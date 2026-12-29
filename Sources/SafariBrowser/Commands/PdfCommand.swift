@@ -92,7 +92,7 @@ struct PdfCommand: AsyncParsableCommand {
             path: stagingPath,
             window: SafariBridge.actingWindow(for: resolved, named: named, profile: profile),
             tab: resolved.anchorTabIndex,
-            guardClause: SafariBridge.tabGuardClause(named: named, matchedURL: resolved.address, firstMatch: target.firstMatch),
+            guardClause: SafariBridge.tabGuardClause(for: resolved, named: named, firstMatch: target.firstMatch),
             timeout: try remaining())
         return ExportPlan(
             script: script,

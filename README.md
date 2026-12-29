@@ -1436,15 +1436,16 @@ any of these fails it stops and sends nothing further.
 resolved, in one step, and a background tab closes without changing the
 tab you are looking at (#348). A tab found by `--url` (or the other URL
 flags) is checked again in the step that acts on it: when the tab in
-that position no longer satisfies the flag (with `--first-match` or
-`--url-regex`: no longer shows the URL that was found), the command fails
-with a "Target tab changed" error and does not look for the tab again. The error says what
+that position no longer satisfies the flag, or shows another page than
+the one that was found, the command fails with a "Target tab changed"
+error and does not look for the tab again. The error says what
 had been done by then: nothing, for `close`, `pdf` and `open`; for a
 native upload, whether its tab script had already run or the file
-input had already been clicked. So a page may write a fragment
-into its own address, unless `--first-match` is given: then several tabs
-matched, and the address is all that tells them apart. Two tabs with the
-same address cannot be told apart.
+input had already been clicked. With `--url` a page may write
+something else behind the `#` of its address until the file dialog of
+`upload` or the export of `pdf` begins; from then on, and with
+`--first-match` or `--url-regex`, the whole address has to stay. Two tabs
+with the same address cannot be told apart.
 
 `screenshot` deliberately does **not** tab-switch — it observes without
 interfering. A `--url` that resolves to a background tab is refused,
@@ -1457,7 +1458,8 @@ steps first checks, in the same script, that the tab is still there,
 that it is still the window's current tab and, for a tab found by its
 URL, that it passes the check above; otherwise the step does not run. The
 tab is checked in this way once more right before the picture is taken,
-also without `--full`. Every targeting
+also without `--full`; only when Safari gives no id for the window is it
+not. Every targeting
 flag counts as a target: `--profile` given alone, `--url-exact`,
 `--url-endswith` and `--url-regex` are resolved before anything is
 captured, and the window they name is the one captured (before #353

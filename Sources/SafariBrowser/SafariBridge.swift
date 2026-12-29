@@ -1000,31 +1000,31 @@ enum SafariBridge {
     /// Runs `focusExistingScript` for the tab that shows `url` (spatial gradient Layers 2 and 3). The window is named by
     /// its id, or by its position when the listing gave none. A tab that shows another address by now ends in
     /// `targetChangedBeforeActing`, and a window or a tab that is gone in `documentNotFound` (#353): nothing is
-    /// switched or raised then, and no new tab is opened.
-    private static func reveal(_ match: TabMatch, url: String, raise: Bool) async throws {
+    /// switched or raised then, and no new tab is opened. The error for one that is gone lists the pages of `profile` only.
+    private static func reveal(_ match: TabMatch, url: String, raise: Bool, profile: String?) async throws {
         let window: ActingWindow
         let target: TargetDocument
         if let id = match.windowID, id > 0 {
             window = .id(id)
-            target = .resolvedTab(windowID: id, tabInWindow: match.tabInWindow, rematch: .exact(url), profile: nil)
+            target = .resolvedTab(windowID: id, tabInWindow: match.tabInWindow, rematch: .exact(url), profile: profile)
         } else {
             window = .position(match.window)
             target = .windowTab(window: match.window, tabInWindow: match.tabInWindow)
         }
         let script = focusExistingScript(window: window, tab: match.tabInWindow, url: url, raise: raise)
-        try await translatingWindowLevelMarkers(target: target, profile: nil) {
-            _ = try await runTargetedAppleScript(script, target: target)
+        try await translatingWindowLevelMarkers(target: target, profile: profile) {
+            _ = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
         }
     }
 
     /// `open` without `--foreground` found the page (#494): a tab of a window that is not in front becomes the current
     /// one there, and the window stays where it is. In the front window nothing is switched. What it did is one line.
-    static func useExistingTab(_ match: TabMatch, url: String) async throws -> String {
+    static func useExistingTab(_ match: TabMatch, url: String, profile: String? = nil) async throws -> String {
         if match.isCurrent { return "note: the page is open already, in the current tab of window \(match.window).\n" }
         guard match.window != 1 else {
             return "note: the page is open already, in tab \(match.tabInWindow) of the front window. The window was not switched to it; --foreground does that, and an agent should ask the person first.\n"
         }
-        try await reveal(match, url: url, raise: false)
+        try await reveal(match, url: url, raise: false, profile: profile)
         return "note: the page is open already, in window \(match.window). Its tab is the current one there now, and the window was not raised; --foreground does that, and an agent should ask the person first.\n"
     }
 
@@ -1057,13 +1057,13 @@ enum SafariBridge {
     ) async throws -> TabPlace? {
         switch action {
         case .noop, .sameWindowTabSwitch:
-            try await reveal(match, url: url, raise: true)
+            try await reveal(match, url: url, raise: true, profile: profile)
         case .sameSpaceRaise:
-            try await reveal(match, url: url, raise: true)
+            try await reveal(match, url: url, raise: true, profile: profile)
             warnWriter?("warning: open --focus-existing raised window \(match.window) to front (the matching tab lives in a background window).\n")
         case .crossSpaceTabSwitch:
             if !match.isCurrent {
-                try await reveal(match, url: url, raise: false)
+                try await reveal(match, url: url, raise: false, profile: profile)
             }
             warnWriter?("note: open --focus-existing found the page in window \(match.window), in a different macOS Space — its tab is the current one there, and the window was not raised.\n")
         case .crossSpaceNewTab:
@@ -4953,7 +4953,8 @@ enum SafariBridge {
         var windowsValue: CFTypeRef?
         let windowsErr = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsValue)
         guard windowsErr == .success, let axWindows = windowsValue as? [AXUIElement], !axWindows.isEmpty else {
-            throw SafariBrowserError.noSafariWindow
+            // Safari has just said where the window is.
+            throw window.windowID.map { SafariBrowserError.windowNotListedByAccessibility(windowID: $0) } ?? .noSafariWindow
         }
 
         // #391: by its id, which is the window number that `_AXUIElementGetWindow` gives and `screencapture -l` takes.

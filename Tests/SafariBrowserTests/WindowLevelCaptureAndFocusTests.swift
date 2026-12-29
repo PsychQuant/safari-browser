@@ -345,7 +345,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
             XCTFail("the step ran in the tab that took the closed tab's position")
         } catch SafariBrowserError.anchoredTargetChanged(let target) {
             XCTAssertTrue(target.contains("tab 1 of window id 5822"), target)
-            XCTAssertTrue(target.contains("does not show the URL the target was found at"), target)
+            XCTAssertTrue(target.contains("no longer passes the URL check"), target)
             XCTAssertEqual(neighbour.scripts.count, beforeNeighbourStep + 1, "one script, and no second resolution")
         }
 
@@ -423,7 +423,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         let unread = try await captureWindow(["--window", "2"], fake: unreadFake)
         XCTAssertEqual(unread.received, [.position(2)])
         let unreadPage = unread.page
-        XCTAssertEqual(unreadPage, .windowID(5822), "what the resolution found, which is not looked up again")
+        XCTAssertEqual(unreadPage, .windowIndex(2), "the window that is captured is named this way too")
     }
 
     /// `screenshot` never makes a tab current and never raises a window, whatever the target: what it sends
@@ -546,7 +546,7 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
                 return XCTFail("\(label): expected the error that names the tab, got \(String(describing: outcome.error))", file: file, line: line)
             }
             XCTAssertTrue(target.contains("tab 1 of window id 5822"), target, file: file, line: line)
-            XCTAssertTrue(target.contains("is not the window's current tab, or does not show the URL the target was found at"), target, file: file, line: line)
+            XCTAssertTrue(target.contains("is not the window's current tab, or no longer passes the URL check"), target, file: file, line: line)
             XCTAssertEqual(outcome.scripts.count, 1, "\(label): one script, no second resolution", file: file, line: line)
             XCTAssertFalse(outcome.scripts.contains(where: Fake.isEnumeration), label, file: file, line: line)
         }
@@ -567,17 +567,19 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         // the resolution read.
         assertChanged(try await pageStepOutcome(["--url", "work.example", "--first-match"]) { $0[1].tabs.removeFirst() },
                       "a neighbour that satisfies the same flag")
-        // The page rewrote its own address, and still satisfies the flag: the step runs. With --first-match the
+        // The page rewrote what is behind `#` in its own address, and still satisfies the flag: the step runs. With --first-match the
         // address is what tells the tab from the others, so it does not.
-        for flag in [["--url", "work.example/a1"], ["--url-endswith", "a1#part"]] {
+        for flag in [["--url", "work.example/a1"], ["--url-endswith", "part"]] {
             var windows = Fake.threeWindows
-            windows[1].tabs[0] += "#part"
+            windows[1].tabs[0] += "#a-part"
             let own = Fake(windows: windows)
             let capture = try await captureWindow(flag, fake: own)
-            try await self.change(own) { $0[1].tabs[0] = "https://work.example/a1?x=1/a1#part" }
+            try await self.change(own) { $0[1].tabs[0] = "https://work.example/a1#other-part" }
             _ = try await own.drive { try await ScreenshotCommand.runPageJS("1", docTarget: capture.page, capture: capture.capture) }
             XCTAssertEqual(own.javaScriptRanIn, [.init(window: 5822, tab: 1)], "\(flag)")
         }
+        assertChanged(try await pageStepOutcome(["--url", "work.example/a1"]) { $0[1].tabs[0] += "?x=1" },
+                      "another page that satisfies the flag")
         assertChanged(try await pageStepOutcome(["--url", "work.example/a1", "--first-match"]) { $0[1].tabs[0] += "#part" },
                       "--first-match, and the page rewrote its address")
         // --url-regex: a URL the pattern still matches is not the URL the resolution read.
@@ -648,8 +650,9 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         for matcher in [SafariBridge.UrlMatcher.contains("work.example"), .exact("https://work.example/a1"), .endsWith("/a1")] {
             XCTAssertEqual(SafariBridge.stepChecks(for: found, named: .urlMatch(matcher), firstMatch: true).urlGuard,
                            SafariBridge.exactURLGuardClause("https://work.example/a1"), "\(matcher)")
+            let flag = SafariBridge.urlGuardClause(for: matcher)
             XCTAssertEqual(SafariBridge.stepChecks(for: found, named: .urlMatch(matcher), firstMatch: false).urlGuard,
-                           SafariBridge.urlGuardClause(for: matcher), "\(matcher)")
+                           flag.map { $0 + "\n" + SafariBridge.sameButForTheFragmentClause("https://work.example/a1") } ?? SafariBridge.exactURLGuardClause("https://work.example/a1"), "\(matcher)")
         }
         XCTAssertNil(SafariBridge.stepChecks(for: found, named: .windowID(5822, tabInWindow: 1), firstMatch: false).urlGuard)
         let unread = SafariBridge.ResolvedWindowTarget(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822, anchorTabIndex: 1)
@@ -928,11 +931,11 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
 
     /// Without `--foreground` the tab becomes the current one of its window, after the same check, and nothing is raised (#494).
     func testAPageThatIsOpenIsUsedInPlaceAfterTheSameCheck() async throws {
-        func use(_ fake: Fake) async throws -> String {
+        func use(_ fake: Fake, profile: String? = nil) async throws -> String {
             try await fake.drive {
                 let windows = try await SafariBridge.listAllWindows()
                 let match = try XCTUnwrap(SafariBridge.findExactMatches(url: "https://work.example/a2", in: windows).first)
-                return try await SafariBridge.useExistingTab(match, url: "https://work.example/a2")
+                return try await SafariBridge.useExistingTab(match, url: "https://work.example/a2", profile: profile)
             }
         }
         let fake = Fake()
@@ -947,6 +950,53 @@ final class WindowLevelCaptureAndFocusTests: XCTestCase {
         } catch SafariBrowserError.targetChangedBeforeActing {
             XCTAssertEqual(moved.actions, [])
         }
+        // With a profile, the error for a tab or a window that is gone lists the pages of that profile only.
+        for (name, change) in Self.goneInWork {
+            let gone = Fake()
+            gone.after(script: 1, change)
+            do {
+                _ = try await use(gone, profile: "Work")
+                XCTFail(name)
+            } catch SafariBrowserError.documentNotFound(_, let listing) {
+                XCTAssertTrue(listing.contains { $0.contains("work.example") } && !listing.contains { $0.contains("home.example") }, "\(name): \(listing)")
+            }
+        }
+    }
+
+    private static var goneInWork: [(String, (inout [Fake.Window]) -> Void)] {
+        [("the tab", { $0[1].tabs.removeLast() }), ("the window", { $0.removeAll { $0.id == 5822 } })]
+    }
+
+    /// As above for `--foreground`.
+    // spectra-scenario: document-targeting / A page that is open is gone before it is shown / within a profile
+    func testAMissOfARevealListsThePagesOfItsProfile() async throws {
+        for (name, change) in Self.goneInWork {
+            for (action, isCurrent) in [(SafariBridge.FocusAction.sameSpaceRaise, false), (.sameWindowTabSwitch, false), (.crossSpaceTabSwitch, false)] {
+                let gone = Fake()
+                gone.after(script: 1, change)
+                do {
+                    try await gone.drive {
+                        let windows = try await SafariBridge.listAllWindows()
+                        let match = try XCTUnwrap(SafariBridge.findExactMatches(url: "https://work.example/a2", in: windows).first)
+                        XCTAssertEqual(match.isCurrent, isCurrent)
+                        try await SafariBridge.focusExistingTab(match, action: action, url: "https://work.example/a2", profile: "Work", warnWriter: { XCTFail($0) })
+                    }
+                    XCTFail("\(name) \(action)")
+                } catch SafariBrowserError.documentNotFound(_, let listing) {
+                    XCTAssertTrue(listing.contains { $0.contains("work.example") } && !listing.contains { $0.contains("home.example") }, "\(name) \(action): \(listing)")
+                }
+            }
+        }
+    }
+
+    /// The id of `--window 2` could not be read at the start, and is there later: the page steps and the capture both keep
+    /// to the position.
+    func testThePageStepsKeepToThePositionThatIsCaptured() {
+        let found = SafariBridge.ResolvedWindowTarget(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822)
+        XCTAssertEqual(SafariBridge.pageTarget(for: found, named: .windowIndex(2), profile: nil), .windowIndex(2))
+        XCTAssertEqual(SafariBridge.actingWindow(for: found, named: .windowIndex(2), profile: nil), .position(2))
+        let tab = SafariBridge.ResolvedWindowTarget(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822, anchorTabIndex: 1)
+        XCTAssertEqual(SafariBridge.pageTarget(for: tab, named: .windowTab(window: 2, tabInWindow: 1), profile: nil), .windowTab(window: 2, tabInWindow: 1))
     }
 
     func testAMatchWithoutAWindowIDFallsBackToThePosition() async throws {

@@ -180,7 +180,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
             switch SafariBridge.appleScriptErrorCode(in: message) {
             case SafariBridge.WindowLevelMarker.targetChanged?:
                 throw SafariBrowserError.anchoredTargetChanged(
-                    target: "tab \(tab) of window id \(windowID) (the window's current tab when the screenshot started). The tab now at that position is not the window's current tab, or does not show the URL the target was found at; a tab closed or moved to its left also changes its position")
+                    target: "tab \(tab) of window id \(windowID) (the window's current tab when the screenshot started). The tab now at that position is not the window's current tab, or no longer passes the URL check; a tab closed or moved to its left also changes its position")
             case let code? where code == -1719 || code == -1728 || code == SafariBridge.WindowLevelMarker.tabGone:
                 throw try await SafariBridge.notFoundError(
                     for: capture?.missTarget ?? target, profile: capture?.profile, windowLevel: true)

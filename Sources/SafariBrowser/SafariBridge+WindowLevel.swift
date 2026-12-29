@@ -116,21 +116,40 @@ extension SafariBridge {
     /// the one the resolution matched. `nil` when the tab was not found by its URL: a tab named by its position
     /// (`--tab`, `--document`, `--tab-in-window`) has nothing to compare.
     ///
-    /// `--url`, `--url-exact` and `--url-endswith` reuse #79's clause: the tab still satisfies the flag. Without
-    /// `--first-match` one tab did, so a neighbour that takes its position does not, and a page that rewrites its own
-    /// address (a fragment, a query, a redirect that ends) goes on being the one that was named. With `firstMatch`
-    /// several can satisfy the flag, and only the address that was read tells them apart. AppleScript has no regular
-    /// expressions, so `--url-regex` compares with that address in either case.
+    /// The tab has to satisfy the flag still (#79's clause), and to have the address that was read: a neighbour that was
+    /// loading when the flag was matched can satisfy it by the time that it takes the position. What is behind `#` may
+    /// differ, because a page writes there while it is used. Where several tabs satisfied the flag (`firstMatch`), and
+    /// where the window is named by its position, so that the tab can be one of another window, the whole address is
+    /// compared, and so it is for `--url-regex`, which AppleScript cannot evaluate.
     ///
     /// One rule for every step of a command: the first script that acts, and each later step in the tab.
-    static func tabGuardClause(named: TargetDocument, matchedURL: String?, firstMatch: Bool) -> String? {
+    static func tabGuardClause(named: TargetDocument, matchedURL: String?, firstMatch: Bool, byPosition: Bool = false) -> String? {
         guard case .urlMatch(let matcher) = named else { return nil }
-        if !firstMatch, let clause = urlGuardClause(for: matcher) { return clause }
         guard let matchedURL else {
             // Nothing to compare with: refuse rather than act unchecked.
             return "error \"SB_TARGET_CHANGED\" number 9001"
         }
-        return exactURLGuardClause(matchedURL)
+        guard !firstMatch, !byPosition, let flag = urlGuardClause(for: matcher) else { return exactURLGuardClause(matchedURL) }
+        return flag + "\n" + sameButForTheFragmentClause(matchedURL)
+    }
+
+    /// The clause for what a resolution found.
+    static func tabGuardClause(for resolved: ResolvedWindowTarget, named: TargetDocument, firstMatch: Bool) -> String? {
+        tabGuardClause(named: named, matchedURL: resolved.address, firstMatch: firstMatch, byPosition: (resolved.windowID ?? 0) <= 0)
+    }
+
+    /// The tab bound to `_t` shows the page of `url`, whatever is behind `#`. A longer address is compared by its first
+    /// `tabGuardURLPrefixLength` characters.
+    static func sameButForTheFragmentClause(_ url: String) -> String {
+        let page = String(url.prefix { $0 != "#" })
+        guard page.count <= tabGuardURLPrefixLength else { return exactURLGuardClause(page) }
+        return """
+            considering case
+            if (URL of _t) is not equal to "\(page.escapedForAppleScript)" then
+            if (URL of _t) does not start with "\(page.escapedForAppleScript)#" then error "SB_TARGET_CHANGED" number 9001
+            end if
+            end considering
+            """
     }
 
     /// The tab bound to `_t` still shows `url` (case-sensitively); a longer URL is compared by its first
@@ -150,11 +169,13 @@ extension SafariBridge {
     }
 
     /// A URL check clause (`tabGuardClause`) rewritten to compare a value the script already read into
-    /// `variable`, in place of reading `URL of _t` again. Only the comparison's own operand is replaced: the
-    /// first `(URL of _t)` of the clause; the pattern literal after it is left alone.
+    /// `variable`, in place of reading `URL of _t` again. Only the operand of a comparison is replaced, the first of
+    /// its line; the pattern literal after it is left alone, and has no line break of its own (`escapedForAppleScript`).
     static func guardClause(_ clause: String, onValue variable: String) -> String {
-        guard let operand = clause.range(of: "(URL of _t)") else { return clause }
-        return clause.replacingCharacters(in: operand, with: variable)
+        clause.components(separatedBy: "\n").map { line in
+            guard let operand = line.range(of: "if (URL of _t) "), line[..<operand.lowerBound].allSatisfy({ $0 == " " }) else { return line }
+            return line.replacingCharacters(in: operand, with: "if \(variable) ")
+        }.joined(separator: "\n")
     }
 
     /// The error numbers a window-level script ends with. `translatingWindowLevelMarkers` reads the number at
@@ -247,7 +268,7 @@ extension SafariBridge {
 
     /// The checks of a step in the tab `resolved` names.
     static func stepChecks(for resolved: ResolvedWindowTarget, named: TargetDocument, firstMatch: Bool) -> AnchoredStepChecks {
-        AnchoredStepChecks(urlGuard: tabGuardClause(named: named, matchedURL: resolved.address, firstMatch: firstMatch))
+        AnchoredStepChecks(urlGuard: tabGuardClause(for: resolved, named: named, firstMatch: firstMatch))
     }
 
     /// The statements an anchored script runs between binding `_w` and acting in `tab <tab> of _w`.
@@ -308,7 +329,7 @@ extension SafariBridge {
         let script = closeTabScript(
             windowReference: window.reference,
             tab: resolved.anchorTabIndex,
-            guardClause: tabGuardClause(named: named, matchedURL: resolved.address, firstMatch: firstMatch))
+            guardClause: tabGuardClause(for: resolved, named: named, firstMatch: firstMatch))
         return try await translatingWindowLevelMarkers(target: target, profile: profile) {
             TabPlace(answer: try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true))
         }
@@ -355,7 +376,7 @@ extension SafariBridge {
         let script = bringTabForwardScript(
             windowReference: window.reference,
             tab: tab,
-            guardClause: tabGuardClause(named: named, matchedURL: resolved.address, firstMatch: firstMatch))
+            guardClause: tabGuardClause(for: resolved, named: named, firstMatch: firstMatch))
         try await translatingWindowLevelMarkers(target: target, profile: profile) {
             _ = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
         }
@@ -430,7 +451,9 @@ extension SafariBridge {
     /// what this resolution found: the flags are not resolved a second time (#233).
     static func pageTarget(for resolved: ResolvedWindowTarget, named: TargetDocument, profile: String?) -> TargetDocument {
         guard case .id(let id) = actingWindow(for: resolved, named: named, profile: profile) else {
-            return concreteTarget(from: resolved, original: named, profile: profile)
+            // The window that is captured is named this way too. An id that was read after the pin gave up is not used: the
+            // window at the position can be another one by now.
+            return actedTarget(for: resolved, named: named, profile: profile)
         }
         if let tab = resolved.anchorTabIndex {
             return .anchoredCurrentTab(windowID: id, tabInWindow: tab, profile: profile)

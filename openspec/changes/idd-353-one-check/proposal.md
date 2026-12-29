@@ -4,9 +4,10 @@ A review of the merged branch found two rules for the same question: whether the
 
 ## What Changes
 
-- One URL check for every step: the flag, and with `--first-match` (or `--url-regex`) the URL that was read
+- One URL check for every step: the flag and the page that was read, and with `--first-match` or `--url-regex` the whole URL that was read
 - `pdf` reads the address once, and checks what it read
 - `screenshot` looks at a named tab once more right before the picture, and finds the window by its id (#391)
+- The error of `open --profile` for a tab that is gone lists the pages of that profile only
 - A step of a script does not count a window without an id within the profile twice (#510)
 
 ## Capabilities
