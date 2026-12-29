@@ -19,9 +19,9 @@ struct ScriptSecrets: Sendable {
     init(_ values: [String], named: [String: String] = [:]) {
         self.named = named
         forms = Self.written(values.flatMap(Self.asGivenBack))
-        let plain = values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] }, all = Self.written(plain)
+        let all = Self.written(values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] })
         let texts = all + all.map(\.escapedForSingleQuotes)
-        shown = Self.longestFirst(texts + texts.map(TerminalText.visible) + plain.map(UploadFrame.oneLine) + plain.map { TerminalText.escaped($0) })
+        shown = Self.longestFirst(texts + texts.map(TerminalText.visible) + texts.map(UploadFrame.oneLine) + texts.map { TerminalText.escaped($0) })
     }
 
     /// The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with the

@@ -30,6 +30,11 @@ The texts of the tool in the same error, such as the hint about `eval()`, SHALL 
 - **THEN** the message is what the page said, character by character
 - **AND** the hint about `eval()` keeps its line breaks
 
+##### Example: what a command prints
+
+- **WHEN** the code of `js` or `js --large` answers with such a text
+- **THEN** stdout has it as the code gave it, character by character
+
 ##### Example: a text that is shown twice
 
 - **WHEN** a text that has been escaped is escaped again

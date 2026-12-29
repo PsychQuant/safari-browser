@@ -700,12 +700,13 @@ final class NamedScriptTests: XCTestCase {
     /// What a page threw, and the text of a dialog, are shown with escapes in the place of control characters (#581).
     // spectra-scenario: script-library / Secrets / a secret with a control character in an error
     func testASecretIsFoundWhereItsControlCharactersAreEscaped() throws {
-        for secret in ["a\u{1B}b\"c", "tab\there\\n", "two\n\"lines\"", "sep\u{2028}\"x", "turn\u{202E}'s", "\u{9B}1m\\", "a\\\u{1B}b"] {
+        for secret in ["a\u{1B}b\"c", "tab\there\\n", "two\n\"lines\"", "sep\u{2028}\"x", "turn\u{202E}'s", "a'b\u{1B}\"c", "\u{9B}1m\\", "a\\\u{1B}b"] {
             let secrets = ScriptSecrets([secret])
             func json(_ text: String) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: text, options: .fragmentsAllowed), as: UTF8.self) }
-            for (shown, wanted) in [(TerminalText.visible("[" + secret + "]"), "[(secret)]"), (TerminalText.escaped("[" + secret + "]"), "[(secret)]"), (UploadFrame.oneLine("[" + secret + "]"), "[(secret)]"),
-                                    (TerminalText.visible(try json(secret)), "\"(secret)\""), (TerminalText.visible(secret.singleQuotedForShell), "'(secret)'")] {
-                XCTAssertEqual(secrets.redacted(shown), wanted, "\(secret.debugDescription): \(shown)")
+            for show in [TerminalText.visible, { TerminalText.escaped($0) }, UploadFrame.oneLine] as [(String) -> String] {
+                for (text, wanted) in [("[" + secret + "]", "[(secret)]"), (try json(secret), "\"(secret)\""), (try json(json(secret)), #""\"(secret)\"""#), (secret.singleQuotedForShell, "'(secret)'")] {
+                    XCTAssertEqual(secrets.redacted(show(text)), show(wanted), "\(secret.debugDescription): \(show(text))")
+                }
             }
         }
         // Only what is shown has these forms: a word of a step that looks like one is not the secret.

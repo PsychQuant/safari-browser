@@ -67,6 +67,10 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(TerminalText.visible(Self.raw), Self.shown)
         XCTAssertEqual(TerminalText.visible(Self.shown), Self.shown)
         XCTAssertEqual(TerminalText.visible(Self.ordinary), Self.ordinary)
+        for (raw, shown) in [("\u{7F}", #"\u{7F}"#), ("\u{0}", #"\u{0}"#), ("\u{1F}", #"\u{1F}"#), ("\u{80}", #"\u{80}"#), ("\u{9F}", #"\u{9F}"#), ("\t\r\n", #"\t\r\n"#), ("\u{2029}", #"\u{2029}"#),
+                             ("\u{61C}", #"\u{61C}"#), ("\u{200E}\u{200F}", #"\u{200E}\u{200F}"#), ("\u{202A}", #"\u{202A}"#), ("\u{2066}\u{2069}", #"\u{2066}\u{2069}"#), (" \u{A0}\u{200B}\u{200D}", " \u{A0}\u{200B}\u{200D}")] {
+            XCTAssertEqual(TerminalText.visible(raw), shown)
+        }
         // Both ways to show a text agree on which characters are controls.
         for value in 0...UInt32(0x2FFF) {
             guard let scalar = UnicodeScalar(value), scalar != "\"", scalar != "\\" else { continue }
@@ -109,16 +113,35 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(framed.hasSuffix("JS file injection failed: JS_FAILED:" + Self.shown), framed.debugDescription)
 
         let other = FakePage()
+        var said = Self.raw + "."
         other.forced = { js in
             if js.contains("s.done ?") { return "true" }
-            if js.contains("'E:' + s.error") { return "E:" + Self.raw + "." }
+            if js.contains("'E:' + s.error") { return "E:" + said }
             return js.contains("s.actualBytes : ") ? "0" : "started"
         }
-        do {
-            _ = try await DaemonRequestContext.$appleScriptRunner.withValue({ try other.respond($0) }) {
-                try await SafariBridge.fetchResourceWithCookies(url: "https://a.example/b.png", target: .frontWindow)
-            }
-            XCTFail("the download must fail")
-        } catch { XCTAssertTrue(says(error).contains("Reason: " + Self.shown + ".\n"), says(error).debugDescription) }
+        func download() async -> String {
+            do {
+                _ = try await DaemonRequestContext.$appleScriptRunner.withValue({ try other.respond($0) }) {
+                    try await SafariBridge.fetchResourceWithCookies(url: "https://a.example/b.png", target: .frontWindow)
+                }
+                return "no error"
+            } catch { return says(error) }
+        }
+        let failed = await download()
+        XCTAssertTrue(failed.contains("Reason: " + Self.shown + ".\n"), failed.debugDescription)
+        said = "HTTP:403 " + said
+        let refused = await download()
+        XCTAssertTrue(refused.contains("403") && refused.contains("Reason: HTTP:403 " + Self.shown + ".\n"), refused.debugDescription)
+    }
+
+    // spectra-scenario: js-execution / A page throws control characters / what a command prints
+    func testWhatACommandPrintsStaysWhatThePageGave() async throws {
+        for args in [["js", "'\(Self.inCode)'"], ["js", "--large", "'\(Self.inCode)'"]] {
+            let out = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO); out.start()
+            let error = await failure(of: args, on: FakePage())
+            let printed = out.stop()
+            XCTAssertEqual(error, "no error")
+            XCTAssertEqual(Array(printed.unicodeScalars), Array((Self.raw + "\n").unicodeScalars), "\(args): \(printed.debugDescription)")
+        }
     }
 }
