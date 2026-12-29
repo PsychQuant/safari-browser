@@ -220,7 +220,8 @@ struct UploadFrame {
 
     /// Turns a script's answer into the error it names; `OK` is no error.
     private func check(_ answer: String) throws {
-        let parts = answer.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        // By its bytes: an accent behind the colon makes one character with it.
+        let parts = answer.utf8.split(separator: UInt8(ascii: ":"), maxSplits: 1, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
         let detail = TerminalText.visible(parts.count > 1 ? parts[1] : "")
         let selector = Self.oneLine(selector), frame = Self.oneLine(frame)
         switch parts[0] {

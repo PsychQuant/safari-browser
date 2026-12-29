@@ -28,5 +28,5 @@ What a page throws is part of the error of a command, and went to the terminal a
 
 - Affected specs: `js-execution`, `script-library`
 - Affected code:
-  - Modified: Sources/SafariBrowser/Utilities/TerminalText.swift, Sources/SafariBrowser/Utilities/PageAnswer.swift, Sources/SafariBrowser/Utilities/Errors.swift, Sources/SafariBrowser/Utilities/URLText.swift, Sources/SafariBrowser/SafariBridge.swift, Sources/SafariBrowser/Commands/JSCommand.swift, Sources/SafariBrowser/Commands/UploadCommand.swift, Sources/SafariBrowser/Scripts/ScriptSecrets.swift, Tests/SafariBrowserTests/NamedScriptTests.swift, CHANGELOG.md
+  - Modified: Sources/SafariBrowser/Utilities/TerminalText.swift, Sources/SafariBrowser/Utilities/PageAnswer.swift, Sources/SafariBrowser/Utilities/Errors.swift, Sources/SafariBrowser/Utilities/URLText.swift, Sources/SafariBrowser/SafariBridge.swift, Sources/SafariBrowser/Commands/JSCommand.swift, Sources/SafariBrowser/Commands/UploadCommand.swift, Sources/SafariBrowser/Utilities/UploadFrame.swift, Tests/SafariBrowserTests/UploadFrameTests.swift, Sources/SafariBrowser/Scripts/ScriptSecrets.swift, Tests/SafariBrowserTests/NamedScriptTests.swift, CHANGELOG.md
   - New: Tests/SafariBrowserTests/PageTextInErrorsTests.swift

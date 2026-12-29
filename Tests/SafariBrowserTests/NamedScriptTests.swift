@@ -724,6 +724,13 @@ final class NamedScriptTests: XCTestCase {
                                         (["x\u{1B}p", "p4ssw0d"], #"[x\u{1B}p4ssw0d]"#, "[(secret)]"), (["abab"], "xababab-abab", "x(secret)-(secret)"), (["ab"], "ababc", "(secret)(secret)c"), (["ab", "b"], "ab b", "(secret) (secret)")] {
             XCTAssertEqual(ScriptSecrets(secrets).redacted(text), wanted, "\(secrets) \(text)")
         }
+        // As from a process of its own, and from a page that gives a long row back.
+        final class Sink: @unchecked Sendable { var all: [String] = []; func add(_ text: String) { all.append(text) } }
+        let sink = Sink()
+        ScriptSecrets(["a\u{1B}b"]).writer { sink.add($0) }(#"JavaScript error: a\u{1B}b"#)
+        XCTAssertEqual(sink.all, ["JavaScript error: (secret)"])
+        let many = ScriptSecrets((16..<48).map { String(repeating: "a", count: $0) })
+        XCTAssertEqual(many.redacted("b" + String(repeating: "a", count: 300_000) + "b"), "b(secret)b")
         XCTAssertEqual(ScriptSecrets(["pa?s", "s#x"]).redactedInAddress("https://a.example/pa?s#x/y"), "https://a.example/(secret)?/y")
     }
 

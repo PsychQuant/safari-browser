@@ -79,11 +79,12 @@ struct ScriptSecrets: Sendable {
         bytes.withUnsafeBytes { whole in
             guard let start = whole.baseAddress else { return }
             for form in shown {
-                let form = Array(form.utf8)
+                let form = Array(form.utf8), before = places.count
                 var at = 0
                 while at < whole.count, let found = memmem(start + at, whole.count - at, form, form.count) {
                     let first = found - UnsafeMutableRawPointer(mutating: start)
-                    places.append(first..<(first + form.count))
+                    // Merged at once: of `aa` in a long row of `a` there would be a place for each letter.
+                    if places.count > before, let last = places.last, first < last.upperBound { places[places.count - 1] = last.lowerBound..<(first + form.count) } else { places.append(first..<(first + form.count)) }
                     at = first + 1
                 }
             }

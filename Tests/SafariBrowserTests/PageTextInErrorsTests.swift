@@ -122,9 +122,9 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         let framed = await failure(of: ["upload", "--js", "input", path, "--frame", "iframe"], on: page)
         XCTAssertTrue(framed.hasSuffix("JS file injection failed: JS_FAILED:" + Self.shown), framed.debugDescription)
         // The name of the element is in small letters, the escape is not.
-        page.forced = { $0.contains("contentDocument") ? "NOT_FRAME:A\u{202E}B" : nil }
+        page.forced = { $0.contains("contentDocument") ? "NOT_FRAME:\u{301}A\u{202E}B" : nil }
         let element = await failure(of: ["upload", "--js", "input", path, "--frame", "iframe"], on: page)
-        XCTAssertTrue(element.contains(#"<a\u{202E}b>"#), element.debugDescription)
+        XCTAssertTrue(Data(element.utf8).range(of: Data("<\u{301}a\\u{202E}b>".utf8)) != nil, element.debugDescription)
 
         let other = FakePage()
         var said = Self.raw + "."
@@ -145,7 +145,7 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(failed.contains("Reason: " + Self.shown + ".\n"), failed.debugDescription)
         said = "HTTP:403 " + said
         let refused = await download()
-        XCTAssertTrue(refused.contains("403") && refused.contains("Reason: HTTP:403 " + Self.shown + ".\n"), refused.debugDescription)
+        XCTAssertTrue(refused.contains("HTTP 403") && refused.contains("Reason: HTTP:403 " + Self.shown + ".\n"), refused.debugDescription)
     }
 
     // spectra-scenario: js-execution / A page throws control characters / what a command prints
