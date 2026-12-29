@@ -33,8 +33,8 @@ enum ProfileWindow {
         }
     }
 
-    /// What is known when the command gives up after the press: the windows of the profile that were there before, and
-    /// the new ones that were seen.
+    /// What is known when the command gives up after the press: the windows of the profile that were there before, with
+    /// those that opened while the windows were listed, and the new ones that were seen.
     struct Search: Equatable, Sendable {
         let profile: String
         let before: [Int]
@@ -94,10 +94,12 @@ enum ProfileWindow {
         // the ids are asked for once more, in one Apple event, and nothing but the press comes after it.
         guard Set(listed.compactMap(\.windowID)).count == listed.count,
               let asked = WindowChoice.ids(in: try await SafariBridge.runAppleScript(WindowChoice.idsScript)) else { throw Failure.unread }
-        let before = Set(listed.compactMap(\.windowID)).union(asked)
+        let ids = Set(listed.compactMap(\.windowID)), before = ids.union(asked)
         try surroundings.session.requireAvailable() // listing takes time
         warn(warning)
-        var candidate: Int?, search = Search(profile: profile, before: listed.filter { $0.profile == profile }.compactMap(\.windowID))
+        // The profile of a window that opened while they were listed is not known, so it is named as well.
+        let old = listed.filter { $0.profile == profile }.compactMap(\.windowID) + before.subtracting(ids).sorted()
+        var candidate: Int?, search = Search(profile: profile, before: old)
         let answer: String
         do { answer = try await SafariBridge.runAppleScript(menuScript(profile: profile), timeout: 15) }
         catch SafariBrowserError.processTimedOut(let command, let seconds) {

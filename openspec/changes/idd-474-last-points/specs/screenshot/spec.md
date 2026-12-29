@@ -27,7 +27,7 @@ The system SHALL define six distinct fail-closed error paths for `--element`, ea
 
 For each error path the system SHALL NOT write any file to the output path.
 
-The `js` command that the errors `elementZeroSize` and `elementOutsideViewport` suggest SHALL have its code as one word in single quotes, so that it means the same when it is copied into sh, bash or zsh, whatever the selector holds. Code with a control character in it, such as a line break, SHALL be left out for the word `CODE`.
+The `js` command that the errors `elementZeroSize` and `elementOutsideViewport` suggest SHALL have its code as one word in single quotes, so that it means the same when it is copied into sh, bash or zsh, whatever the selector holds. A line break in the selector is written as an escape of JavaScript. Code with another control character in it, such as an escape character, SHALL be left out for the word `CODE`. Each of the two errors SHALL say that the command needs the flags that named the tab, and that it looks at the first match.
 
 #### Scenario: --element with no match fails closed
 
@@ -84,4 +84,4 @@ The `js` command that the errors `elementZeroSize` and `elementOutsideViewport` 
 
 - **GIVEN** the selector `a[title="$(printf x)"]`, followed by a `'` and a backtick
 - **WHEN** the line is given to `/bin/sh`
-- **THEN** its words are `safari-browser`, `js` and the code with that selector; for a selector with a line break the code is the word `CODE`
+- **THEN** its words are `safari-browser`, `js` and the code with that selector; for a selector with an escape character the code is the word `CODE`

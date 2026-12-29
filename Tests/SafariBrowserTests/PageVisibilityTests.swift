@@ -713,7 +713,8 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
     func testAWindowThatOpenedDuringTheListingIsNotTakenForTheNewOne() async {
         idsBeforeThePress = "ids:101,102,250,"
         let (scripts, error) = await open("PRESSED", opens: [(id: 250, profile: "Work")])
-        XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen(.init(profile: "Work", before: [101])))
+        XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen(.init(profile: "Work", before: [101, 250])))
+        XCTAssertTrue(error?.localizedDescription.contains("not among those that were open before the press: 101, 250.") == true, "\(String(describing: error))")
         XCTAssertFalse(scripts.contains { $0.contains("https://b.example/") }, "\(scripts)")
         for answer in ["ids:101,missing value,", ""] {
             idsBeforeThePress = answer
