@@ -40,6 +40,8 @@ enum AppleScriptSourceForm {
         case unexpectedCharacter(offset: Int)
         case invalidEscape(offset: Int)
         case trailingContent(offset: Int)
+        /// Lists nested deeper than `maxDepth` (#379 item 11).
+        case tooDeep(offset: Int)
 
         var description: String {
             switch self {
@@ -48,9 +50,17 @@ enum AppleScriptSourceForm {
             case .unexpectedCharacter(let offset): return "unexpected character at byte \(offset)"
             case .invalidEscape(let offset): return "unknown escape at byte \(offset)"
             case .trailingContent(let offset): return "unexpected content after the value at byte \(offset)"
+            case .tooDeep(let offset): return "lists nested more than \(AppleScriptSourceForm.maxDepth) deep at byte \(offset)"
             }
         }
     }
+
+    /// How deep lists may nest (#379 item 11). The values this tool reads nest three deep at most (the
+    /// window enumeration: the list, a window, its URL or title list). The limit keeps a reply of
+    /// another shape from recursing without bound: one the parser is reused for, or a forged reply from
+    /// a process that answered on the daemon's socket in its place (#379 item 9), which before this
+    /// limit could overflow the stack and now fails with a parse error.
+    static let maxDepth = 32
 
     /// Parse source form text. The scan works on UTF-8 bytes: `"`, `\`, `{`, `}` and `,` are ASCII
     /// and never occur inside a multi-byte sequence, while a scan by `Character` would read `"`
@@ -175,9 +185,15 @@ enum AppleScriptSourceForm {
         return String(decoding: out, as: UTF16.self)
     }
 
-    private static func fourCharacters(_ code: FourCharCode) -> String {
+    /// A four-character code as written inside `«class …»`: as its characters when each is an ASCII letter,
+    /// digit or space, else as eight hex digits. #379 item 11: any other printable character (`,`, `}`,
+    /// `»`, `"`) could end the atom early or open a string when the text is parsed back.
+    static func fourCharacters(_ code: FourCharCode) -> String {
         let bytes = [24, 16, 8, 0].map { UInt8((code >> $0) & 0xFF) }
-        return bytes.allSatisfy({ (0x20...0x7E).contains($0) })
+        func plain(_ b: UInt8) -> Bool {
+            (0x30...0x39).contains(b) || (0x41...0x5A).contains(b) || (0x61...0x7A).contains(b) || b == 0x20
+        }
+        return bytes.allSatisfy(plain)
             ? String(decoding: bytes, as: UTF8.self)
             : String(format: "%08X", code)
     }
@@ -185,6 +201,7 @@ enum AppleScriptSourceForm {
     private struct Parser {
         let bytes: [UInt8]
         var index = 0
+        var depth = 0
 
         static let quote: UInt8 = 0x22, backslash: UInt8 = 0x5C
         static let open: UInt8 = 0x7B, close: UInt8 = 0x7D, comma: UInt8 = 0x2C
@@ -207,6 +224,9 @@ enum AppleScriptSourceForm {
         }
 
         mutating func list() throws -> AppleScriptValue {
+            guard depth < AppleScriptSourceForm.maxDepth else { throw ParseError.tooDeep(offset: index) }
+            depth += 1
+            defer { depth -= 1 }
             index += 1
             var items: [AppleScriptValue] = []
             skipSpace()

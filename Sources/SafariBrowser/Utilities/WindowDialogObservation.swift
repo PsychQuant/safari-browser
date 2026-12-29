@@ -34,13 +34,27 @@ struct WindowDialogStatus: Sendable {
 struct WindowDialogObservation: Sendable {
     @TaskLocal static var provider: (@Sendable () -> WindowDialogObservation)?
     let scanResult: SafariBridge.DialogScan
+    /// Stable identity of the complete unique candidate, including a global
+    /// observation. Carries no AX nodes across the worker boundary.
+    let singleDialogWindowID: Int?
+    /// #489: the windows in which a dialog was seen, also by a look that was not complete.
+    let windowIDsWithDialog: [Int]
+    /// Whether windows were looked at but not all of them could be read.
+    var isIncomplete: Bool { reason == "incomplete" }
+    /// Whether every window could be read, and this one is not among them: Accessibility does not list it (#553).
+    func misses(_ windowID: Int) -> Bool { reason == nil && !observedWindowIDs.contains(windowID) }
+    /// Whether the windows could not be looked at because Accessibility is not granted.
+    var isDenied: Bool { reason == "denied" }
     private let observedWindowIDs: Set<Int>
     private let dialogsByWindowID: [Int: [SafariBridge.BlockingDialog]]
     private let reason: String?
 
     init<Node>(snapshot: DialogTreeSnapshot<Node>) {
         scanResult = snapshot.scanResult
+        singleDialogWindowID = snapshot.isComplete && !snapshot.accessibilityDenied && snapshot.candidates.count == 1
+            ? snapshot.candidates[0].windowID : nil
         observedWindowIDs = snapshot.observedWindowIDs
+        windowIDsWithDialog = Set(snapshot.candidates.map(\.windowID)).sorted()
         reason = snapshot.accessibilityDenied ? "denied" : (snapshot.isComplete ? nil : "incomplete")
         var dialogs: [Int: [SafariBridge.BlockingDialog]] = [:]
         if reason == nil {
@@ -54,7 +68,9 @@ struct WindowDialogObservation: Sendable {
     private init(reason: String, scanResult: SafariBridge.DialogScan) {
         self.reason = reason
         self.scanResult = scanResult
+        singleDialogWindowID = nil
         observedWindowIDs = []
+        windowIDsWithDialog = []
         dialogsByWindowID = [:]
     }
 
@@ -69,7 +85,10 @@ struct WindowDialogObservation: Sendable {
         return .init(reason: reason, scanResult: scan)
     }
 
-    static func capture(session: GUISession = .live, environment: [String: String] = ProcessInfo.processInfo.environment) -> Self {
+    static func capture(
+        session: GUISession = .live, environment: [String: String] = ProcessInfo.processInfo.environment,
+        look: (GlobalDialogProbe) -> Self = { $0.observe() }
+    ) -> Self {
         let disabled = DaemonRequestContext.current?.dialogProbeDisabled
             ?? (environment[BlockingDialogGate.optOutVariable] == "1")
         if disabled {
@@ -79,7 +98,7 @@ struct WindowDialogObservation: Sendable {
         switch session.state {
         case .locked: return .unavailable(reason: "locked")
         case .unavailable: return .unavailable(reason: "unavailable")
-        case .available: return GlobalDialogProbe.shared.observe()
+        case .available: return look(GlobalDialogProbe.shared)
         }
     }
 

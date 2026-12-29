@@ -34,8 +34,12 @@ final class MCPRequestStdioTests: XCTestCase {
         var output: [Int32] = [-1, -1]
         XCTAssertEqual(pipe(&output), 0)
         defer { for fd in output where fd >= 0 { Darwin.close(fd) } }
+        // `make test` sets this for XCTest (#343). Foundation would not buffer the output of the fixture with it, and
+        // these tests are about buffered output.
+        var environment = ProcessInfo.processInfo.environment
+        environment["NSUnbufferedIO"] = nil
         let child = try MCPWorkerSpawn.child(executable: Self.fixture.get(), arguments: [mode],
-            environment: ProcessInfo.processInfo.environment, descriptors: [3: output[1]])
+            environment: environment, descriptors: [3: output[1]])
         defer { _ = child.retire() }
         Darwin.close(output[1]); output[1] = -1
         var data = Data(), buffer = [UInt8](repeating: 0, count: 8192)

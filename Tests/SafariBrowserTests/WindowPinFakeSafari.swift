@@ -10,7 +10,7 @@ import XCTest
 /// - `raiseAfterScripts = k`: after the k-th script, the LAST window is moved to the front, so every
 ///   position names another window from then on.
 /// - `closeAfterScripts = (k, id)`: after the k-th script, window `id` closes.
-/// - `withoutIDs`: the enumeration carries no window ids (a legacy record).
+/// - `withoutIDs`: the enumeration carries no window ids (records without an id).
 final class PinFakeSafari: @unchecked Sendable {
     typealias Window = (id: Int, profile: String, tabs: [String])
 
@@ -32,6 +32,8 @@ final class PinFakeSafari: @unchecked Sendable {
     private var enumerations = 0
     /// Thrown by the position read of a window id (`get index of window id W`): a Safari that does not answer it.
     var indexReadError: Error?
+    /// When set, the position read of a window id answers this text instead of the window's position (#377).
+    var indexAnswer: String?
     /// Scripts that `isAnchor`-style reads answer with this error instead (an anchor query that does not answer).
     var anchorError: Error?
     /// When set, only the first k anchor reads fail with `anchorError`; later ones answer.
@@ -95,6 +97,11 @@ final class PinFakeSafari: @unchecked Sendable {
         .appleScriptFailed("execution error: Can’t get \(what). (-1728)")
     }
 
+    /// The tab that a window says it shows when it is asked alone.
+    var shownTab = 1
+    /// How often it does not answer that.
+    var anchorSilences = 0
+
     func respond(_ script: String) throws -> String {
         let (windows, count) = lock.withLock { () -> ([Window], Int) in
             sent.append(script)
@@ -108,9 +115,10 @@ final class PinFakeSafari: @unchecked Sendable {
                 throw enumerationError
             }
             return FakeEnumeration.sourceForm(windows.map {
-                .titledTabs(id: withoutIDs ? nil : $0.id, profile: $0.profile, urls: $0.tabs)
+                .titledTabs(id: withoutIDs || $0.id < 0 ? nil : $0.id, profile: $0.profile, urls: $0.tabs)
             })
         }
+        if script == WindowChoice.idsScript { return "ids:" + windows.map { "\($0.id)," }.joined() }
         if script.contains("set _id to "), let anchorError {
             let fails = lock.withLock { () -> Bool in
                 anchorFailures += 1
@@ -121,6 +129,7 @@ final class PinFakeSafari: @unchecked Sendable {
         // `readWindowIndex(windowID:)`.
         if let id = Self.int(after: "get index of window id ", in: script) {
             if let indexReadError { throw indexReadError }
+            if let indexAnswer { return indexAnswer }
             guard let i = windows.firstIndex(where: { $0.id == id }) else { throw Self.notFound("window id \(id)") }
             return "\(i + 1)"
         }
@@ -142,9 +151,16 @@ final class PinFakeSafari: @unchecked Sendable {
                tab > window.tabs.count {
                 throw SafariBrowserError.appleScriptFailed("execution error: Can’t get tab \(tab). Invalid index. (-1719)")
             }
+            // `tabListsScript`: the addresses and the titles.
+            if script.contains("return {urls, names}") { return Self.tabLists(window) }
             if script.contains("URL of") { return window.tabs.first ?? "" }
+            // The page of a tab that `--mark-tab` marked says that it is that page, before what the step answers.
+            if script.contains("return 'HERE' + ") { return "HERE" + answer }
+            if script.contains("return 'RESTORED'") { return "RESTORED" }
             return answer
         }
+        if let range = script.range(of: #"tabs of window [0-9]+"#, options: .regularExpression), script.contains("return {urls, names}"),
+           let n = Int(script[range].dropFirst("tabs of window ".count)), windows.indices.contains(n - 1) { return Self.tabLists(windows[n - 1]) }
         // A window named by its position: `document of window N`, `tab M of window N`.
         if let match = Self.positional.firstMatch(in: script, range: NSRange(script.startIndex..., in: script)),
            let range = Range(match.range(at: 1), in: script), let n = Int(script[range]), n > windows.count {
@@ -162,7 +178,11 @@ final class PinFakeSafari: @unchecked Sendable {
             return "\(window.id)\u{1D}\(window.tabs.count)"
         }
         guard !window.tabs.isEmpty else { throw Self.notFound("current tab of window id \(window.id)") }
-        return "\(window.id)\u{1D}1"
+        if anchorSilences > 0 {
+            anchorSilences -= 1
+            throw SafariBrowserError.appleScriptFailed("no answer")
+        }
+        return "\(window.id)\u{1D}\(shownTab)"
     }
 
     private func afterScript(_ count: Int) {
@@ -183,5 +203,9 @@ final class PinFakeSafari: @unchecked Sendable {
     }
 
     static func isIndexAnchor(_ script: String) -> Bool { script.contains("set _id to id of window ") }
+    private static func tabLists(_ window: Window) -> String {
+        "{{" + window.tabs.map { "\"\($0)\"" }.joined(separator: ", ") + "}, {" + window.tabs.map { _ in "\"\"" }.joined(separator: ", ") + "}}"
+    }
+
     static func isEnumeration(_ script: String) -> Bool { script.contains("set windowCount to count of windows") }
 }

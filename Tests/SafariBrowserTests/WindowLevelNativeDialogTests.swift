@@ -591,7 +591,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         // No targeting flag: `window 1`, and the dialog script is the text sent before.
         let plain = try await upload([], fake: Fake())
         XCTAssertEqual(plain.plan.window, .position(1))
-        XCTAssertEqual(plain.plan.jsTarget, .windowIndex(1))
+        XCTAssertEqual(plain.plan.jsTarget, .frontWindow)
         XCTAssertEqual(plain.dialogScript, dialogScriptBefore353(window: 1))
 
         // --window 2 whose id cannot be read: `window 2` throughout, and the dialog script sent before.

@@ -101,7 +101,7 @@ final class MarkTabRouterTests: XCTestCase {
     // MARK: - Mutual exclusion validation
 
     func testValidation_bothFlagsTogether_throws() {
-        var options = makeOptions(markTab: true, markTabPersist: true)
+        let options = makeOptions(markTab: true, markTabPersist: true)
         XCTAssertThrowsError(try options.validateMarkTabFlags())
     }
 

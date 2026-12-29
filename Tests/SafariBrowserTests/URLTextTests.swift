@@ -6,8 +6,8 @@ import XCTest
 /// an OAuth callback keeps its code or token in the query or fragment), so those places show
 /// scheme, host and path with a marker where something was removed.
 ///
-/// The redaction happens where the error payload is BUILT. A daemon's wire error and log line
-/// print `"\(error)"`, not `errorDescription`, so these tests drive the real producers and check
+/// The redaction happens where the error payload is BUILT. The log line of a daemon prints
+/// `"\(error)"`, not `errorDescription`, so these tests drive the real producers and check
 /// the payload's own description as well as the rendered text.
 final class URLTextTests: XCTestCase {
     private let secret = "SECRETVALUE"
@@ -420,10 +420,10 @@ final class URLTextTests: XCTestCase {
         let reads = Reads()
         let secret = self.secret
         let runner: @Sendable (String) async throws -> String = { script in
-            guard script.contains("location.href.split") else { return "" }
+            guard script.contains("location.href.split") else { return script.contains("chunks: []") ? "OK" : "" }
             return reads.next() == 1 ? "https://app.example/a?token=A\(secret)" : "https://app.example/b?token=B\(secret)"
         }
-        var command = try UploadCommand.parse(["input", file, "--js"])
+        let command = try UploadCommand.parse(["input", file, "--js"])
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         do {
             try await DaemonRequestContext.$current.withValue(context) {
@@ -437,8 +437,8 @@ final class URLTextTests: XCTestCase {
     }
 
     /// `targetTabChanged` carries its URL as a `RedactedURL`, which redacts what it is built from:
-    /// a raw string cannot get into the payload, so what `"\(error)"` (a daemon's wire error and log
-    /// line) prints and what `errorDescription` prints are both redacted. No producer in Sources
+    /// a raw string cannot get into the payload, so what `"\(error)"` (the log line of a
+    /// daemon) prints and what `errorDescription` prints are both redacted. No producer in Sources
     /// passes a URL yet (all three pass `nil`); this is the guarantee for the first one that does.
     func testTargetTabChangedCannotCarryAnUnredactedURL() {
         let error = SafariBrowserError.targetTabChanged(
@@ -603,20 +603,97 @@ final class URLTextTests: XCTestCase {
         try String(contentsOf: sourcesRoot.appendingPathComponent(relative), encoding: .utf8)
     }
 
-    /// Not a proof: it fails when someone interpolates a tab's `.url` into text in one of the
-    /// files that build these errors, warnings and notes without going through `URLText`, so the
-    /// omission has to be a visible decision. Comment lines are skipped.
-    func testEveryInterpolationOfATabURLInTheErrorBuildingFilesGoesThroughTheRedaction() throws {
-        let interpolatedURL = try NSRegularExpression(pattern: #"\\\(.*\.url\b"#)
-        for file in ["SafariBridge.swift", "Commands/JSCommand.swift", "Commands/UploadCommand.swift", "Utilities/Errors.swift"] {
-            for (number, line) in try source(file).split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-                let text = String(line)
-                if text.trimmingCharacters(in: .whitespaces).hasPrefix("//") { continue }
-                let range = NSRange(text.startIndex..., in: text)
-                guard interpolatedURL.firstMatch(in: text, range: range) != nil else { continue }
-                XCTAssertTrue(text.contains("URLText.redactURL"), "\(file):\(number + 1) interpolates a tab URL without redacting it: \(text)")
-            }
+    /// The lines of a source that use the address of something (`.url`) without `URLText`: put into text (`shown`), or
+    /// taken in another way (`taken`), after which a check of lines cannot follow it. Comment lines are skipped, and so is
+    /// what stands inside a call of `URLText.redactURL`, not the rest of its line.
+    private func addressesWithoutRedaction(in source: String) -> (shown: [String], taken: [String]) {
+        var shown: [String] = [], taken: [String] = []
+        for line in source.components(separatedBy: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            let rest = Self.withoutRedactions(line)
+            guard !line.hasPrefix("//"), rest.range(of: #"\.url\b"#, options: .regularExpression) != nil else { continue }
+            if rest.range(of: #"\\\(.*\.url\b"#, options: .regularExpression) != nil { shown.append(line) } else { taken.append(line) }
         }
+        return (shown, taken)
+    }
+
+    private static func withoutRedactions(_ line: String) -> String {
+        var rest = line
+        while let call = rest.range(of: "URLText.redactURL(") {
+            var depth = 1, end = call.upperBound
+            while depth > 0, end < rest.endIndex {
+                if rest[end] == "(" { depth += 1 } else if rest[end] == ")" { depth -= 1 }
+                end = rest.index(after: end)
+            }
+            rest.replaceSubrange(call.lowerBound..<end, with: "_")
+        }
+        return rest
+    }
+
+    private func allSources() throws -> [String: String] {
+        let files = try XCTUnwrap(FileManager.default.enumerator(atPath: sourcesRoot.path)).compactMap { $0 as? String }.filter { $0.hasSuffix(".swift") }
+        XCTAssertGreaterThan(files.count, 100)
+        return try Dictionary(uniqueKeysWithValues: files.map { ($0, try source($0)) })
+    }
+
+    /// Not a proof, and #234 decided that it is enough (no type of its own for a line of a listing): it fails when
+    /// someone interpolates `.url` into text on one line, in any file, without going through `URLText`, so the omission is
+    /// a visible decision. It sees no `+`, no variable and no address with another name. The exceptions print addresses because that is what the user asked for.
+    func testEveryAddressThatIsPutIntoTextGoesThroughTheRedaction() throws {
+        let asked = [
+            "Commands/DocumentsCommand.swift": [#"let body = "\(doc.url) — \(LocalDataOutput.sanitizeTextField(doc.title))""#],
+            "Commands/TabsCommand.swift": [#"let row = "\(tab.index)\t\(TerminalText.escaped(tab.title))\t\(tab.url)""#],
+            "Commands/CloudTabsCommand.swift": [#"return "[\(index)]  \(LocalDataOutput.sanitizeTextField(tab.device))  \(LocalDataOutput.sanitizeTextField(tab.url))\(suffix)""#],
+            "Commands/HistoryCommand.swift": [#"return "[\(index)]  \(stamp)  \(LocalDataOutput.sanitizeTextField(visit.url))\(suffix)""#],
+            "Commands/BookmarksCommand.swift": [#"let parts = ["[\(index)]", folder, marker, LocalDataOutput.sanitizeTextField(entry.url)].filter { !$0.isEmpty }"#],
+        ]
+        for (file, text) in try allSources() {
+            XCTAssertEqual(addressesWithoutRedaction(in: text).shown, asked[file] ?? [], "\(file): an address is shown without redaction")
+        }
+    }
+
+    /// #234: an address that a variable takes along can reach an error in another line, which the check above does not see.
+    /// So in the files that build the two errors with listings each such line is reviewed, and so is the list of files.
+    func testEveryAddressThatIsTakenAlongWhereTheErrorsAreBuiltWasReviewed() throws {
+        let reviewed = [
+            // Compared, or kept in the value that a listing is made from: every place that shows it is above. The two
+            // `address:` go to a script that compares them with the tab before its next step. The referer of the
+            // download that `save-image` makes comes from the address of the page (`page:`, `refererHeader`): it leaves
+            // the program, but not in a message.
+            "SafariBridge.swift": [
+                "let tabs = window.tabs.filter { $0.url == url }",
+                #"return .url(src, page: SourcePage(url: obj["page"] as? String ?? "", userAgent: obj["agent"] as? String ?? ""))"#,
+                "let urls = window?.tabs.sorted { $0.tabIndex < $1.tabIndex }.map(\\.url)",
+                // The tab that `--mark-tab` marked is looked for by the address it had (#476).
+                "(marked.url, marked.isMarked) = (said.url, !said.output.isEmpty)",
+                "for (index, url) in urls.enumerated() where index + 1 != place.tab && (place.matcher?.matches(url) ?? (url == marked.url)) {",
+                "where index + 1 != place.tab && (url == marked.url || place.matcher?.matches(url) == true) {",
+                "self.index = index; self.title = title; self.url = url; self.windowID = windowID",
+                "self.url = url", "url: tab.url,", "for tab in window.tabs where matcher.matches(tab.url) {", "url: tab.url,",
+                "address: match.url", "for tab in window.tabs where matcher.matches(tab.url) {", "address: first.tab.url",
+            ],
+            "Utilities/Errors.swift": [], "Commands/TabCommand.swift": [], "Commands/UploadCommand.swift": [],
+            // The JSON of `tabs --json`, which the user asked for.
+            "Commands/TabsCommand.swift": [#"["index": tab.index, "title": tab.title, "url": tab.url,"#],
+        ]
+        let building = try allSources().filter { $0.value.contains("documentNotFound(") || $0.value.contains("ambiguousWindowMatch(") }
+        XCTAssertEqual(Set(building.keys), Set(reviewed.keys), "a file builds one of the errors: review the addresses in it")
+        for (file, text) in building { XCTAssertEqual(addressesWithoutRedaction(in: text).taken, reviewed[file] ?? [], file) }
+    }
+
+    func testTheCheckOfTheSourcesSeesWhatItIsFor() {
+        let found = addressesWithoutRedaction(in: #"""
+            let line = "tab \(tab.index): \(tab.url)"
+            let line = "tab \(tab.index): \(URLText.redactURL(tab.url))"
+            let line = "\(URLText.redactURL(tab.url)) and \(tab.url)"
+            let line = "\(URLText.redactURL(f(tab.url)))"
+            // the old one was "\(tab.url)"
+            let address = tab.url
+            lines.append(address)
+            lines = tabs.map(\.url)
+            XCTAssert(tab.urls.isEmpty)
+            """#)
+        XCTAssertEqual(found.shown, [#"let line = "tab \(tab.index): \(tab.url)""#, #"let line = "\(URLText.redactURL(tab.url)) and \(tab.url)""#])
+        XCTAssertEqual(found.taken, ["let address = tab.url", #"lines = tabs.map(\.url)"#])
     }
 
     /// The count is the number of places that show a tab URL, so removing one is a failure too.
@@ -625,10 +702,11 @@ final class URLTextTests: XCTestCase {
         // listing both show tab URLs in a `documentNotFound`; both redact.
         // 14 (#354 verify round 1): `pinnedWindowMiss` lists the tabs of a pinned window, or of the profile, after a
         // miss; it redacts.
-        // 15 (#353 verify round 1): `windowIDMiss` lists the tabs of a window named by its id, under `--profile`, when
+        // 16: 15 (#353 verify round 1): `windowIDMiss` lists the tabs of a window named by its id, under `--profile`, when
         // the window is still open and the tab the target named is gone; it redacts. (`windowIDCandidateEntries` is
         // `checkWindowID`'s listing moved into a function both share: the same site, counted once.)
-        let counts = [("SafariBridge.swift", 15), ("Commands/JSCommand.swift", 1), ("Commands/UploadCommand.swift", 2), ("Utilities/Errors.swift", 1)]
+        // And (#322) `open` names the PDF that a tab still runs.
+        let counts = [("SafariBridge.swift", 16), ("Commands/JSCommand.swift", 1), ("Commands/UploadCommand.swift", 2), ("Utilities/Errors.swift", 1)]
         for (file, expected) in counts {
             let found = try source(file).components(separatedBy: "URLText.redactURL(").count - 1
             XCTAssertEqual(found, expected, "\(file): a redaction site was added or removed — decide it, then update this count")

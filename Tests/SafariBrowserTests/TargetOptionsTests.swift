@@ -466,17 +466,19 @@ final class TargetOptionsTests: XCTestCase {
         XCTAssertThrowsError(try opts.validate())
     }
 
-    func testProfileContainingSeparatorRejected() {
-        // #55: a name containing the " — " separator is unparseable —
-        // parseProfile splits window titles on that exact separator, so the
-        // filter could never match its own window. Reject at the boundary.
-        var opts = makeOptions()
-        opts.profile = "R&D" + SafariBridge.UrlMatcher.profileSeparator + "Lab"
-        XCTAssertThrowsError(try opts.validate()) { error in
-            let msg = "\(error)"
-            XCTAssertTrue(msg.contains("separator") || msg.contains("#55"),
-                          "Error must explain the separator collision, got: \(msg)")
+    // spectra-scenario: window-enumeration / A title does not decide the profile / a profile with a dash in its name
+    /// #55 refused a name with the ` — ` separator, because the profile ended at the first one. Since #364 it is what the
+    /// window name has in front of the title, so such a name is found.
+    func testAProfileWithTheSeparatorInItsNameIsFound() async throws {
+        let options = try TargetOptions.parse(["--profile", "R&D — Lab", "--url", "page.example"])
+        let windows = FakeEnumeration.sourceForm([
+            .init(id: 1, name: "R&D — Inbox", tabs: [(url: "https://page.example/a", title: "Inbox")]),
+            .init(id: 2, name: "R&D — Lab — Inbox", tabs: [(url: "https://page.example/b", title: "Inbox")]),
+        ])
+        let resolved = try await DaemonRequestContext.$appleScriptRunner.withValue({ _ in windows }) {
+            try await SafariBridge.resolveNativeTarget(from: options.resolve(), profile: options.resolveProfile(), probeDialog: false)
         }
+        XCTAssertEqual(resolved.windowID, 2)
     }
 
     func testProfileOrdinaryValuesStillValidate() throws {

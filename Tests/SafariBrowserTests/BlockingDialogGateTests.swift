@@ -92,6 +92,37 @@ final class BlockingDialogGateTests: XCTestCase {
         XCTAssertTrue(stderr.lines[0].hasPrefix("⚠ BLOCKING DIALOG"), stderr.lines[0])
     }
 
+    /// Another dialog that is there after a timeout is named too, and the one that was named before is not named again (#570).
+    // spectra-scenario: blocking-dialog-probe / A dialog is named / another dialog after a timeout
+    func testAnotherDialogAfterATimeoutIsNamed() {
+        var open = sample, nothing = false
+        let (gate, stderr) = makeGate(probe: { _ in nothing ? .clear : .present(open) }), other = Dialog(message: "Leave the page?", buttons: ["OK"])
+        _ = gate.check(.id(2838))
+        _ = gate.check(.id(2838), forceRefresh: true)
+        XCTAssertEqual(stderr.lines.count, 1, "the same one: \(stderr.lines)")
+        open = other
+        _ = gate.check(.id(7))
+        XCTAssertEqual(stderr.lines.count, 1, "a step that did not run out of time says nothing: \(stderr.lines)")
+        for _ in 1...2 { _ = gate.check(.id(2838), forceRefresh: true) }
+        XCTAssertEqual(stderr.lines.count, 2, "once: \(stderr.lines)")
+        XCTAssertTrue(stderr.lines.last?.contains("Leave the page?") == true, "\(stderr.lines)")
+        // The same words in another window, and again in this one after it was seen without a dialog.
+        _ = gate.check(.id(9), forceRefresh: true)
+        XCTAssertEqual(stderr.lines.count, 3, "another window: \(stderr.lines)")
+        nothing = true; _ = gate.check(.id(2838), forceRefresh: true); nothing = false
+        for _ in 1...2 { _ = gate.check(.id(2838), forceRefresh: true) }
+        XCTAssertEqual(stderr.lines.count, 4, "a second one that is alike: \(stderr.lines)")
+        // Another one was seen in between, without a timeout.
+        var clock = 0.0
+        let (between, heard) = makeGate(probe: { _ in .present(open) }, now: { clock })
+        for (dialog, ranOut) in [(sample, false), (other, false), (sample, true), (sample, true)] { open = dialog; clock += 10; _ = between.check(.id(1), forceRefresh: ranOut) }
+        XCTAssertEqual(heard.lines.count, 2, "the second one that is alike: \(heard.lines)")
+        // Without a timeout nothing more is named, also when the first one has gone.
+        let (plain, said) = makeGate(probe: { _ in nothing ? .clear : .present(open) })
+        _ = plain.check(.id(1)); nothing = true; _ = plain.check(.id(1), forceRefresh: true); nothing = false; _ = plain.check(.id(2))
+        XCTAssertEqual(said.lines.count, 1, "no call ran out of time: \(said.lines)")
+    }
+
     func testNoWarningWhenNoDialog() {
         let (gate, stderr) = makeGate(probe: { _ in .clear })
         _ = gate.check(.front)

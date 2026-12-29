@@ -40,8 +40,14 @@ enum MCPExecutableIdentity {
         }
     }
 
+    /// The header of the program itself. The first image that dyld lists is another one when `DYLD_INSERT_LIBRARIES` is
+    /// set, and its identity would be the same for two builds (#320).
+    static var programHeader: UnsafePointer<mach_header>? {
+        (0..<_dyld_image_count()).lazy.compactMap { _dyld_get_image_header($0) }.first { $0.pointee.filetype == MH_EXECUTE }
+    }
+
     static func currentArchitecture() throws -> Architecture {
-        guard let pointer = _dyld_get_image_header(0), pointer.pointee.magic == MH_MAGIC_64 else { throw invalid }
+        guard let pointer = programHeader, pointer.pointee.magic == MH_MAGIC_64 else { throw invalid }
         return Architecture(cpuType: pointer.pointee.cputype, cpuSubtype: pointer.pointee.cpusubtype)
     }
 

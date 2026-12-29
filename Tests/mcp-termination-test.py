@@ -42,7 +42,7 @@ def uuid_offset(data):
 
 def process_table():
     rows = {}
-    output = subprocess.check_output(['/bin/ps', '-axo', 'pid=,ppid=,pgid=,stat='], text=True, timeout=3)
+    output = subprocess.check_output(['/bin/ps', '-axo', 'pid=,ppid=,pgid=,stat='], text=True, timeout=mcp.WAIT)
     for line in output.splitlines():
         pid, parent, group, state = line.split()
         rows[int(pid)] = (int(parent), int(group), state)
@@ -56,7 +56,7 @@ class MCPTerminationTests(unittest.TestCase):
             library = directory / 'owned-termination.dylib'
             subprocess.run(['xcrun', 'clang', '-dynamiclib', '-Wno-deprecated-declarations',
                             str(ROOT / 'Tests/Fixtures/MCPHostTerminationInterpose.c'), '-o', str(library)],
-                           check=True, capture_output=True, timeout=30)
+                           check=True, capture_output=True, timeout=mcp.WAIT)
             # dyld places an inserted library at image index0. Align ONLY this
             # owned instrumentation UUID with the unchanged CLI so its existing
             # build-consistency check still describes the actual product image.
@@ -67,22 +67,25 @@ class MCPTerminationTests(unittest.TestCase):
             data[destination:destination + 16] = executable[source:source + 16]
             library.write_bytes(data)
             subprocess.run(['codesign', '--force', '--sign', '-', str(library)],
-                           check=True, capture_output=True, timeout=20)
+                           check=True, capture_output=True, timeout=mcp.WAIT)
+            # The worker and its descendant end by themselves after this long. It is longer than the five waits of a
+            # case together: one that ended by itself in time would look like one that was ended with its host (#478).
+            alone = 6 * mcp.WAIT
             cases = [('persistent', False, False), ('isolated', False, False), ('persistent', True, False),
                      ('isolated', False, True), ('persistent', True, True)]
             for mode, large, prelaunch in cases:
                 with self.subTest(mode=mode, large=large, prelaunch=prelaunch):
                     marker = directory / f'{mode}-{large}-{prelaunch}.events'
                     env = dict(os.environ, DYLD_INSERT_LIBRARIES=str(library),
-                               OWNED_TERM_RECORD=str(marker), OWNED_STOP_AFTER_TERM='1')
+                               OWNED_TERM_RECORD=str(marker), OWNED_STOP_AFTER_TERM='1', OWNED_ALONE_SECONDS=str(alone))
                     if prelaunch:
                         env['OWNED_STOP_BEFORE_SPAWN'] = '1'
-                    client = mcp.Client('--timeout=10', binary=BIN, worker_mode=mode, environment=env)
+                    client = mcp.Client(f'--timeout={10 * mcp.WAIT}', binary=BIN, worker_mode=mode, environment=env)
                     observed = set()
                     try:
-                        value = ('0' * (os.sysconf('SC_ARG_MAX') // 2 + 4096) if large else '') + '5000'
+                        value = ('0' * (os.sysconf('SC_ARG_MAX') // 2 + 4096) if large else '') + str(alone * 1000)
                         client.send('tools/call', {'name': 'safari.wait', 'arguments': {'positionals': {'milliseconds': value}}}, identifier='owned-wait')
-                        deadline = time.monotonic() + 3
+                        deadline = time.monotonic() + mcp.WAIT
                         ready = 'B' if prelaunch else 'R'
                         while time.monotonic() < deadline and (not marker.exists() or ready not in marker.read_text()):
                             time.sleep(.005)
@@ -94,7 +97,7 @@ class MCPTerminationTests(unittest.TestCase):
                         leader = leaders[0]
                         if prelaunch:
                             observed = {leader}
-                            deadline = time.monotonic() + 1
+                            deadline = time.monotonic() + mcp.WAIT
                             while time.monotonic() < deadline:
                                 row = process_table().get(leader)
                                 if row and row[2].startswith('T'):
@@ -103,7 +106,7 @@ class MCPTerminationTests(unittest.TestCase):
                             self.assertTrue(row and row[2].startswith('T'), 'Bootstrap must finish self-STOP before cancellation')
                             self.assertEqual(marker.read_text(), 'B', 'The actual CLI must not have started at the barrier')
                             client.send('notifications/cancelled', {'requestId': 'owned-wait'}, notification=True)
-                            deadline = time.monotonic() + 2
+                            deadline = time.monotonic() + mcp.WAIT
                             stopped = False
                             while time.monotonic() < deadline:
                                 row = process_table().get(client.process.pid)
@@ -112,7 +115,7 @@ class MCPTerminationTests(unittest.TestCase):
                                     break
                                 time.sleep(.005)
                             self.assertTrue(stopped, 'Host must stop after TERM, before its KILL escalation')
-                            deadline = time.monotonic() + 1
+                            deadline = time.monotonic() + mcp.WAIT
                             exited = False
                             while time.monotonic() < deadline:
                                 row = process_table().get(leader)
@@ -137,7 +140,7 @@ class MCPTerminationTests(unittest.TestCase):
                         self.assertEqual(marker.read_text(), route + 'SR',
                                          'Assert actual CLI route, unblocked/default TERM, and descendant readiness')
                         client.send('notifications/cancelled', {'requestId': 'owned-wait'}, notification=True)
-                        deadline = time.monotonic() + 2
+                        deadline = time.monotonic() + mcp.WAIT
                         stopped = False
                         while time.monotonic() < deadline:
                             row = process_table().get(client.process.pid)
@@ -146,7 +149,7 @@ class MCPTerminationTests(unittest.TestCase):
                                 break
                             time.sleep(.005)
                         self.assertTrue(stopped, 'Owned host did not pause after forwarding its real group TERM')
-                        deadline = time.monotonic() + 1
+                        deadline = time.monotonic() + mcp.WAIT
                         while time.monotonic() < deadline and 'T' not in marker.read_text():
                             time.sleep(.005)
                         self.assertIn('T', marker.read_text(), 'Actual CLI must receive TERM before host death')
@@ -155,8 +158,8 @@ class MCPTerminationTests(unittest.TestCase):
                             self.assertIn(pid, at_term, 'Ignoring-TERM fixture ended before the host-death event')
                             self.assertFalse(at_term[pid][2].startswith('Z'), 'Fixture must survive TERM to test the lifetime monitor')
                         client.process.kill()  # Only our Popen child, never a PID discovered from ps.
-                        client.process.wait(timeout=3)
-                        deadline = time.monotonic() + 1
+                        client.process.wait(timeout=mcp.WAIT)
+                        deadline = time.monotonic() + mcp.WAIT
                         live = observed
                         while live and time.monotonic() < deadline:
                             rows = process_table()
@@ -167,11 +170,11 @@ class MCPTerminationTests(unittest.TestCase):
                     finally:
                         if client.process.poll() is None:
                             client.process.kill()
-                            client.process.wait(timeout=3)
+                            client.process.wait(timeout=mcp.WAIT)
                         client.close()
-                        # A RED baseline may orphan the harmless wait5000. Let
+                        # A RED baseline may orphan the harmless wait. Let
                         # it finish naturally; observation grants no kill authority.
-                        deadline = time.monotonic() + 7
+                        deadline = time.monotonic() + alone + mcp.WAIT
                         while observed and time.monotonic() < deadline:
                             rows = process_table()
                             observed = {pid for pid in observed if pid in rows and not rows[pid][2].startswith('Z')}

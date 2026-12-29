@@ -132,8 +132,9 @@ final class WindowLevelCloseTests: XCTestCase {
         XCTAssertTrue(bind.lowerBound < check.lowerBound)
         XCTAssertTrue(check.lowerBound < close.lowerBound)
         XCTAssertFalse(script.contains("set current tab"))
-        // Without a tab it is the script that names the window's current tab, text unchanged.
-        XCTAssertEqual(SafariBridge.closeTabScript(windowReference: "window id 5822", tab: nil, guardClause: nil),
-                       SafariBridge.closeCurrentTabScript(windowRef: "window id 5822"))
+        // Without a tab it closes the one that the window shows, and looks at no other.
+        let current = SafariBridge.closeTabScript(windowReference: "window id 5822", tab: nil, guardClause: nil)
+        XCTAssertTrue(current.contains("close current tab of window id 5822"), current)
+        XCTAssertFalse(current.contains("set _t to") || current.contains("SB_TAB_GONE"), current)
     }
 }

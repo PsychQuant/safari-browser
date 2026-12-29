@@ -28,3 +28,6 @@ references/
 # Python bytecode from the Python-driven test harnesses (Tests/*.py)
 __pycache__/
 *.pyc
+
+# Session logs of the remember plugin: per-machine state, rotated by the plugin.
+.remember/

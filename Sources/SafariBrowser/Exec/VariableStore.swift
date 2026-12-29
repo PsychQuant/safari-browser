@@ -61,6 +61,14 @@ actor VariableStore {
         return result
     }
 
+    /// The code of a step, with every captured value as a string of JavaScript (`ScriptCode`, #286).
+    func substitute(inCode code: String, expressionOnly: Bool = false) throws -> String {
+        try ScriptCode(code) { name in
+            guard let value = values[name] else { throw ScriptDispatchError.undefinedVariable(name) }
+            return value
+        }.rendered(expressionOnly: expressionOnly)
+    }
+
     /// The `$name` reference that starts at `index`, if there is one: its name and the index
     /// after it. The scanner `substitute` and the exec pre-flight share. (The expression
     /// evaluator of an `if:` condition has a scanner of its own for the name it reads.)
@@ -95,6 +103,38 @@ actor VariableStore {
         return false
     }
 
+    /// What stands in front of the first `$name` whose name is not one of `names`; the whole text when there is none (#493).
+    static func part(of input: String, before names: Set<String>) -> String {
+        let chars = Array(input)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "$" { i += 2; continue }
+            guard let (name, end) = reference(in: chars, at: i) else { i += 1; continue }
+            if !names.contains(name) { return String(chars[..<i]) }
+            i = end
+        }
+        return input
+    }
+
+    /// The names of the `$name` and `${raw:name}` references of a text (#493).
+    static func references(in input: String) -> [String] { scan(input).map(\.name) }
+
+    /// The names of the `${raw:name}` references alone.
+    static func rawReferences(in input: String) -> [String] { scan(input).filter(\.isRaw).map(\.name) }
+
+    private static func scan(_ input: String) -> [(name: String, isRaw: Bool)] {
+        let chars = Array(input)
+        var names: [(name: String, isRaw: Bool)] = [], i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "$" { i += 2; continue }
+            let plain = reference(in: chars, at: i)
+            guard let (name, end) = plain ?? ScriptCode.rawReference(in: chars, at: i) else { i += 1; continue }
+            names.append((name, plain == nil))
+            i = end
+        }
+        return names
+    }
+
     private static func isIdentStart(_ c: Character) -> Bool {
         c.isLetter || c == "_"
     }
@@ -113,6 +153,12 @@ enum ScriptDispatchError: Error, Equatable {
     /// #220: the command is supported in-process, but the step's arguments are not a shape the
     /// in-process dispatcher runs exactly as the CLI command would.
     case unsupportedArguments(String)
+    /// #286: a `$name` in the code of a `js` step that stands where no value can stand.
+    case referenceIsNotAValue(String)
+    /// #493: a secret in a step that has to run in a process of its own, and why it has to.
+    case secretInAnArgument(String)
+    /// #492: a captured value that begins with `-`, where the step's command would read it as an option.
+    case valueReadAsOption(String)
 
     var code: String {
         switch self {
@@ -120,6 +166,9 @@ enum ScriptDispatchError: Error, Equatable {
         case .invalidCondition: return "invalidCondition"
         case .unsupportedInExec: return "unsupportedInExec"
         case .unsupportedArguments: return "unsupportedArguments"
+        case .referenceIsNotAValue: return "referenceIsNotAValue"
+        case .secretInAnArgument: return "secretInAnArgument"
+        case .valueReadAsOption: return "valueReadAsOption"
         }
     }
 
@@ -132,6 +181,16 @@ enum ScriptDispatchError: Error, Equatable {
         case .unsupportedArguments(let cmd):
             return "step '\(cmd)' is not one the in-process dispatcher runs exactly as the CLI command would (its arguments are not a shape it honours); "
                 + "run the script without the daemon (the same script then runs each step as its own command)"
+        case .secretInAnArgument(let why):
+            return "there is a secret in the arguments, so this was not run: \(why)"
+        case .referenceIsNotAValue(let name):
+            return "$\(name) is a string in code (a `js` step, `wait --js`), quotes included, and here it is inside a string, a template, a regular expression or a comment, "
+                + "or the code does not parse. Write 'Title: ' + $\(name) instead of 'Title: $\(name)'. ${raw:\(name)} inserts the text as it is; "
+                + "text that comes from a page then runs as code. The condition of `wait` has to be an expression, not a statement such as `return …` or `…;`, and not one with a parenthesis that has no other half"
+        case .valueReadAsOption(let argument):
+            return "the argument \(argument) begins with `-` once its value is in it, so the command would read it as an option; the step was not run. "
+                + "If it may begin with `-`, put \"--\" in front of the arguments that are no options, and options in front of that: "
+                + "{\"cmd\":\"fill\",\"args\":[\"--\",\"#field\",\"$v\"]}. For the value of an option write it in one piece: --url=$v"
         }
     }
 }

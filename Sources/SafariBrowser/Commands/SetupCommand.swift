@@ -65,6 +65,8 @@ struct SetupCommand: AsyncParsableCommand {
         print("")
 
         if check {
+            print(ProcessOrigin.report(signature: ProcessOrigin.signature(), chain: ProcessOrigin.chain()))
+            print("")
             print("(--check: no dialogs raised)")
             throw ExitCode(SetupCommand.allGranted(
                 accessibility: accessibility, screenRecording: screenRecording) ? 0 : 1)

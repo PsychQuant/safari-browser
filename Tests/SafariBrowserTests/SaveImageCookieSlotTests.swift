@@ -138,6 +138,38 @@ final class SaveImageCookieSlotTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.keys(withPrefix: "__sbr_"), [])
     }
 
+    // spectra-scenario: save-image / the address of a resource in an error / the page repeats the address in its error
+    func testAnErrorOfThePageThatRepeatsTheAddressIsShortenedToo() async {
+        let address = "https://cdn.example/x.jpg?sig=MARKER"
+        let page = makePage(bodies: [:])
+        page.evaluate("window.fetch = function(u){ throw new Error('cannot load ' + u); }")
+        do {
+            _ = try await fetch(address, page)
+            XCTFail("the fetch throws")
+        } catch {
+            XCTAssertFalse("\(error) \(error.localizedDescription)".contains("MARKER"), "\(error)")
+            XCTAssertTrue("\(error)".contains("cannot load https://cdn.example/x.jpg"), "\(error)")
+        }
+    }
+
+    // spectra-scenario: save-image / the address of a resource in an error / Safari does not answer in time
+    func testAScriptThatRunsOutOfTimeDoesNotBringTheAddressIntoTheError() async {
+        let address = "https://cdn.example/x.jpg?sig=MARKER"
+        let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+        do {
+            _ = try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    guard script.contains("MARKER") else { return "1" }   // the id of the window
+                    throw SafariBrowserError.processTimedOut(command: "osascript -e \(script)", seconds: 30)
+                }) { try await SafariBridge.fetchResourceWithCookies(url: address) }
+            }
+            XCTFail("it runs out of time")
+        } catch {
+            XCTAssertFalse("\(error) \(error.localizedDescription)".contains("MARKER"), "\(error)")
+            XCTAssertTrue(error.localizedDescription.contains("within 30 seconds") && error.localizedDescription.contains("x.jpg?…"), "\(error)")
+        }
+    }
+
     func testOverTheCapFailsClosedWithTheSizeThePageReported() async {
         let page = makePage(bodies: [Self.first: (status: 200, bytes: Data(repeating: 0x43, count: 100))])
         do {
@@ -148,6 +180,35 @@ final class SaveImageCookieSlotTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(actual, 100)
         } catch { XCTFail("\(error)") }
         XCTAssertEqual(page.keys(withPrefix: "__sbr_"), [])
+    }
+
+    /// A page that did not answer in time is not asked again, whoever says that the time was over; any other failure
+    /// still removes the transfer.
+    // spectra-scenario: save-image / A --with-cookies transfer whose page does not answer in time / a daemon and none
+    func testAPageThatDidNotAnswerInTimeIsNotAskedToRemoveTheTransfer() async {
+        let late = DaemonClient.Error.requestOutcomeUnknown(DaemonClient.Error.ioError(DaemonClient.Error.timedOut).description)
+        for (failure, left) in [(late, 1), (SafariBrowserError.processTimedOut(command: "x", seconds: 1), 1),
+                                (SafariBrowserError.appleScriptFailed("x"), 0)] as [(Error, Int)] {
+            let page = makePage(bodies: [Self.first: (status: 200, bytes: Self.firstBytes)])
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            do {
+                _ = try await DaemonRequestContext.$current.withValue(context) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                        let reply = try page.respond(script)
+                        if page.javaScripts.count == 2 { throw failure }
+                        return reply
+                    }) { try await SafariBridge.fetchResourceWithCookies(url: Self.first, sizeHardCapBytes: 10 * 1_048_576, timeoutSeconds: 30) }
+                }
+                XCTFail("\(failure)")
+            } catch SafariBrowserError.downloadFailed(_, nil, let reason) where left == 1 {   // #229: worded as a download that failed
+                XCTAssertTrue(reason.contains(failure is DaemonClient.Error ? "did not answer in time through the daemon" : "did not answer within 1 seconds"), reason)
+            } catch {
+                XCTAssertEqual(left, 0, "a timeout is a failed download: \(error)")
+                XCTAssertEqual("\(error)", "\(failure)")
+            }
+            XCTAssertEqual(page.javaScripts.count, left == 1 ? 2 : 3, "\(failure): the scripts that were sent")
+            XCTAssertEqual(page.keys(withPrefix: "__sbr_").count, left, "\(failure)")
+        }
     }
 
     func testAPageReplacedBeforeTheFetchCompletesFailsAtOnce() async {

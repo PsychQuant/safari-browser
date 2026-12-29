@@ -31,8 +31,7 @@ final class ListingTextEscapingTests: XCTestCase {
         XCTAssertTrue(line.contains("\\r\\u{85}\\u{2028}\\u{2029}\\u{1D}\\u{1E}\\t9\\tFake"), line)
     }
 
-    /// A default-profile window's name is its page title, so the `[profile]` column is page text
-    /// too (#364): a title holding ` — ` claims a profile.
+    /// The profile is text of the window name, printed in the `[profile]` column.
     func testDocumentsProfileFromAWindowNameCannotStartALineOrAColumn() throws {
         let windows = try SafariBridge.decodeWindowEnumeration(
             #"{{1, 7, "Fake]  https://evil.test\#n[9] * w1.t1  [Work — Real", 1, {"https://real.test/"}, {"Real"}}}"#)
@@ -72,6 +71,7 @@ final class ListingTextEscapingTests: XCTestCase {
                        ["2\tProject — Q1  draft\thttps://a.test/"])
     }
 
+    // spectra-scenario: window-enumeration / a title that holds a forged record / the row of documents --json
     func testJSONKeepsTitlesAndProfilesUnchanged() {
         let documents = [
             SafariBridge.DocumentInfo(index: 1, window: 1, tabInWindow: 1, title: forged,
@@ -81,6 +81,8 @@ final class ListingTextEscapingTests: XCTestCase {
         let rows = DocumentsCommand.jsonRows(documents, observation: observation)
         XCTAssertEqual(rows[0]["title"] as? String, forged)
         XCTAssertEqual(rows[0]["profile"] as? String, forged)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].keys.sorted(), ["blocking_dialog", "index", "is_current", "profile", "tab_in_window", "title", "url", "visibility", "window", "window_id"])
         let tabs = [SafariBridge.TabInfo(index: 1, title: forged, url: "https://real.test/", windowID: 7)]
         XCTAssertEqual(TabsCommand.jsonRows(tabs, observation: observation)[0]["title"] as? String, forged)
     }

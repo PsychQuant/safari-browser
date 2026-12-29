@@ -83,14 +83,15 @@ final class MarkTabDaemonTransportTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// The shape of the report: `exec.runScript` in the daemon with `markTab: ephemeral`.
+    /// The shape of the report: `exec.runScript` in the daemon with `markTab: ephemeral`. With `--url` it is in
+    /// `MarkedTabNavigatesTests`.
     func testADaemonExecRunWithAnEphemeralMarkerRestoresTheTitle() async throws {
         let page = makePage(.daemon, title: original)
         let envelope: [String: Any] = ["steps": [], "targetArgs": [], "maxSteps": 100, "markTab": "ephemeral"]
         let data = try JSONSerialization.data(withJSONObject: envelope, options: [])
         _ = try await withPage(page) { try await DaemonDispatch.Handlers.execRunScript(paramsData: data) }
         XCTAssertEqual(title(page), original)
-        XCTAssertEqual(page.javaScripts.filter { $0.hasPrefix("document.title = ") }.count, 2, "wrapped, then restored")
+        XCTAssertEqual(page.javaScripts.filter { $0.contains("document.title = ") }.count, 2, "wrapped, then restored")
     }
 
     func testAPersistMarkerOnAMarkedTitleIsNotWrappedTwiceOverTheDaemon() async throws {

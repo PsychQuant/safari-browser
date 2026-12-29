@@ -210,7 +210,11 @@ final class ManagedAtomicFlag: @unchecked Sendable {
 
 // MARK: - B1 / B3: network bounds, exercised through URLSession with a stub protocol
 
-final class StubURLProtocol: URLProtocol {
+/// `@unchecked Sendable` because `startLoading` hands `self` to the queue that delivers the chunks
+/// (#436). What that queue shares with URLSession's thread is `stopped`, which is locked, and
+/// `client`, whose calls URLSession takes here from either thread (seen in these tests, not a
+/// documented promise). `responses` is not locked: each test fills it before it starts its request.
+final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var responses: [String: (status: Int, headers: [String: String], body: Data)] = [:]
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -360,5 +364,7 @@ final class SelfUpdateStrictnessTests: XCTestCase {
         XCTAssertEqual(SelfUpdateRunner.shellWord("a b"), "'a b'")
         XCTAssertEqual(SelfUpdateRunner.shellWord("it's"), "'it'\\''s'")
         XCTAssertEqual(SelfUpdateRunner.shellWord("x\ny"), "'x y'")
+        // A `'` with a combining mark is one character for Swift, and two for the shell.
+        XCTAssertEqual(Array(SelfUpdateRunner.shellWord("x'\u{301};").unicodeScalars), Array("'x'\\''\u{301};'".unicodeScalars))
     }
 }

@@ -30,6 +30,7 @@
 set -u
 
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
+export SAFARI_BROWSER_PROFILE= # the window of the test is in whichever profile Safari picks (#554)
 # Isolate stateless checks from a caller's existing daemon namespace.
 export SAFARI_BROWSER_NAME="fixture-no-daemon-$$"
 unset SAFARI_BROWSER_DAEMON
@@ -146,8 +147,11 @@ case "$SESSION_STATUS" in
 esac
 
 PRE_START=$(now_ms) || exit 1
-PRE=$("$SB" dialog list 2>&1)
+# The answer is on stdout; that a visible dialog can be missing from it is said on stderr (#326).
+PRE_ERR=$(mktemp) || exit 1
+PRE=$("$SB" dialog list 2>"$PRE_ERR")
 PRE_EXIT=$?
+PRE_NOTE=$(cat "$PRE_ERR"); rm -f "$PRE_ERR"
 PRE_END=$(now_ms) || exit 1
 if [[ $((PRE_END - PRE_START)) -lt 1000 ]]; then
     pass "global dialog list returns within 1 s ($((PRE_END - PRE_START)) ms)"
@@ -155,11 +159,11 @@ else
     fail "global dialog list returns within 1 s" "took $((PRE_END - PRE_START)) ms"
 fi
 if [[ "$PRE_EXIT" -ne 0 ]]; then
-    if [[ "$PRE" == *"Accessibility"* || "$PRE" == *"native dialog candidates were found"* ]]; then
-        echo "SKIP: dialog inspection unavailable or multiple dialogs present: $PRE"
+    if [[ "$PRE_NOTE" == *"Accessibility permission required"* || "$PRE_NOTE" == *"native dialog candidates were found"* ]]; then
+        echo "SKIP: dialog inspection unavailable or multiple dialogs present: $PRE_NOTE"
         exit 77
     fi
-    echo "FAIL: dialog list exited $PRE_EXIT: $PRE" >&2
+    echo "FAIL: dialog list exited $PRE_EXIT: $PRE_NOTE" >&2
     exit 1
 fi
 if [[ "$PRE" == "blocking dialog present"* ]]; then
@@ -179,8 +183,11 @@ if [[ "$DISMISS_HELP" != *"--expect-window-id"* || "$DISMISS_HELP" != *"--expect
     echo "FAIL: guarded dialog dismissal is required; build the current branch." >&2
     exit 1
 fi
-"$SB" open "$URL" >/dev/null 2>&1 || exit 1
+WIN=$("$SB" open "$URL" --new-window --allow-unscoped-window --foreground 2>/dev/null) || exit 1
 FIXTURE_OPENED=1
+# Without these flags a command would be for whatever window is open, and with several it is refused (#287).
+[[ "$WIN" =~ ^--window-id\ [0-9]+\ --tab-in-window\ [0-9]+$ ]] || { echo "the test page did not open in a window of its own"; exit 1; }
+WIN=${WIN%% --tab-in-window*}
 sleep 2
 GOT=$("$SB" get url "${LOCK[@]}" 2>/dev/null)
 if echo "$GOT" | grep -q "$MARK"; then
@@ -272,17 +279,17 @@ if [[ "$WINDOW" =~ ^[1-9][0-9]*$ ]] && "$SB" tabs --window "$WINDOW" --json >"$T
     pass "tabs --window warns and retains JSON output"
 else fail "tabs --window warning and JSON output"; fi
 
-# Default screenshot takes the capture resolver rather than the document path.
-CURRENT_URL=$("$SB" get url 2>/dev/null)
+# A screenshot of a window takes the capture resolver rather than the document path.
+CURRENT_URL=$("$SB" get url $WIN 2>/dev/null)
 if [[ "$CURRENT_URL" == *"$MARK"* ]]; then
-    if "$SB" screenshot "$TMP/default-capture.png" >"$TMP/capture.out" 2>"$TMP/capture.err"; then
+    if "$SB" screenshot "$TMP/default-capture.png" $WIN >"$TMP/capture.out" 2>"$TMP/capture.err"; then
         if grep -q "BLOCKING DIALOG" "$TMP/capture.err" && [[ -s "$TMP/default-capture.png" ]]; then
             pass "default screenshot warns for its capture window"
         else fail "default screenshot warning"; fi
     elif grep -q "Screen Recording" "$TMP/capture.err"; then
         skip "default screenshot (Screen Recording not granted)"
     else fail "default screenshot capture" "$(cat "$TMP/capture.err")"; fi
-else skip "default screenshot (fixture is not the front Safari tab)"; fi
+else skip "default screenshot (its window shows another tab)"; fi
 
 # ── 2. Opt-out ───────────────────────────────────────────────────────────
 ERR=$(SAFARI_BROWSER_NO_DIALOG_PROBE=1 "$SB" get title "${LOCK[@]}" 2>&1 >/dev/null)
@@ -304,7 +311,7 @@ steps = [{"cmd":"get title"}, {"cmd":"js", "args":["1+1"], "onError":"continue"}
 try:
     r = subprocess.run([binary, "exec", "--url", marker], input=json.dumps(steps),
                        text=True, capture_output=True, env=env, timeout=20)
-    assert r.returncode == 0, r.stderr
+    assert r.returncode == 1, (r.returncode, r.stderr)  # the js step fails (#558)
     rows = json.loads(r.stdout)
     assert rows[0]["status"] == "ok" and "Dialog Test Page" in rows[0]["value"], rows
     assert rows[1]["status"] == "error", rows

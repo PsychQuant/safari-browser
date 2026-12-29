@@ -194,14 +194,14 @@ final class JSInlineProtocolTests: XCTestCase {
         // `new Function(body)` compiles; it must not execute the body. `for(;;){}` is a function
         // body that parses and never returns: if the hint ran it, this call would never come back,
         // which the deadline turns into a failure instead of a hung suite.
-        var forms: [JSSyntaxHint.Form]?
+        let forms = FormsBox()
         let done = expectation(description: "the hint returns")
         DispatchQueue.global().async {
-            forms = JSSyntaxHint.formsToTry(for: "for(;;){}")
+            forms.set(JSSyntaxHint.formsToTry(for: "for(;;){}"))
             done.fulfill()
         }
         wait(for: [done], timeout: 10)
-        XCTAssertEqual(forms, [.statement])
+        XCTAssertEqual(forms.value, [.statement])
     }
 
     func testAHugeInputSkipsTheHintInsteadOfCompilingIt() {
@@ -445,7 +445,7 @@ final class JSInlineProtocolTests: XCTestCase {
                       "a tab that cannot answer a URL must not fail the run: \(read)")
         XCTAssertTrue(read.contains("if _u is missing value then set _u to \"\""), "a blank tab has no URL: \(read)")
         XCTAssertTrue(run.hasPrefix("set _r to do JavaScript \"1\" in _t"), run)
-        XCTAssertTrue(run.contains("return _u & (character id 29) & _r"), run)
+        XCTAssertTrue(run.contains("_u & (character id 29) & _r"), run)
     }
 
     /// Run AppleScript that never talks to an application and return its string result, or the
@@ -534,4 +534,12 @@ final class JSInlineProtocolTests: XCTestCase {
             }
         }
     }
+}
+
+/// What a background queue hands back to the test that waits for it.
+private final class FormsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [JSSyntaxHint.Form]?
+    var value: [JSSyntaxHint.Form]? { lock.withLock { stored } }
+    func set(_ forms: [JSSyntaxHint.Form]) { lock.withLock { stored = forms } }
 }

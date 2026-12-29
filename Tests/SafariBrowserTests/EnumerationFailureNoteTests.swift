@@ -82,7 +82,7 @@ final class EnumerationFailureNoteTests: XCTestCase, @unchecked Sendable {
         fake.listingError = SafariBrowserError.processTimedOut(command: "osascript", seconds: 9)
         fake.listingErrorFrom = 2
         do {
-            var command = try GetTitle.parse(["--url", "b1"])
+            let command = try GetTitle.parse(["--url", "b1"])
             try await fake.drive { try await command.run() }
             XCTFail("the tab closed")
         } catch let error as SafariBrowserError {

@@ -31,13 +31,15 @@ enum SafariBrowserError: LocalizedError {
     case fileNotFound(String)
     case invalidTabIndex(Int)
     /// Seconds, not necessarily whole: `wait --timeout` is given in milliseconds (#232).
-    case timeout(seconds: Double)
+    /// `pageHidden`: the page was hidden when it was last asked (#321).
+    /// `conditionUnanswered`: no poll of `wait --js` got an answer, which a syntax error gives too (#481).
+    case timeout(seconds: Double, pageHidden: Bool = false, conditionUnanswered: Bool = false)
     case processTimedOut(command: String, seconds: Int)
     case invalidTimeout(Double)
     case systemEventsNotResponding(underlying: String)
     case documentNotFound(pattern: String, availableDocuments: [String])
     /// `url` is already redacted by whoever builds the error (#227): the payload is what a daemon's
-    /// wire error and log line print, and they do not go through `errorDescription`.
+    /// log line prints, which does not go through `errorDescription`.
     /// #370: `windowIDs` is nil when the candidates were not narrowed by `--profile`. Under `--profile` it holds
     /// one element per match, in the order of `matches`: the id of that match's window, or nil for an enumeration
     /// record without one. `windowIndex` stays Safari's own number, which `--window N` does not take under
@@ -45,9 +47,13 @@ enum SafariBrowserError: LocalizedError {
     case ambiguousWindowMatch(pattern: String, matches: [(windowIndex: Int, tabIndex: Int, url: String)], windowIDs: [Int?]? = nil)
     case backgroundTabNotCapturable(windowIndex: Int, tabIndex: Int)
     case noSafariWindow
+    /// #484: a command without a target, and no tab in front for it. `windowIsOpen`: the front window is there, without a tab.
+    case noTabInFront(windowIsOpen: Bool)
     case guiSessionLocked
     case guiSessionUnavailable
     case elementNotFound(String)
+    /// `find` looks for a text, a role, a label or a placeholder, not for a selector (#570).
+    case foundNothing(String)
     case accessibilityNotGranted
     case accessibilityRequired(flag: String)
     /// #109: `~/Library/Safari/` is TCC-protected. Carries the binary's
@@ -89,28 +95,33 @@ enum SafariBrowserError: LocalizedError {
     /// which is why it is here and not a `ValidationError`: those exit 64 and
     /// print a usage block, telling a script its arguments were wrong when the
     /// world simply had no dialog in it.
-    case noBlockingDialog
+    case noBlockingDialog(scope: String? = nil)
+    /// #387: `--window-id`, `--window` or `--profile` of `dialog` selects no window. It lists none: the ones that are open
+    /// can be of another profile, and the hints of `documentNotFound` name options that `dialog` does not have.
+    case dialogScopeNotFound(String)
     case dialogInspectionIncomplete
     /// More than one window is showing a dialog. Fail-closed per the repo's
     /// multi-match rule: silently taking the first is the silent-wrong-target
     /// failure that rule exists to forbid, and here it would press a button on
     /// a dialog the user cannot see.
-    case ambiguousBlockingDialog(messages: [String])
+    case ambiguousBlockingDialog(messages: [String], scope: String? = nil)
     /// The named button is not on the dialog.
     case dialogButtonNotFound(titled: String, available: [String])
     /// Two or more buttons carry the named title.
     case dialogButtonAmbiguous(titled: String, count: Int)
     /// The dialog changed between being read and being pressed.
-    case dialogChangedBeforePress(nowMessage: String, nowButtons: [String])
+    case dialogChangedBeforePress(nowMessage: String, nowButtons: [String], inAnotherWindow: Bool = false)
+    /// #547: the read just before the press found no dialog any more. `scope`: the windows that were looked at, when some were named.
+    case dialogGoneBeforePress(scope: String?)
     /// `AXUIElementPerformAction` did not return success. `delivered` is
     /// deliberately three-valued: `kAXErrorCannotComplete` means messaging
     /// failed *or the application has not yet responded*, and a non-responding
     /// Safari is this command's whole premise — so it cannot be reported as a
     /// no-op.
     case dialogPressUnconfirmed(axError: Int32, certainlyNotDelivered: Bool)
-    case downloadFailed(url: String, statusCode: Int?, reason: String)
-    case downloadSizeCapExceeded(url: String, capBytes: Int, actualBytes: Int)
-    case unsupportedURLScheme(url: String, scheme: String)
+    case downloadFailed(url: RedactedURL, statusCode: Int?, reason: String)
+    case downloadSizeCapExceeded(url: RedactedURL, capBytes: Int, actualBytes: Int)
+    case unsupportedURLScheme(url: RedactedURL, scheme: String)
     case axOperationFailed(String)
     case windowIdentityAmbiguous(reason: String)
     /// #227: `actualURL` is a `RedactedURL`, so the payload cannot hold a URL with its query.
@@ -129,11 +140,18 @@ enum SafariBrowserError: LocalizedError {
     /// `documentNotFound`: that error lists every open tab of every profile,
     /// which the default target never did before it was anchored.
     case anchoredTargetChanged(target: String)
+    /// #545: the tab that `click` marked was not found again, or shows another page. A click that closes its tab looks
+    /// the same: Safari answers with "no such tab" then (#570).
+    case markedTabGone(target: String)
+    /// #480: Safari gives no id for the window of a target that `wait` has to know again in the next poll.
+    case windowCannotBeFollowed(target: String)
     /// #355: Safari's window enumeration (`listAllWindowsScript`) came back in a shape the decoder
     /// rejects (`SafariBridge.decodeWindowEnumeration` lists the checks). The command stops instead
     /// of acting on a list it cannot trust. `reason` names positions, counts and kinds of value only,
     /// never a title, window name or URL (page-controlled text, #227). `kind` picks the advice.
     case windowEnumerationCorrupt(reason: String, kind: WindowEnumerationProblem = .shape)
+
+    private static let hiddenPageNote = "The page was hidden when it was last read, so it may not have been drawn: its tab is not the current one, its window is covered completely, or the display sleeps."
 
     var errorDescription: String? {
         switch self {
@@ -209,14 +227,32 @@ enum SafariBrowserError: LocalizedError {
             // following the position would run the rest of the protocol in
             // whatever tab slid into it. Steps already sent may have run.
             return """
-                The target tab changed mid-command: \(target). It closed, moved, or stopped being its window's current tab while the command ran.
+                The target tab changed mid-command: \(target). It closed, moved, stopped being its window's current tab, or, when a URL pattern named it, went to a URL outside the pattern, while the command ran.
                 The command was not re-run in another tab; steps sent before the change may already have run in the original tab. Run `safari-browser documents` to re-discover targets, then retry.
+                """
+        case .markedTabGone(let target):
+            return """
+                The marked tab was not found again: \(target). It closed, moved to another window, loaded a page anew, or went to an address that the command does not take.
+                No other tab was clicked. It can have been clicked itself, when the click closed it or took it away. Look at the page before you run the command again.
+                """
+        case .windowCannotBeFollowed(let target):
+            return """
+                Cannot wait on \(target): Safari gave no id for its window, so the wait could not tell it from another window later. It did not start.
+                Run the wait again, or wait on the current tab of a window with --window N alone. N counts all windows of Safari then, afresh at each poll: when their order changes, another window is read.
                 """
         case .fileNotFound(let path):
             return "File not found: \(path)"
         case .invalidTabIndex(let index):
             return "Invalid tab index: \(index)"
-        case .timeout(let seconds):
+        case .timeout(let seconds, let pageHidden, let conditionUnanswered):
+            if conditionUnanswered {
+                return (Self.timeout(seconds: seconds).errorDescription ?? "")
+                    + "\nThe condition was never answered, so it may not have run: it has to be one expression, so a `;` at its end or a `var` does not parse, and Safari does not say so."
+                    + (pageHidden ? "\n" + Self.hiddenPageNote : "")
+            }
+            if pageHidden {
+                return (Self.timeout(seconds: seconds).errorDescription ?? "") + "\n" + Self.hiddenPageNote
+            }
             // #232: a whole number of seconds reads as it always did. Anything else is shown in
             // milliseconds, the unit `wait --timeout` takes, so that 200 ms is not "0 seconds".
             let milliseconds = (seconds * 1000).rounded()
@@ -281,8 +317,10 @@ enum SafariBrowserError: LocalizedError {
                 ? "Its buttons could not be read."
                 : "Dismiss it with: \(BlockingDialogWarning.buttonsText(buttons))"
             return """
-                A JavaScript dialog is open and blocking this tab: \(quoted)
+                A dialog is open and blocking this tab: \(quoted)
                 \(buttonLine)
+                It is a JavaScript dialog of the page, or one of Safari itself: an `upload --native` that
+                ran out of time can have left its file dialog open (Esc closes that one).
                 JavaScript in the tab cannot run until someone dismisses it, which is why
                 the failure looked like a timeout, an empty page, or a System Events fault.
                 The dialog may be on a Safari window in another Space — check every Space,
@@ -310,15 +348,12 @@ enum SafariBrowserError: LocalizedError {
             return """
                 Screenshot target resolves to a background tab (window \(windowIndex), tab \(tabIndex))
                 but screenshot captures window-level visible pixels — it cannot render a tab that
-                isn't currently visible in its window. Either bring the target tab to the front
-                manually (Safari → click the tab, or `safari-browser tab \(tabIndex) --window \(windowIndex)`)
-                then re-run the screenshot, or use a document-scoped command that reads DOM content
+                isn't currently visible in its window. Use a command that reads the page itself
                 instead of visible pixels:
                   `safari-browser snapshot --url <pattern>` / `get source --url <pattern>`
-
-                Note: upload / pdf / close do switch tabs automatically because their keystroke
-                path is interfering anyway; screenshot intentionally preserves non-interference
-                and refuses to switch tabs for you (see #26 non-interference spec).
+                Or show the tab in its window (`safari-browser tab \(tabIndex) --window \(windowIndex)`) and run the
+                screenshot again. That changes what someone who is looking at that window sees: an
+                agent should ask the person first.
                 """
         case .ambiguousWindowMatch(let pattern, let matches, let windowIDs):
             let listing: String
@@ -352,27 +387,43 @@ enum SafariBrowserError: LocalizedError {
             return "The macOS GUI session is unavailable. Run this command from an active, logged-in desktop session; Safari windows and dialogs cannot be inspected here."
         case .noSafariWindow:
             return "No Safari window found"
+        case .noTabInFront(windowIsOpen: true):
+            return "Safari's front window has no tab, and this command names none. "
+                + "Open a page with `safari-browser open <url>`, or name a tab: `safari-browser documents --json` lists them, and --url, or --window-id with --tab-in-window, takes one."
+        case .noTabInFront(windowIsOpen: false):
+            return "Safari has no window, so there is no page for this command. Open one with `safari-browser open <url>`."
 
         // MARK: Dialog (#103)
 
         case .dialogInspectionIncomplete:
-            return "Dialog inspection could not inspect every Safari window completely within its budget. A blocking dialog may be present; run safari-browser dialog list again before choosing a button."
-        case .noBlockingDialog:
-            return "no blocking dialog found"
+            return "Dialog inspection could not inspect its scope completely or establish a unique stable window identity within its budget. "
+                + "No button was authorized by this inspection. When all windows or those of a profile were looked at, use `safari-browser dialog list --window-id <stable-id>` "
+                + "with the intended blocking_dialog.window_id from `safari-browser documents --json` (not a window index; null is not a usable ID), and with the same `--profile` in both commands if one was given. "
+                + "If targeted inspection also fails, stop retrying and inspect Safari manually. "
+                + "Safari does not expose every dialog that is visible to other programs. "
+                + "Do not repeat the page action or guess a button."
+        case .dialogScopeNotFound(let scope):
+            return "No open Safari window is \(scope), so nothing was looked at for a dialog. "
+                + "`safari-browser documents` lists the open windows and the profile of each, with `--profile` only those of that profile, and with `--json` the `window_id` that `--window-id` takes. "
+                + "With `--profile`, `--window N` counts only the windows of that profile."
+        case .noBlockingDialog(let scope):
+            return DialogListCommand.noDialogMessage + (scope.map { " in \($0)" } ?? "") + ". " + DialogListCommand.undetectedDialogGuidance
 
-        case .ambiguousBlockingDialog(let messages):
+        case .ambiguousBlockingDialog(let messages, let scope):
             return """
-                \(messages.count) native dialog candidates were found; refusing to guess which one you meant.
-                \(messages.enumerated().map { "  [\($0.offset + 1)] \(BlockingDialogWarning.messageText($0.element))" }.joined(separator: "\n"))
+                \(messages.count) native dialog candidates were found\(scope.map { " in \($0)" } ?? ""); refusing to guess which one you meant.
+                \(scope == nil
+                    ? "Their text is not shown: without a scope they can belong to windows of any profile. Look at some windows only with `--window-id`, `--window` or `--profile`."
+                    : messages.enumerated().map { "  [\($0.offset + 1)] \(BlockingDialogWarning.messageText($0.element))" }.joined(separator: "\n"))
                 Pressing a button on a dialog you are not looking at is the hazard this command
-                exists to avoid. Dismiss them from Safari, or close the extra window first.
+                exists to avoid. Dismiss them from Safari\(scope == nil ? ", or close the extra window first" : "").
                 """
 
         case .dialogButtonNotFound(let titled, let available):
             return """
                 no button titled \(TerminalText.quotedDialogField(titled)) on this dialog.
                 Present: \(BlockingDialogWarning.buttonsText(available))
-                Titles are localized — copy one from `safari-browser dialog list`.
+                Titles are localized — copy one from `safari-browser dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given.
                 """
 
         case .dialogButtonAmbiguous(let titled, let count):
@@ -381,13 +432,20 @@ enum SafariBrowserError: LocalizedError {
                 Pressing an arbitrary one is the un-asked-for action this command exists to avoid.
                 """
 
-        case .dialogChangedBeforePress(let nowMessage, let nowButtons):
+        case .dialogChangedBeforePress(let nowMessage, let nowButtons, let inAnotherWindow):
             return """
-                the dialog changed between reading it and pressing — nothing was clicked.
+                \(inAnotherWindow ? "the dialog that is open now is in another Safari window than the one that was read"
+                                  : "the dialog changed between reading it and pressing") — nothing was clicked.
                 It now reads: \(BlockingDialogWarning.messageText(nowMessage))
                 Buttons: \(BlockingDialogWarning.buttonsText(nowButtons))
-                Re-run `dialog list` and decide again — pressing a button on a dialog you have
+                Re-run `dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given, and decide again — pressing a button on a dialog you have
                 not read is the thing this command exists to avoid.
+                """
+
+        case .dialogGoneBeforePress(let scope):
+            return """
+                just before the press no blocking dialog was found any more\(scope.map { " in \($0)" } ?? "") — nothing was clicked.
+                \(DialogListCommand.undetectedDialogGuidance)
                 """
 
         case .dialogPressUnconfirmed(let axError, let certainlyNotDelivered):
@@ -401,7 +459,7 @@ enum SafariBrowserError: LocalizedError {
                 the press was not confirmed (AXError \(axError)). It may or may not have been
                 delivered: this error also means "Safari has not answered yet", and a
                 non-responding Safari is exactly what a blocking dialog produces.
-                Run `safari-browser dialog list` to see whether the dialog is still there
+                Run `safari-browser dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given, to see whether the dialog is still there
                 before deciding to try again — a second press could land on a different dialog.
                 """
         case .elementNotFound(let selector):
@@ -422,6 +480,8 @@ enum SafariBrowserError: LocalizedError {
                     iframe's document first
                   - Selector typo (case-sensitivity, missing dot/hash, etc.)
                 """
+        case .foundNothing(let message):
+            return message
         case .axOperationFailed(let message):
             return """
                 Accessibility operation failed: \(message)
@@ -458,8 +518,10 @@ enum SafariBrowserError: LocalizedError {
             case "--element":
                 alternative = """
                     Alternative (no permission needed):
-                      Re-run with explicit `--window N` or `--url <pattern>`
-                      to capture the whole window, then crop externally to
+                      Without a flag that names a window or a tab, the front
+                      window is captured; bring the one you want to the front.
+                      Re-run without `--element` as well to capture the whole
+                      window, then crop externally to
                       the element's bounding box using ImageMagick's
                       `convert ... -crop` or `sips --cropOffset` + sizing.
                       You can read the element's bounds via
@@ -469,6 +531,8 @@ enum SafariBrowserError: LocalizedError {
             case "--content-only":
                 alternative = """
                     Alternative (no permission needed):
+                      Without a flag that names a window or a tab, the front
+                      window is captured; bring the one you want to the front.
                       Re-run without `--content-only` to receive a
                       chrome-included screenshot that you can crop with an
                       external tool.
@@ -476,6 +540,8 @@ enum SafariBrowserError: LocalizedError {
             default:
                 alternative = """
                     Alternative (no permission needed):
+                      Without a flag that names a window or a tab, the front
+                      window is captured; bring the one you want to the front.
                       Re-run without `\(flag)` — the resulting screenshot
                       will skip the \(flag)-specific processing but the
                       capture itself still works.
@@ -518,8 +584,8 @@ enum SafariBrowserError: LocalizedError {
 
         case .elementAmbiguous(let selector, let matches):
             let lines = matches.enumerated().map { (i, m) -> String in
-                let text = m.textSnippet.map { "    text=\"\($0)\"" } ?? ""
-                return "  [\(i + 1)] rect={x:\(Int(m.rect.origin.x)), y:\(Int(m.rect.origin.y)), w:\(Int(m.rect.size.width)), h:\(Int(m.rect.size.height))}    \(m.attributes)\(text)"
+                let text = m.textSnippet.map { "    text=\"\(TerminalText.visible($0))\"" } ?? ""
+                return "  [\(i + 1)] rect={x:\(Int(m.rect.origin.x)), y:\(Int(m.rect.origin.y)), w:\(Int(m.rect.size.width)), h:\(Int(m.rect.size.height))}    \(TerminalText.visible(m.attributes))\(text)"
             }.joined(separator: "\n")
             return """
                 Multiple elements match "\(selector)":
@@ -571,7 +637,7 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .elementHasNoSrc(let selector, let tagName):
             return """
-                Element "\(selector)" (<\(tagName)>) has no resource URL.
+                Element "\(selector)" (<\(TerminalText.visible(tagName))>) has no resource URL.
                 For `<img>` / `<source>` / `<picture>` the command reads
                 `element.currentSrc || element.src`; for `<video>` /
                 `<audio>` it reads `element.currentSrc` (or
@@ -586,7 +652,7 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .unsupportedElement(let selector, let tagName):
             return """
-                Element "\(selector)" has tagName "<\(tagName)>" which is
+                Element "\(selector)" has tagName "<\(TerminalText.visible(tagName))>" which is
                 not supported by `save-image`.
                 Supported tags:
                   - `<img>` / `<source>` / `<picture>` — reads currentSrc or src
@@ -609,7 +675,7 @@ enum SafariBrowserError: LocalizedError {
             }
             return """
                 Download failed for \(url): \(statusText)
-                Reason: \(reason)
+                Reason: \(reason)\(url.shownInFullBy)
                 Common fixes:
                   - If HTTP 403 / 401, the server may gate on authentication
                     — retry with `--with-cookies` to inherit Safari's
@@ -625,7 +691,7 @@ enum SafariBrowserError: LocalizedError {
             return """
                 Download size \(String(format: "%.2f", actualMB)) MB exceeds \
                 the \(String(format: "%.0f", capMB)) MB hard cap for \
-                `--with-cookies` on \(url).
+                `--with-cookies` on \(url).\(url.shownInFullBy)
                 The `--with-cookies` path transfers bytes as base64 through
                 Safari's JS bridge; the cap prevents V8 memory pressure
                 (see `upload --js` safety history).
@@ -639,7 +705,7 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .unsupportedURLScheme(let url, let scheme):
             return """
-                URL scheme "\(scheme):" is not supported: \(url)
+                URL scheme "\(scheme):" is not supported: \(url)\(url.shownInFullBy)
                 `save-image` supports:
                   - `https://` / `http://` — downloaded via URLSession
                     (http:// emits a stderr warning about cleartext)
@@ -657,7 +723,7 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .elementSelectorInvalid(let selector, let reason):
             return """
-                Invalid CSS selector "\(selector)": \(reason)
+                Invalid CSS selector "\(selector)": \(TerminalText.visible(reason))
                 `querySelectorAll` rejected the selector with a SyntaxError.
                 Common causes:
                   - Unescaped special characters (use backslash or CSS.escape)
@@ -676,7 +742,8 @@ enum SafariBrowserError: LocalizedError {
                 tab of the front window. With explicit --window /
                 --tab-in-window / --url targeting, bring the target to front
                 first (e.g. `safari-browser tab <N> --window <M>`) or drop the
-                crop flag.
+                crop flag. That changes what someone who is looking at that window
+                sees: an agent should ask the person first.
                 """
         case .webAreaNotFound(let reason):
             return """
@@ -694,8 +761,9 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .accessibilityNotGranted:
             return """
-                Accessibility permission required for `screenshot` with a targeting flag
-                (`--window`, `--window-id`, `--url` and its variants, `--tab`, `--document`, `--profile`).
+                Accessibility permission required for `screenshot` with a target
+                (`--window`, `--window-id`, `--url` and the other URL flags, `--tab`,
+                `--document`, `--profile`).
                 The CLI uses the AXUIElement private SPI (_AXUIElementGetWindow) to
                 map AppleScript window indices to Core Graphics window IDs without
                 raising the window — this avoids the silent wrong-window failure
@@ -705,12 +773,10 @@ enum SafariBrowserError: LocalizedError {
                   System Settings → Privacy & Security → Accessibility → enable
                   Terminal (or your shell) and re-run the command.
 
-                Without permission, `screenshot` (no --window flag) still works
+                Without permission, a `screenshot` that has none of these flags, and
+                neither `--element` nor `--content-only`, still works
                 — it captures the current front Safari window via the legacy CG
-                name match path. `pdf --window N` and `upload --native --window N`
-                also still work because they intentionally raise window N before
-                their keystroke operations (keystrokes inherently target the
-                front window).
+                name match path.
                 """
         case .screenRecordingRequired(let postPreflight, let underlying):
             // Two structurally distinct messages (verify #70 rounds 1+2):
@@ -1071,8 +1137,9 @@ extension SafariBrowserError {
     /// window as `window N (window id W) [P]`, where `P` is the window's profile, or `(no profile)` for a window
     /// that has none, which no `--profile` selects.
     ///
-    /// #374: `P` is parsed from the window name, which for a window without a profile prefix is the page title,
-    /// so it can hold any text, `] (window id 999): ` and line separators included. Whether an entry carries a
+    /// #374: `P` is what stands in front of the title of the current tab in the window name (`WindowInfo.profile`), and
+    /// when the two do not fit, part of a page title can be taken for it: so it can hold any text,
+    /// `] (window id 999): ` and line separators included. Whether an entry carries a
     /// window id is therefore read only from the text before the bracket, `window N (window id W) [` or
     /// `window N (no window id) [`, which `SafariBridge.pickNativeTarget` writes from numbers alone.
     private static func profileMissHint(_ listing: [String]) -> String {

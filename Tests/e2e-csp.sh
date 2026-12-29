@@ -20,8 +20,12 @@
 set -u
 
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
-TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/csp-strict-page.html"
-LOCK=(--url csp-strict-page)
+# Its window opens in whichever profile Safari picks, so a preferred one must not count (#287).
+export SAFARI_BROWSER_PROFILE=
+# Of this run only: with every profile looked at, a tab of somebody else can show the same page.
+TEST_URL="csp-strict-page.html?run=$$-$RANDOM"
+TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/$TEST_URL"
+LOCK=(--url "$TEST_URL")
 PASS=0
 FAIL=0
 
@@ -34,9 +38,9 @@ echo ""
 
 # Setup — retry once: `open` right after a prior `close` can hit the
 # resolve/settle race (#78).
-if ! $SB open "$TEST_PAGE" 2>/dev/null; then
+if ! $SB open "$TEST_PAGE" --new-window --allow-unscoped-window --foreground 2>/dev/null; then
     sleep 2
-    $SB open "$TEST_PAGE" 2>/dev/null || { echo "FATAL: could not open test page"; exit 1; }
+    $SB open "$TEST_PAGE" --new-window --allow-unscoped-window --foreground 2>/dev/null || { echo "FATAL: could not open test page"; exit 1; }
 fi
 sleep 2
 

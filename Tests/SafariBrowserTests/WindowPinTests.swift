@@ -3,13 +3,13 @@ import Foundation
 import XCTest
 @testable import SafariBrowser
 
-/// #354: `TargetOptions.pinWindowAtStart()` — `--window N` becomes `--window-id W` once at command start,
+/// #354: `TargetOptions.pinWindowAtStart(for: .reads)` — `--window N` becomes `--window-id W` once at command start,
 /// positional when the id cannot be read — and the wording of a miss on a pinned window.
 final class WindowPinTests: XCTestCase {
 
     private func pin(_ args: [String], on fake: PinFakeSafari) async throws -> TargetOptions {
         let options = try TargetOptions.parse(args)
-        return try await fake.drive { try await options.pinWindowAtStart() }
+        return try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
     }
 
     // MARK: 1.1 the private option and `.windowID(…, pinnedFrom:)`
@@ -84,7 +84,7 @@ final class WindowPinTests: XCTestCase {
         ] as [(String, [String], [PinFakeSafari.Window])] {
             let fake = PinFakeSafari(windows: windows)
             let options = try TargetOptions.parse(args)
-            let pinned = try await fake.drive { try await options.pinWindowAtStart() }
+            let pinned = try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
             XCTAssertEqual(pinned.window, options.window, label)
             XCTAssertNil(pinned.windowID, label)
             XCTAssertNil(pinned.pinnedFromWindow, label)
@@ -125,7 +125,7 @@ final class WindowPinTests: XCTestCase {
                      ["--profile", "Work"]] {
             let fake = PinFakeSafari()
             let options = try TargetOptions.parse(args)
-            let pinned = try await fake.drive { try await options.pinWindowAtStart() }
+            let pinned = try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
             XCTAssertEqual(ScriptInterpreter.encodeTargetArgs(pinned), ScriptInterpreter.encodeTargetArgs(options), "\(args)")
             XCTAssertEqual(fake.scripts, [], "\(args): \(fake.transcript)")
         }

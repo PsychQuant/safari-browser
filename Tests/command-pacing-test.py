@@ -57,7 +57,7 @@ class OwnedBatchDaemon:
                 return
             try:
                 with connection, connection.makefile('rb') as reader:
-                    connection.settimeout(2)
+                    connection.settimeout(mcp.WAIT)
                     # Since #355 the client sends `exec.runScript` only to a daemon that announces
                     # the `sourceForm` capability. A fake without it looks like a pre-#355 daemon:
                     # the batchable script would fall back to child commands, which resolve the
@@ -80,7 +80,7 @@ class OwnedBatchDaemon:
 
     def close(self):
         self.stop.set()
-        self.thread.join(timeout=3)
+        self.thread.join(timeout=mcp.WAIT)
         self.listener.close()
         if self.thread.is_alive():
             raise AssertionError('Owned fake daemon did not stop')
@@ -96,12 +96,12 @@ class CommandPacingTests(unittest.TestCase):
             for arguments in [['tab', 'notanumber'], ['tab', 'switch', 'notanumber']]:
                 with self.subTest(arguments=arguments):
                     invalid = subprocess.run([BIN] + arguments, env=environment(directory, 'owned-invalid-mode'),
-                                             capture_output=True, timeout=5)
+                                             capture_output=True, timeout=mcp.WAIT)
                     self.assertEqual(invalid.returncode, 64)
                     self.assertIn(b'SAFARI_BROWSER_PACING', invalid.stderr)
                     self.assertNotIn(b'Expected a tab number', invalid.stderr)
                     start = time.monotonic()
-                    result = subprocess.run([BIN] + arguments, env=environment(directory), capture_output=True, timeout=5)
+                    result = subprocess.run([BIN] + arguments, env=environment(directory), capture_output=True, timeout=mcp.WAIT)
                     self.assertEqual(result.returncode, 64)
                     self.assertIn(b"Expected a tab number or 'new'", result.stderr)
                     self.assertGreaterEqual(time.monotonic() - start, .07)
@@ -142,7 +142,7 @@ class CommandPacingTests(unittest.TestCase):
                     # this script is NOT sent (a `pacingEnabled: false` in `run()` sends it).
                     before = len(daemon.requests)
                     result = subprocess.run([BIN, 'exec', '--script', str(guarded)], env=env,
-                                            capture_output=True, timeout=5)
+                                            capture_output=True, timeout=mcp.WAIT)
                     self.assertEqual(result.returncode, 0, result.stderr.decode())
                     self.assertEqual([row['status'] for row in json.loads(result.stdout)], ['skipped'] * 3)
                     self.assertEqual(len(daemon.requests) - before, 0, 'Paced exec must not send batch RPC')
@@ -150,13 +150,13 @@ class CommandPacingTests(unittest.TestCase):
                     # The note goes to standard error, not standard output, and only when a marker
                     # was asked for; the results on standard output are unchanged.
                     result = subprocess.run([BIN, 'exec', '--mark-tab', '--script', str(guarded)], env=env,
-                                            capture_output=True, timeout=5)
+                                            capture_output=True, timeout=mcp.WAIT)
                     self.assertEqual(result.returncode, 0, result.stderr.decode())
                     self.assertEqual([row['status'] for row in json.loads(result.stdout)], ['skipped'] * 3)
                     self.assertIn(b'tab-ownership marker', result.stderr)
                     self.assertNotIn(b'tab-ownership marker', result.stdout)
                     plain = subprocess.run([BIN, 'exec', '--script', str(guarded)], env=env,
-                                           capture_output=True, timeout=5)
+                                           capture_output=True, timeout=mcp.WAIT)
                     self.assertNotIn(b'tab-ownership marker', plain.stderr)
                 with self.subTest(mode='no daemon signal at all'):
                     # `run()` must read the daemon opt-in: with none of the three signals set, nothing
@@ -165,7 +165,7 @@ class CommandPacingTests(unittest.TestCase):
                     other['SAFARI_BROWSER_NAME'] = 'nobody'
                     before = len(daemon.requests)
                     result = subprocess.run([BIN, 'exec', '--script', str(guarded)], env=other,
-                                            capture_output=True, timeout=5)
+                                            capture_output=True, timeout=mcp.WAIT)
                     self.assertEqual(result.returncode, 0, result.stderr.decode())
                     self.assertEqual([row['status'] for row in json.loads(result.stdout)], ['skipped'] * 3)
                     self.assertEqual(len(daemon.requests) - before, 0)
@@ -174,9 +174,9 @@ class CommandPacingTests(unittest.TestCase):
                     before = len(daemon.requests)
                     start = time.monotonic()
                     result = subprocess.run([BIN, 'exec', '--script', str(source)], env=env,
-                                            capture_output=True, timeout=5)
+                                            capture_output=True, timeout=mcp.WAIT)
                     elapsed = time.monotonic() - start
-                    self.assertEqual(result.returncode, 0, result.stderr.decode())
+                    self.assertEqual(result.returncode, 1, result.stderr.decode())  # two steps fail (#558)
                     output = json.loads(result.stdout)
                     self.assertEqual(len(daemon.requests) - before, 0, 'Paced exec must not send batch RPC')
                     self.assertEqual([row['status'] for row in output], ['error', 'error', 'skipped'])
@@ -187,7 +187,7 @@ class CommandPacingTests(unittest.TestCase):
                 with self.subTest(mode='off, batchable script'):
                     before = len(daemon.requests)
                     result = subprocess.run([BIN, 'exec', '--script', str(batchable)], env=env,
-                                            capture_output=True, timeout=5)
+                                            capture_output=True, timeout=mcp.WAIT)
                     self.assertEqual(result.returncode, 0, result.stderr.decode())
                     output = json.loads(result.stdout)
                     self.assertEqual(len(daemon.requests) - before, 1)
@@ -198,25 +198,70 @@ class CommandPacingTests(unittest.TestCase):
                     # step it cannot honour sends the whole script to the subprocess path.
                     before = len(daemon.requests)
                     result = subprocess.run([BIN, 'exec', '--script', str(source)], env=env,
-                                            capture_output=True, timeout=5)
-                    self.assertEqual(result.returncode, 0, result.stderr.decode())
+                                            capture_output=True, timeout=mcp.WAIT)
+                    self.assertEqual(result.returncode, 1, result.stderr.decode())  # two steps fail (#558)
                     output = json.loads(result.stdout)
                     self.assertEqual(len(daemon.requests) - before, 0, 'no batch RPC for a script with `js --file`')
                     self.assertEqual([row['status'] for row in output], ['error', 'error', 'skipped'])
             finally:
                 daemon.close()
 
+    def test_flags_and_step_pacing_reach_the_children(self):
+        # #289, through the real binary: the flags of the run and the `pacing` of a step are what the
+        # process of the step gets. Every step fails at a missing file before it could touch Safari.
+        with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
+            env = environment(directory, 'off')
+            for name in ('MIN', 'MEDIAN', 'MAX'):
+                del env['SAFARI_BROWSER_PACING_%s_MS' % name]
+            step = {'cmd': 'js', 'args': ['--file', str(Path(directory, 'owned-does-not-exist.js'))], 'onError': 'continue'}
+            flags = ['--pacing', 'cauchy', '--pacing-min-ms', '3000', '--pacing-median-ms', '3050', '--pacing-max-ms=3100']
+
+            def run(front, *pacing):
+                script = json.dumps([dict(step, **({'pacing': mode} if mode else {})) for mode in pacing])
+                start = time.monotonic()
+                result = subprocess.run([BIN] + front + ['exec'], env=env, input=script.encode(), capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual([row['status'] for row in json.loads(result.stdout)], ['error'] * len(pacing))
+                return time.monotonic() - start
+
+            self.assertGreaterEqual(run(flags, None), 3)
+            self.assertLess(run(flags, 'off', 'off'), 3, 'a step can turn the pacing of the run off')
+            env.update(SAFARI_BROWSER_PACING_MIN_MS='3000', SAFARI_BROWSER_PACING_MEDIAN_MS='3050', SAFARI_BROWSER_PACING_MAX_MS='3100')
+            self.assertGreaterEqual(run([], None, 'cauchy'), 3, 'a step can turn its own pacing on')
+            self.assertLess(run([], None, None), 3)
+
+    # spectra-scenario: script-exec / the program of a step / called by its name
+    def test_the_steps_run_the_program_that_runs_whatever_it_was_called(self):
+        # A shell that finds the program through PATH gives it its bare name. That name was then looked up in the
+        # current directory: no step ran, or another file there did.
+        for other in (False, True):
+            with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
+                env, mark = environment(directory, 'off'), Path(directory, 'ran')
+                programs, here = Path(directory, 'bin'), Path(directory, 'here')
+                programs.mkdir(); here.mkdir()
+                Path(programs, 'safari-browser').symlink_to(BIN)
+                env['PATH'] = str(programs) + ':/usr/bin:/bin'
+                if other:
+                    Path(here, 'safari-browser').write_text('#!/bin/sh\n: > %s\n' % mark)
+                    Path(here, 'safari-browser').chmod(0o755)
+                missing = str(Path(directory, 'owned-does-not-exist.js'))
+                script = json.dumps([{'cmd': 'js', 'args': ['--file', missing], 'onError': 'continue'}])
+                result = subprocess.run(['safari-browser', 'exec'], env=env, cwd=here, input=script.encode(), capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertIn('owned-does-not-exist.js', json.loads(result.stdout)[0]['error']['message'])
+                self.assertFalse(mark.exists(), 'the file of that name in the current directory did not run')
+
     def test_runtime_error_pacing_matches_standalone_and_both_mcp_modes(self):
         with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
             env = environment(directory)
             start = time.monotonic()
-            direct = subprocess.run([BIN, 'history', '--limit', '0'], env=env, capture_output=True, timeout=5)
+            direct = subprocess.run([BIN, 'history', '--limit', '0'], env=env, capture_output=True, timeout=mcp.WAIT)
             self.assertEqual(direct.returncode, 64)
             self.assertIn(b'--limit must be a positive integer', direct.stderr)
             self.assertGreaterEqual(time.monotonic() - start, .07)
             for mode in ['persistent', 'isolated']:
                 with self.subTest(mode=mode):
-                    client = mcp.Client('--timeout=3', binary=BIN, worker_mode=mode, environment=env)
+                    client = mcp.Client(f'--timeout={mcp.WAIT}', binary=BIN, worker_mode=mode, environment=env)
                     try:
                         client.send('ping')
                         self.assertEqual(client.receive()['result']['resultType'], 'complete')
@@ -232,18 +277,43 @@ class CommandPacingTests(unittest.TestCase):
     def test_mcp_timeout_includes_pacing_and_explicit_wait_still_recovers(self):
         with tempfile.TemporaryDirectory(prefix='sb-pace-', dir='/tmp') as directory:
             env = environment(directory)
-            env.update(SAFARI_BROWSER_PACING_MIN_MS='800', SAFARI_BROWSER_PACING_MEDIAN_MS='900',
-                       SAFARI_BROWSER_PACING_MAX_MS='1000')
+            # Longer than the whole recovery below: a worker that was not ended must still be pacing when it is over.
+            env.update(SAFARI_BROWSER_PACING_MIN_MS=str(3 * mcp.WAIT * 1000), SAFARI_BROWSER_PACING_MEDIAN_MS=str(4 * mcp.WAIT * 1000),
+                       SAFARI_BROWSER_PACING_MAX_MS=str(5 * mcp.WAIT * 1000))
             for mode in ['persistent', 'isolated']:
                 with self.subTest(mode=mode):
-                    client = mcp.Client('--timeout=.3', binary=BIN, worker_mode=mode, environment=env)
+                    # The pace is minutes, so the limit can be wide enough for a busy machine to start a worker in it.
+                    # That it reaches the runner unchanged is for MCPRunnerLimitTests to say (#505). When it runs out
+                    # before the request is sent all the same, a new server is tried (#478).
+                    for attempt in range(1, 6):
+                        client = mcp.Client('--timeout=10', binary=BIN, worker_mode=mode, environment=env)
+                        try:
+                            client.call('safari.wait', {'positionals': {'milliseconds': '0'}})   # the server is up
+                            start = time.monotonic()
+                            result = client.call('safari.history', {'options': {'limit': '0'}})['result']
+                            elapsed = time.monotonic() - start
+                            self.assertTrue(result['isError'])
+                            failure = result['structuredContent']['failure']
+                            if 'timed out' in failure and 'not executed' not in failure and elapsed < mcp.WAIT:
+                                break
+                        except BaseException:
+                            client.close()
+                            raise
+                        client.close()
+                    else:
+                        self.fail(f'Pacing must not extend the existing host deadline: {elapsed:.1f} s, {failure}')
                     try:
-                        start = time.monotonic()
-                        result = client.call('safari.history', {'options': {'limit': '0'}})['result']
-                        self.assertTrue(result['isError'])
-                        self.assertIn('timed out', result['structuredContent']['failure'])
-                        self.assertLess(time.monotonic() - start, 2, 'Pacing must not extend the existing host deadline')
-                        following = client.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result']
+                        # On a busy machine even a wait of 0 can need longer than the limit, or find the
+                        # last call still ending; the server has recovered when one gets through (#478).
+                        # Only these three failures are of that kind; any other ends the test at once.
+                        busy = ('timed out', 'cleanup is pending', 'is running or stopping')
+                        deadline = time.monotonic() + mcp.WAIT
+                        while True:
+                            following = client.call('safari.wait', {'positionals': {'milliseconds': '0'}})['result']
+                            failure = (following.get('structuredContent') or {}).get('failure') or ''
+                            if not following['isError'] or time.monotonic() >= deadline or not any(words in failure for words in busy):
+                                break
+                            time.sleep(.05)
                         self.assertFalse(following['isError'], following)
                         self.assertEqual(following['structuredContent']['exit_code'], 0)
                     finally:
@@ -254,7 +324,7 @@ class CommandPacingTests(unittest.TestCase):
             env = environment(directory, 'owned-invalid-mode')
             for mode in ['persistent', 'isolated']:
                 with self.subTest(mode=mode):
-                    client = mcp.Client('--timeout=3', binary=BIN, worker_mode=mode, environment=env)
+                    client = mcp.Client(f'--timeout={mcp.WAIT}', binary=BIN, worker_mode=mode, environment=env)
                     try:
                         client.send('ping')
                         self.assertEqual(client.receive()['result']['resultType'], 'complete')

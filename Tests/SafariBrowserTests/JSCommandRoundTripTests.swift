@@ -41,8 +41,9 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         /// #221: raised by every whole-window URL read (a poll), after its delay.
         var windowURLReadError: Error?
         private var urlPolls = 0
-        /// #221: what a `wait --js` poll answers (`"true"` makes the condition hold); empty otherwise.
-        var waitJavaScriptAnswer = ""
+        /// #221: what a `wait --js` poll answers (`"true"` makes the condition hold). A page that ran the condition
+        /// answers with a `|` in any case (#481).
+        var waitJavaScriptAnswer = "|"
         /// #221: seconds the Nth `wait --js` poll takes (index 0 is the first poll); polls past the
         /// end take `javaScriptDelay`.
         var waitPollDelays: [TimeInterval] = []
@@ -75,6 +76,8 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         /// #255: enumerate in the legacy 6-field shape, without the window-id column; the resolved
         /// target then stays positional even with `--profile`.
         var legacyEnumeration = false
+        /// #252: the profile of each window; every window is in 個人 when this is nil.
+        var profiles: [String]?
 
         init(tabCounts: [Int] = [96, 2, 6, 1, 4], failJSContaining: String? = nil) {
             self.tabCounts = tabCounts
@@ -97,6 +100,11 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         /// enumeration alike.
         var navigateTab53AfterFirstURLRead = false
         private var tab53Navigated = false
+        /// #283: tab 5 of window 1 shows another page once a guarded script has found that its tab has left the pattern.
+        var tab5LeavesWithTheGuard = false
+        private var tab5Left = false
+        /// #283: Safari answers no question for the current tab of a window.
+        var noWindowAnchors = false
         /// #168 verify R1: after the first whole-window URL read, tab 1 of
         /// window 1 closes, so every later tab of that window moves left.
         var closeWindow1Tab1AfterFirstWindowRead = false
@@ -111,8 +119,13 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         var window1Tab1URL: String?
         private var window1Tab1Closed = false
         private var windowReads = 0
-        var windowURLReads: [String] { scripts.filter { $0.contains("URL of every tab of window id ") } }
-        var javaScripts: [String] { scripts.filter { $0.contains("do JavaScript") } }
+        /// Whole-window URL reads by id. #379: the window enumeration reads the same way (`window id winID`), and is
+        /// not one of them.
+        var windowURLReads: [String] {
+            scripts.filter { $0.contains("URL of every tab of window id ") && $0 != SafariBridge.listAllWindowsScript }
+        }
+        /// Without the question for the visibility that stands by itself (#321): it is no poll and no read.
+        var javaScripts: [String] { scripts.filter { $0.contains("do JavaScript") && !$0.hasSuffix("return _v") } }
         /// One line per script sent, for assertion messages.
         var transcript: String {
             scripts.enumerated().map { "[\($0.offset)] " + $0.element
@@ -122,12 +135,13 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
 
         /// What `listAllWindowsScript` returns (`FakeEnumeration`, #355).
         var enumeration: String {
-            FakeEnumeration.sourceForm(tabCounts.enumerated().map { offset, count in
+            let tab5Left = lock.withLock { self.tab5Left }
+            return FakeEnumeration.sourceForm(tabCounts.enumerated().map { offset, count in
                 let w = offset + 1
                 let urls = (1...count).map { t in
-                    (w == 1 && t == 53 && tab53HasNavigated) ? "https://w1.example/done" : "https://w\(w).example/\(t)"
+                    (w == 1 && t == 53 && tab53HasNavigated) || (w == 1 && t == 5 && tab5Left) ? "https://w1.example/done" : "https://w\(w).example/\(t)"
                 }
-                return .titledTabs(id: legacyEnumeration ? nil : idBase + w, profile: "個人", urls: urls)
+                return .titledTabs(id: legacyEnumeration ? nil : idBase + w, profile: profiles?[offset] ?? "個人", urls: urls)
             })
         }
 
@@ -148,7 +162,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 throw SafariBrowserError.appleScriptFailed(
                     "execution error: SB_TARGET_CHANGED: the anchored tab is no longer current (9001)")
             }
-            if script.contains("URL of every tab of window id "),
+            if script != SafariBridge.listAllWindowsScript, script.contains("URL of every tab of window id "),
                let id = Self.firstInt(after: "URL of every tab of window id ", in: script) {
                 let number = lock.withLock { () -> Int in urlPolls += 1; return urlPolls }
                 let delay = number <= windowURLReadDelays.count ? windowURLReadDelays[number - 1] : windowURLReadDelay
@@ -164,7 +178,13 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                         "execution error: Safari got an error: Can’t get window id \(id). (-1728)")
                 }
                 // #366: the read answers with an AppleScript list in source form.
-                let answer = "{" + urls(ofWindow: id - idBase).map(FakeEnumeration.quote).joined(separator: ", ") + "}"
+                var shown = urls(ofWindow: id - idBase)
+                // #233: `js --large` reads the address of tab 53 this way, so it counts as a read of that address.
+                if let navigatedURL, id == idBase + 1, shown.count >= 53 {
+                    plainURLReads += 1
+                    if plainURLReads >= navigatesFromURLRead ?? 1 { shown[52] = navigatedURL }
+                }
+                let answer = "{" + shown.map(FakeEnumeration.quote).joined(separator: ", ") + "}"
                 if windowReads == 1 {
                     if navigateTab53AfterFirstURLRead { tab53Navigated = true }
                     if closeWindow1Tab1AfterFirstWindowRead { window1Tab1Closed = true }
@@ -189,13 +209,15 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                 return answer
             }
             if script.contains("count of tabs of window id _id") {
-                guard let n = Self.firstInt(after: "set _id to id of window ", in: script),
+                // By the position of the window, or by its id when it was read before (#283).
+                guard let n = Self.firstInt(after: "set _id to id of window ", in: script) ?? Self.firstInt(after: "set _id to ", in: script).map({ $0 - idBase }),
                       n >= 1, n <= tabCounts.count else {
                     throw SafariBrowserError.appleScriptFailed("execution error: Invalid index. (-1719)")
                 }
                 return "\(idBase + n)\u{1D}\(tabCounts[n - 1])"
             }
             if script.contains("index of current tab of window id _id") {
+                if noWindowAnchors { throw SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)") }
                 if let n = Self.firstInt(after: "set _id to id of window ", in: script) { return "\(idBase + n)\u{1D}1" }
                 if let id = Self.firstInt(after: "set _id to ", in: script) { return "\(id)\u{1D}1" }
                 return ""
@@ -227,16 +249,23 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                     throw SafariBrowserError.appleScriptFailed(
                         "execution error: Safari got an error: Can’t get tab. Invalid index. (-1719)")
                 }
-                if let waitPollAnswer { return waitPollAnswer }
+                if let waitPollAnswer {
+                    // #475: a tab named by its URL answers with the address it had just before.
+                    guard script.contains("set _u to URL of"), let t = Self.firstInt(after: "set _t to tab ", in: script),
+                          let id = Self.firstInt(after: "of window id ", in: script) else { return waitPollAnswer }
+                    let list = lock.withLock { urls(ofWindow: id - idBase) }
+                    return (t >= 1 && t <= list.count ? list[t - 1] : "") + "\u{1D}" + waitPollAnswer
+                }
                 if script.contains("'SB1:OK:'") {
                     let dispatch = lock.withLock { () -> Int in wrapperDispatches += 1; return wrapperDispatches }
                     if dispatch <= guardTripsOnFirstWrapperDispatches {
+                        if tab5LeavesWithTheGuard { lock.withLock { tab5Left = true } }
                         throw SafariBrowserError.appleScriptFailed(
                             "execution error: SB_TARGET_CHANGED: URL of target tab no longer matches (9001)")
                     }
                     let isStatementForm = script.contains("'' + (function(){\n")
                     let reply = (isStatementForm ? statementFormParses : expressionFormParses) ? inlineAnswer : ""
-                    if script.contains("return _u & (character id 29) & _r") { return capturedURL + "\u{1D}" + reply }
+                    if script.contains("_u & (character id 29) & _r") { return capturedURL + "\u{1D}" + reply }
                     return reply
                 }
                 // #257: the large path reads how far the call got from its slot; this fake keeps no page, so it says
@@ -460,16 +489,21 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(fake.javaScripts.count, 1, fake.transcript)
     }
 
-    func testAFormThatNavigatedIsAlsoCaughtAfterTheSecondForm() async throws {
-        // #82: with neither form known to parse, the statement form may be the one that navigated.
-        // The first check sees the tab where it was, the second form runs, and the second check
-        // finds it elsewhere: that is a navigation, not a syntax error.
+    // spectra-scenario: document-targeting / Code that is not known to run / after the second form
+    func testAPageThatLeavesIsNoNavigationOfCodeThatParsesInNeitherForm() async throws {
+        // #82, #233: neither form is known to parse, so it may have been the page that left. The second check
+        // finds it elsewhere: the code is not said to have run, and nothing is sent again.
         let fake = FakeSafari()
         fake.expressionFormParses = false
         fake.statementFormParses = false      // both replies are lost
         fake.navigatedURL = "https://w1.example/done"
         fake.navigatesFromURLRead = 2
-        try await runJS(["--window", "1", "--tab-in-window", "53", "1 +"], on: fake)
+        do {
+            try await runJS(["--window", "1", "--tab-in-window", "53", "1 +"], on: fake)
+            XCTFail("it is not known that the code ran")
+        } catch let error as SafariBrowserError {
+            guard case .appleScriptFailed(JSCommand.unknownRunMessage) = error else { return XCTFail("\(error)") }
+        }
         XCTAssertEqual(fake.javaScripts.count, 2, fake.transcript)
     }
 
@@ -535,7 +569,7 @@ final class JSCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(output.stdout, "hello\n", "the retry's `URL GS reply` must be split, not printed raw")
         XCTAssertEqual(fake.javaScripts.count, 2, fake.transcript)
         for script in fake.javaScripts {
-            XCTAssertTrue(script.contains("return _u & (character id 29) & _r"), script)
+            XCTAssertTrue(script.contains("_u & (character id 29) & _r"), script)
         }
     }
 

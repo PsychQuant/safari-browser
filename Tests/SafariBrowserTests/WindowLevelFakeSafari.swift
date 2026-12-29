@@ -377,3 +377,11 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
         return result
     }
 }
+
+extension String {
+    /// Whether this script makes that tab the current one of the window, with a look at the tab before it or without one.
+    func makesCurrent(tab: Int, ofWindow id: Int) -> Bool {
+        contains("set current tab of window id \(id) to tab \(tab) of window id \(id)")
+            || contains("set _t to tab \(tab) of window id \(id)\n") && contains("set current tab of window id \(id) to _t")
+    }
+}

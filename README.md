@@ -16,11 +16,31 @@ macOS native browser automation CLI via Safari + AppleScript.
 
 ### When to use
 
-```
-Need login? ──── Yes → safari-browser
-              └── No → Need headless/CI? ──── Yes → Playwright / agent-browser
-                                           └── No → Either works
-```
+Judge the risk before you open a page. Trying it headless first to see whether the site
+refuses does not work: by then the visit is recorded against your address, account or
+institution. Go through these in order; the first "yes" decides the tool. Row 3 does
+not choose a tool, it adds a step, and it holds whichever tool the other rows choose:
+answer it also when row 2 already said yes.
+
+| | Question | If yes |
+|---|---|---|
+| 1 | Could the site harm you? A link you cannot account for, a host that is not who it claims to be, a browser warning, a page that wants something installed or allowed | Not Safari, which holds your signed-in sessions. Stop and find out first |
+| 2 | Could the visit harm you? A login or personal data; journal publishers and the databases that host their articles, banks and payments, social media, for reading as well as downloading; a site known to refuse automated visits | safari-browser |
+| 3 | More than 10 pages or files from one host? | Read the site's policy first |
+| 4 | Do you need to see it? Working on the page together with a script, or a capture for someone else or for the record | safari-browser |
+| 5 | Can you say who runs the site, and why it is low risk? | A headless tool (agent-browser, Playwright) |
+| | None of rows 1, 2, 4 and 5 | A headless tool in a session of its own, reading only |
+
+The full procedure is [OptimalBrowser/optimal-browser](https://github.com/OptimalBrowser/optimal-browser).
+safari-browser needs a Mac; where it cannot run and a row asks for it, stop rather than fall back to headless.
+
+A full-page screenshot of a headless tool can miss content: `agent-browser screenshot --full` and
+Playwright CLI leave a cross-origin iframe outside the viewport blank and report success (agent-browser
+0.29.1 and 0.45.1, `@playwright/cli` 0.1.27, measured on a local page 2026-12-19, #384; first seen on a public
+Google Sites page 2026-11-16). Make the viewport as tall as the page and take an ordinary screenshot, or use
+Chrome itself with a tall window (`--headless=new --screenshot --window-size=1100,<height>`, which showed the
+whole of that page), then look at the image: a page that lays itself out by the height of the window can still
+be cut off.
 
 ### Use cases
 
@@ -34,7 +54,7 @@ Need login? ──── Yes → safari-browser
 ## MCP stdio
 
 Run `safari-browser mcp` from an MCP client using the installed executable's
-absolute path. The server provides all 80 public CLI leaf commands,
+absolute path. The server provides all 85 public CLI leaf commands,
 including `help`, `setup` and daemon controls. Names follow the command path:
 `wait` becomes `safari.wait`, and `tab focus` becomes `safari.tab.focus`.
 Hidden commands and the MCP transport are excluded. The catalog and input
@@ -372,7 +392,8 @@ fact defined elsewhere. The suite counts them at runtime; a copy in prose
 cannot.)
 
 ```bash
-make test-all                          # green anywhere; partial runs allowed, and announced
+make test-all                          # needs no signing identity; partial runs allowed, and announced
+make test-strict-build                 # Sources and tests with warnings as errors; part of test-all
 make test-install-signature-strict     # refuses to pass on a partial run
 make test-mutation-gate                # does the suite DETECT the fixes it contains?
 ```
@@ -415,36 +436,81 @@ Full Disk Access after each rebuild if you use the four local-data commands.
 ## Quick Start
 
 ```bash
-# Navigate
-safari-browser open "https://example.com"
+# Open the page. It stays behind the tab you are looking at, and the flags that name it are printed
+TAB=($(safari-browser open "https://example.com"))   # --window-id 4711 --tab-in-window 3
 
 # Discover interactive elements
-safari-browser snapshot
+safari-browser snapshot "${TAB[@]}"
 # @e1  input[type="email"]  #login-email  placeholder="Email"
 # @e2  input[type="password"]  placeholder="Password"
 # @e3  button  "Sign In"
 
 # Interact using @refs or CSS selectors
-safari-browser fill @e1 "user@example.com"
-safari-browser fill @e2 "secret"
-safari-browser click @e3
+safari-browser fill @e1 "user@example.com" "${TAB[@]}"
+safari-browser fill @e2 "secret" "${TAB[@]}"
+safari-browser click @e3 "${TAB[@]}"
 
 # Wait for navigation
-safari-browser wait --for-url "dashboard"
+safari-browser wait --for-url "dashboard" "${TAB[@]}"
 
 # Extract data
-safari-browser get text "h1"
-TOKEN=$(safari-browser js "localStorage.getItem('token')")
+safari-browser get text "h1" "${TAB[@]}"
+TOKEN=$(safari-browser js "localStorage.getItem('token')" "${TAB[@]}")
 ```
 
-## Commands (46)
+## Commands (47)
 
 ### Navigation
 
 ```bash
-safari-browser open <url> [--new-tab] [--new-window]
+safari-browser open <url> [--new-tab] [--new-window] [--foreground]
 safari-browser back / forward / reload / close
 ```
+
+**What you are looking at stays** (#494). `open <url>` uses the tab that already
+shows the page, or opens a new tab, and neither brings Safari or a window to the
+front nor puts another tab in place of the one the front window shows:
+
+- a new tab is made behind the current one, and a new window behind the front one;
+- a page that another window has in a tab behind becomes the current tab of that
+  window, which stays where it is; in the front window nothing is switched.
+
+`open` and `tab new` print the flags that name the tab, `--window-id <id>
+--tab-in-window <n>`, as the one line on stdout. `open` prints nothing there when
+a flag of yours named the tab it goes to: use that flag again. With `--replace-tab` it prints nothing either: that is the
+tab in front. Give them to the commands that
+follow, as in the Quick Start, or name the tab with `--url`. A command that names no tab still acts on the
+tab in front, which is then not the page that was opened. So for 30 minutes after
+that, a command that would change a page (`click`, `fill`, `js`, `reload`, `close`,
+`upload` and the like) and names no tab fails and says which flags to add, unless the tab in front is the one that
+was opened last, and one
+that only reads says on stderr which tab it reads. An `open` that went to a tab that you named with a flag starts no such 30 minutes. `--window 1` means the tab in
+front all the same. The note that this needs is a file in your temporary folder with window
+ids, tab numbers and times, and nothing about the pages.
+
+The tab number is a position: when a tab to its left is closed or moved, it names
+another tab. For a run in which that can happen, name the tab with `--url`.
+
+`--foreground` shows the page: its tab becomes the current one, its window is
+raised, and Safari comes to the front. An agent should ask the person first. With
+it, a page that is open only in another macOS Space is left there, and gets a new
+tab in the front window. When the front window is in another Space too, the page's
+tab is made the current one where it is, in whichever window that is, and the
+window is not raised. With several
+displays, a window counts as being here when one of them shows it. When macOS does
+not say in which Space a window is, the window is raised, and stderr says so.
+
+With `--profile P` it does the same within P's windows; the page P shows now is
+left alone. `--replace-tab`, or a flag that names a tab or a window, puts the
+page in that tab instead. That fails when the window is known to have a dialog
+open, because another page can take the dialog away: answer it first, or use
+`--new-tab`.
+
+When `open` navigates a tab that shows a PDF, it looks for 5 seconds (the last answer may take one more) whether the tab
+really runs another document, and warns on stderr if it still runs the PDF: Safari can give the tab its new address and keep the old
+document, and then `js` answers for the PDF. Going to another tab or window meanwhile changes nothing: it is the tab that was navigated that is looked at. It is known by its number, though, so when a tab to its left is closed, or it is moved, during those seconds, another tab is looked at. When its page began to load before the navigation, a note says that it could not be checked; when it began after it, nothing is said. The exit status does not change; `open --new-tab` avoids the case.
+A PDF tab that runs no JavaScript at that moment is not checked, and neither is a jump to another place in the same
+PDF (`#page=2`), unless the page cannot say that the address is one.
 
 ### Element Discovery (Snapshot + @ref)
 
@@ -578,29 +644,22 @@ Two edge notes (#76 verify round):
   `js "function f(){}"` / `js "class A {}"` yield the source text instead of
   declaring anything.
 
-**The `exec` script `js` step and the CLI `js` command agree for the snippets
-below** — they move between the two unchanged (#80, measured). Beyond these cases
-the daemon path of `exec` is not promised to match the CLI: the error channel,
-results above 1MB and the CLI-only options (`--file`, `--large`, `--output`) are not
-covered, and known result differences are tracked in #220:
+**A `js` step of an `exec` script answers as the `js` command does** (#80,
+#283): the two run the code in the same way, so it moves between them unchanged,
+with its errors and with a large result. The options `--file`, `--large` and
+`--output` make a step run as a process of its own.
 
-| Snippet | CLI `js` | `exec` `js` step |
-|---|---|---|
-| `1 + 1` | `2` | `2` |
-| `document.title` | the title | the title |
-| `{}` | `[object Object]` | `[object Object]` |
-| `var a = 2; a + 3` | `undefined` | `undefined` |
-| `var a = 2; return a + 3` | `5` | `5` |
-
-They arrive there by different routes — the CLI wraps your code so it can
-carry results, errors and >1MB payloads across an AppleScript boundary that
-only returns strings, while an `exec` step hands the code to Safari's
-`do JavaScript` unwrapped — but Safari evaluates a script as a *function body*
-too, so both end up needing `return` for a multi-statement value.
+| Snippet | `js`, and a `js` step |
+|---|---|
+| `1 + 1` | `2` |
+| `document.title` | the title |
+| `{}` | `[object Object]` |
+| `var a = 2; a + 3` | `undefined` |
+| `var a = 2; return a + 3` | `5` |
 
 `#80` was filed expecting `exec` to keep completion-value semantics
-(`var a = 2; a + 3` → `5`). It does not, and the table above is the measured
-behavior on both surfaces.
+(`var a = 2; a + 3` → `5`). It does not: code of several statements needs a
+`return`.
 
 ### Screenshot, PDF & Upload
 
@@ -609,11 +668,16 @@ safari-browser screenshot [path]       # window screenshot (default: screenshot.
 safari-browser screenshot --full path  # full page
 safari-browser pdf --allow-hid [path]  # export as PDF; refuses an existing destination
 safari-browser pdf --allow-hid --overwrite page.pdf  # explicitly allow replacement
-safari-browser upload <sel> <file>     # native file dialog (default, fast, large files OK)
-safari-browser upload --js <sel> <file>  # JS DataTransfer injection (no permissions, slow for large files)
+safari-browser upload <sel> <file>     # through JavaScript (default; up to 10 MB, needs no permission)
+safari-browser upload --native <sel> <file>  # native file dialog, any size; brings Safari to the front and takes the keyboard
+safari-browser upload --js "input[type=file]" file.pdf --frame "iframe[src*=picker]"  # a field inside a same-origin frame
 ```
 
-`upload` uses native file dialog by default when Accessibility permission is granted (fast, any file size). Without permission, it falls back to JS DataTransfer automatically. Use `--js` to force JS mode. `pdf` always requires `--allow-hid` (no JS alternative).
+`upload` puts the file into the page through JavaScript, whatever permissions it has, so it takes neither the front nor the keyboard (#494). That way ends at 10 MB. `--native` (or `--allow-hid`) uses Safari's file dialog for a file of any size: it needs the Accessibility permission, brings Safari to the front and takes the keyboard, so an agent should ask the person first. `--js` is still accepted and names the default; together with `--native` or `--allow-hid` it is an error.
+
+`--frame <css>` (only with `--js`) looks the file input up inside a frame of the page, for a picker that keeps its field in an iframe. The frame must be of the page's own origin, and each selector must match exactly one element; anything else is an error that names what was found, before the file is sent. One level only: a frame inside a frame is not reached. The file is made by the frame's own constructors, and `input` and `change` are sent; a page that takes the file and empties the field is not a failure. A line on stderr says which file was given to the field; look at the page to see what it did with it. The 10 MB limit of `--js` holds.
+
+`pdf` always requires `--allow-hid` (no JS alternative).
 
 `pdf --overwrite` is a separate opt-in for replacing a destination and still requires `--allow-hid`. Without it, an existing effective path is rejected before GUI interaction; a path created later is preserved by an atomic no-replace operation. A path without an extension receives `.pdf`; an explicit extension (including `.txt`) is kept. A successful command prints the actual published path with terminal control characters escaped.
 
@@ -628,12 +692,13 @@ Which commands synthesise keyboard/mouse events, which reach Safari another way,
 ### Tab Management
 
 ```bash
-safari-browser tabs [--json]           # list all tabs (front window)
+safari-browser tabs [--json]           # list all tabs of the window (with several: name one)
 safari-browser tabs --window 2         # list tabs of window 2
-safari-browser tab <n>                 # switch to tab
-safari-browser tab new                 # new tab
+safari-browser tab <n>                 # switch to tab; Safari and the window stay where they are
+safari-browser tab new                 # new tab behind the current one; prints the flags that name it
 safari-browser tab new --window 2      # new tab in window 2
-safari-browser tab new --window-id <id> # new tab in that window, without activating Safari (#352)
+safari-browser tab new --window-id <id> # new tab in that window (#352)
+safari-browser tab new --foreground    # and show it: ask the person first
 ```
 
 ### Blocking Dialogs
@@ -642,32 +707,60 @@ A pending alert or confirm on a background tab may freeze its JavaScript while
 remaining absent from Safari’s visible dialog tree. After a process timeout or
 an empty `get text` result, fixed-tab targets get a bounded, read-only activity
 check. If the resolved tab is still in the background, stderr explains that a
-pending dialog may be hidden. This is a diagnostic possibility, not proof that
-a dialog exists; empty text keeps its original success status and timeouts keep
+pending dialog may be hidden; after a timeout it also says that Safari may have
+suspended the tab, and what to try before following the error's Console.app hint. These are diagnostic possibilities, not proof; an empty text that the page answered is a success as before (no answer is an error), and timeouts keep
 their original error. Unknown/stale observations produce no background claim.
 
-Recheck the target, run `safari-browser tab focus` with the same target flags,
-then inspect `safari-browser dialog list`. These steps are not performed
+A dialog in one Safari window can also keep the pages of all the others from
+answering. After a timeout of a command that runs JavaScript in a tab, reads its text or navigates it with `open`, or of a whole `exec` script that
+the daemon runs (not of `get source`, `get title` or a list of the tabs), and when Accessibility is granted and the probe is
+not switched off, and the screen is not locked and shows your own session, stderr names each window in which it saw a dialog, by its id only, and says when not every window could be read: `safari-browser dialog list --window-id <id>` shows what it says (#489).
+
+Recheck the target, run `safari-browser tab focus` with the same target flags
+(it changes the tab that the window shows, so an agent asks the person first)
+and inspect `safari-browser dialog list`. These steps are not performed
 automatically, and a timed-out action must not be replayed merely because the
 target was in the background. Normal non-empty results add no activity query.
 The diagnostic uses a direct osascript call with a 0.3-second timeout plus the
 existing maximum one-second termination grace, without requiring AX permission.
 
-`dialog list` waits up to 800 ms for a complete global inspection. Unresponsive windows, failed reads or traversal limits produce a nonzero incomplete-inspection error, never a successful “no dialog” answer. Entry and global probes share one worker; retry after an in-flight inspection finishes. Dismissal re-reads synchronously and refuses an incomplete or expired observation before pressing a named button.
+`dialog list` waits up to 800 ms for a complete inspection of all windows. Unresponsive windows, failed reads or traversal limits produce a nonzero incomplete-inspection error, never a successful “no dialog” answer. `--window` and `--profile` first ask Safari for its windows, which has the time limit of any other script (30 s); when Safari does not answer that, use `--window-id` without `--profile`, which asks it nothing. Entry and global probes share one worker; retry after an in-flight inspection finishes. Dismissal re-reads synchronously and refuses an incomplete or expired observation before pressing a named button.
 
 Dialog messages include Safari’s read-only alert body as well as its source heading. Editable prompt fields are excluded; unreadable or incomplete AX details can still limit the message. Text output escapes control characters and marks truncation.
 
 ```bash
 safari-browser dialog list                     # show the dialog's text and buttons
 safari-browser dialog dismiss --button "取消"   # press the button you named
+safari-browser dialog list --window-id 2838    # look at one window only
+safari-browser dialog dismiss --window-id 2838 --button "取消"
+safari-browser dialog list --profile Work      # look at the windows of one profile only
 ```
+
+`--window-id` takes Safari's stable window ID, which the warning below and
+`blocking_dialog.window_id` of `documents --json` give, not the index of
+`--window`. Only that window is inspected, so another window that does not
+answer, or that has a dialog of its own, no longer stops the command. The IDs
+of all windows are still read.
+
+`--profile P` looks at the windows of that profile only, and `--window N` at the
+N-th window from the front, with `--profile` of that profile. Both are turned
+into window IDs once, when the command starts. A profile without a window, or a
+window that is not there, is an error and not "no dialog". When one of the
+windows cannot be looked at whole, the inspection is incomplete. There is no
+`--url`: Safari exposes the dialog of the tab that a window shows, so `--url`
+could name one tab and find the dialog of another.
+
+When several dialogs are found, their text is shown only if you said where to
+look, with one of these options or with `--expect-window-id`: without them they
+can belong to windows of any profile.
 
 For an automated handoff, supply `--expect-window-id` and `--expect-message`
 together when dismissing. The ID is Safari’s stable window ID, not the index
 used by `--window`; the message is the exact raw text, not a truncated or
 escaped display string. The command rejects an initial message mismatch and
 checks the expected window on the fresh snapshot used to press the named
-button. Its existing message/button fingerprint check still applies. Omit both
+button. Like `--window-id`, `--expect-window-id` confines the inspection to that
+window. Its existing message/button fingerprint check still applies. Omit both
 flags to keep the ordinary named-button workflow.
 
 Commands that resolve a target document or native window check that window
@@ -677,7 +770,7 @@ for a blocking dialog before acting. This includes `get`, `js`, `click`,
 on stderr; stdout keeps its normal format:
 
 ```
-⚠ BLOCKING DIALOG in window id 2838: "Failed to add criteria, not all criteria has been entered." — buttons: "關閉". Run: safari-browser dialog list
+⚠ BLOCKING DIALOG in window id 2838: "Failed to add criteria, not all criteria has been entered." — buttons: "關閉". Run: safari-browser dialog list --window-id 2838
 ```
 
 Read-only AppleScript commands (`get title`, `get url`) still succeed — the
@@ -685,6 +778,37 @@ line is on stderr and stdout is untouched, so pipelines keep working. Anything
 that has to run JavaScript in that tab (`js`, `click`, `fill`, …) fails at once
 with a non-zero exit instead of waiting for the 30-second osascript timeout;
 `get text` runs its AppleScript first and fails only if that came back empty.
+
+### Hidden pages
+
+Safari does not draw a page whose tab is in the background, whose window is
+covered completely, or whose display sleeps: `document.visibilityState` is
+`hidden`. A site that loads its content as it draws then stops, and a read gives
+an old or empty page. `js`, `snapshot`, `wait --js` and the `get` commands that
+read the page (`text`, `source`, `html`, `value`, `attr`, `count`, `box`) say so
+once on stderr; stdout and the exit status stay as they are. Nothing is said when the
+state cannot be tied to the page that was read. For a read of a text that is when the
+address changed meanwhile (also by the code of `js`), when the page has none, or when the
+read took more than 8 seconds; for a number (`get count`, a `get value` that is one), when
+another page is at that place. `wait --js` reads the state with its condition.
+When a `wait` times out
+on a hidden page its error names that too. `documents --json` has `visibility`
+(`visible`, `hidden`, `unknown`) on every row, and with a targeting flag the text
+listing marks the rows `[hidden]`. The current tab of a window is asked only when the
+window is known to be free of a dialog, which takes the Accessibility permission and a
+session that is not locked; without them it is `unknown`. Of the steps of
+`exec` that a daemon runs itself, only `js` gives the warning.
+
+For a long run on a site that needs drawing, give it a window of its own that
+stays uncovered (`open --new-window --foreground`, which brings it to the front; with profiles
+`open --new-window --profile P --allow-hid`, since Safari picks the profile otherwise), and keep the display awake with
+`caffeinate -u -t <seconds>`; `caffeinate -d` keeps it from going to sleep but
+does not wake it. Waking a display changes what the person at the Mac sees, so a
+script asks first; safari-browser does neither by itself. A page that `open` made in
+the background (#494) is hidden as well. While a page is hidden,
+wait and try again rather than count its items as failed.
+
+### Dialogs in listings
 
 `documents` and `tabs` annotate listing rows with a visible native-dialog
 snapshot, as described below. Exec relays diagnostics in both subprocess and
@@ -704,7 +828,12 @@ a tab (#328): on Safari 27.2 a JavaScript dialog appears in the tab content and
 a sheet on the window, so a Safari control there is not reported as a blocking
 dialog. `dialog list`, `dialog dismiss`, `is dialog` and the dialog state in
 `documents` / `tabs` still inspect the whole window, window root included
-(#326). With `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1` the debug line also names
+(#326); only a browser window itself, which has a toolbar or a tab bar directly
+under it, and that toolbar are not taken for a dialog (#333). When Safari does
+not answer in time which of the two a window is, the answer says that it is
+incomplete, and `dialog dismiss` presses nothing; a toolbar and a tab bar directly
+under that window are not looked at, and with a sheet in it the answer is that
+there are two dialogs. With `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1` the debug line also names
 where a found dialog sits, as a role path (`present at AXWindow/… > …`, roles
 only, never text).
 
@@ -728,7 +857,8 @@ TTL; another window's dialog is never used to classify the target's failure. A
 resolution and all protocol steps, including timeout diagnostics. Cache expiry,
 a changed window or forced refresh after that allowance is spent returns
 `unprobed`; it never extends an old clear/blocked verdict. A timeout retains its
-original error when no fresh evidence remains. Other commands retain their
+original error when no fresh evidence remains. One look at all windows after a
+timeout (#489), of at most 800 ms, is outside this allowance and the 200 ms. Other commands retain their
 existing refresh behavior. A `js` step that the daemon runs in-process for `exec`
 has the same allowance, one per step: each step is a logical command with its
 own allowance, so one step's probe does not use up the next step's. The other
@@ -745,7 +875,11 @@ the warning, the fast-fail, and the "probe unavailable" notice — for scripts
 that accept going back to the pre-#126 behaviour; `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1`
 prints the probe's cost and verdict. A dialog that opens during an operation
 cannot be predicted by the entry probe. Target-aware timeout paths recheck
-only that window when both probe time and invocation allowance remain; otherwise the original error stays. Safari only renders a dialog in a window's
+that window when both probe time and invocation allowance remain, and when it has no dialog, look at all
+windows once (#489). A dialog that is seen in the window of the target replaces the timeout as the error. The
+timeout stays, and a line names that dialog, when a daemon ran the command, for the navigation of `open`, and for the
+click of `upload --native`, which opens a dialog itself. For `js`, whose one check of that window was before the code
+ran, the timeout stays too, and the line names the window alone. A dialog in another window never replaces the error. Safari only renders a dialog in a window's
 *active* tab: an alert pending in a background tab freezes that tab's JavaScript
 without any dialog to find — `tab focus` the tab first (#131). Without the Accessibility grant the probe cannot run, and it
 says so once rather than staying quiet — no permission means no information,
@@ -844,7 +978,10 @@ safari-browser pdf-cache get paper.pdf --url example.org/a.pdf  # the tab whose 
 safari-browser pdf-cache get paper.pdf --key 9F3A62C1           # a key (8+ hex chars) from `list`
 safari-browser pdf-cache list --source webkit-pdfs              # the WebKitPDFs-* temporaries
 safari-browser pdf-cache get paper.pdf --source webkit-pdfs --file paper.pdf
+safari-browser pdf-cache get paper.pdf --source webkit-pdfs --file WebKitPDFs-AB12/paper.pdf  # same name in two folders
 ```
+
+A listing row is not tied to any tab, and the URL it shows has no query, so the same URL there can be a different PDF: `--key` and `--file` are for a PDF a person has identified. URLs are shown without query, fragment, credentials or path parameters, in `--json` too, and to their end, where the file name is. File names are shown with odd characters escaped; `list --source webkit-pdfs --json` gives them as they are.
 
 `get` acts only on an explicit selection — one of a tab flag, `--key`, or
 `--source webkit-pdfs --file` — and never picks a PDF for you, not even when only
@@ -860,9 +997,11 @@ with or without `--force`. The destination is resolved the way `cp` resolves it
 (`link/../x.pdf` follows the link; a quoted `~` is a folder named `~`).
 
 Only the **default profile's** network cache is read: a named profile keeps its own
-store, so `pdf-cache get` refuses `--profile`. That flag is the only way the command is
-told about a profile: a tab chosen with `--url` or `--window` can still be a tab of a
-named profile, whose URL is then looked up in the default profile's cache (#243).
+store, so `pdf-cache get` refuses `--profile`, and a tab under a preferred profile. These are the
+only ways the command is told about a profile: without them, a tab chosen with `--url` or `--window` can still be a tab of a
+named profile, whose URL is then looked up in the default profile's cache. When the name
+of the tab's window begins as a named profile's does, the command warns on stderr and goes
+on: that name is no proof, because a page title can look the same (#243).
 
 URLs this command prints are shown without their query and fragment, because the
 query of a signed URL can be a credential. (When a tab flag matches no tab, the
@@ -892,20 +1031,44 @@ for this reason; their headers were not read). WebKit still holds the displayed 
 
 ```bash
 safari-browser save-pdf paper.pdf --url 'example.org/main.pdf'
-safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, size, pages, source, url
+safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, size, pages, source, url, service_worker
 ```
 
-- **No request for the document.** The only network API it uses is `fetch(location.href, {cache: 'only-if-cached'})`, which
-  answers from what Safari holds or fails; there is no second attempt. A page controlled by a service worker
-  is refused, because a service worker can answer from the network. Measured on Safari 27.2 against a local
-  server that logs requests (`make test-save-pdf`, which opens a window).
+- **No request for the document of its own** (a service worker can answer the read only when you pass `--allow-service-worker`, or when a same-origin script hides it from the check below). The only network API it uses is `fetch(location.href, {cache: 'only-if-cached'})`, which
+  answers from what Safari holds or fails; there is no second attempt. Measured on Safari 27.2 against a local
+  server that logs requests (`make test-save-pdf`, which opens a window; it runs only when that window is in the
+  profile `E2E_SAVE_PDF_PROFILE` names, default 個人, and `E2E_SAVE_PDF_PROFILE=-` runs the rest in the front window's
+  profile, skips the service-worker cases and exits 77).
   One thing is out of its hands: a response whose Content-Security-Policy blocks `connect-src` and names a
   report endpoint makes the browser post a violation report, with the full address, when the fetch is blocked.
   The page cannot see that policy beforehand.
-- **What it saves is what the fetch answers**, and that answer is made for the displayed PDF. Measured on Safari: a PDF
+- **A tab a service worker controls is read only with `--allow-service-worker`** (#390). A service worker can see
+  the fetches of the page it controls and answer them from the network, so without the flag such a tab is refused
+  before the fetch: nothing is read and neither the site nor the service worker sees anything. With the flag the
+  same read is sent and checked afterwards, from the read's resource timing entry, whose `workerStart` is above 0
+  when a service worker handled it, and the PDF is saved whatever the verdict. While WebKit holds the document a PDF
+  document fetching its own URL is not handed to the service worker: on Safari 27.3 against a local server and
+  three service workers, and in an off-screen WebKit view, the bytes matched what the server sent and neither the
+  server nor the service worker saw the read (`not-seen`). When WebKit no longer holds it (it was dropped, or the
+  page changed its address), the read goes to the service worker like any fetch, and the service worker can answer
+  it from the network: the site may see that read; a file written then is the service worker's answer, which can
+  differ from what the tab displayed, and the verdict is usually `seen` (`unconfirmed` when the read's timing entry is
+  missing); an answer that is not 200 or not a PDF is not saved. How long WebKit keeps a displayed PDF
+  has not been measured. The output names the verdict: `--json` always has `service_worker` (`none`, `not-seen`,
+  `seen` or `unconfirmed`), the text line only when a service worker controls the tab. The verdict is an
+  observation of the resource timing entries for that address, so another fetch of the same address made during the
+  read counts too. The verdict, and the check whether a service worker controls the tab, come from the tab's own
+  JavaScript: a service worker cannot change them, a script of the same origin that tampers with the tab can (it can
+  make a controlled tab look uncontrolled: the read is then sent without the flag, and when WebKit does not hold the
+  document it still goes to the service worker that controls the tab). A tab no service
+  worker controls is read exactly as before, with or without the flag. The MCP tool `safari.save-pdf` has the same
+  `allow-service-worker` option, so an MCP client can choose to read such a tab and accept the same cost (#390,
+  decided 2026-12-04).
+- **What it saves is what the fetch answers**, and that answer is made for the displayed PDF, except for a read made
+  with `--allow-service-worker` that the service worker handled (usually verdict `seen`). Measured on Safari: a PDF
   served with a 404 is saved like any other, a tab reached through a redirect saves, and two tabs on one URL with different
-  content each gave their own. In an off-screen WebKit view (`make test-save-pdf-webkit`, no Safari involved) the status reads 200 whatever the server sent. So it saves what
-  the tab holds, and a server that sent only part of a document gives you that part: most such files fail the
+  content each gave their own. In an off-screen WebKit view (`make test-save-pdf-webkit`, no Safari involved) the status reads 200 whatever the server sent. So, without the
+  flag or while WebKit holds the document, it saves what the tab holds, and a server that sent only part of a document gives you that part: most such files fail the
   page check below, but a PDF with incremental updates cut at an earlier revision reads fine with fewer pages,
   and exits 0. Compare the page count if that matters.
 - **It does run JavaScript in the tab**, which `pdf-cache` never does. It moves no mouse or keyboard, switches
@@ -914,21 +1077,29 @@ safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, 
 - **Name the tab.** There is no default front tab. The tab must display the PDF itself: a PDF embedded in an HTML
   page (`<embed>`, `<iframe>`, PDF.js) is refused with the document's content type.
 - **When it fails**, WebKit no longer holds the document or the page's policy blocked the read; the page cannot
-  tell which. No request for the document was sent. Display the PDF again, or save it by hand. A tab still
+  tell which. No request for the document was sent, unless you passed `--allow-service-worker` and a service worker
+  controls the tab, or a same-origin script hid the service worker from the check (see above). For a read made with
+  the flag on a tab the page found controlled, the message (and the over-the-limit one, and the one for a copy that
+  starts with `%PDF-` but is not readable) names the read's verdict and
+  what the timing entries for the address show; on a tab the page found uncontrolled it names no service worker, and
+  when that record cannot be read back it says the read may have gone to a service worker. The record, like the
+  verdict, comes from the page. The openings of these messages are those of v2.9.0, except that bytes the service
+  worker may have answered are called what the read returned. Display
+  the PDF again, or save it by hand. A tab still
   loading runs no scripts, and the command says that instead. How long WebKit keeps the
   document is not known: a ScienceDirect tab still answered after 8 minutes, longer was not measured.
 - Up to 256 MiB; 50 MB took about 30 s on Safari, moved in chunks. The file goes through the same checks as `pdf-cache get` (`%PDF-`, readable pages, an existing
   destination kept unless `--force`). The scripts it writes contain no address, and only the protocol, host and
   path come back, printed without path parameters, so a signed query does not reach its output or errors. Finding
-  the tab is separate: `--url` reads the tabs' URLs as every command does, and with a live daemon its log keeps up
-  to 256 characters of those replies (#230). Prefer `--url` with part of the path: `--url-exact` needs the whole
+  the tab is separate: `--url` reads the tabs' URLs as every command does, and with a live daemon its log keeps the
+  start of those replies, with the addresses shortened to scheme, host and path (#230). Prefer `--url` with part of the path: `--url-exact` needs the whole
   address, query included, and the target check added to each step then carries it.
 
 ### Permissions
 
 ```bash
 safari-browser setup                  # show status, then request what is missing
-safari-browser setup --check          # status only, never raises a dialog (exit 1 if incomplete)
+safari-browser setup --check          # status, signature and what started this run; never raises a dialog (exit 1 if incomplete)
 safari-browser setup --open-settings  # also open the relevant System Settings panes
 ```
 
@@ -1000,6 +1171,9 @@ safari-browser <cmd> --document <n>     # document N in Safari's document collec
 safari-browser <cmd> --profile <name>   # restrict to windows of named Safari profile (#47)
 ```
 
+To use one profile without writing the flag each time, see
+[A preferred profile](#a-preferred-profile-554).
+
 **`--url` is a substring match against the URL** — not the whole URL, and not
 the page title. `--url plaud` matches `https://app.plaud.ai/…`; `--url "My
 Notes"` matches nothing even when that is exactly what the tab is called.
@@ -1018,7 +1192,7 @@ numbers.
 
 **To keep targeting the same window while others move** use `--window-id`
 (#352). `--window N` counts windows from the front when a command starts, so a
-window raised between two commands (by you, or by Safari being activated)
+window raised between two commands (by you, or by a command with `--foreground`)
 changes what N names. Within one command it does not, in most commands (#354):
 a command that reads or acts on a tab reads the id of the window that is N when
 it starts and addresses that id from then on, failing with
@@ -1027,7 +1201,9 @@ window closes mid-command. `--tab-in-window M` stays a position inside that
 window. When the id cannot be read at start, the command prints one note on
 stderr (the id of window N could not be read when the command started, so
 `--window N` is looked up by its position at each step; a window raised
-mid-command can take its place) and N stays a position; with `--profile`, a
+mid-command can take its place) and N stays a position (`exec` says instead that
+each step, and each check of a step, looks for window N itself, when the steps run one
+by one and the script, as it is written, has it looked for more than once); with `--profile`, a
 listing of the windows that times out or fails at that point is the command's
 error instead. Some commands handle
 the window themselves and are not pinned; the list is closed: `js`, `wait` and
@@ -1036,14 +1212,14 @@ the window themselves and are not pinned; the list is closed: `js`, `wait` and
 themselves); `tab <N> --window N` without `--profile` (one Apple event that
 names the window by position); `open --new-window`, `documents` and
 `wait <ms>` (no existing tab); `pdf-cache get`; a command given no targeting
-flag (the front window, #287). `close`, `screenshot`, `pdf` and `upload` (on
+flag (it runs only with one window open, #287). `close`, `screenshot`, `pdf` and `upload` (on
 every path) are pinned, and then act on the window by that id (#353).
 `--window-id` takes Safari's own window id, which does not change while the
 window is open: read it from `documents --json` (`window_id`). A missing id, or
 a window outside `--profile`, fails with `No Safari document matches`; it never
 falls back to the front window. `close`, `screenshot`, `pdf`, and `upload` on
-its native paths (`--native`, `--allow-hid`, or the default when Accessibility
-is granted) find the window by its id and act on it by that id (#353).
+its native path (`--native` or `--allow-hid`) find the window by its id and act on it by that id
+(#353).
 
 **Identity-anchored `--url` / `--document` resolution (#79)**: a `--url` or
 `--document` match resolves to the tab's *identity* (`tab T of window id W`,
@@ -1069,8 +1245,13 @@ the strongest available anchor).
 
 `--profile` (#47) is orthogonal — combine with any other lock flag to
 disambiguate same-URL tabs across Safari profiles. **Detection mechanism**:
-Safari prepends the active profile name to each window title with em-dash
-separator (`<profile> — <page-title>`). AppleScript has no `current profile`
+Safari names the window of a named profile `<profile> — <page-title>`. The
+title of its current tab is taken off the end, and what is in front is the
+profile; a window that has no current tab is judged by its name alone. When the
+title is not at the end of the name (the page changed it in all three readings,
+or Safari cut one of the two), the profile is what is in front of the first
+` — `; a window whose title holds ` — ` itself then counts as one without a
+profile, so `--profile` does not select it. AppleScript has no `current profile`
 property (verified Safari 18), so this is the only reliable mechanism.
 Currently honored by `js`, `get url / title`, `screenshot`, `documents`;
 other commands accept the flag but the filter is a no-op (broader rollout
@@ -1110,11 +1291,16 @@ target per `#60`), so the dual warning is *more* informative, not a bug. A
 sub-step with no `--profile` inherits the parent's profile silently (one warning
 at the parent only).
 
-Without any flag, commands default to `document 1` — equivalent to
-`current tab of front window` in single-window usage, so existing scripts
-keep working unchanged. Read-only queries (`get url`, `get title`,
-`get source`, `js`, etc.) use document-scoped access so they still return
-even when the front window has a modal file dialog sheet open (the
+**With several windows open, a command has to say which one it is for** (#287). Without a
+target flag it does nothing, fails, and lists the windows with the flags that name them.
+Commands that only read are no exception. `--profile` is enough, and so is a
+[preferred profile](#a-preferred-profile-554), which counts for the commands that accept `--profile`. For the window
+in front, whichever it is: `--window 1` (with a preferred profile, the first window of that profile). The examples of this file leave the target out.
+
+With one window, commands without a flag use `document 1`, its current tab. After `open` that is not the
+page that was opened, so for 30 minutes a command that would change the page in front, `js` among them, stops and says so, unless that page is the one that was opened last (#494). Read-only
+queries (`get url`, `get title`, `get source`, etc.) say on stderr which tab they read, and use document-scoped access, so
+with a target they still return even when the front window has a modal file dialog sheet open (the
 classic `#21` hang).
 
 ```bash
@@ -1166,11 +1352,15 @@ continues to render in the client after its AppleScript requests.
 
 `tabs`, `tab <n>`, `tab new`, and `open --new-tab` only accept `--window`,
 `--window-id`, and `--profile` because they are window-level UI operations;
-`open --new-window` accepts no targeting flag, and with `--profile` it fails
-without opening anything, because Safari cannot be told which profile a new
-window opens in (#383): use `open <url> --new-tab --profile P` to open the page
-in an existing window of that profile, or add `--allow-unscoped-window` to open
-a new window in whichever profile Safari picks. Supplying a flag that names a
+`open --new-window` accepts no targeting flag. With several windows open it needs
+`--allow-unscoped-window` (#287), and with `--profile` it fails
+without opening anything, because Safari's scripting cannot be told which profile
+a new window opens in (#383): use `open <url> --new-tab --profile P` to open the page
+in an existing window of that profile, add `--allow-unscoped-window` to open
+a new window in whichever profile Safari picks, or `--allow-hid` to open one of
+that profile through Safari's File menu (#321). The last needs Accessibility,
+brings the new window to the front, and knows the English and Traditional
+Chinese menus; it opens the page only when it can tell which window is the new one. Supplying a flag that names a
 tab (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--tab`,
 `--document`, `--tab-in-window`) is rejected with a usage error.
 
@@ -1224,7 +1414,8 @@ a window raised between two steps no longer redirects the later ones, and
 a window that closed fails the command with `No Safari document matches`
 before anything is closed, typed or captured, and so does a window that
 is still open but no longer has the tab the target named. With no
-targeting flag they act on the front window as before. One limit: once
+targeting flag they act on the front window, and only with one window
+open (#287). One limit: once
 `pdf`'s save sheet or `upload`'s file dialog is on screen, a window that
 disappears stops the script with its own message ("no further keystroke
 was sent"), not with `No Safari document matches`.
@@ -1278,8 +1469,11 @@ and default `screenshot` (no flag) use AX when Accessibility is
 granted — eliminating the silent wrong-window failure modes that
 bedevil bounds- and title-based matching (see #23 verify R1-R6 for
 the saga). Without Accessibility, `screenshot` (no flag) falls back
-to the legacy CG name-match resolver; `screenshot --window N` throws
-`accessibilityNotGranted` with grant instructions.
+to the legacy CG name-match resolver; `screenshot` with any targeting
+flag that finds its tab or window throws `accessibilityNotGranted` with grant
+instructions.
+`--element` and `--content-only` need Accessibility with and without a
+targeting flag, and the error names the flag.
 
 When `--full` is combined with AX-resolved targeting, window bounds
 read/write also go through AX (`kAXPositionAttribute` /
@@ -1287,23 +1481,24 @@ read/write also go through AX (`kAXPositionAttribute` /
 capture — eliminating the R6 cross-API mismatch where resize could
 hit a different window than the capture.
 
-Ambiguity is fail-closed: if AX bounds matching can't uniquely
-identify the requested window, the command throws `noSafariWindow`
-instead of silently guessing. Previous rounds silently fell back to
+Ambiguity is fail-closed: when several AX windows have the bounds of the
+requested one and their names do not tell them apart, the command throws
+`windowIdentityAmbiguous`; when none has them, it throws `noSafariWindow`.
+It does not guess. Previous rounds silently fell back to
 "guess by AS-index = AX-index" — R7 removes that path entirely.
 
 ```bash
 # Grant once via System Settings → Privacy & Security → Accessibility,
-# then `screenshot --window N` works for all Safari windows including
-# off-Space, unminimized, and arbitrarily-sized windows — no z-order
-# disruption, no race conditions.
+# then `screenshot --window N` captures that window by its number, without
+# bringing it to the front. What macOS gives for a minimized window, or one
+# on another Space, was not tried.
 safari-browser screenshot --window 2 background.png
 ```
 
 If you don't want to grant Accessibility, use document-scoped commands
 that don't need a CG window ID: `snapshot --url <pattern>`, `get text
---url <pattern>`, `get source --url <pattern>`, etc. — these read DOM
-content via JavaScript without crossing the window-ID boundary.
+--url <pattern>`, `get source --url <pattern>`, etc. — these read the
+page itself without crossing the window-ID boundary.
 
 `screenshot` with no targeting flag still works without Accessibility —
 it captures the current front Safari window via legacy CG name match.
@@ -1317,7 +1512,7 @@ window in the target's place.
 ```bash
 safari-browser wait <ms>                 # wait milliseconds
 safari-browser wait --for-url <pattern>  # wait for URL match
-safari-browser wait --js <expr>          # wait for JS truthy
+safari-browser wait --js <expr>          # wait for JS truthy (one expression)
 safari-browser wait --timeout <ms>       # bounds when a poll after the first may start (default 30s); the command can end later
 
 # Randomized pacing between steps (#182): one duration drawn from a Cauchy
@@ -1356,9 +1551,17 @@ safari-browser wait --js "window.loaded" --document 2
 
 ### Automatic command pacing
 
-Automatic spacing is **off by default**. Enable it in the calling environment
-to add one bounded Cauchy delay after each ordinary command, including each
-executed `exec` step:
+Automatic spacing is **off by default**. Turn it on for one command, with a flag in front of
+the command, to add one bounded Cauchy delay after it; for `exec`, after each step that runs:
+
+```bash
+safari-browser --pacing cauchy click "#next"
+safari-browser --pacing cauchy --pacing-min-ms 1500 --pacing-median-ms 4000 --pacing-max-ms 20000 exec --script steps.json
+```
+
+A step of a script can have its own, `{"cmd": "click", "args": ["#next"], "pacing": "cauchy"}` or
+`"off"`, which wins for that step. The flags are read only in front of the command, and they win
+over the variables below, which do the same for everything that runs in their environment:
 
 ```bash
 export SAFARI_BROWSER_PACING=cauchy
@@ -1383,6 +1586,10 @@ unset SAFARI_BROWSER_PACING
 | `SAFARI_BROWSER_PACING_MEDIAN_MS` | 3000 ms, strictly between the bounds |
 | `SAFARI_BROWSER_PACING_SCALE_MS` | 0.8 times the distance from the median to the nearer bound |
 
+Each has its flag: `--pacing`, `--pacing-min-ms`, `--pacing-max-ms`, `--pacing-median-ms`,
+`--pacing-scale-ms`. A number flag needs pacing to be on. When a step of a script has
+`"pacing": "cauchy"`, the numbers are checked before the first step runs.
+
 The parameters use the same distribution, representability checks, and
 nearly-fixed warning as `wait --jitter`. There is no global seed or
 `allow-long-wait` setting. When pacing is disabled, its numeric parameters are
@@ -1400,14 +1607,16 @@ Command completion and command-duration traces include the wait; MCP responses
 and buffered output can therefore arrive after it. Tab switching and new-tab
 actions are ordinary paced operations.
 
-With pacing enabled, `exec` chooses its existing subprocess-per-step path
+With pacing enabled, for the run or for one of its steps, `exec` chooses its existing subprocess-per-step path
 before sending any batch RPC. Each child still has ordinary daemon routing,
 but this mode pays per-step process/connection overhead instead of using the
-single `exec.runScript` optimization. `off` restores the original batch path.
+single `exec.runScript` optimization. With `off` for the run and no step with `"cauchy"`, the
+original batch path is used.
 No transmitted batch is retried to change its pacing mode.
 
 MCP hosts inherit pacing from their launch environment; restart a host to
-change it. The existing tool timeout includes all pacing waits and is not
+change it. `--pacing` in front of `mcp` is an error, and the tools have no option for it; a step
+of a script given to the `exec` tool can have its own. The existing tool timeout includes all pacing waits and is not
 extended automatically. Budget command execution **plus the configured maximum
 delay**, and for an `exec` batch include every eligible step. For example,
 `SAFARI_BROWSER_PACING=cauchy safari-browser mcp --timeout=90` leaves room for
@@ -1435,7 +1644,33 @@ safari-browser storage session get/set/remove/clear <key> [value]
 ```bash
 safari-browser set media dark          # force dark mode
 safari-browser set media light         # force light mode
+safari-browser config                  # the profile that commands use without --profile (--json)
 ```
+
+#### A preferred profile (#554)
+
+When Safari has windows of more than one profile, a command without a target acts on
+the window in front, whoever it belongs to. Set the profile once, and every command that
+accepts `--profile` uses it when the flag is not given:
+
+```bash
+mkdir -p ~/.config/safari-browser
+echo '{"profile": "Work"}' > ~/.config/safari-browser/config.json   # the name as `SAFARI_BROWSER_PROFILE= safari-browser documents --json` lists it
+
+SAFARI_BROWSER_PROFILE=Home safari-browser get url   # for one command, or exported for a shell or an MCP server
+SAFARI_BROWSER_PROFILE= safari-browser documents     # an empty one: every profile, whatever the file says
+```
+
+- The flag wins over the variable, and that over the file.
+- When no window belongs to the profile, or what is set cannot be used (a mistyped key, a
+  file that is no JSON), the command stops. It does not go on in another profile.
+- The steps of `exec` and `script run` keep to the profile, also those that name a tab of
+  their own.
+- `open --new-window` stops as with `--profile`: Safari picks the profile of a new window.
+- `pdf-cache get` refuses a tab, as it refuses `--profile`: it reads the cache of the default
+  profile only. `save-pdf` saves what the tab shows.
+- Looking for the windows of a profile is one more question to Safari in most commands.
+- Without a setting nothing changes, but that a `--profile` of nothing but spaces is refused.
 
 ### Debug
 
@@ -1455,7 +1690,7 @@ Long-running daemon that reuses compiled AppleScript handles and can avoid repea
 
 ```bash
 safari-browser daemon start            # fork detached, listen on Unix socket
-safari-browser daemon status           # pid, uptime, request count, last activity
+safari-browser daemon status           # pid, uptime, request count, last request
 safari-browser daemon logs             # tail daemon log
 safari-browser daemon stop             # shut down + clean socket/pid
 
@@ -1469,6 +1704,15 @@ export SAFARI_BROWSER_DAEMON=1
 SAFARI_BROWSER_NAME=alpha safari-browser daemon start
 SAFARI_BROWSER_NAME=beta  safari-browser daemon start
 ```
+
+The log stays on disk. Of each text in a result it keeps the first 256 bytes, but only the size of the second and later
+pieces of a result above 256 KB, and of the arguments, values and errors of the steps of `exec`. The code
+that was run is replaced by its size, but an error of `js` can quote a piece of it, texts in it included, and that stays
+in the result. Addresses of the form `scheme://…` lose their query, fragment and credentials there
+(`https://h.example/p?…`), because those can sign someone in, and of a `data:` or `javascript:` address only that word stays, up to the end of the line, or up to
+the quote that ends it when it stands in `"…"`: a second line of such an address is logged. (`data:` with a space, a `"`, a `<` or a `>` right behind it is taken for text and stays.) A secret that is part of a path, of an error, which has the address that you gave (`--url …`) as it is, of an address of another form (`/reset?token=…`, `mailto:…`, `about:blank#…`) or
+of the text of a page can still be in it, so look at it before you give it to someone.
+`SAFARI_BROWSER_DAEMON_LOG_FULL=1` logs everything.
 
 **Phase 1 command coverage** (routed through daemon when enabled):
 `snapshot`, `click`, `fill`, `type`, `press`, `js`, `documents`, `get url`, `get title`, `wait`, `storage`.
@@ -1487,14 +1731,16 @@ against replacement afterward.
 Ordinary daemon requests share one 15-second deadline across connection, handshake,
 transmission, and the complete response; `exec` has an explicit 60-second deadline.
 Partial bytes do not restart the clock. A connection failure, incompatible handshake,
-or unknown method before execution falls back with `[daemon fallback: <reason>]`.
+or unknown method before execution falls back with `[daemon fallback: <reason>]`, and so
+does a socket that belongs to another user.
 A daemon of another build is an incompatible handshake (#304): the CLI sends nothing and
-runs stateless. Restart the daemon with `daemon stop` and `daemon start`. From a CLI that
+runs stateless. Since #320 the two compare the binary itself, so a rebuild that changes the
+compiled code counts as another build even without a version stamp, and a build from a changed working tree can use the
+daemon that it started. A daemon from before #320 does not name its binary, and there the version stamp still decides:
+stop such a daemon once after the update. Restart the daemon with `daemon stop` and `daemon start`. From a CLI that
 includes #304, `daemon stop` and `daemon status` reach a daemon of any build whose handshake
 they can decode (an older CLI cannot stop a newer stamped daemon:
-use the newer binary, or wait for the idle timeout). A build installed with `make install`
-from a working tree with changes to tracked files is dirty and runs every command stateless
-except `daemon stop` and `daemon status`.
+use the newer binary, or wait for the idle timeout).
 Once any request bytes have been sent, a timeout, lost response, or invalid reply
 reports an **unknown execution outcome** and does not rerun the operation. The original
 operation can still finish in Safari; inspect its result before retrying. Handler
@@ -1542,6 +1788,19 @@ JSON
 safari-browser exec --script /tmp/login.json --url plaud
 ```
 
+In the code of a `js` step and in the condition of `wait --js`, `$name` is a string of JavaScript, quotes included, so the text of a page cannot become code:
+
+```json
+[
+  {"cmd": "get title", "var": "title"},
+  {"cmd": "js", "args": ["return 'Title: ' + $title"]}
+]
+```
+
+`'Title: $title'`, with the reference inside a string, is an error that says how to write it. A captured number is a string too: `Number($n) + 1`; so is a captured `false`, which counts as true: compare it, `$ok === 'true'`. As the key of an object write `{[$k]: 1}`. Code that is only `$name` is that text and does not run it. `${raw:name}` inserts the text as it is, for a script that builds code on purpose; do not use it for text that comes from a page. A condition of `wait --js` with a `$name` in it has to be an expression, not a statement such as `return …` or `…;`; a condition without `$name` is not checked for that, one with only `${raw:name}` neither. Every other argument gets the text itself.
+
+A captured text that begins with `-` would be read as an option of the step's command, so such a step stops with `valueReadAsOption` when the argument begins with the reference. Where the text may begin with `-`, a negative number for example, put `"--"` in front of the arguments that are not options: `{"cmd": "fill", "args": ["--", "#amount", "$n"]}`. For the value of an option write `--url=$v`. In the code of `js` and `wait --js`, `$name` is a string that begins with a quote, so this does not concern it; it does concern `${raw:name}` at the start of the code of a `js` step, or of the condition in `"cmd": "wait", "args": ["--js", "${raw:name}"]` or `"cmd": "wait --js"` (write `"cmd": "wait", "args": ["--js=${raw:name}"]`).
+
 Both exec paths preserve diagnostics on stderr while stdout remains a single JSON
 array. Daemon exec uses a request-local dialog gate and the internal compiled script
 runner; it does not open a nested connection to itself. Every new request gets fresh
@@ -1556,7 +1815,54 @@ restart each existing daemon namespace with `daemon stop` followed by `daemon st
 before relying on these settings: a daemon still running the older executable
 ignores the new options.
 
-Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it and reused after a check, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). The exit code is 1 when an entry has `"status": "error"`, whatever its `onError` says. Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`; no step with a `before`, an `after` or a `dialog`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its position is reused while the tab there shows the same address, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+
+A step can say what has to be true before it runs and after it ran, and the run ends when it is not (#493):
+
+```json
+{"cmd": "click", "args": ["#save"],
+ "before": {"js": "document.querySelector('#id').value", "equals": "123456"},
+ "after": {"js": "document.querySelector('.status').textContent", "equals": "Saved", "within": 10000}}
+```
+
+The CLI asks for `after` again and again until its time, in milliseconds, is over. A timer inside of the page would run slowly in a tab that nobody sees. The code runs with the target flags of the step, looked up again at each question, and what it gives has to be the same text byte for byte; only line breaks at the ends are not compared. A check that cannot be asked ends the run as well, also with `"onError": "continue"`. When the step itself fails and `onError` is `continue`, `after` is asked all the same, and the run goes on only when it holds: a click that timed out can have done its work, or not.
+
+A step can also answer the dialog that its page opens, an `alert` or a `confirm` (#493). The page stands still until then, so no later step could do it:
+
+```json
+{"cmd": "click", "args": ["#send"],
+ "dialog": {"from": "https://forms.example", "message": "確定送出？", "button": "好", "within": 10000}}
+```
+
+The button is pressed only when all three are the same as on the screen: the address in the heading of the dialog, the whole text of the page, and one button with this title. To see them, run the step once with a text that is not right, on data that may change, because the command itself does run: the error quotes the heading, the text and the buttons, each by itself. When something is different, when no dialog comes in time (`within`, in milliseconds), or when a second one follows, the run ends with `dialogNotPressed` or `dialogNotOver`, whatever `onError` says. No other dialog is answered; with `dialogNotOver` the first one was answered, or may have been, so look at the page before you run the script again. A `prompt` is never answered, because it has a field. It is for `click`, `fill`, `js`, `press` and `type`, needs the Accessibility permission, and the window has to show the tab of the step.
+
+### Scripts with a name (`script`)
+
+A script that you need a second time can have a name, a place and parameters (#493).
+
+```bash
+safari-browser script save change-date --script /tmp/steps.json --to project   # or --to global
+safari-browser script list                                                     # name, place, description, parameters
+safari-browser script show change-date
+safari-browser script run change-date --arg id=123456 --arg-env password=FORM_PASSWORD --url forms.example
+```
+
+| Place | Folder | For |
+|---|---|---|
+| project | `.safari-browser/scripts/` at the top of the repository | this project; looked at first |
+| global | `~/.config/safari-browser/scripts/` | every project of yours |
+| a plugin | `--dir "<plugin>/safari-scripts"` | the scripts that a plugin brings; with `--dir` only that folder is used |
+
+The file is what `exec` takes, or an object with a description and parameters around it:
+
+```json
+{"description": "Changes the date of a form",
+ "params": {"id": {"pattern": "[0-9]{6}", "description": "number of the form"},
+            "note": {"required": false}, "password": {"secret": true}},
+ "steps": [{"cmd": "fill", "args": ["#id", "$id"]}, {"cmd": "fill", "args": ["#pw", "$password"]}]}
+```
+
+Parameters are checked before anything touches the page, and a value is never code. A value that begins with `-` would be read as an option: write `{"cmd": "fill", "args": ["--", "#amount", "$amount"]}`; without the `--` such a run is refused before its first step. `--arg-env` takes a value from an environment variable and keeps it secret: it is in no argument of a process, the output has `(secret)` in its place, and no step of such a run goes through the daemon, which writes requests and results to its log. What a page makes of it, `%20` for a space for example, and a part of it, as in the message about a JavaScript dialog, in a `snapshot`, which shows the first 40 characters of a field, or in an address that a step shortened, are not recognised. Only the steps that `exec` can run in one process take a secret (`fill`, `type`, `js`, `press`, `click`, `storage`), so not `wait` or `snapshot`. Whoever can start `script run`, an MCP client too, can name any environment variable of its process. A `$name` belongs into `args`; in `cmd` the script is refused. Give `--arg-env` the name of the variable without a `$`; with it your shell would put the secret into the command line. The exit code is 1 when a step ended the run. A script does not press native dialogs.
 
 ### Tab ownership marker (opt-in)
 
@@ -1573,7 +1879,7 @@ safari-browser tab is-marked --url plaud && echo "tab is busy"
 safari-browser tab unmark --url plaud
 ```
 
-Marker is hardcoded zero-width characters (no caller-supplied content — security side-channel concern). Default OFF; opt-in only. Page-driven title changes during the operation surface as a stderr warning, no force-restore. v1 wires `ClickCommand` as the reference integration; broader command rollout is v2. See `openspec/specs/tab-ownership-marker/spec.md`.
+Marker is hardcoded zero-width characters (no caller-supplied content — security side-channel concern). Default OFF; opt-in only. Page-driven title changes during the operation surface as a stderr warning, no force-restore. The click goes to the tab that was marked; when that tab closes, leaves the pattern of `--url` or loads another page before the click, the command fails and nothing is clicked. v1 wires `ClickCommand` as the reference integration; broader command rollout is v2. See `openspec/specs/tab-ownership-marker/spec.md`.
 
 ## Comparison with agent-browser
 
@@ -1591,13 +1897,34 @@ Marker is hardcoded zero-width characters (no caller-supplied content — securi
 | Element discovery | CDP accessibility tree | JS DOM scan (snapshot) |
 | Parallel sessions | Isolated instances | Shared Safari (multi-tab) |
 
+## Migrating to commands that name their window (#287)
+
+| Before | Now | Migration |
+|---|---|---|
+| With several windows open, a command without a target used the one in front. | It fails, does nothing, and lists the windows. | Set a preferred profile once (`safari-browser config` shows where), or add `--profile`, `--url` or `--window-id` to each command. |
+| `open <url>`, with `--new-tab` or without, opened the page in the window in front. | It fails, also when the page is open already. | `open <url> --profile Work`, or `--new-tab --window-id <id>`. |
+| A script means the window in front, whichever it is. | It has to say so. | `--window 1`. With a preferred profile this is the first window of that profile. |
+| `open <url> --new-window` opened a window in the profile that Safari picks. | It fails. | `--new-tab --profile Work`, `--new-window --profile Work --allow-hid` (it comes to the front), or `--new-window --allow-unscoped-window`. |
+| `open <url> --new-tab --new-window` opened a window. | It fails with a usage error. | Give one of them. |
+| With one window, a command without a target asked Safari only for what it needs. | It asks first which windows there are, and fails when Safari does not answer that, as with a file sheet open. | Name a target. |
+
+## Migrating to pages that open in the background (#494)
+
+| Before | Now | Migration |
+|---|---|---|
+| `open <url>` and `tab new` made the new tab the current one and brought Safari to the front. | They make it behind the current tab, and print `--window-id <id> --tab-in-window <n>`. | `TAB=($(safari-browser open "<url>"))`, then `"${TAB[@]}"` on every command for that page, or `--url`. |
+| `open <url>`, then `click`, `fill`, `js` … without a target acted on the new page. | Those that change a page fail and name the flags, `open --replace-tab` and `wait --js` included; those that read say which tab they read. | As above. For the tab in front: `--window 1`. |
+| A script read nothing from the stdout of `open`. | It has one line, the flags. | `>/dev/null` where the line is in the way. |
+| The page had to be seen, by a person or for a screenshot of the window. | It is a hidden page behind another tab. | `--foreground`, after the person agreed. |
+| `upload` took the file dialog when Accessibility was granted. | It goes through JavaScript, up to 10 MB. | `--native` for a larger file, after the person agreed. |
+
 ## Migrating from v2.4 to v2.5 (tab-targeting-v2)
 
 Four breaking changes. Each has a simple opt-out for scripts that cannot migrate immediately.
 
 | Old behavior (v2.4) | New behavior (v2.5) | Migration |
 |---|---|---|
-| `open <url>` navigates the front window's current tab via JavaScript, regardless of whether that URL is already open elsewhere. | `open <url>` focuses the existing tab if any tab's URL exactly matches; otherwise opens a new tab. Cross-window focus uses the spatial interaction gradient (`open --focus-existing` behavior). | Need the navigate-front-tab semantics? Use `safari-browser open --replace-tab <url>`. |
+| `open <url>` navigates the front window's current tab via JavaScript, regardless of whether that URL is already open elsewhere. | `open <url>` focuses the existing tab if any tab's URL exactly matches; otherwise opens a new tab. Cross-window focus uses the spatial interaction gradient; since #494 only with `--foreground`. | Need the navigate-front-tab semantics? Use `safari-browser open --replace-tab <url>`. |
 | `js --url plaud "..."` with two matching tabs silently picks the first. | `js --url plaud "..."` with two matching tabs exits with `ambiguousWindowMatch` listing every candidate. | Need silent first-match? Add `--first-match` (emits a stderr warning enumerating all matches and the chosen one). Or target a specific tab: `--window M --tab-in-window N`. |
 | `--tab N` aliases `--document N` (global document index). | `--tab N` still works but emits a stderr deprecation warning. Will be removed in v3.0. | Rename to `--document N` for identical semantics, or rewrite as `--window M --tab-in-window N` to address a specific tab within a window. |
 | `safari-browser documents` prints one line per Safari window (each window's front tab). | Prints one line per tab across all windows. Format: `[global] <current-marker> w<window>.t<tab>  <url> — <title>`. `--json` adds `window` / `tab_in_window` / `is_current` fields. | Shell parsers counting document lines as "number of windows" must switch to grouping by the `w{N}` prefix or use `--json`. The `--document N` semantic is unchanged — it still targets the Nth tab in enumeration order. |

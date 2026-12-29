@@ -54,13 +54,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
     /// maps each targeting flag to a window index. Unlike upload / pdf
     /// / close, screenshot **does NOT** tab-switch — per the #26
     /// non-interference spec, screenshot observes without interfering.
-    /// If the resolver points at a background tab, the AX path captures
-    /// the window's current visible content (which may differ from the
-    /// targeted tab). For users who need DOM-level content of a
-    /// background tab, the `--full` flag reads page dimensions through
-    /// `doJavaScript` on the target document directly and computes a
-    /// scrolled capture — but the captured pixels are still window-
-    /// level and limited to whatever tab is foregrounded in that window.
+    /// A target that is a background tab is refused: a capture shows the tab in front, not that one.
     @OptionGroup var target: TargetOptions
 
     /// #75: `SAFARI_BROWSER_SKIP_SR_PREFLIGHT=1` skips the Screen Recording
@@ -88,9 +82,9 @@ struct ScreenshotCommand: AsyncParsableCommand {
         let window: SafariBridge.ActingWindow
         let missTarget: SafariBridge.TargetDocument
         let profile: String?
-        /// The document the page steps of `--full` / `--element` run in (`SafariBridge.pageTarget`); `nil`
-        /// when the window is named by its position.
-        let pageTarget: SafariBridge.TargetDocument?
+        /// The document the page steps of `--full` / `--element` run in (`SafariBridge.pageTarget`). It comes from the
+        /// one resolution, so `--first-match` applies to them and warns once (#233).
+        let pageTarget: SafariBridge.TargetDocument
         /// The checks each page step makes before it runs, when `pageTarget` names a tab
         /// (`SafariBridge.AnchoredStepChecks`); `nil` for a window target and by position.
         let pageChecks: SafariBridge.AnchoredStepChecks?
@@ -112,13 +106,9 @@ struct ScreenshotCommand: AsyncParsableCommand {
     /// that window and not from whatever sits in its position by then.
     ///
     /// The pin (`--window N` to the window's id, #354) is made here, after the checks in `run()` that contact no
-    /// Safari, and the pinned options are returned with the result: `--full` reads the page through them too.
-    func resolveCapture() async throws -> (target: TargetOptions, capture: CaptureTarget?) {
-        let target = try await self.target.pinWindowAtStart()
-        return (target, try await Self.resolveCaptureTarget(target))
-    }
-
-    private static func resolveCaptureTarget(_ target: TargetOptions) async throws -> CaptureTarget? {
+    /// Safari. `--full` scrolls the page and resizes its window, so it counts as a command that changes one (#494).
+    func resolveCaptureTarget() async throws -> CaptureTarget? {
+        let target = try await self.target.pinWindowAtStart(for: full ? .changes : .reads)
         let profile = target.resolveProfile()
         guard target.hasExplicitTarget || !(profile ?? "").isEmpty else { return nil }
         let named = target.resolve()
@@ -138,32 +128,35 @@ struct ScreenshotCommand: AsyncParsableCommand {
             pageChecks: resolved.anchorTabIndex == nil ? nil : SafariBridge.stepChecks(for: resolved, named: named))
     }
 
-    /// Resolve the target and find the window to capture: the resolution, then the capture resolver with the
-    /// window, the miss target and the profile that resolution produced. One function so that a test can run
-    /// the hand-over itself (with `resolve` standing in for Accessibility): which window reaches the capture
-    /// resolver is decided here (#353 verify r1).
+    /// The window that is captured, and what the page steps need. The only place that finds either: which window reaches
+    /// the capture resolver is decided here, and nothing is captured before it returns. A test runs it with `resolve`
+    /// standing in for Accessibility (#353 verify r1).
     func captureWindow(
-        session: GUISession = .live,
+        session: GUISession = .live, trusted: Bool = AXIsProcessTrusted(),
         resolve: ((SafariBridge.ActingWindow?) async throws -> (cgID: String, axWindow: AXUIElement?))? = nil
-    ) async throws -> (target: TargetOptions, capture: CaptureTarget?, cgID: String, axWindow: AXUIElement?) {
-        let resolution = try await resolveCapture()
-        let (cgID, axWindow) = try await SafariBridge.resolveWindowForCapture(
-            window: resolution.capture?.window, missTarget: resolution.capture?.missTarget,
-            profile: resolution.capture?.profile, session: session, resolve: resolve)
-        return (resolution.target, resolution.capture, cgID, axWindow)
-    }
+    ) async throws -> (capture: CaptureTarget?, cgID: String, axWindow: AXUIElement?) {
+        // #29 / #30: --content-only and --element both hard-fail
+        // without Accessibility. Check BEFORE the window is resolved
+        // so useless AX resolution doesn't run. --element flag takes
+        // precedence in the error message (most specific flag first).
+        if element != nil && !trusted {
+            throw SafariBrowserError.accessibilityRequired(flag: "--element")
+        }
+        if contentOnly && !trusted {
+            throw SafariBrowserError.accessibilityRequired(flag: "--content-only")
+        }
 
-    /// The document the page steps run in.
-    ///
-    /// - A window known by its id: the document the resolution fixed.
-    /// - No targeting flag at all: the capture is Safari's front window, and the page steps read and scroll
-    ///   that same window.
-    /// - A window named by its position (`--window N` whose id could not be read): the options, resolved again,
-    ///   as before #353.
-    static func pageTarget(capture: CaptureTarget?, options: TargetOptions) async throws -> SafariBridge.TargetDocument {
-        guard let capture else { return .frontWindow }
-        if let page = capture.pageTarget { return page }
-        return try await options.resolveProfileScoped()
+        let capture = try await resolveCaptureTarget()
+
+        // #23 verify R7: resolve both CG ID AND AX element so --full mode
+        // can do bounds operations on the SAME window we're about to
+        // capture. This eliminates the R6 F42 cross-API mismatch where
+        // CG ID came from AX but bounds resize went through AS `window N`
+        // (could be a different window).
+        let (cgID, axWindow) = try await SafariBridge.resolveWindowForCapture(
+            window: capture?.window, missTarget: capture?.missTarget, profile: capture?.profile,
+            session: session, trusted: trusted, resolve: resolve)
+        return (capture, cgID, axWindow)
     }
 
     /// Runs one page step. A step in a named tab fails in one of two ways, told apart by the number the
@@ -230,7 +223,9 @@ struct ScreenshotCommand: AsyncParsableCommand {
         warn: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
     ) async {
         do {
-            _ = try await runPageJS("window.scrollTo(\(x),\(y))", docTarget: docTarget, capture: capture)
+            _ = try await DaemonRequestContext.cleaningUp {
+                try await runPageJS("window.scrollTo(\(x),\(y))", docTarget: docTarget, capture: capture)
+            }
         } catch {
             warn("⚠️  The page's scroll position was not restored after the capture; the page may be left scrolled to the top. If the tab stopped being its window's current tab, check that the capture shows the page you meant.\n")
         }
@@ -265,38 +260,19 @@ struct ScreenshotCommand: AsyncParsableCommand {
             }
         }
 
-        // #29 / #30: --content-only and --element both hard-fail
-        // without Accessibility. Check BEFORE resolveWindowForCapture
-        // so useless AX resolution doesn't run. --element flag takes
-        // precedence in the error message (most specific flag first).
-        if element != nil && !AXIsProcessTrusted() {
-            throw SafariBrowserError.accessibilityRequired(flag: "--element")
-        }
-        if contentOnly && !AXIsProcessTrusted() {
-            throw SafariBrowserError.accessibilityRequired(flag: "--content-only")
-        }
+        let found = try await captureWindow()
+        try await capture(windowID: found.cgID, axWindow: found.axWindow, capture: found.capture)
+    }
 
-        // #354 / #353: `--window N` becomes the window's id once, here, after the checks above (none of which
-        // contacts Safari) and before the first Apple event. Everything below reads the pinned copy.
-        let (target, capture, windowID, axWindow) = try await captureWindow()
-
-        // #23 verify R7: resolve both CG ID AND AX element so --full mode
-        // can do bounds operations on the SAME window we're about to
-        // capture. This eliminates the R6 F42 cross-API mismatch where
-        // CG ID came from AX but bounds resize went through AS `window N`
-        // (could be a different window).
+    private func capture(windowID: String, axWindow: AXUIElement?, capture: CaptureTarget?) async throws {
+        // Without a flag the capture is Safari's front window, and the page steps read and scroll that same window.
+        let docTarget = capture?.pageTarget ?? .frontWindow
         // Default captures bypass the document resolver to preserve their CG
         // fallback. Probe the exact capture window after that resolution too.
         let probeKey: BlockingDialogGate.WindowKey
         if let id = Int(windowID), id > 0 { probeKey = .id(id) }
         else { probeKey = .front }
         BlockingDialogGate.shared.check(probeKey)
-
-        // JS target for dimensions / scroll state / element bounds (#353): the document the resolution
-        // fixed, by window id, so these steps act on the window being captured and not on whatever a second
-        // resolution of the options would find. With no targeting flag, or by position, the options are
-        // resolved here as before (#51: within --profile).
-        let docTarget = try await Self.pageTarget(capture: capture, options: target)
 
         if !full {
             // Simple path: capture whatever CG ID resolved. Always silent (-x).
@@ -529,9 +505,13 @@ struct ScreenshotCommand: AsyncParsableCommand {
     /// `screencapture -l 999999999`). The error message presents both
     /// hypotheses and carries the original stderr so the user can
     /// disambiguate. Unrelated failures propagate unchanged.
-    static func runCapture(windowID: String, path: String) async throws {
+    static func runCapture(
+        windowID: String, path: String,
+        run: (_ executable: String, _ arguments: [String]) async throws -> Void = { _ = try await SafariBridge.runShell($0, $1) }
+    ) async throws {
         do {
-            try await SafariBridge.runShell("/usr/sbin/screencapture", ["-x", "-l", windowID, path])
+            // By its number (`-l`) and without a sound (`-x`). A rectangle (`-R`) would show what lies over the window.
+            try await run("/usr/sbin/screencapture", ["-x", "-l", windowID, path])
         } catch {
             if isScreenRecordingDenial(errorText: "\(error)") {
                 throw SafariBrowserError.screenRecordingRequired(

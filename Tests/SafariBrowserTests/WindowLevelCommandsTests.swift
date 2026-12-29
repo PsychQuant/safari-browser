@@ -51,7 +51,7 @@ final class WindowLevelCommandsTests: XCTestCase {
         // makes the AppleScript read that match starts from, for the window it was handed.
         let result = try await fake.drive {
             try await command.captureWindow(
-                session: GUISession(readDictionary: { ["CGSSessionScreenIsLocked": false] }),
+                session: GUISession(readDictionary: { ["CGSSessionScreenIsLocked": false] }), trusted: true,
                 resolve: { window in
                     guard let window else { throw ValidationError("no explicit target") }
                     _ = try await SafariBridge.readCaptureGeometry(window: window, missTarget: .frontWindow, profile: nil)
@@ -60,10 +60,7 @@ final class WindowLevelCommandsTests: XCTestCase {
         }
         guard let capture = result.capture else { throw ValidationError("no explicit target") }
         // …then one page step of --full, in the document the resolution fixed.
-        let page = try await fake.drive { try await ScreenshotCommand.pageTarget(capture: capture, options: result.target) }
-        _ = try await fake.drive {
-            try await ScreenshotCommand.pageStep(page, capture: capture) { try await SafariBridge.doJavaScript("window.scrollTo(0,0)", target: page) }
-        }
+        _ = try await fake.drive { try await ScreenshotCommand.runPageJS("window.scrollTo(0,0)", docTarget: capture.pageTarget, capture: capture) }
         return Trace(later: fake.scripts(afterFirst: Fake.isAnchor), fake: fake)
     }
 
@@ -117,12 +114,13 @@ final class WindowLevelCommandsTests: XCTestCase {
 
         // open: the tab is found by the enumeration, and revealed in window id 6933.
         let fake = Fake()
-        let found = try await fake.drive {
-            try await OpenCommand.revealExisting(
-                url: "https://work.example/b1", warn: { _ in },
-                spaces: SafariBridge.SpaceProbe(current: { 1 }, ofWindow: { _ in 1 }))
+        try await SafariBridge.$shownSpaces.withValue({ nil }) {
+            try await fake.drive {
+                let found = try await SafariBridge.findExactMatchingTab(url: "https://work.example/b1")
+                let tab = try XCTUnwrap(found)
+                try await SafariBridge.focusExistingTab(tab.match, action: tab.action, url: "https://work.example/b1", warnWriter: { _ in })
+            }
         }
-        XCTAssertTrue(found)
         assertNamesOnly("window id 6933", in: Trace(later: fake.scripts(afterFirst: Fake.isEnumeration), fake: fake), "open")
     }
 
@@ -235,7 +233,7 @@ final class WindowLevelCommandsTests: XCTestCase {
         let shotFake = fixture()
         let shotCommand = try ScreenshotCommand.parse(flags + ["/tmp/out.png"])
         do {
-            _ = try await shotFake.drive { try await shotCommand.resolveCapture() }
+            _ = try await shotFake.drive { try await shotCommand.resolveCaptureTarget() }
             XCTFail("a tab that is not known to be current cannot be captured")
         } catch SafariBrowserError.backgroundTabNotCapturable {
             XCTAssertFalse(shotFake.scripts.contains { $0.contains("bounds of") }, shotFake.transcript)
@@ -271,7 +269,7 @@ final class WindowLevelCommandsTests: XCTestCase {
 
         let shotCommand = try ScreenshotCommand.parse(flags + ["/tmp/out.png"])
         do {
-            _ = try await closing().drive { try await shotCommand.resolveCapture() }
+            _ = try await closing().drive { try await shotCommand.resolveCaptureTarget() }
             misses.append(("screenshot", nil))
         } catch { misses.append(("screenshot", error)) }
 

@@ -77,6 +77,16 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         } catch { XCTAssertTrue(String(describing: error).contains("--allow-hid")) }
     }
 
+    /// It would be another command without the flags that name the window (#570).
+    // spectra-scenario: pdf-export / PDF export requires --allow-hid / what is suggested
+    func testNoCommandWithoutItsWindowIsSuggested() async throws {
+        let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
+        err.start()
+        do { try await PdfCommand.parse(["--profile", "Work", "$(id).pdf"]).run(); XCTFail("without --allow-hid") } catch {}
+        let said = err.stop()
+        XCTAssertTrue(said.contains("Run the same command again with --allow-hid"), said); XCTAssertFalse(said.contains("safari-browser pdf"), said)
+    }
+
     func testPreflightCountsDanglingLinkAsExistingAndRejectsDirectoryOrNUL() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -106,6 +116,7 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         XCTAssertEqual(calls.text, "")
     }
 
+    // spectra-scenario: non-interference / Initial press has an uncertain result
     func testGeneratedConfirmationControlFlowWithSyntheticOperations() async throws {
         // Execute the actual generated control flow, replacing only external
         // UI operations with pure AppleScript effects. Never address Safari.

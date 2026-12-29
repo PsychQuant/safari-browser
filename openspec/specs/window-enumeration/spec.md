@@ -8,7 +8,7 @@ Defines how the system enumerates Safari's windows and tabs in one AppleScript r
 
 ### Requirement: The window enumeration returns one structured record per window
 
-The window enumeration script SHALL return an AppleScript list with one item per Safari window, in Safari's window order. Each item SHALL be a list of exactly six elements: the window's 1-based index, its window id (an integer; `missing value` only for a window with no tabs whose id cannot be read, or when Safari itself answers `missing value`), its window name (text, or `missing value` on the same terms), the index of its current tab, the list of its tabs' URLs, and the list of its tabs' names. A window with no tabs SHALL be emitted with the same six elements, current-tab index 0 and two empty lists, so the enumeration stays dense. For a window with tabs, an id or a name that cannot be read SHALL fail the enumeration with the AppleScript error, not produce `missing value`. When Safari has no windows the script SHALL return an empty list. Tab titles, window names and URLs SHALL appear only as text values inside these lists; the script SHALL NOT join them into text with separator characters, and SHALL NOT process them character by character or replace any of their characters; comparing two whole URL lists for equality, as below, is not such processing. The script SHALL read each window's tab URLs and names with whole-window reads, re-read the URLs and compare the two reads case-sensitively, fall back to per-tab reads only when no stable whole-window read was obtained, and SHALL NOT send more Apple events than this.
+The window enumeration script SHALL return an AppleScript list with one item per Safari window, in Safari's window order. Each item SHALL be a list of exactly six elements: the window's 1-based index, its window id (an integer; `missing value` only for a window with no tabs whose id cannot be read, or when Safari itself answers `missing value`), its window name (text, or `missing value` on the same terms), the index of its current tab, the list of its tabs' URLs, and the list of its tabs' names. A window with no tabs SHALL be emitted with the same six elements, current-tab index 0 and two empty lists, so the enumeration stays dense. For a window with tabs, an id that cannot be read, or a name before the titles of one reading are there, SHALL fail the enumeration with the AppleScript error, not produce `missing value`; what a name that cannot be read after that does, "A title does not decide the profile" says. When Safari has no windows the script SHALL return an empty list. Tab titles, window names and URLs SHALL appear only as text values inside these lists; the script SHALL NOT join them into text with separator characters, and SHALL NOT process them character by character or replace any of their characters; comparing two whole URL lists, or two window names, for equality, as below, is not such processing. One reading of a window SHALL be: its name and the number of its current tab; its tab URLs and names with whole-window reads, the URLs once more and compared case-sensitively, tried twice at most, with per-tab reads only when no stable whole-window read was obtained; then its name and the number of its current tab once more. The script SHALL NOT send more Apple events for a reading than this. It makes one reading of a window, and another only as "A title does not decide the profile" says, with one count of the tabs in between and none after the last. A window whose first read of the id raised has its tabs counted by its position and, once the id is there, by the id as well, so twice before the first reading.
 
 #### Scenario: a window with three tabs
 
@@ -24,6 +24,19 @@ The window enumeration script SHALL return an AppleScript list with one item per
 
 - **WHEN** Safari has no windows
 - **THEN** the script returns `{}`
+
+#### Scenario: one reading and the next
+
+- **WHEN** a window with tabs is read
+- **THEN** its name is read twice for each reading, and its tabs are counted once before each reading, when its id is read at the first try
+
+##### Example: names and counts
+
+| The name | Readings | Reads of the name | Counts of the tabs |
+| -------- | -------- | ----------------- | ------------------ |
+| stays | 1 | 2 | 1 |
+| changes once | 2 | 4 | 2 |
+| changes every time | 3 | 6 | 3 |
 
 ---
 ### Requirement: Both execution paths produce the enumeration in AppleScript source form
@@ -68,7 +81,7 @@ The system SHALL obtain the enumeration as AppleScript source form text: strings
 ---
 ### Requirement: The enumeration decoder fails closed
 
-The system SHALL decode the enumeration text into windows and tabs only when every check below holds, and SHALL otherwise fail the command with `SafariBrowserError.windowEnumerationCorrupt(reason:kind:)` (`kind` defaults to the shape problem), without returning any window. The checks: the text parses as AppleScript source form and is a list (an empty text is not a list); every item is a list of six elements; each item's first element is an integer equal to its 1-based position; the window id is an integer or `missing value`; the window name is text or `missing value`; the current-tab index is an integer; the URL and name lists are lists of equal length whose items are text or `missing value`; a window with no tabs has current-tab index 0 and a window with tabs has a current-tab index of at least 1; no two windows report the same window id. The script produces two windows with one id only while Safari's windows change under it (a window opened or raised mid-enumeration is read at two positions); that state SHALL fail the command too, with an error that says the windows changed while they were read and to run the command again. This check catches a window read at two positions; it does not catch a window raised between the read of its own id and the reads of its tabs, which pairs that id with the tabs of the window then at its position (the reads keep the order they had before this requirement). A window id that is a real number (osascript writes `3.5` or `5.36870912E+8`, the daemon conversion `«class doub»`; an id of 2^29 or more arrives as one) SHALL fail with an error that names the AppleScript integer limit as the likely cause and SHALL NOT suggest that running the command again helps; this applies to real numbers only, and SHALL NOT be extended to other kinds by resemblance. A window id that is any other non-integer kind (a boolean, raw data, a class, text or a list) is a shape problem. Every rejection other than these two SHALL say the list could not be read, to run the command again, and to report it if it keeps failing. A window with tabs whose current-tab index is above its tab count (a tab opened and made current between the two reads) SHALL be listed with all its tabs and no tab current; its current-tab index SHALL NOT be taken to be tab 1. `missing value` SHALL decode to an empty URL, title or window name and to no window id. The error's reason SHALL name only positions, counts and kinds of value, and SHALL NOT contain any text from the enumeration's strings or atoms.
+The system SHALL decode the enumeration text into windows and tabs only when every check below holds, and SHALL otherwise fail the command with `SafariBrowserError.windowEnumerationCorrupt(reason:kind:)` (`kind` defaults to the shape problem), without returning any window. The checks: the text parses as AppleScript source form and is a list (an empty text is not a list); every item is a list of six elements; each item's first element is an integer equal to its 1-based position; the window id is an integer or `missing value`; the window name is text or `missing value`; the current-tab index is an integer; the URL and name lists are lists of equal length whose items are text or `missing value`; a window with no tabs has current-tab index 0 and a window with tabs has a current-tab index of at least 1; no two windows report the same window id. The script produces two windows with one id only while Safari's windows change under it (a window opened or raised mid-enumeration is read at two positions); that state SHALL fail the command too, with an error that says the windows changed while they were read and to run the command again. This check catches only a window whose id is read at two positions. The enumeration reads each window's id first and names the window by that id in every later read, so the name (and so the profile), current tab and tabs of a record with an id come from the window with that id (safari-browser#379). The record's position is the window's place when its id was read; a window raised after that leaves the positions stale, so a caller that acts on a position can reach another window. A window raised or opened while the list is read can also be read twice (caught by this check) or, when a window opened, leave the last window unread (not caught). A record without an id (Safari answered `missing value` for the id, or the id of a window with no tabs could not be read) is read by its position, so its fields, its name and profile included, can come from two windows. A window id that is a real number (osascript writes `3.5` or `5.36870912E+8`, the daemon conversion `«class doub»`; an id of 2^29 or more arrives as one) SHALL fail with an error that names the AppleScript integer limit as the likely cause and SHALL NOT suggest that running the command again helps; this applies to real numbers only, and SHALL NOT be extended to other kinds by resemblance. A window id that is any other non-integer kind (a boolean, raw data, a class, text or a list) is a shape problem. Every rejection other than these two SHALL say the list could not be read, to run the command again, and to report it if it keeps failing. A window with tabs whose current-tab index is above its tab count (a tab opened and made current between the two reads) SHALL be listed with all its tabs and no tab current; its current-tab index SHALL NOT be taken to be tab 1. `missing value` SHALL decode to an empty URL, title or window name and to no window id. The error's reason SHALL name only positions, counts and kinds of value, and SHALL NOT contain any text from the enumeration's strings or atoms.
 
 #### Scenario: an empty text is not "no windows"
 
@@ -101,6 +114,12 @@ The system SHALL decode the enumeration text into windows and tabs only when eve
 - **AND** `screenshot` naming that tab refuses with `backgroundTabNotCapturable` (v2.9.0 captured the window, which showed the newly opened tab)
 - **AND** document-scoped JavaScript commands, which do not read the window's current-tab index, behave as before
 
+##### Example: close
+
+- **GIVEN** window 101 with two tabs and current-tab index 3
+- **WHEN** `close --window-id 101 --tab-in-window 1` runs
+- **THEN** tab 1 is closed where it is, and no script changes the current tab
+
 #### Scenario: a current-tab index below 1 on a window with tabs
 
 - **WHEN** a window's record has two tabs and current-tab index 0
@@ -126,12 +145,18 @@ Window id 5822 is listed with two tabs and current-tab index 3. Each command nam
 ---
 ### Requirement: Page text cannot forge enumeration rows
 
-The rows and window ids the system derives from the enumeration SHALL depend only on the enumeration's structure, never on the characters inside tab titles, window names or URLs. Profiles are the exception this requirement does not close: a window's profile is parsed from its window name, which carries the page title. A default-profile window's name is its page title, so a title can claim a profile; and in a named-profile window, a title that starts with a combining mark (U+0301, for example) merges with the space that ends the ` — ` separator, so the separator after the profile name is not found, the profile is read up to a later ` — ` in the title or is none, and the window leaves its own profile. Both are tracked in #364. `documents --json` SHALL keep its keys and row shape. The decoded title, URL and window name SHALL hold the characters Safari returned, and `--json` SHALL print them as they are, except that an unpaired UTF-16 surrogate SHALL be dropped together with the characters after it up to the next `"` or `\` in that string, identically on both execution paths (the rule of the requirement "Both execution paths produce the enumeration in AppleScript source form"). Safari cuts `name of tab` at 1000 UTF-16 units without regard to surrogate pairs, so a title ending in an emoji can arrive with an unpaired high surrogate; such a tab SHALL stay listed with its URL, and its window SHALL keep its window id.
+The rows and window ids the system derives from the enumeration SHALL depend only on the enumeration's structure, never on the characters inside tab titles, window names or URLs. The profile of a window is derived from its name and the title of its current tab (requirement "A title does not decide the profile"). This SHALL NOT change the keys or the row shape of `documents --json` (the key `visibility` on every row is of the capability `page-visibility`). The decoded title, URL and window name SHALL hold the characters Safari returned, and `--json` SHALL print them as they are, except that an unpaired UTF-16 surrogate SHALL be dropped together with the characters after it up to the next `"` or `\` in that string, identically on both execution paths (the rule of the requirement "Both execution paths produce the enumeration in AppleScript source form"). Safari cuts `name of tab` at 1000 UTF-16 units without regard to surrogate pairs, so a title ending in an emoji can arrive with an unpaired high surrogate; such a tab SHALL stay listed with its URL, and its window SHALL keep its window id.
 
 #### Scenario: a title that holds a forged record
 
 - **WHEN** the current tab of a window of a named profile, with three tabs, has a title holding U+001E, a record for tab 99 of window 1 with a URL on another host, and U+001E again
 - **THEN** the enumeration yields exactly three tabs for that window, the decoded title holds those characters unchanged, and the window keeps its own profile and window id
+
+##### Example: the row of documents --json
+
+- **GIVEN** one tab whose title holds U+001E and a record for another tab
+- **WHEN** the rows of `documents --json` are made
+- **THEN** there is one row, with that title unchanged and the keys `blocking_dialog`, `index`, `is_current`, `profile`, `tab_in_window`, `title`, `url`, `visibility`, `window` and `window_id`
 
 #### Scenario: a title cut inside a surrogate pair
 
@@ -144,3 +169,81 @@ The rows and window ids the system derives from the enumeration SHALL depend onl
 
 - **WHEN** `documents` prints a title in text mode (`tabs` reads its titles with its own per-tab reads, not from this enumeration)
 - **THEN** this requirement makes no claim about how control characters in it are shown; the document-listing requirement "List all Safari documents" and the tab-management requirement "List all tabs" say how text mode escapes them (#369)
+
+---
+### Requirement: A title does not decide the profile
+
+Safari names a window of a named profile `<profile> — <title of its current tab>`. A window of the default profile has the title alone, or the name of that profile in front as well; which of the two Safari writes was not checked, and both are read right. The system SHALL take the title of the current tab off the end of the window name to find the profile, and SHALL compare Unicode scalars: a name that equals the title gives no profile, and a name that ends with ` — ` and the title gives what is in front of that, or no profile when nothing is. The name and the title are read one after the other. So the name and the number of the current tab SHALL be read before the titles, and again after them. When one of them changed (compared case-sensitively), the window SHALL be read again, with its tabs counted again, three times in all at most: the page changed its title, another tab came to the front, or the tabs were moved. Once the name, the number and the titles of one reading are there, they SHALL stay when a later read of the window fails, the second look at the name of that reading included, or when the window has no tab any more: it may be gone by then. An error before that fails the listing. When the window that is gone was not the last one in Safari's order, the windows behind it move up, and the read of the last position fails the listing: it SHALL NOT go on, because one of them would be left out. The name and the title can still fail to fit: the name changed in every reading, the window was gone before it could be read again, or Safari cut one of them. Then a title that holds ` — ` SHALL give no profile, because it could be all of the name, and for any other title, and for a window with no current tab, the profile SHALL be what is in front of the first ` — ` of the name.
+
+What stays open is a name or a place that changes and changes back within one reading, a window that changed in all three readings or that changed and was gone, and a window without a current tab, whose name alone is read. A name of a profile that holds ` — ` itself is read whole when the name and the title fit, and is cut at its first ` — ` when they do not, or is no profile when the title holds ` — ` as well; `--profile` SHALL take it.
+
+#### Scenario: A title does not decide the profile
+
+- **WHEN** the windows are listed
+- **THEN** a window has the profile that Safari put in front of the title, whatever the title is, when the two fit
+
+##### Example: names and titles
+
+| Window name | Title of the current tab | Profile |
+| ----------- | ------------------------ | ------- |
+| `Work — Inbox` | `Work — Inbox` | none |
+| `Work — Inbox` | `Inbox` | `Work` |
+| `Work — Project — Q1` | `Project — Q1` | `Work` |
+| `Work — Home — x` | `Home — x` | `Work` |
+| `Work — ` and a title that starts with U+0301 or U+20DD | that title | `Work` |
+| `Work — ` | empty | `Work` |
+| `Just a title` | `Just a title` | none |
+| ` — x` | `x` | none |
+
+##### Example: the name and the title do not fit
+
+| Window name | Title of the current tab | Profile |
+| ----------- | ------------------------ | ------- |
+| `Work — (1) Inbox` | `Inbox` | `Work` |
+| `Work — a` | `Work — b` | none |
+| `Work — b` | `Work — ` and a text that starts with U+0301 | none |
+| `Work — Inbox` | no tab is the current one, or no tab at all | `Work` |
+| `No separator` | `y` | none |
+
+##### Example: the title or the tab changes while it is read
+
+| Name before | Titles, and the current one | Name after | Profile |
+| ----------- | --------------------------- | ---------- | ------- |
+| `Work — Inbox — Gmail` | `Gmail` | `Work — Gmail` | `Work` |
+| `Work — Mail (1) — Inbox` | `Mail (2) — Inbox` | `Work — Mail (2) — Inbox` | `Work` |
+| `Work — x` | `x` | `x` | none |
+| `Work — a` | `Work — a` and `b`, the second | `b` | none |
+
+- **WHEN** the names after stay as they are
+- **THEN** the window is read a second time and has the profile of the last column
+
+##### Example: the current tab is moved
+
+- **GIVEN** the window `Work — Inbox — Gmail`, whose first tab, titled `Inbox — Gmail`, is the current one
+- **WHEN** it is dragged behind a tab titled `Gmail` after its number was read and before the titles are
+- **THEN** the window is read again, and its profile is `Work`, not `Work — Inbox`
+
+##### Example: the window closes while it is read again
+
+- **GIVEN** a window, the last one or the only one, whose name changed during the first reading
+- **WHEN** it is gone at the second look at the name, at the start of the second reading or at its end, or has no tab any more
+- **THEN** it is listed with the tabs, the titles and the profile of the last reading whose titles were read
+- **AND** when it is gone before the titles of the first reading are read, the listing fails with Safari's error
+
+##### Example: a window that is not the last one closes
+
+- **GIVEN** two windows, and the name of the first one changed during its first reading
+- **WHEN** the first one is gone at the second look at its name
+- **THEN** the second one is at the first position then, the read of the second position fails, and the listing fails with Safari's error
+
+##### Example: a profile with a dash in its name
+
+- **GIVEN** the windows `R&D — Inbox` and `R&D — Lab — Inbox`, each with a page titled `Inbox` at an address that holds `page.example`
+- **WHEN** a command is given `--url page.example --profile "R&D — Lab"`
+- **THEN** it acts on the second window
+
+##### Example: the window is not a candidate
+
+- **GIVEN** a window of the default profile with a page titled `Work — Inbox`, and a window of the profile `Work` with a page titled `Inbox`, both at addresses that hold `page.example`
+- **WHEN** a command is given `--url page.example --profile Work`
+- **THEN** it acts on the second window

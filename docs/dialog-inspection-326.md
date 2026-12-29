@@ -1,0 +1,130 @@
+# Scoped dialog inspection (#326)
+
+## What is established
+
+The change starts from main `ad317f9`. The global scanner shares one deadline
+across all windows and requires a complete scan before accepting one candidate.
+An unreadable unrelated native tree therefore prevents dismissal of an otherwise
+readable confirm. The regression fixture reproduces this and the scoped path
+avoids it without weakening completeness inside the selected window.
+
+Issue #326 also reports a visible Safari 27.2 card with no corresponding System
+Events sheet or named button. That observation does **not** establish where the
+native AXUIElement tree exposes the card, or whether it exposes it at all. This
+change does not claim to fix a card that is not exposed at all. None was met in the
+native acceptance of 2026-12-24 (below).
+
+A later note on the issue (2026-12-20, macOS 27.4) answers part of this: a direct
+AXUIElement walk found the card's button under
+`AXWindow/AXSplitGroup/AXTabGroup/AXGroup`, and pressing it worked. The entry probe
+of `js` had found the same dialog, while `dialog list` refused because other windows
+were not read within the budget. That refusal is what the scope here avoids. The
+commands were run on such cards on 2026-12-24 (below).
+
+PR #200 remains open and changes the entry probe's viewport classification and
+attribute reads. It is not incorporated here. The current global scanner still
+excludes AXWebArea descendants, preventing web ARIA dialogs from supplying native
+confirmation buttons. Root AXDialog / AXSystemDialog candidates remain
+conservative candidates; a root with no buttons is not guessed to be harmless.
+
+## Commands and limits
+
+```sh
+safari-browser dialog list --window-id 42
+safari-browser dialog dismiss --window-id 42 --button '好'
+```
+
+Use an observed stable Safari ID, not z-order or a window index. The
+`blocking_dialog.window_id` field of `documents --json` can supply this identity whenever it is not `null`, also for a window whose own inspection was incomplete. A caller that already owns
+a native target can use its known stable ID. No identity fallback is performed.
+
+For a caller-bound message, the existing paired expectation also selects scope:
+
+```sh
+safari-browser dialog dismiss --expect-window-id 42 \
+  --expect-message '新增這筆資料。確定嗎？' --button '好'
+```
+
+The message above is illustrative: pass the actual raw message, including any
+Safari heading, not a guess copied from a screenshot. Rendered terminal fields
+can be escaped/truncated, so do not treat them as a lossless raw-message API.
+
+All bounded window identities must be readable, positive and unique. Only the
+selected native tree is then traversed, and its ID is rechecked after traversal.
+Other windows' role/subrole/children reads consume no traversal budget in this
+mode. Window enumeration or ID timeouts still refuse; they are not treated as
+successful target selection. A missing target is incomplete, never "no dialog".
+
+Without a scope flag the complete global scan and global ambiguity rule remain.
+With a scope flag ambiguity is evaluated inside that window. Both modes bind the
+press to the initial observation's ID and re-read the message and ordered buttons
+synchronously. Changed content, missing/duplicate names, incomplete details,
+session/deadline failure and multiple target candidates cannot authorize AXPress.
+AXPress and preceding AX reads are not an atomic transaction; this does not claim
+to eliminate every possible UI race or distinguish identical replacement dialogs
+inside the same window.
+
+Without a scope `dialog list` prints on stdout what it did: no window ID is printed, and no
+scoped dismissal is suggested, because that would drop the check that no other window
+has a dialog. A no-candidate result now adds a note on stderr that Safari does not
+expose every dialog. After a press whose result could not be read, `dialog dismiss` now
+says to look at Safari instead of running `dialog list`. A visible but unexposed card requires manual handling; do not
+replay the save/click, repeatedly retry the same scan, guess Return, or click by
+coordinates. No fallback action was added.
+
+## Verification on macOS
+
+The branch was merged with `main` on 2026-12-23, with #333 (a window with a toolbar or
+a tab bar is not a dialog itself, which holds for the selected window too). The full
+unit suite passes on macOS 27; its tests run both commands with `--window-id` against
+simulated windows.
+
+## Verification performed in Linux
+
+- Scope-branch mutation: replacing the scoped branch condition with `false`
+  caused `testUnrelatedUnreadableWindowDoesNotBlockExplicitTarget` to fail four
+  assertions, including no press occurring. Restoring it passed the same case.
+- `python3 Tests/current-dialog-harness-test.py`: **10 tests passed**. The live
+  harness now uses `dialog list --window-id` before its existing exact-message,
+  stable-ID guarded cancellation and checks that its handler ran once.
+- Swift parser check on changed Swift files and `git diff --check`: passed.
+- Spectra validation: passed; analyzer reported no Critical/Warning findings
+  (three optional example suggestions).
+
+Other attempted checks, not passes:
+
+- `make test`: the downloaded Linux Swift runtime terminated with SIGILL. The cause was
+  not established.
+- Direct full-project `swift test -j 1`: compilation fails with `no such module
+  'Darwin'` on Linux.
+- `Tests/dialog-harness-test.py`: 14/16 passed; the two failures were
+  `test_known_existing_dialog_remains_environment_skip` and
+  `test_locked_session_skips_before_browser_calls`, both blocked by the existing
+  harness's absolute `/usr/bin/uuidgen` dependency, absent in this environment.
+- `Tests/background-dialog-harness-test.py`: 24/25 passed; the `inherit` subcase of
+  `test_group_preflight_accepts_inheritance_and_refuses_escape_or_no_child`
+  could not observe a directly nested wait process in this environment.
+
+## Native acceptance, 2026-12-24
+
+macOS 27.4, Safari 27.4, Traditional Chinese, a debug build of `1ea2f39`, about 114
+tabs in 9 windows. Only windows that the check opened itself were touched.
+
+1. `Tests/e2e-current-dialog.py` passed (cancelling). Its window was opened with
+   `open --new-window --profile P --allow-hid`: `make new document` takes the profile
+   that Safari chooses, which can be somebody else's.
+2. Two windows with a `window.confirm` each: `dialog list --window-id` showed only the
+   dialog of its window, and `dialog dismiss --window-id --button 好` pressed it, first
+   in the inactive window and then in the front one. Each handler ran once and answered
+   `true`; pressing the first left the second open.
+3. An unrelated root appeared in both runs: `AXWindow/AXDialog`, no title, one button,
+   gone a few seconds later. The commands without `--window-id` refused with three
+   candidates and pressed nothing; the scoped ones were not affected.
+4. The card is at `AXWindow/AXStandardWindow > AXSplitGroup > AXTabGroup >
+   AXGroup/AXDialog`: an `AXStaticText` with the origin, an `AXTextArea` inside an
+   `AXScrollArea` with the message, and one `AXButton` for each button, with `AXPress`.
+   The group has no `AXModal` attribute.
+5. A card that is not exposed did not occur, so nothing is known about one. Stop
+   automatic actions there and leave it to the person.
+
+While any window has a dialog, JavaScript sent to another window gets no answer (#489).

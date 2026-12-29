@@ -28,16 +28,21 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// Steps that use the exec-level arguments then get exactly that value (the id with its profile check, or
     /// the position if the id could not be read) and make no attempt of their own, so a read that succeeds
     /// later cannot move them to a window the marker was not wrapped on.
-    init(sharedTarget: TargetOptions? = nil) {
+    init(sharedTarget: TargetOptions? = nil, tellsOfSeveralMatches: Bool = false) {
         sharedWindowPin = SharedWindowPin(settled: sharedTarget)
+        self.tellsOfSeveralMatches = tellsOfSeveralMatches
     }
+
+    /// #493: whether `--first-match` says that several tabs match, as the command of the step does. A whole script in the
+    /// daemon does not (document-targeting).
+    private let tellsOfSeveralMatches: Bool
 
     /// Only a `--url` target (any matcher form) is effectively reused: it
     /// resolves to a tab that can be re-checked by its URL, while
     /// `verifyResolvedTab` refuses any target with nothing to check by
     /// (`--document N`, positional flags, `--profile` alone), so those are
     /// resolved afresh every step. Each reuse first checks that the tab still
-    /// shows a URL the pattern accepts; if not, the cache is dropped and the
+    /// shows the whole address it showed when it was resolved (#241); if not, the cache is dropped and the
     /// target is resolved afresh, as each step of the subprocess path does
     /// for itself — so a navigated, moved or closed tab gives the same
     /// found / not-found outcome on both paths (verify R1: get steps used to
@@ -66,11 +71,11 @@ struct InProcessStepDispatcher: StepDispatcher {
 
         private static func key(_ args: [String]) -> [UInt8] { Array(args.joined(separator: "\u{0}").utf8) }
 
-        func options(for args: [String], _ target: TargetOptions) async throws -> TargetOptions {
+        func options(for args: [String], _ target: TargetOptions, note: ((String) -> Void)? = nil) async throws -> TargetOptions {
             let key = Self.key(args)
             if let hit = lock.withLock({ cached.flatMap { $0.key == key ? $0.options : nil } }) { return hit }
             guard target.window != nil || target.awaitsProfileCheckAtStart else { return target }
-            let result = try await target.pinWindowAtStart()
+            let result = try await target.pinWindowAtStart(for: .stepsDecide, note: note)
             lock.withLock { cached = (key, result) }
             return result
         }
@@ -83,12 +88,17 @@ struct InProcessStepDispatcher: StepDispatcher {
         /// the JavaScript it embeds tell them apart. Within one run the exec-level arguments never change,
         /// so this is a guard against serving one spelling's resolution for another, not a path a real
         /// run takes; a spurious miss is the worst it can cost.
-        private var cached: (args: [[UInt8]], target: SafariBridge.TargetDocument)?
+        /// `shown` is the target with the address its tab showed then, whole, in the place of the pattern (#241):
+        /// another tab that the pattern accepts too does not pass for the resolved one.
+        private var cached: (args: [[UInt8]], target: SafariBridge.TargetDocument, shown: SafariBridge.TargetDocument)?
+        /// The tab found last. It is not used again; it stays when a look finds nothing, so that the next tab can be compared with it.
+        private var last: (args: [[UInt8]], window: Int, tab: Int, address: String)?
 
         func resolve(
             args: [String],
             verify: (SafariBridge.TargetDocument) async throws -> Bool = SafariBridge.verifyResolvedTab,
-            _ resolver: () async throws -> SafariBridge.TargetDocument
+            firstMatchNote: ((String) -> Void)? = nil,
+            _ resolver: () async throws -> (target: SafariBridge.TargetDocument, address: String?)
         ) async throws -> SafariBridge.TargetDocument {
             // A cancelled request starts no resolution and dispatches no step
             // (verify R6, R7): cancellation is cooperative, so it is checked on
@@ -103,7 +113,7 @@ struct InProcessStepDispatcher: StepDispatcher {
                 // this reset and leave every later step failing.
                 let verified: Bool
                 do {
-                    verified = try await verify(hit.target)
+                    verified = try await verify(hit.shown)
                 } catch {
                     if error is CancellationError { throw CancellationError() }
                     verified = false
@@ -112,11 +122,24 @@ struct InProcessStepDispatcher: StepDispatcher {
                 if verified { return hit.target }
                 lock.withLock { cached = nil }
             }
-            let target = try await resolver()
+            let (target, address) = try await resolver()
             // A request cancelled while it resolved caches and dispatches nothing
             // (verify R7, Codex).
             try Task.checkCancellation()
-            lock.withLock { cached = (key, target) }
+            if case .resolvedTab(let window, let tab, _, _) = target, let address {
+                // --first-match takes one of several tabs without an error. Another address is the only sign that it is
+                // another tab: a tab that opened a page shows one too, and a tab that only moved does not. The note names
+                // no address, because a page chooses it.
+                if let last = lock.withLock({ last }), last.args == key, last.address != address {
+                    firstMatchNote?("note: --first-match: the first match now shows another address than before, so it can be another tab. The next steps use tab \(tab) of window id \(window); before it was tab \(last.tab) of window id \(last.window).\n")
+                }
+                lock.withLock { last = (key, window, tab, address) }
+            }
+            if case .resolvedTab(let window, let tab, .some, let profile) = target, let address {
+                let shown = SafariBridge.TargetDocument.resolvedTab(
+                    windowID: window, tabInWindow: tab, rematch: .exact(address), profile: profile)
+                lock.withLock { cached = (key, target, shown) }
+            }
             return target
         }
     }
@@ -128,6 +151,16 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// (`perform` / `StorageScripts`): `click`, `fill`, `type`, `press` and the `storage` subcommands.
     /// `wait` (a polling loop with its own timeout) and `snapshot` (chunked reads and options) are not
     /// here: a script that has one still runs as one child process per step.
+    /// #494: whether a step of this path changes the page, or runs the caller's code in it.
+    static func changesThePage(cmd: String, args: [String]) -> Bool {
+        let words = cmd.split(separator: " ").map(String.init) + args // `storage local` can have its verb in `args`
+        return switch words[0] {
+        case "js", "click", "fill", "type", "press": true
+        case "storage": words.count < 3 || words[2] != "get"
+        default: false
+        }
+    }
+
     static let supportedCommands: Set<String> = [
         "js",
         "documents",
@@ -162,7 +195,10 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// or misread while a child process running the CLI command honours or rejects it. A step
     /// outside this closed list of shapes is run by a child process, and so is the whole script
     /// (the client pre-flights with this; the dispatcher enforces it too, before resolving).
-    static func runsInProcess(cmd: String, args: [String]) -> Bool {
+    ///
+    /// `text` is what a script wrote behind `--`: arguments that are no options, whatever they begin with (#493). Only a
+    /// caller that has taken the `--` out gives them; a step that still has one is not of these shapes.
+    static func runsInProcess(cmd: String, args: [String], text: [String] = []) -> Bool {
         guard supportedCommands.contains(cmd) else { return false }
         // A target flag needs a value that is not another option: a child's parser reads
         // `--url --first-match` as a flag missing its value, while `stripTargetFlags` here would
@@ -178,24 +214,25 @@ struct InProcessStepDispatcher: StepDispatcher {
         }
         let hasTargetFlag = args.contains { TargetOptions.targetFlagNames.contains($0) }
         if args.contains("--first-match"), !hasTargetFlag { return false }
-        let rest = stripTargetFlags(args)
+        let front = stripTargetFlags(args), rest = front + text
+        let hasNoOption = !front.contains { $0.hasPrefix("-") }
         switch cmd {
         case "js":
             // Exactly the code; text that starts like an option is misread by a child's parser.
-            return rest.count == 1 && !rest[0].hasPrefix("-")
+            return rest.count == 1 && hasNoOption
         case "documents":
             // In-process is always JSON, and so is a `documents` child under exec (#220).
             return rest.isEmpty || rest == ["--json"]
         case "press":
             // As below, and the key must have a name: an empty key or one made only of `+` is reported
             // by the CLI command's own error, so a child process runs it.
-            return rest.count == 1 && !rest[0].hasPrefix("-") && rest[0].contains { $0 != "+" }
+            return rest.count == 1 && hasNoOption && rest[0].contains { $0 != "+" }
         case "click", "storage local get", "storage local remove",
              "storage session get", "storage session remove":
             // Exactly one positional; a value that starts like an option is misread by a child's parser (#219).
-            return rest.count == 1 && !rest[0].hasPrefix("-")
+            return rest.count == 1 && hasNoOption
         case "fill", "type", "storage local set", "storage session set":
-            return rest.count == 2 && !rest[0].hasPrefix("-") && !rest[1].hasPrefix("-")
+            return rest.count == 2 && hasNoOption
         default:
             return rest.isEmpty
         }
@@ -206,23 +243,27 @@ struct InProcessStepDispatcher: StepDispatcher {
         args: [String],
         sharedTargetArgs: [String]
     ) async throws -> String {
+        try await dispatch(cmd: cmd, args: args, text: [], sharedTargetArgs: sharedTargetArgs)
+    }
+
+    func dispatch(cmd: String, args: [String], text: [String], sharedTargetArgs: [String]) async throws -> String {
         // Cancelled before the step starts: nothing is resolved or dispatched for it.
         try Task.checkCancellation()
         BlockingDialogGate.shared.beginCommand()
         // #226: a `js` step is one logical `js` command, which `JSCommand` runs inside a single-probe
         // allowance (#181): at most one real dialog probe, and a timeout reports the original error
-        // instead of a second inspection. This path does not go through `JSCommand`, so the same
-        // allowance is opened here, per step (`beginCommand` above already gives each step its own
+        // instead of a second inspection. That allowance is around the resolution of the target too, so it
+        // is opened here, per step (`beginCommand` above already gives each step its own
         // evidence and budget). The other in-process commands never had it as their own processes.
         if cmd == "js" {
             return try await BlockingDialogGate.withSingleProbe {
-                try await self.runStep(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs)
+                try await self.runStep(cmd: cmd, args: args, text: text, sharedTargetArgs: sharedTargetArgs)
             }
         }
-        return try await runStep(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs)
+        return try await runStep(cmd: cmd, args: args, text: text, sharedTargetArgs: sharedTargetArgs)
     }
 
-    private func runStep(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
+    private func runStep(cmd: String, args: [String], text: [String], sharedTargetArgs: [String]) async throws -> String {
 
         // Reconstruct the per-step target. If the step has its own
         // target flags, those override; otherwise use the shared exec
@@ -232,12 +273,12 @@ struct InProcessStepDispatcher: StepDispatcher {
         let effectiveTargetArgs = stepHasTargetFlag
             ? Self.extractTargetArgs(args)
             : sharedTargetArgs
-        let cmdArgs = Self.stripTargetFlags(args)
+        let cmdArgs = Self.stripTargetFlags(args) + text
 
         // A step that cannot run in-process must not pay for a resolution
         // first, nor report a resolution error instead of its own (verify R2).
         guard Self.supportedCommands.contains(cmd) else { throw ScriptDispatchError.unsupportedInExec(cmd) }
-        guard Self.runsInProcess(cmd: cmd, args: args) else {
+        guard Self.runsInProcess(cmd: cmd, args: args, text: text) else {
             throw ScriptDispatchError.unsupportedArguments(cmd)
         }
 
@@ -254,14 +295,21 @@ struct InProcessStepDispatcher: StepDispatcher {
         // and an id under `--profile` is checked against it, because arguments from another process are not
         // proof of the profile.
         let resolveConcrete = { (options: TargetOptions) in
-            try await SafariBridge.resolveToConcreteTarget(
+            try await SafariBridge.resolveWithAddress(
                 options.resolve(), firstMatch: options.firstMatch,
-                warnWriter: nil, profile: options.resolveProfile())
+                warnWriter: tellsOfSeveralMatches ? { DaemonRequestContext.current?.emit($0) } : nil, profile: options.resolveProfile())
+        }
+        // #494: a step that names no tab, in a run that names none either. A subprocess step asks for itself.
+        if cmd != "documents" {
+            try await BackgroundTabs.check(target, for: Self.changesThePage(cmd: cmd, args: cmdArgs) ? .changes : .reads,
+                                           warn: { DaemonRequestContext.current?.emit($0) })
         }
         let resolved = cmd == "documents" ? target.resolve()
-            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart())
-            : try await sharedResolution.resolve(args: effectiveTargetArgs, {
-                try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target))
+            // `js` looks its window up once, so the note that it is looked up at each step is not for it (#283).
+            : stepHasTargetFlag ? try await resolveConcrete(target.pinWindowAtStart(for: .stepsDecide, note: cmd == "js" ? { _ in } : nil)).target
+            : try await sharedResolution.resolve(args: effectiveTargetArgs, firstMatchNote: target.firstMatch ? { DaemonRequestContext.current?.emit($0) } : nil, {
+                // A dispatcher for one step (that of a step with a secret) settles it for this step alone.
+                try await resolveConcrete(sharedWindowPin.options(for: effectiveTargetArgs, target, note: cmd == "js" && tellsOfSeveralMatches ? { _ in } : nil))
             })
         // A step with its own target flags resolves outside the shared object, and a resolver that
         // finishes after the request was cancelled still returns a target: check again before the
@@ -275,12 +323,18 @@ struct InProcessStepDispatcher: StepDispatcher {
             guard let code = cmdArgs.first else {
                 throw ScriptDispatchError.unsupportedArguments(cmd)
             }
-            return try await SafariBridge.doJavaScript(
-                code,
-                target: resolved,
-                firstMatch: target.firstMatch,
-                warnWriter: nil
-            )
+            // As the command runs it (#283): Safari takes a bare script for a program, where `return` is an error, and it
+            // answers an error with nothing. `resolved` was checked against a `--profile` when it was settled.
+            let say: @Sendable (String) -> Void = { DaemonRequestContext.current?.emit($0) }
+            let given = (target: target.resolve(), profile: target.resolveProfile()), tellOfTheOther = tellsOfSeveralMatches ? say : nil
+            let value = try await JSCommand.$note.withValue(say) {
+                try await PageVisibilityWatch.$warn.withValue(say) {
+                    try await PageVisibilityWatch.reading {
+                        try await JSCommand.value(of: code, in: resolved, given: given, firstMatch: target.firstMatch, warnWriter: tellOfTheOther)
+                    }
+                }
+            }
+            return (value ?? "").trimmingCharacters(in: .newlines)   // as from a process of its own
 
         case "click":
             guard cmdArgs.count == 1 else { throw ScriptDispatchError.unsupportedArguments(cmd) }
@@ -323,9 +377,12 @@ struct InProcessStepDispatcher: StepDispatcher {
             case ("clear", 0): script = StorageScripts.clear(area)
             default: throw ScriptDispatchError.unsupportedArguments(cmd)
             }
-            let result = try await SafariBridge.doJavaScript(
-                script, target: resolved, firstMatch: target.firstMatch, warnWriter: nil, profile: target.resolveProfile())
-            return parts[2] == "get" ? result : ""
+            guard parts[2] == "get" else {
+                try await SafariBridge.carryOut(script, target: resolved, firstMatch: target.firstMatch, warnWriter: nil, profile: target.resolveProfile())
+                return ""
+            }
+            return try await SafariBridge.value(
+                of: script, target: resolved, firstMatch: target.firstMatch, warnWriter: nil, profile: target.resolveProfile())
 
         case "get url":
             return try await SafariBridge.getCurrentURL(
@@ -344,13 +401,14 @@ struct InProcessStepDispatcher: StepDispatcher {
         case "get text":
             // Same two steps as `GetText.run` (#220): native text first; a page whose native
             // text is empty is read through its innerText, in chunks for a large page.
+            var tab = resolved
             let native = try await SafariBridge.getCurrentText(
-                target: resolved,
+                following: &tab,
                 firstMatch: target.firstMatch,
                 warnWriter: nil
             )
             guard native.isEmpty else { return native }
-            return try await SafariBridge.doJavaScriptLarge("document.body.innerText", target: resolved)
+            return try await SafariBridge.doJavaScriptLarge("document.body.innerText", target: tab, firstMatch: target.firstMatch)
 
         case "get source":
             return try await SafariBridge.getCurrentSource(
@@ -368,7 +426,8 @@ struct InProcessStepDispatcher: StepDispatcher {
             let observation = WindowDialogObservation.capture()
             DocumentsCommand.emitDialogWarning(DocumentsCommand.dialogWarnings(commandName: "documents",
                 statuses: documents.map { observation.status(for: $0.windowID) }, includeLegend: false))
-            let array = DocumentsCommand.jsonRows(documents, observation: observation)
+            let array = DocumentsCommand.jsonRows(documents, observation: observation,
+                visibility: await PageVisibility.states(of: documents, observation: observation))
             let data = try JSONSerialization.data(
                 withJSONObject: array,
                 options: [.prettyPrinted, .sortedKeys]

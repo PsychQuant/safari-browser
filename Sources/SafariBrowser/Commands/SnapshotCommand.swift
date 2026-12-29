@@ -27,9 +27,15 @@ struct SnapshotCommand: AsyncParsableCommand {
 
     @OptionGroup var target: TargetOptions
 
-    func run() async throws {
+    /// The label of an `input` that has nothing but its value: JavaScript, for `el`. A password is never in it, also when
+    /// Safari filled it in: what is printed ends up in a transcript or a log (#560).
+    private static let valueLabelJS = #"(el.type === 'password' ? 'value=(hidden)' : 'value="' + el.value.substring(0, 40) + '"')"#
+
+    func run() async throws { try await PageVisibilityWatch.reading { try await read() } }
+
+    private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
-        let target = try await self.target.pinWindowAtStart()
+        let target = try await self.target.pinWindowAtStart(for: .reads)
         if page {
             try await runPageScan(target: target)
             return
@@ -91,7 +97,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                     if (el.placeholder) label = 'placeholder="' + el.placeholder + '"';
                     else if (el.getAttribute('aria-label')) label = 'aria-label="' + el.getAttribute('aria-label') + '"';
                     else if (el.textContent && el.textContent.trim().length > 0 && el.textContent.trim().length < 60) label = '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
-                    else if (el.value && tag === 'input') label = 'value="' + el.value.substring(0, 40) + '"';
+                    else if (el.value && tag === 'input') label = \(Self.valueLabelJS);
                     else if (el.href) label = 'href="' + el.href.substring(0, 60) + '"';
                     results.push('@e' + idx + '  ' + tag + desc + idStr + clsStr + (label ? '  ' + label : ''));
                     var jo = {ref: '@e' + idx, tag: tag};
@@ -109,13 +115,15 @@ struct SnapshotCommand: AsyncParsableCommand {
             })()
             """
 
-        let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
+        var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         let profile = target.resolveProfile()
-        var result = try await SafariBridge.doJavaScript(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+        let given = resolvedTarget
+        var result = try await SafariBridge.doJavaScript(js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
 
         // If result is empty or not valid JSON, it may be truncated — retry with chunked read
         if result.isEmpty || result.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) == nil {
-            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, profile: profile)
+            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter,
+                                                              profile: SafariBridge.profile(profile, for: resolvedTarget, foundBy: given))
         }
 
         guard let data = result.data(using: .utf8),
@@ -209,7 +217,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                     if (el.placeholder) return 'placeholder="' + el.placeholder + '"';
                     if (el.tagName === 'A' && el.textContent.trim().length < 60) return '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
                     if (el.tagName === 'BUTTON' && el.textContent.trim().length < 60) return '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
-                    if (el.tagName === 'INPUT' && el.value) return 'value="' + el.value.substring(0, 40) + '"';
+                    if (el.tagName === 'INPUT' && el.value) return \(Self.valueLabelJS);
                     return '';
                 }
 
@@ -353,12 +361,14 @@ struct SnapshotCommand: AsyncParsableCommand {
             })()
             """
 
-        let (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
+        var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         let profile = target.resolveProfile()
-        var result = try await SafariBridge.doJavaScript(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+        let given = resolvedTarget
+        var result = try await SafariBridge.doJavaScript(js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
 
         if result.isEmpty || result.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) == nil {
-            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, profile: profile)
+            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter,
+                                                              profile: SafariBridge.profile(profile, for: resolvedTarget, foundBy: given))
         }
 
         guard let data = result.data(using: .utf8),

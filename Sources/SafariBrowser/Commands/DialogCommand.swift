@@ -29,6 +29,8 @@ struct DialogListCommand: AsyncParsableCommand {
         abstract: "Show the blocking dialog's text and buttons, if one is present"
     )
 
+    @OptionGroup var scope: DialogScopeOptions
+
     /// Rendered separately from the printing so the wording is testable.
     ///
     /// Message and buttons go through the same helpers as the #126 entry-point
@@ -36,24 +38,38 @@ struct DialogListCommand: AsyncParsableCommand {
     /// agent that saw the one-line warning recognises the same dialog here. A
     /// dialog with no readable text still blocks; the helper's stand-in says
     /// so rather than reading as "no dialog".
-    static func describe(_ dialog: SafariBridge.BlockingDialog) -> String {
-        """
+    static func describe(_ dialog: SafariBridge.BlockingDialog, windowID: Int? = nil) -> String {
+        let target = windowID.map { " --window-id \($0)" } ?? ""
+        let identity = windowID.map { "\n  window: Safari window id \($0)" } ?? ""
+        return """
         blocking dialog present
           message: \(BlockingDialogWarning.messageText(dialog))
-          buttons: \(BlockingDialogWarning.buttonsText(dialog))
+          buttons: \(BlockingDialogWarning.buttonsText(dialog))\(identity)
 
         To dismiss it, name the button:
-          safari-browser dialog dismiss --button "<title>"
+          safari-browser dialog dismiss\(target) --button "<title>"
         """
     }
 
     static let noDialogMessage = "no blocking dialog found"
+    static let undetectedDialogGuidance = "Only dialogs that Safari exposes to other programs can be found. "
+        + "If one is visible, stop automation and handle it manually. "
+        + "Do not repeat the page action."
 
-    func run() async throws {
-        print(try Self.output(for: SafariBridge.scanBlockingDialogs()))
+    static func reportVisibilityLimit() {
+        FileHandle.standardError.write(Data((undetectedDialogGuidance + "\n").utf8))
     }
 
-    static func output(for scan: SafariBridge.DialogScan) throws -> String {
+    func run() async throws {
+        let scope = try await self.scope.resolve()
+        let observation = SafariBridge.observeBlockingDialogs(windowIDs: scope?.windowIDs), scan = observation.scanResult
+        print(try Self.output(for: scan, scope: scope, windowID: observation.singleDialogWindowID))
+        if scan == .none { Self.reportVisibilityLimit() }
+    }
+
+    /// `scope` is what was asked for, and `windowID` the window that has the dialog. Without a scope, neither the id nor
+    /// a scoped `dismiss` is suggested: that would drop the check that no other window has a dialog.
+    static func output(for scan: SafariBridge.DialogScan, scope: DialogScope? = nil, windowID: Int? = nil) throws -> String {
         switch scan {
         case .inspectionIncomplete:
             throw SafariBrowserError.dialogInspectionIncomplete
@@ -64,14 +80,16 @@ struct DialogListCommand: AsyncParsableCommand {
         case .accessibilityDenied:
             throw SafariBrowserError.accessibilityRequired(flag: "dialog list")
         case .none:
-            return DialogListCommand.noDialogMessage
+            return (scope.map { $0.label + "\n" } ?? "") + DialogListCommand.noDialogMessage
         case .one(let dialog):
-            return DialogListCommand.describe(dialog)
+            // The label of one window says no more than the line with its id.
+            let label = scope.flatMap { $0 == windowID.map(DialogScope.window) ? nil : $0.label + "\n" } ?? ""
+            return label + DialogListCommand.describe(dialog, windowID: scope == nil ? nil : windowID)
         case .many(let messages):
             // Fail-closed rather than showing one of several: the next step is
             // `dismiss`, and a listing that silently picked one would send the
             // user to press a button on a dialog they were not shown.
-            throw SafariBrowserError.ambiguousBlockingDialog(messages: messages)
+            throw SafariBrowserError.ambiguousBlockingDialog(messages: messages, scope: scope?.label)
         }
     }
 }
@@ -94,6 +112,8 @@ struct DialogDismissCommand: AsyncParsableCommand {
 
     @Option(name: .long, help: "Exact title of the button to press, as shown by `dialog list`")
     var button: String
+
+    @OptionGroup var scope: DialogScopeOptions
 
     @Option(name: .customLong("expect-window-id"), help: "Expected stable Safari window ID; requires --expect-message")
     var expectWindowID: Int?
@@ -183,6 +203,9 @@ struct DialogDismissCommand: AsyncParsableCommand {
     /// shows such a button as `""`, so the user cannot even see what they would
     /// be pressing. Rejected at parse time rather than handled later.
     func validate() throws {
+        if let windowID = scope.windowID, let expectWindowID, windowID != expectWindowID {
+            throw ValidationError("--window-id and --expect-window-id must identify the same window")
+        }
         guard (expectWindowID == nil) == (expectMessage == nil) else {
             throw ValidationError("--expect-window-id and --expect-message must be supplied together")
         }
@@ -197,8 +220,24 @@ struct DialogDismissCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
+        try execute(
+            in: try await scope.resolve(expecting: expectWindowID),
+            inspect: { SafariBridge.observeBlockingDialogs(windowIDs: $0?.windowIDs) },
+            press: { expectedID, scope, decide in
+                SafariBridge.pressDialogButton(expectedWindowID: expectedID, windowIDs: scope?.windowIDs, deciding: decide)
+            })
+    }
+
+    /// The same scope is used for observation, synchronous re-read/press and
+    /// post-action reporting. Dependencies keep AX operations at the boundary.
+    func execute(
+        in scope: DialogScope?,
+        inspect: (DialogScope?) -> WindowDialogObservation,
+        press: (Int, DialogScope?, (SafariBridge.BlockingDialog) -> Int?) -> SafariBridge.DialogPressOutcome
+    ) throws {
+        let observation = inspect(scope)
         let dialog: SafariBridge.BlockingDialog
-        switch SafariBridge.scanBlockingDialogs() {
+        switch observation.scanResult {
         case .inspectionIncomplete:
             throw SafariBrowserError.dialogInspectionIncomplete
         case .sessionLocked:
@@ -208,11 +247,18 @@ struct DialogDismissCommand: AsyncParsableCommand {
         case .accessibilityDenied:
             throw SafariBrowserError.accessibilityRequired(flag: "dialog dismiss")
         case .none:
-            throw SafariBrowserError.noBlockingDialog
+            throw SafariBrowserError.noBlockingDialog(scope: scope?.label)
         case .many(let messages):
-            throw SafariBrowserError.ambiguousBlockingDialog(messages: messages)
+            throw SafariBrowserError.ambiguousBlockingDialog(messages: messages, scope: scope?.label)
         case .one(let d):
             dialog = d
+        }
+
+        guard let observedWindowID = observation.singleDialogWindowID, observedWindowID > 0 else {
+            throw SafariBrowserError.dialogInspectionIncomplete
+        }
+        if let scope, !scope.windowIDs.contains(observedWindowID) {
+            throw ValidationError(Self.expectationMismatch)
         }
 
         try Self.validateExpectedMessage(expectMessage, actual: dialog)
@@ -222,6 +268,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
         case .ambiguous(let title, let count):
             throw SafariBrowserError.dialogButtonAmbiguous(titled: title, count: count)
         case .found:
+            if scope != nil { print("Safari window id \(observedWindowID)") }
             print(DialogDismissCommand.preamble(for: dialog, pressing: button))
 
             // The press re-reads the dialog and asks `decidePress` to rule on
@@ -229,7 +276,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
             // pressed — deciding by position here is what would let a
             // replacement dialog absorb the click (#89's hazard).
             var refusal: DialogDismissCommand.PressDecision?
-            let outcome = SafariBridge.pressDialogButton(expectedWindowID: expectWindowID) { current in
+            let outcome = press(observedWindowID, scope) { current in
                 let decision = DialogDismissCommand.decidePress(
                     title: button, expected: dialog, current: current)
                 if case .press(let index) = decision { return index }
@@ -245,21 +292,35 @@ struct DialogDismissCommand: AsyncParsableCommand {
                 // dialog closed — a page that queues several alerts puts the
                 // next one up immediately. Say which happened rather than
                 // letting "pressed" imply "gone".
-                switch SafariBridge.scanBlockingDialogs() {
+                let after = inspect(scope)
+                // Several windows can be in it, so the window named above does not say what was looked at.
+                func sayScope() { if let scope { print("inspection scope: \(scope.label)") } }
+                switch after.scanResult {
                 case .inspectionIncomplete:
-                    print("pressed; could not re-check every Safari window — run `dialog list`")
+                    sayScope()
+                    print("pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.")
+                    DialogListCommand.reportVisibilityLimit()
                 case .none:
+                    sayScope()
                     print("pressed; no dialog remains")
+                    DialogListCommand.reportVisibilityLimit()
                 case .one(let still):
-                    print("pressed; a dialog is still present: "
+                    // The windows of a profile can have it in another one than the window named above.
+                    let place = scope.map { " in " + (after.singleDialogWindowID.map { "Safari window id \($0)" } ?? $0.label) } ?? ""
+                    print("pressed; a dialog is still present\(place): "
                           + BlockingDialogWarning.messageText(still))
                 case .many:
-                    print("pressed; more than one dialog is now present — run `dialog list`")
+                    print(scope.map {
+                        "pressed; more than one dialog is now present in \($0.label); inspect Safari before another action"
+                    } ?? "pressed; more than one dialog is now present — run `dialog list`")
                 case .sessionLocked:
+                    sayScope()
                     print("pressed; could not re-check: " + SafariBrowserError.guiSessionLocked.localizedDescription)
                 case .sessionUnavailable:
+                    sayScope()
                     print("pressed; could not re-check: " + SafariBrowserError.guiSessionUnavailable.localizedDescription)
                 case .accessibilityDenied:
+                    sayScope()
                     print("pressed; could not re-check (Accessibility no longer available)")
                 }
             case .sessionLocked:
@@ -269,9 +330,9 @@ struct DialogDismissCommand: AsyncParsableCommand {
             case .accessibilityDenied:
                 throw SafariBrowserError.accessibilityRequired(flag: "dialog dismiss")
             case .noDialogFound:
-                throw SafariBrowserError.dialogChangedBeforePress(nowMessage: "", nowButtons: [])
+                throw SafariBrowserError.dialogGoneBeforePress(scope: scope?.label)
             case .ambiguous(let messages):
-                throw SafariBrowserError.ambiguousBlockingDialog(messages: messages)
+                throw SafariBrowserError.ambiguousBlockingDialog(messages: messages, scope: scope?.label)
             case .refused(let current):
                 if expectWindowID != nil { throw ValidationError(Self.expectationMismatch) }
                 switch refusal {
@@ -281,7 +342,9 @@ struct DialogDismissCommand: AsyncParsableCommand {
                     throw SafariBrowserError.dialogButtonAmbiguous(titled: title, count: count)
                 default:
                     throw SafariBrowserError.dialogChangedBeforePress(
-                        nowMessage: current.message, nowButtons: current.buttons)
+                        nowMessage: current.message, nowButtons: current.buttons,
+                        // Refused before the buttons were compared: it is not in the window that was read.
+                        inAnotherWindow: refusal == nil)
                 }
             case .indexOutOfRange(let count):
                 throw SafariBrowserError.dialogChangedBeforePress(

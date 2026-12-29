@@ -64,8 +64,8 @@ final class FirstMatchResolutionTests: XCTestCase, @unchecked Sendable {
             ("save-pdf", { try await self.run(SavePDFCommand.self, [save] + $1, on: $0) }),
             ("upload --js", { try await self.run(UploadCommand.self, ["input", upload, "--js"] + $1, on: $0) }),
             ("upload without Accessibility", { fake, args in
-                var command = try UploadCommand.parse(["input", upload] + args)
-                try await self.inContext(fake) { try await command.run(accessibilityProbe: { false }) }
+                let command = try UploadCommand.parse(["input", upload] + args)
+                try await self.inContext(fake) { try await command.run() }
             }),
             ("cookies get NAME", { try await self.run(CookiesGet.self, ["session"] + $1, on: $0) }),
             ("cookies get --json", { try await self.run(CookiesGet.self, ["--json"] + $1, on: $0) }),
@@ -284,6 +284,7 @@ final class FirstMatchResolutionTests: XCTestCase, @unchecked Sendable {
         let known: [String: String] = [
             "DocumentsCommand": "discovery command: it lists every tab and takes no single target",
             "ExecCommand": "resolves the exec-level target itself, per step",
+            "ScriptCommand": "gives the target to every step, as exec does",
         ]
         let optionGroup = try NSRegularExpression(pattern: #"@OptionGroup var \w+: TargetOptions"#)
         var missing: [String] = []

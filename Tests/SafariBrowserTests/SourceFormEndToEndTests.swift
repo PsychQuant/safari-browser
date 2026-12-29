@@ -87,6 +87,9 @@ final class SourceFormEndToEndTests: XCTestCase {
         private let lock = NSLock()
         private var counts: [String: Int] = [:]
         func count(_ method: String) -> Int { lock.lock(); defer { lock.unlock() }; return counts[method, default: 0] }
+        private var _cleanups: [Bool] = []
+        /// Whether each `applescript.execute` request said that it puts a page back as it was.
+        var cleanups: [Bool] { lock.withLock { _cleanups } }
         private func bump(_ method: String) { lock.lock(); defer { lock.unlock() }; counts[method, default: 0] += 1 }
 
         init(capabilities: [String], output: String? = nil) async throws {
@@ -94,6 +97,8 @@ final class SourceFormEndToEndTests: XCTestCase {
             let cache = PreCompiledScripts.CompileCache()
             await server.register("applescript.execute") { [self] params in
                 self.bump("applescript.execute")
+                let sent = (try? JSONSerialization.jsonObject(with: params)) as? [String: Any]
+                self.lock.withLock { self._cleanups.append(sent?["cleanup"] as? Bool ?? false) }
                 if let output {
                     return try JSONSerialization.data(withJSONObject: ["status": "ok", "output": output])
                 }
@@ -112,15 +117,25 @@ final class SourceFormEndToEndTests: XCTestCase {
         }
     }
 
+    /// #242: a command that runs its scripts through the daemon one by one says which of them the page is owed.
+    func testARequestSaysThatItPutsThePageBack() async throws {
+        let daemon = try await CountingDaemon(capabilities: DaemonProtocol.serverCapabilities, output: "x")
+        do {
+            try await withDaemonEnvironment(name: daemon.name, daemon: true) {
+                _ = try await SafariBridge.runAppleScript("return 1")
+                _ = try await DaemonRequestContext.cleaningUp { try await SafariBridge.runAppleScript("return 2") }
+            }
+        } catch { await daemon.stop(); throw error }
+        await daemon.stop()
+        XCTAssertEqual(daemon.cleanups, [false, true])
+    }
+
     func testTheHandshakeAnnouncesTheSourceFormCapability() throws {
         let announced = try XCTUnwrap(DaemonProtocol.decodeHandshake(DaemonProtocol.encodeHandshake(
             maxRequestLineBytes: 1024, capabilities: DaemonProtocol.serverCapabilities)))
         XCTAssertTrue(announced.capabilities.contains(DaemonProtocol.Capability.sourceForm.rawValue))
         let legacy = try XCTUnwrap(DaemonProtocol.decodeHandshake(DaemonProtocol.encodeHandshake(maxRequestLineBytes: 1024)))
         XCTAssertTrue(legacy.capabilities.isEmpty, "a handshake without the field announces nothing")
-        // The old version decoder still reads a handshake that carries the field.
-        XCTAssertNotNil(DaemonProtocol.decodeHandshakeVersion(DaemonProtocol.encodeHandshake(
-            capabilities: DaemonProtocol.serverCapabilities)))
         for invalid in [#""sourceForm""#, "true", "[1]", "null"] {
             let line = #"{"protocol":{"version":{"semver":"2.1.3","commit":"abc","dirty":false,"vendor":"git"},"capabilities":"# + invalid + "}}"
             XCTAssertNil(DaemonProtocol.decodeHandshake(Data(line.utf8)), invalid)
@@ -149,9 +164,9 @@ final class SourceFormEndToEndTests: XCTestCase {
         XCTAssertEqual(warnings.lines.count, 1, "\(warnings.lines)")
         let line = warnings.lines.first ?? ""
         XCTAssertTrue(line.hasPrefix("[daemon fallback: "), line)
-        XCTAssertTrue(line.contains("predates") && line.contains("safari-browser daemon stop"), line)
+        XCTAssertTrue(line.contains("predates") && line.contains("\(ProgramName.running) daemon stop"), line)
         // Nothing starts a daemon on its own after `daemon stop` (#355 verify round 4).
-        XCTAssertTrue(line.contains("safari-browser daemon start"), line)
+        XCTAssertTrue(line.contains("\(ProgramName.running) daemon start"), line)
     }
 
     /// A daemon that announced the capability is asked; an empty answer from it is not rerun
@@ -162,7 +177,7 @@ final class SourceFormEndToEndTests: XCTestCase {
         do {
             _ = try await withDaemonEnvironment(name: daemon.name, daemon: true) {
                 try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
-                    try await SafariBridge.decodeWindowEnumeration(
+                    try SafariBridge.decodeWindowEnumeration(
                         try await SafariBridge.runAppleScriptSourceForm("return {}", warnWriter: { warnings.append($0) }))
                 }
             }
@@ -203,10 +218,42 @@ final class SourceFormEndToEndTests: XCTestCase {
                 XCTAssertNil(result, "nil hands the script to the per-step path")
                 XCTAssertEqual(daemon.count("exec.runScript"), 0)
                 XCTAssertEqual(notes.lines.count, 1, "\(notes.lines)")
-                XCTAssertTrue((notes.lines.first ?? "").contains("safari-browser daemon stop"), "\(notes.lines)")
-                XCTAssertTrue((notes.lines.first ?? "").contains("safari-browser daemon start"), "\(notes.lines)")
+                XCTAssertTrue((notes.lines.first ?? "").contains("\(ProgramName.running) daemon stop"), "\(notes.lines)")
+                XCTAssertTrue((notes.lines.first ?? "").contains("\(ProgramName.running) daemon start"), "\(notes.lines)")
             }
         }
+    }
+
+    // spectra-scenario: script-exec / a script with a value in code and an older daemon / the daemon does not announce it
+    // spectra-scenario: persistent-daemon / A script that puts a value into code / a daemon from before values in code
+    func testAScriptWithAValueInCodeIsNotSentToADaemonThatWouldInsertItAsText() async throws {
+        for (code, sent) in [("return 'a' + $t", 0), ("1", 1)] {
+            let daemon = try await CountingDaemon(capabilities: [DaemonProtocol.Capability.sourceForm.rawValue])
+            let notes = WarningLog(), command = try ExecCommand.parse([])
+            let steps = [ScriptStep(cmd: "js", args: [code])], result: String?
+            do {
+                result = try await withDaemonEnvironment(name: daemon.name, daemon: true) {
+                    try await command.runViaDaemon(steps: steps, note: { notes.append($0) })
+                }
+            } catch {
+                await daemon.stop()
+                throw error
+            }
+            await daemon.stop()
+            XCTAssertEqual(daemon.count("exec.runScript"), sent, code)
+            XCTAssertEqual(notes.lines.count, 1 - sent, "\(notes.lines)")
+            if sent == 0 {
+                XCTAssertNil(result, "nil hands the script to the per-step path")
+                for command in ["\(ProgramName.running) daemon stop", "\(ProgramName.running) daemon start"] { XCTAssertTrue((notes.lines.first ?? "").contains(command), "\(notes.lines)") }
+            } else {
+                XCTAssertEqual(result, "[]")
+            }
+        }
+    }
+
+    // spectra-scenario: persistent-daemon / A current daemon announces values in code / the list of this build
+    func testThisBuildAnnouncesBothCapabilities() {
+        XCTAssertEqual(Set(DaemonProtocol.serverCapabilities), ["sourceForm", "valuesInCode"])
     }
 
     /// Raw data values: `osascript -s s` prints `«data utf8…»` / `«data TEXT…»`, which parse as

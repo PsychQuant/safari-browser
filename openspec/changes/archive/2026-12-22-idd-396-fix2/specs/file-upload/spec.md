@@ -1,0 +1,72 @@
+## MODIFIED Requirements
+
+### Requirement: Upload into a file field inside a frame of the page
+
+`upload --js` SHALL accept `--frame <css>`. The frame SHALL be looked up in the page itself, and the file input inside that frame's document; frames inside frames are not searched. `--frame` SHALL be refused as a usage error without `--js`, with `--native` or `--allow-hid`, with an `@eN` ref for the frame or the input, and with an empty selector.
+
+Before any part of the file is sent, and again before the field is given the file, the system SHALL stop with an error of its own for each of these: a selector that is not valid CSS; no frame, or more than one element, matching `--frame`; an element that is not a frame; a frame whose document the page may not read; no element, or more than one, matching the input's selector in the frame; an element that is not `<input type=file>`. The system SHALL NOT try another way into a frame it may not read, and SHALL NOT look in other frames.
+
+The file SHALL be made with the constructors of the frame's own window, assigned to the field, and followed by an `input` and a `change` event that bubble. A field that does not hold exactly that file after the assignment SHALL be an error, and no event is sent. After the events the field SHALL NOT be read: a page can take the file and empty the field while it handles them. On success one line on stderr, with control characters written out, SHALL name the file, its size, the field and the frame, from what was known before the events.
+
+The transferred chunks SHALL be kept apart for each call, so that two uploads in one page do not mix, and the command SHALL ask the page to remove them on an error; when that call fails too, they stay until a later command that keeps something in the page removes them, or the page is left. The field SHALL get the file only in the document in which the checks were made and only if it is still the same element of the same document, and only if all chunks arrived; otherwise the command SHALL fail and no event is sent. No later element of the same selector is given the file.
+
+The size limit and the targeting of `--js` SHALL hold with `--frame`. The limit, and the warning above 5 MB, count the file behind a symbolic link, with and without `--frame`; both are checked before the file is read, and the limit once more after. Above the limit, the error with `--frame` SHALL NOT suggest `--native`, which cannot reach a field in a frame. The operation is Non-interfering. Without `--frame`, the field lookup and the event sent SHALL stay as they are: the first matching element of the page, and `change`.
+
+#### Scenario: A field in a same-origin frame
+
+- **WHEN** the frame and the input inside it each match one element
+- **THEN** the field gets the whole file, made by the frame, and then an `input` and a `change` event
+
+##### Example: a picker that empties the field
+
+- **GIVEN** a frame `iframe.picker` with one `input[type=file]`, whose `change` handler takes the file and empties the field
+- **WHEN** `safari-browser upload --js "input[type=file]" "a'b.pdf" --frame iframe.picker` runs with a file of 5 bytes
+- **THEN** the field saw `input` and then `change` while it held `a'b.pdf`, 5 bytes, `application/pdf`, a file of the frame's own, and the command succeeds
+
+#### Scenario: A frame that cannot be used
+
+- **WHEN** `--frame` does not name exactly one frame whose document the page can read
+- **THEN** the command fails with an error that says which it was, and nothing of the file is sent to the page
+
+##### Example: none, two, another origin, not a frame
+
+| `--frame` matches | The error says |
+| --- | --- |
+| nothing | no frame matches |
+| two frames | it matches 2 elements |
+| a `<div>` | it is not a frame |
+| a frame whose `contentDocument` is null, or throws | the page may not read it: another origin, or still loading |
+| (the selector is `[`) | it is not a valid CSS selector |
+
+#### Scenario: A field that cannot be used in the frame
+
+- **WHEN** the input's selector does not match exactly one file input in the frame
+- **THEN** the command fails with an error that says which it was, and nothing of the file is sent to the page
+
+##### Example: none, two, a text field
+
+- **GIVEN** a frame in which `.none` matches nothing, `.two` matches two file inputs, and `.text` matches a text field
+- **WHEN** each is used as the input's selector
+- **THEN** the errors say that no element matches, that 2 elements match, and that it is not a file field
+
+#### Scenario: Combinations that are refused
+
+- **WHEN** `--frame` is given without `--js`, or together with something it does not work with
+- **THEN** the command is a usage error and Safari is not touched
+
+##### Example: without --js, a ref, an empty selector
+
+- **GIVEN** the arguments `input /tmp/x --frame iframe`
+- **WHEN** they are given alone, with `--native`, with `--js --native`, with `--js --allow-hid`, with `@e3` as the input, with `@e1` as the frame, or with a blank frame
+- **THEN** each is refused; `--js --frame iframe` with a CSS selector is accepted
+
+#### Scenario: The page changes while the file is sent
+
+- **WHEN** the page is replaced, or the field is, after the first check and before the field is given the file
+- **THEN** the command fails, no field is given the file, and the page is asked to remove what it has of the file
+
+##### Example: a new page, a new field
+
+- **GIVEN** an upload into `input[type=file]` in `iframe.picker` whose chunks are being sent
+- **WHEN** the page is replaced by a fresh copy of itself, or the field by a new one that the same selector matches
+- **THEN** the errors say that the page, or the field, was replaced, and no event is sent

@@ -8,6 +8,7 @@
 set -e
 
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
+export SAFARI_BROWSER_PROFILE= # the window of the test is in whichever profile Safari picks (#554)
 TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/test-page.html"
 PASS=0
 FAIL=0
@@ -32,12 +33,17 @@ echo "Test page: $TEST_PAGE"
 echo ""
 
 # Setup: open test page
-$SB open "$TEST_PAGE" 2>/dev/null
+# A window of its own, because a command has to name one when several are open (#287).
+WIN=$($SB open "$TEST_PAGE" --new-window --allow-unscoped-window --foreground 2>/dev/null)
+# Without these flags a command would be for whatever window is open, and with several it is refused (#287).
+[[ "$WIN" =~ ^--window-id\ [0-9]+\ --tab-in-window\ [0-9]+$ ]] || { echo "the test page did not open in a window of its own"; exit 1; }
+TAB=$WIN
+WIN=${WIN%% --tab-in-window*}
 sleep 2
 
 # 1. Navigation
 echo "## Navigation"
-URL=$($SB get url 2>/dev/null)
+URL=$($SB get url $WIN 2>/dev/null)
 if echo "$URL" | grep -q "test-page.html"; then
     pass "open + get url"
 else
@@ -46,14 +52,14 @@ fi
 
 # 2. JavaScript execution
 echo "## JavaScript"
-RESULT=$($SB js "1 + 1" 2>/dev/null)
+RESULT=$($SB js "1 + 1" $WIN 2>/dev/null)
 if echo "$RESULT" | grep -q "2"; then
     pass "js returns value"
 else
     fail "js returns value" "got: $RESULT"
 fi
 
-TITLE=$($SB js "document.title" 2>/dev/null)
+TITLE=$($SB js "document.title" $WIN 2>/dev/null)
 if echo "$TITLE" | grep -q "Safari Browser Test Page"; then
     pass "js returns document.title"
 else
@@ -62,7 +68,7 @@ fi
 
 # 3. Snapshot
 echo "## Snapshot"
-SNAP=$($SB snapshot 2>/dev/null)
+SNAP=$($SB snapshot $WIN 2>/dev/null)
 if echo "$SNAP" | grep -q "@e1"; then
     pass "snapshot finds elements"
 else
@@ -71,14 +77,14 @@ fi
 
 # 4. Get info
 echo "## Get Info"
-GTITLE=$($SB get title 2>/dev/null)
+GTITLE=$($SB get title $WIN 2>/dev/null)
 if echo "$GTITLE" | grep -q "Safari Browser Test Page"; then
     pass "get title"
 else
     fail "get title" "got: $GTITLE"
 fi
 
-GTEXT=$($SB get text "h1" 2>/dev/null)
+GTEXT=$($SB get text "h1" $WIN 2>/dev/null)
 if [ -n "$GTEXT" ]; then
     pass "get text h1"
 else
@@ -99,13 +105,13 @@ fi
 
 # 6. Error handling
 echo "## Error Handling"
-if ! $SB click ".nonexistent-xyz-12345" 2>/dev/null; then
+if ! $SB click ".nonexistent-xyz-12345" $WIN 2>/dev/null; then
     pass "click nonexistent → error"
 else
     fail "click nonexistent" "should have failed"
 fi
 
-if ! $SB click "@e99" 2>/dev/null; then
+if ! $SB click "@e99" $WIN 2>/dev/null; then
     pass "click invalid ref → error"
 else
     fail "click invalid ref" "should have failed"
@@ -113,10 +119,10 @@ fi
 
 # 7. Element interaction (fill + get value)
 echo "## Element Interaction"
-$SB open "$TEST_PAGE" 2>/dev/null
+$SB open "$TEST_PAGE" $TAB --foreground 2>/dev/null
 sleep 1
-$SB fill "input#name" "TestUser" 2>/dev/null
-VAL=$($SB get value "input#name" 2>/dev/null)
+$SB fill "input#name" "TestUser" $TAB 2>/dev/null
+VAL=$($SB get value "input#name" $TAB 2>/dev/null)
 if echo "$VAL" | grep -q "TestUser"; then
     pass "fill + get value"
 else
@@ -128,7 +134,7 @@ echo "## URL Matching Pipeline"
 
 # Open the test page in a second tab (deliberate duplicate) to create
 # a multi-match scenario for --first-match and --url-endswith.
-$SB open "$TEST_PAGE" --new-tab 2>/dev/null
+$SB open "$TEST_PAGE" --new-tab $WIN --foreground 2>/dev/null
 sleep 1
 
 # 8a. --first-match recovers from multi-match (#33 plumb-through)
@@ -186,7 +192,7 @@ fi
 echo "## Screenshot"
 SHOT=/tmp/sb-e2e-shot.png
 rm -f "$SHOT"
-SHOT_ERR=$($SB screenshot "$SHOT" 2>&1 >/dev/null || true)
+SHOT_ERR=$($SB screenshot "$SHOT" $WIN 2>&1 >/dev/null || true)
 if [ -s "$SHOT" ]; then
     pass "screenshot writes a non-empty PNG"
 elif is_capture_denied "$SHOT_ERR"; then
@@ -200,7 +206,7 @@ fi
 # un-cropped one — the old misleading 'may be the original' hint is gone).
 CO=/tmp/sb-e2e-shot-content.png
 rm -f "$CO"
-CO_ERR=$($SB screenshot "$CO" --content-only 2>&1 >/dev/null || true)
+CO_ERR=$($SB screenshot "$CO" --content-only $WIN 2>&1 >/dev/null || true)
 if [ -s "$CO" ]; then
     pass "screenshot --content-only produced a cropped PNG (front tab + AX)"
 elif [ -e "$CO" ]; then

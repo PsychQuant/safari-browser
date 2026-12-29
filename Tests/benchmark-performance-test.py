@@ -390,7 +390,7 @@ elif args[:2] == ['daemon','status']:
             os.kill(pid, signal.SIGTERM)
             time.sleep(.03)
         reported_pid = pid+1 if mode == 'mismatched-pid' else pid
-        print('daemon '+name+':\n  pid:                '+str(reported_pid)+'\n  uptime:             0s\n  requests served:    1\n  pre-compiled scripts: 0')
+        print('daemon '+name+':\n  pid:                '+str(reported_pid)+'\n  uptime:             0s\n  requests served:    1\n  pre-compiled scripts: 0\n  last request:       none')
     sys.stderr.write(err)
 elif args[:1] == ['mcp']:
     for line in sys.stdin:
@@ -438,6 +438,13 @@ class DaemonStatusAccuracyTests(unittest.TestCase):
             for host in hosts:
                 with self.assertRaises(ProcessLookupError): os.kill(host['pid'], 0)
             return report, hosts, calls
+
+    def test_status_of_an_older_version_without_the_last_request_is_valid(self):
+        head = (b'daemon default:\n  pid:                7\n  uptime:             0s\n'
+                b'  requests served:    1\n  pre-compiled scripts: 0\n')
+        for last, valid in [(b'', True), (b'  last request:       none\n', True),
+                            (b'  last request:       2026-12-24T18:00:00+08:00\n', True), (b'  last request:       soon\n', False)]:
+            self.assertEqual(bench.valid_daemon_status(head + last, 'default', 7), valid, last)
 
     def test_daemon_status_requires_valid_owned_host_response_for_all_modes(self):
         for cold in (False, True):

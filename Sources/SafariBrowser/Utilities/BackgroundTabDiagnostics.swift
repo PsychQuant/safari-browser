@@ -36,6 +36,7 @@ enum BackgroundTabDiagnostics {
         guard let target, let source = script(for: target) else { return .unknown }
         do {
             let output: String
+            try DaemonRequestContext.checkStillWanted()
             if let query {
                 output = try await query(source)
             } else {
@@ -61,12 +62,32 @@ enum BackgroundTabDiagnostics {
         }
     }
 
-    static func warning(for observation: Observation) -> String? {
+    /// What made the command look at the target again.
+    enum Cause { case timeout, emptyText }
+
+    static func warning(for observation: Observation, after cause: Cause, windowID: Int? = nil) -> String? {
         guard observation == .background else { return nil }
-        return """
-        Warning: the resolved target was in the background when checked. A pending dialog \
-        may be hidden; this observation does not prove that a dialog exists. Recheck the \
-        target, run `safari-browser tab focus` with the same target flags, then run `safari-browser dialog list`.
-        """
+        let list = BlockingDialogWarning.listCommand(windowID.map { .id($0) } ?? .front)
+        switch cause {
+        case .timeout:
+            // #392: when the timeout reaches the user, its error ends with a Console.app hint, so this line comes
+            // with something to try before that. The command can also go on without the script, a clean-up step
+            // for one, and succeed. The tab was looked at after the timeout, and which of the reasons applies is
+            // not known; the script may have run.
+            return """
+            Warning: a script of the command ran out of time, and its target was a background tab when checked. Safari \
+            may have suspended the tab or be slow to run its scripts, or a pending dialog may be hidden there; this \
+            observation does not prove any of them. Before you follow a Console.app hint, recheck the target, \
+            run `safari-browser tab focus` with the same target flags (it changes the tab that the window shows, so an \
+            agent should ask the person first), then run `\(list)`. If the command failed, try it again only if it is safe to repeat: it may have taken effect.
+            """
+        case .emptyText:
+            return """
+            Warning: the resolved target was in the background when checked. A pending dialog \
+            may be hidden; this observation does not prove that a dialog exists. Recheck the \
+            target, run `safari-browser tab focus` with the same target flags (it changes the tab that the window shows, \
+            so an agent should ask the person first), then run `\(list)`.
+            """
+        }
     }
 }

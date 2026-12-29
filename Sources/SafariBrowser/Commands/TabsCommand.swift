@@ -16,7 +16,7 @@ struct TabsCommand: AsyncParsableCommand {
         // `tabs` lists tabs of a window — document-level targeting doesn't
         // make sense, so reject everything except --window / --window-id (and
         // the no-flag default, which means front window).
-        if target.url != nil || target.urlExact != nil || target.urlEndswith != nil || target.urlRegex != nil
+        if target.hasURLFlag
             || target.tab != nil || target.document != nil || target.tabInWindow != nil {
             throw ValidationError(
                 "`tabs` only supports --window or --window-id for targeting; --url, --url-exact, --url-endswith, --url-regex, --tab, --document, and --tab-in-window are not allowed."
@@ -62,6 +62,7 @@ struct TabsCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
+        let only = try await WindowChoice.check(target, for: .window)
         let tabs: [SafariBridge.TabInfo]
         let profile = target.resolveProfile()
         // #352 / #362: a named window (`--window-id`, `--window N`, `--profile`) goes through the resolver, which
@@ -84,7 +85,7 @@ struct TabsCommand: AsyncParsableCommand {
         } else {
             // #367: the front window is read by the id read for it, so one that closes before its tabs are read
             // is reported as closed, not as a raw -1728. A window that was the last one open is no tabs, as before.
-            let frontID = await SafariBridge.frontWindowID()
+            let frontID = if let only { Optional(only) } else { await SafariBridge.frontWindowID() }
             do {
                 tabs = try await SafariBridge.listFrontTabs(windowID: frontID)
             } catch where frontID != nil && Self.isObjectNotFound(error) {

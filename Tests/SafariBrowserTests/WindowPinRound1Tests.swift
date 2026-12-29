@@ -8,7 +8,7 @@ final class WindowPinRound1Tests: XCTestCase {
 
     private func pin(_ args: [String], on fake: PinFakeSafari) async throws -> TargetOptions {
         let options = try TargetOptions.parse(args)
-        return try await fake.drive { try await options.pinWindowAtStart() }
+        return try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
     }
 
     private func flat(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
@@ -16,14 +16,21 @@ final class WindowPinRound1Tests: XCTestCase {
     // MARK: cancellation and failures in the pin (F10, F18)
 
     func testACancelledPinThrowsInsteadOfFallingBack() async throws {
-        let fake = PinFakeSafari()
-        let options = try TargetOptions.parse(["--window", "2"])
-        let task = Task { try await fake.drive { try await options.pinWindowAtStart() } }
-        task.cancel()
-        do {
-            let pinned = try await task.value
-            XCTFail("a cancelled pin must throw, got window \(String(describing: pinned.window)) id \(String(describing: pinned.windowID))")
-        } catch is CancellationError {}
+        // The id was read all the same, or the cancellation cut the query off and there is none (#535).
+        for cutOff in [nil, CancellationError()] {
+            let fake = PinFakeSafari()
+            fake.anchorError = cutOff
+            let options = try TargetOptions.parse(["--window", "2"])
+            let task = Task {
+                while !Task.isCancelled { await Task.yield() }   // start only once cancelled (#478)
+                return try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
+            }
+            task.cancel()
+            do {
+                let pinned = try await task.value
+                XCTFail("a cancelled pin must throw, got window \(String(describing: pinned.window)) id \(String(describing: pinned.windowID)), cut off: \(cutOff != nil)")
+            } catch is CancellationError {}
+        }
     }
 
     /// Under `--profile` only a not-found answer falls back; a cancellation raised by the enumeration is thrown.
@@ -290,9 +297,9 @@ final class WindowPinRound1Tests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         let fake = PinFakeSafari()
         fake.raiseAfterScripts = 1
-        var command = try UploadCommand.parse(["input[type=file]", file.path, "--window", "2"])
+        let command = try UploadCommand.parse(["input[type=file]", file.path, "--window", "2"])
         do {
-            try await fake.drive { try await command.run(accessibilityProbe: { false }) }
+            try await fake.drive { try await command.run() }
         } catch {
             XCTFail("\(error)\n\(fake.transcript)")
         }
@@ -377,12 +384,11 @@ final class WindowPinRound1Tests: XCTestCase {
         XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isIndexAnchor).count, 1, fake.transcript)
         let after = fake.scripts.dropFirst()
         XCTAssertTrue(after.contains { $0.contains("document.title") }, fake.transcript)
-        XCTAssertTrue(after.allSatisfy { $0.contains("window id 5822") }, fake.transcript)
+        XCTAssertTrue(after.allSatisfy { $0.contains("window id 5822") || $0 == SafariBridge.windowAnchorScript(windowID: 5822) }, fake.transcript)
     }
 
-    /// If the handler's attempt cannot read the id either, the run stays on the position for the wrap, the step
-    /// and the unwrap: no step tries again, so a read that would succeed later cannot move the steps to an id the
-    /// marker was not wrapped on. One note says the position is in use.
+    /// If the handler's attempt cannot read the id either, nothing is marked (#545) and every step stays on the
+    /// position: no step tries again. One note says the position is in use, and one that nothing was marked.
     func testAMarkedDaemonRunThatCannotReadTheIDStaysOnThePosition() async throws {
         let fake = PinFakeSafari()
         fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
@@ -391,11 +397,11 @@ final class WindowPinRound1Tests: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: envelope)
         _ = try await fake.drive { try await DaemonDispatch.Handlers.execRunScript(paramsData: data) }
         XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isIndexAnchor).count, 1, fake.transcript)
-        XCTAssertTrue(fake.scripts.contains { $0.contains("document.title") }, fake.transcript)
+        XCTAssertFalse(fake.scripts.contains { $0.contains("document.title") }, "no title is read or written:\n\(fake.transcript)")
         let namesAnID = try NSRegularExpression(pattern: #"window id [0-9]"#)
         XCTAssertFalse(fake.scripts.contains { namesAnID.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil },
                        "no script names an id the marker was not wrapped on:\n\(fake.transcript)")
-        XCTAssertEqual(fake.diagnostics, [TargetOptions.pinFallbackNote(window: 2)])
+        XCTAssertEqual(fake.diagnostics, [TargetOptions.pinFallbackNote(window: 2), "[mark-tab: Safari did not say which window or tab this is; its title was not marked]\n"])
     }
 
     /// The usual case: the client pinned, so the arguments arrive as an id. Without `--profile` there is nothing
@@ -406,7 +412,7 @@ final class WindowPinRound1Tests: XCTestCase {
         XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isEnumeration).count, 0, fake.transcript)
         XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isIndexAnchor).count, 0, fake.transcript)
         XCTAssertTrue(fake.scripts.contains { $0.contains("document.title") }, fake.transcript)
-        XCTAssertTrue(fake.scripts.allSatisfy { $0.contains("window id 5822") }, fake.transcript)
+        XCTAssertTrue(fake.scripts.allSatisfy { $0.contains("window id 5822") || $0 == SafariBridge.windowAnchorScript(windowID: 5822) }, fake.transcript)
     }
 
     // MARK: arguments from another process are not proof of the profile (verify round 2)
@@ -435,7 +441,7 @@ final class WindowPinRound1Tests: XCTestCase {
             XCTAssertTrue(fake.scripts.first.map(PinFakeSafari.isEnumeration) == true, "the check comes first:\n\(fake.transcript)")
             XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isEnumeration).count, 1, "marked \(markTab ?? "off"):\n\(fake.transcript)")
             XCTAssertGreaterThanOrEqual(touches(fake).count, 2, fake.transcript)
-            XCTAssertTrue(touches(fake).allSatisfy { $0.contains("window id 5822") }, fake.transcript)
+            XCTAssertTrue(touches(fake).allSatisfy { $0.contains("window id 5822") || $0 == SafariBridge.windowAnchorScript(windowID: 5822) }, fake.transcript)
         }
     }
 
@@ -569,7 +575,7 @@ final class WindowPinRound1Tests: XCTestCase {
 
         let again = PinFakeSafari()
         do {
-            _ = try await again.drive { try await moved.pinWindowAtStart() }
+            _ = try await again.drive { try await moved.pinWindowAtStart(for: .reads) }
             XCTFail("the check at command start refuses it\n\(again.transcript)")
         } catch SafariBrowserError.documentNotFound {}
     }

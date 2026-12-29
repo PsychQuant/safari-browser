@@ -40,11 +40,12 @@ __attribute__((constructor)) static void setup(void) {
             && disposition.sa_handler == SIG_DFL;
         write(record_fd, normal ? "S" : "E", 1);
         // Add one ordinary owned descendant. It shares the worker's group,
-        // ignores TERM, inherits no private descriptors, and is harmless/time-bounded.
+        // ignores TERM, inherits no private descriptors, and ends by itself after OWNED_ALONE_SECONDS.
         signal(SIGTERM, SIG_IGN);
         posix_spawnattr_t attributes;
         pid_t descendant;
-        char *arguments[] = { "/bin/sleep", "5", NULL };
+        char *alone = getenv("OWNED_ALONE_SECONDS");
+        char *arguments[] = { "/bin/sleep", alone ? alone : "5", NULL };
         char *environment[] = { NULL };
         int error = posix_spawnattr_init(&attributes);
         if (!error) {

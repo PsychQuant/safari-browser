@@ -305,7 +305,7 @@ final class CommandParsingTests: XCTestCase {
         ) { error in
             let desc = String(describing: error)
             XCTAssertTrue(
-                desc.contains("--js mode is capped at 10 MB"),
+                desc.contains("Without --native an upload is capped at 10 MB"),
                 "Expected 10 MB cap message, got: \(desc)"
             )
             XCTAssertTrue(
@@ -336,14 +336,8 @@ final class CommandParsingTests: XCTestCase {
     }
 
     func testUploadCommand_smartDefaultWithUrlTargetAllowsLargeFileAtValidate() throws {
-        // #26 updates the smart-default routing: --url with no explicit
-        // --js/--native now routes through the native-path resolver when
-        // Accessibility permission is granted, so validate() can no
-        // longer assume a large file + --url means JS. The 10 MB cap
-        // only fires at validate() for explicit --js, and at run() for
-        // the no-AX-perm JS fallback. Here we just assert validate()
-        // does NOT throw for the targeting+large-file combo — the
-        // runtime will decide the path.
+        // The 10 MB cap fires at validate() for an explicit --js, and at
+        // run() when no path is named (#494: that is JavaScript too).
         let tmpFile = try Self.createTempFile(sizeBytes: 11 * 1_048_576)
         defer { try? FileManager.default.removeItem(atPath: tmpFile) }
 
@@ -364,7 +358,7 @@ final class CommandParsingTests: XCTestCase {
             try UploadCommand.parse(["--js", "input", tmpFile, "--url", "plaud"]).validate()
         ) { error in
             let desc = String(describing: error)
-            XCTAssertTrue(desc.contains("--js mode is capped"), "Got: \(desc)")
+            XCTAssertTrue(desc.contains("an upload is capped"), "Got: \(desc)")
             XCTAssertTrue(desc.contains("--native"), "Error should point to --native, got: \(desc)")
         }
     }
@@ -382,7 +376,7 @@ final class CommandParsingTests: XCTestCase {
     }
 
     /// #24 source-level regression guard: the JS chunking path must use
-    /// `Array.push` + `join`, NOT `String +=`. The old `+=` pattern caused
+    /// an array + `join`, NOT `String +=`. The old `+=` pattern caused
     /// V8 O(n²) string concatenation which allocated ~83 GB of transient
     /// garbage for a 131 MB file and crashed Safari even on 128 GB RAM.
     /// This test reads the source file directly so a future refactor that
@@ -391,10 +385,10 @@ final class CommandParsingTests: XCTestCase {
         let sourcePath = Self.uploadCommandSourcePath()
         let src = try String(contentsOfFile: sourcePath, encoding: .utf8)
 
-        // Must use array push (O(1) amortized) for chunk accumulation.
+        // Must use an array (O(1) amortized) for chunk accumulation.
         XCTAssertTrue(
-            src.contains("__sbUploadChunks.push"),
-            "Chunked upload must use __sbUploadChunks.push to avoid V8 string concat O(n²) — see #24"
+            src.contains("s.chunks[\\(index)] = '"),
+            "Chunked upload must add each chunk to an array to avoid V8 string concat O(n²) — see #24"
         )
 
         // Must NOT use String += pattern on window.__sbUpload.
@@ -405,8 +399,8 @@ final class CommandParsingTests: XCTestCase {
 
         // Final join must be present for the DataTransfer injection.
         XCTAssertTrue(
-            src.contains("__sbUploadChunks.join"),
-            "DataTransfer injection must call __sbUploadChunks.join to materialize the full base64 string once"
+            src.contains(".chunks.join("),
+            "DataTransfer injection must call Array.join to materialize the full base64 string once"
         )
     }
 
@@ -809,34 +803,5 @@ final class CommandParsingTests: XCTestCase {
     func testSnapshotCommand_defaultTargetIsFrontWindow() throws {
         let command = try SnapshotCommand.parse([])
         XCTAssertEqual(command.target.resolve(), .frontWindow)
-    }
-}
-
-// MARK: - Equatable conformance for tests
-
-extension SafariBridge.TargetDocument: Equatable {
-    public static func == (lhs: SafariBridge.TargetDocument, rhs: SafariBridge.TargetDocument) -> Bool {
-        switch (lhs, rhs) {
-        case (.frontWindow, .frontWindow):
-            return true
-        case (.windowIndex(let l), .windowIndex(let r)):
-            return l == r
-        case (.urlMatch(let l), .urlMatch(let r)):
-            return l == r
-        case (.windowTab(let lw, let lt), .windowTab(let rw, let rt)):
-            return lw == rw && lt == rt
-        case (.documentIndex(let l), .documentIndex(let r)):
-            return l == r
-        case (.resolvedTab(let lw, let lt, let lm, let lp), .resolvedTab(let rw, let rt, let rm, let rp)):
-            // #180: positional-anchoring tests assert on `.resolvedTab`.
-            return lw == rw && lt == rt && lm == rm && lp == rp
-        case (.anchoredCurrentTab(let lw, let lt, let lp), .anchoredCurrentTab(let rw, let rt, let rp)):
-            return lw == rw && lt == rt && lp == rp
-        case (.windowID(let l, let lt, let lf), .windowID(let r, let rt, let rf)):
-            // #352: `--window-id W` (tab only with `--tab-in-window` and `--profile`); #354: the `--window N` it was pinned from.
-            return l == r && lt == rt && lf == rf
-        default:
-            return false
-        }
     }
 }

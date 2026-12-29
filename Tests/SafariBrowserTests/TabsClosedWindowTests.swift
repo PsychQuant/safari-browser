@@ -7,7 +7,7 @@ import XCTest
 /// resolved window id rather than on the flag typed.
 final class TabsClosedWindowTests: XCTestCase, @unchecked Sendable {
     private func tabs(_ args: [String], on fake: FakeSafari) async throws {
-        var command = try TabsCommand.parse(args)
+        let command = try TabsCommand.parse(args)
         try await fake.drive { try await command.run() }
     }
 

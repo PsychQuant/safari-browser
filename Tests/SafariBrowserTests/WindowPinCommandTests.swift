@@ -90,7 +90,7 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertEqual(fake.scripts.filter(PinFakeSafari.isEnumeration).count, 1, fake.transcript)
         let targeted = fake.scripts.filter { !PinFakeSafari.isEnumeration($0) }
         XCTAssertGreaterThanOrEqual(targeted.count, 3, "title read, click, title read back:\n\(fake.transcript)")
-        XCTAssertTrue(targeted.allSatisfy { $0.contains("window id 5822") }, fake.transcript)
+        XCTAssertTrue(targeted.allSatisfy { $0.contains("window id 5822") || $0 == SafariBridge.windowAnchorScript(windowID: 5822) }, fake.transcript)
         XCTAssertFalse(targeted.contains(where: namesAPosition), fake.transcript)
     }
 
@@ -98,7 +98,7 @@ final class WindowPinCommandTests: XCTestCase {
     func testThePinItselfDoesNotProbeForDialogs() async throws {
         let fake = PinFakeSafari()
         let options = try TargetOptions.parse(["--window", "1", "--profile", "Work"])
-        _ = try await fake.drive { try await options.pinWindowAtStart() }
+        _ = try await fake.drive { try await options.pinWindowAtStart(for: .reads) }
         XCTAssertEqual(fake.probes, 0)
     }
 
@@ -128,7 +128,7 @@ final class WindowPinCommandTests: XCTestCase {
     func testOpenWithAWindowNumberReadsTheReferenceByIDAndActivatesLast() async {
         let fake = PinFakeSafari()
         fake.raiseAfterScripts = 1
-        await fake.run(OpenCommand.self, ["https://example.com/b", "--window", "2"])
+        await fake.run(OpenCommand.self, ["https://example.com/b", "--window", "2", "--foreground"])
         let after = fake.scripts(afterFirst: PinFakeSafari.isIndexAnchor)
         guard let navigate = after.first(where: { $0.contains("window.location.href") }) else {
             return XCTFail("no navigation:\n\(fake.transcript)")
@@ -142,6 +142,30 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertFalse(after.contains(where: namesAPosition), fake.transcript)
     }
 
+    /// #377 item 7 — navigation, Scenario "Window number whose window closes before the navigation": the pinned
+    /// window closes between the pin and the navigation. The command fails naming window 2 and its id, and neither
+    /// the window now in position 2 nor a new document receives the URL.
+    func testOpenWithAWindowNumberWhoseWindowClosesBeforeTheNavigationFailsClosed() async {
+        let fake = PinFakeSafari()
+        fake.closeAfterScripts = (1, 5822)
+        let error = await fake.run(OpenCommand.self, ["https://example.com/b", "--window", "2"])
+        guard case SafariBrowserError.documentNotFound(let pattern, _)? = error else {
+            return XCTFail("expected a targeting miss, got \(String(describing: error))\n\(fake.transcript)")
+        }
+        XCTAssertEqual(pattern, "window 2 (window id 5822 at command start)")
+        XCTAssertTrue(fake.scripts.contains(where: PinFakeSafari.isIndexAnchor), fake.transcript)
+        let after = fake.scripts(afterFirst: PinFakeSafari.isIndexAnchor)
+        XCTAssertFalse(after.isEmpty, "the navigation was attempted:\n\(fake.transcript)")
+        XCTAssertFalse(after.contains(where: namesAPosition), "nothing after the pin names a position:\n\(fake.transcript)")
+        XCTAssertFalse(after.contains { $0.contains("window id 6933") }, "the window now in position 2 is not addressed:\n\(fake.transcript)")
+        // Nor does it fall back to another window: the front one, the first document, or another id.
+        for other in ["front window", "document 1", "window id 4711"] {
+            XCTAssertFalse(after.contains { $0.contains(other) }, "`\(other)` is addressed after the pin:\n\(fake.transcript)")
+        }
+        XCTAssertFalse(fake.scripts.contains { $0.contains("make new document") || $0.contains("make new tab") },
+                       "no window or tab is created:\n\(fake.transcript)")
+    }
+
     func testOpenWithAWindowNumberAndNoWindowStillMakesANewDocument() async {
         let fake = PinFakeSafari(windows: [])
         await fake.run(OpenCommand.self, ["https://example.com/b", "--window", "1"])
@@ -150,7 +174,7 @@ final class WindowPinCommandTests: XCTestCase {
 
     func testOpenNewTabWithAWindowNumberKeepsItsOwnReadBeforeActivate() async {
         let fake = PinFakeSafari()
-        await fake.run(OpenCommand.self, ["https://example.com/b", "--new-tab", "--window", "2"])
+        await fake.run(OpenCommand.self, ["https://example.com/b", "--new-tab", "--window", "2", "--foreground"])
         XCTAssertFalse(fake.scripts.contains(where: PinFakeSafari.isIndexAnchor),
                        "--new-tab is not pinned at command start:\n\(fake.transcript)")
         XCTAssertTrue(fake.scripts.contains { $0.contains("id of window 2") && $0.contains("activate") }, fake.transcript)
@@ -158,11 +182,14 @@ final class WindowPinCommandTests: XCTestCase {
 
     // MARK: 2.4 upload --js
 
+    // spectra-scenario: document-targeting / A window raised mid-command does not redirect later steps / upload without a flag while a window is raised
     func testUploadOnTheJavaScriptPathAddressesTheID() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("pin-\(UUID().uuidString).txt")
         try Data("hello".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        await runRaised(UploadCommand.self, ["--js", "input[type=file]", file.path, "--window", "2"])
+        for flag in [["--js"], []] {
+            await runRaised(UploadCommand.self, flag + ["input[type=file]", file.path, "--window", "2"])
+        }
     }
 
     // MARK: 3 exec
@@ -213,11 +240,9 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertEqual(fake.scripts.count, 1, "one read for the whole run:\n\(fake.transcript)")
     }
 
-    /// `exec`'s own read failed. Step by step, `exec` says so once, through its `note` seam, and every step gets
-    /// `--window N` to read again at its own start. When the daemon takes the whole script, `exec` says nothing:
-    /// the daemon makes the one more attempt and speaks for itself, so a note that the daemon's read would make
-    /// untrue is never printed, and nothing is said twice.
-    func testExecWritesItsFallbackNoteOnlyWhenItRunsStepByStep() async throws {
+    /// `exec`'s own read failed. It says nothing: every step gets `--window N` to read again at its own start, and the
+    /// daemon makes one more attempt, so a note from here could be untrue by then (#377 item 3).
+    func testExecLeavesTheNoteToWhoeverReadsTheIdAgain() async throws {
         let source = ##"[{"cmd":"get url"}]"##
         let silent = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
 
@@ -231,7 +256,7 @@ final class WindowPinCommandTests: XCTestCase {
                 viaDaemon: { _, _ in XCTFail("not sent"); return nil },
                 note: { localNotes.append($0) }, environment: [:], stepDispatcher: recorder)
         }
-        XCTAssertEqual(localNotes, [TargetOptions.pinFallbackNote(window: 2)])
+        XCTAssertEqual(localNotes, [])
         XCTAssertEqual(recorder.shared, [["--window", "2"]])
         XCTAssertEqual(local.diagnostics, [], "through the seam, not the request context")
 
@@ -250,7 +275,7 @@ final class WindowPinCommandTests: XCTestCase {
         XCTAssertEqual(remote.diagnostics, [])
 
         // The daemon was tried and declined (no socket, an older daemon): the script runs step by step after
-        // all, and the note held back for the daemon is written then, once.
+        // all, and each of them speaks for itself.
         let declined = PinFakeSafari()
         declined.anchorError = silent
         let declinedRecorder = Recorder()
@@ -261,8 +286,50 @@ final class WindowPinCommandTests: XCTestCase {
                 viaDaemon: { _, _ in nil },
                 note: { declinedNotes.append($0) }, environment: [:], stepDispatcher: declinedRecorder)
         }
-        XCTAssertEqual(declinedNotes, [TargetOptions.pinFallbackNote(window: 2)])
+        XCTAssertEqual(declinedNotes, [])
         XCTAssertEqual(declinedRecorder.shared, [["--window", "2"]])
+    }
+
+    /// `exec` could not read the id, and its steps can: each finds the window that is number 2 then. When more than one
+    /// step does that, one line says so. It holds whether the attempts of the steps succeed or not (#563).
+    // spectra-scenario: script-exec / exec cannot read the id of its window / two steps
+    func testExecSaysThatEachStepLooksForTheWindowItself() async throws {
+        let step = ##"{"cmd":"get url"}"##, own = ##"{"cmd":"get url","args":["--window-id","9"]}"##
+        func wait(_ arguments: String) -> String { "[\(step)," + ##"{"cmd":"wait","args":[\##(arguments)]}]"## }
+        func whole(_ command: String) -> String { "[\(step)," + ##"{"cmd":"\##(command)"}]"## }
+        func checked(_ command: String, _ when: String) -> String { "[\(step)," + ##"{"cmd":"\##(command)","\##(when)":{"js":"true","equals":"x"}}]"## }
+        for (source, daemon, said) in [("[\(step),\(step)]", false, true), ("[\(step),\(step)]", true, true), ("[\(step),\(own)]", false, false), ("[\(step)]", false, false),
+                                       // To wait for a time, no window is looked up.
+                                       (wait(##""1000""##), false, false), (wait(##""--jitter","cauchy""##), false, false),
+                                       (wait(##""--js","true""##), false, true), (wait(##""--js=true""##), false, true), (wait(##""--for-url=x""##), false, true),
+                                       (whole("wait 1000"), false, false), (whole("wait --js true"), false, true), (whole("documents"), false, false), (whole("documents --json"), false, false),
+                                       // A check looks its window up by itself, also at a step that has no window to look up (#570).
+                                       (checked("documents", "before"), false, true), (checked("documents", "after"), false, true), (checked("wait 1000", "before"), false, true),
+                                       (checked("get url --window-id 9", "before"), false, false), ("[" + checked("get url", "after").dropFirst(step.count + 2), false, true),
+                                       (whole("get url --window-id 9"), false, false), (whole("screenshot"), false, false), (whole("open https://a.example/"), false, false)] {
+            let fake = PinFakeSafari(), recorder = Recorder()
+            fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
+            var notes: [String] = []
+            try await fake.drive {
+                try await ExecCommand.parse(["--window", "2"]).execute(
+                    source: source, pacingEnabled: false, daemonOptedIn: daemon, viaDaemon: { _, _ in nil },
+                    note: { notes.append($0); XCTAssertEqual(recorder.shared, [], "before the first step") }, environment: [:], stepDispatcher: recorder)
+            }
+            XCTAssertEqual(notes.count, said ? 1 : 0, "\(source): \(notes)")
+            if said, !notes.isEmpty {
+                XCTAssertTrue(notes[0].hasPrefix("note: the id of window 2 could not be read before the first step (no such window or tab, or Safari did not answer in time), so each step that uses it, and each check of a step, looks up which window is number 2 then."), notes[0])
+                XCTAssertTrue(notes[0].contains("they can act in different windows. `--window-id` names one window for all steps; `\(ProgramName.running) documents --json` shows the ids, as window_id."), notes[0])
+                let row = DocumentsCommand.jsonRows([.init(index: 1, window: 1, tabInWindow: 1, title: "t", url: "https://a.example/", isCurrent: true, windowID: 7)], observation: .unavailable(reason: "disabled"))
+                XCTAssertEqual(row.first?["window_id"] as? Int, 7, "what the note names is there")
+            }
+        }
+        // The daemon ran the whole script: it makes one attempt for all steps, and speaks for itself.
+        let fake = PinFakeSafari(); var notes: [String] = []
+        fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
+        try await fake.drive {
+            try await ExecCommand.parse(["--window", "2"]).execute(source: "[\(step),\(step)]", pacingEnabled: false, daemonOptedIn: true, viaDaemon: { _, _ in "[]" }, note: { notes.append($0) }, environment: [:])
+        }
+        XCTAssertEqual(notes, [])
     }
 
     /// In the daemon: a step's own `--window N` is pinned at the start of that step; the shared `--window-id`
@@ -343,12 +410,90 @@ final class WindowPinCommandTests: XCTestCase {
                 let name = String(block.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
                 guard optionGroup.firstMatch(in: block, range: NSRange(block.startIndex..., in: block)) != nil else { continue }
                 seen.insert(name)
-                // A call, with or without the `note:` argument `exec` passes.
-                if block.contains(".pinWindowAtStart(") { continue }
+                // A call, with or without the `note:` argument `exec` passes. Comments and string literals are
+                // blanked first, so a mention of the call in either does not count as a call (#377 item 5).
+                if Self.pinsTheWindow(block) { continue }
                 if known[name] == nil { missing.append("\(file): \(name)") }
             }
         }
         XCTAssertEqual(missing, [], "a command struct with a target that never pins --window N")
         XCTAssertEqual(Set(known.keys).subtracting(seen), [], "a known exception that no longer exists")
+    }
+
+    /// #377 item 5: whether a command struct's source calls `pinWindowAtStart`, with or without the `note:`
+    /// argument `exec` passes, in its code: a mention in a comment or a string literal does not count.
+    static func pinsTheWindow(_ block: String) -> Bool {
+        code(block).contains(".pinWindowAtStart(")
+    }
+
+    func testTheShapeCheckCountsOnlyACallInCode() {
+        XCTAssertTrue(Self.pinsTheWindow("func run() async throws {\n    try await target.pinWindowAtStart()\n}"))
+        XCTAssertTrue(Self.pinsTheWindow("try await target.pinWindowAtStart(note: n) // pins"))
+        XCTAssertFalse(Self.pinsTheWindow("// try await target.pinWindowAtStart()\nlet x = 1"))
+        XCTAssertFalse(Self.pinsTheWindow("/* target.pinWindowAtStart() */ let x = 1"))
+        XCTAssertFalse(Self.pinsTheWindow("let help = \"call target.pinWindowAtStart() first\""))
+        XCTAssertFalse(Self.pinsTheWindow("let doc = #\"target.pinWindowAtStart()\"#"))
+    }
+
+    /// #377 item 5: Swift source with its comments and the contents of its string literals replaced by spaces,
+    /// so a shape check reads only code. Handles `//` and nested `/* */` comments, `"…"` and `"""…"""` literals
+    /// with backslash escapes, and raw strings (`#"…"#`). Interpolations inside a literal are blanked with it.
+    /// Not handled: a string literal inside an interpolation (`"\(f("x"))"`). Its quotes end and reopen the outer
+    /// literal, so text after it can be read as code (a mention would count as a call) or code blanked (a call
+    /// would be missed). No command source has one today.
+    static func code(_ source: String) -> String {
+        let c = Array(source)
+        var out = c
+        var i = 0
+        func blank(_ k: Int) { if c[k] != "\n" { out[k] = " " } }
+        func at(_ k: Int, _ text: String) -> Bool {
+            let t = Array(text)
+            return k + t.count <= c.count && Array(c[k..<(k + t.count)]) == t
+        }
+        while i < c.count {
+            if at(i, "//") {
+                while i < c.count && c[i] != "\n" { blank(i); i += 1 }
+            } else if at(i, "/*") {
+                var depth = 0
+                repeat {
+                    if at(i, "/*") { depth += 1; blank(i); blank(i + 1); i += 2 }
+                    else if at(i, "*/") { depth -= 1; blank(i); blank(i + 1); i += 2 }
+                    else { blank(i); i += 1 }
+                } while depth > 0 && i < c.count
+            } else if c[i] == "#" || c[i] == "\"" {
+                var hashes = 0
+                var k = i
+                while k < c.count && c[k] == "#" { hashes += 1; k += 1 }
+                guard k < c.count, c[k] == "\"" else { i += 1; continue }
+                let multi = at(k, "\"\"\"")
+                let open = multi ? 3 : 1
+                let close = String(repeating: "\"", count: open) + String(repeating: "#", count: hashes)
+                k += open
+                while k < c.count && !at(k, close) {
+                    if hashes == 0 && c[k] == "\\" { blank(k); k += 1 }
+                    if k < c.count { blank(k); k += 1 }
+                }
+                i = min(c.count, k + close.count)
+            } else {
+                i += 1
+            }
+        }
+        return String(out)
+    }
+
+    func testTheShapeCheckReadsCodeNotCommentsOrStrings() {
+        XCTAssertTrue(Self.code("let t = try await target.pinWindowAtStart()").contains(".pinWindowAtStart("))
+        for text in [
+            "// calls target.pinWindowAtStart() later",
+            "/* target.pinWindowAtStart() */",
+            "/* outer /* inner */ target.pinWindowAtStart() */",
+            "let s = \".pinWindowAtStart(\"",
+            "let s = \"\\\" .pinWindowAtStart(\"",
+            "let s = #\"\".pinWindowAtStart(\"\"#",
+            "let s = \"\"\"\n.pinWindowAtStart(\n\"\"\"",
+        ] {
+            XCTAssertFalse(Self.code(text).contains(".pinWindowAtStart("), text)
+        }
+        XCTAssertTrue(Self.code("let s = \"x\" // note\nlet t = try await target.pinWindowAtStart()").contains(".pinWindowAtStart("))
     }
 }

@@ -1,3 +1,4 @@
+import ArgumentParser
 import Foundation
 
 /// Subprocess-based step dispatcher (v1 default). Spawns the same
@@ -47,7 +48,9 @@ enum CommandDispatch {
         }
 
         let invocation = invocation(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs)
-        return try await runner(currentExecutablePath(), invocation)
+        // The file that runs, not the name it was called by: called through PATH, that name would be looked up in the
+        // current directory (#289).
+        return try await runner(MCPWorkerContext.executableURL().path, invocation)
     }
 
     /// The argument list of the child that runs one step. Pure, so the shape is testable.
@@ -59,12 +62,74 @@ enum CommandDispatch {
     /// script return a different shape depending on which path ran it.
     static func invocation(cmd: String, args: [String], sharedTargetArgs: [String]) -> [String] {
         let cmdParts = cmd.split(separator: " ").map(String.init)
-        let stepHasTargetFlag = args.contains { TargetOptions.targetFlagNames.contains($0) }
-        let targetArgs = stepHasTargetFlag ? [] : sharedTargetArgs
+        let targetArgs = namesTarget(cmd: cmd, args: args) ? [] : sharedTargetArgs
         var stepArgs = args
         if cmdParts == ["documents"], !stepArgs.contains("--json") { stepArgs.append("--json") }
-        return cmdParts + stepArgs + targetArgs
+        // After `--` everything is text, so the target goes in front of it (#492).
+        let words = cmdParts + stepArgs, end = words.firstIndex(of: "--") ?? words.endIndex
+        return words[..<end] + targetArgs + words[end...]
     }
+
+    /// Whether a step has a target flag of its own, written as `--url x` or `--url=x`, in `args` or in `cmd`. After
+    /// `--` everything is text: a text that is spelled like a flag does not take the script's target away (#500).
+    static func namesTarget(cmd: String, args: [String]) -> Bool {
+        (cmd.split(separator: " ").map(String.init) + args).prefix { $0 != "--" }.contains { word in
+            TargetOptions.targetFlagNames.contains(String(word.prefix { $0 != "=" }))
+        }
+    }
+
+    /// The target flags of a step with their values and `--first-match`, each as a word of its own, for another command
+    /// that is about the same tab (#493).
+    static func targetWords(cmd: String, args: [String]) -> [String] {
+        targetSplit((cmd.split(separator: " ").map(String.init) + args)).target
+    }
+
+    /// The step without the words that `targetWords` gives.
+    static func withoutTarget(cmd: String, args: [String]) -> (cmd: String, args: [String]) {
+        // Together, because the value of a flag that ends `cmd` is the first of `args`.
+        let words = targetSplit(cmd.split(separator: " ").map(String.init) + args).rest
+        return (words.first ?? "", Array(words.dropFirst()))
+    }
+
+    private static func targetSplit(_ all: [String]) -> (target: [String], rest: [String]) {
+        let words = Array(all.prefix { $0 != "--" })
+        var found: [String] = [], rest: [String] = [], index = 0
+        while index < words.count {
+            let word = words[index], parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            if word == "--first-match" {
+                found.append(word)
+            } else if TargetOptions.targetFlagNames.contains(parts[0]) {
+                if parts.count == 2 {
+                    found += parts[1].hasPrefix("-") ? [word] : parts
+                } else {
+                    found += words[index...].prefix(2)
+                    index += 1
+                }
+            } else {
+                rest.append(word)
+            }
+            index += 1
+        }
+        return (found, rest + all.dropFirst(words.count))
+    }
+
+    /// Whether the words of a step begin with a command that a script can use, down to its subcommand (`storage local
+    /// get`). A word of `args` that is a reference is not known before the run (#493); `cmd` has none.
+    static func isCommand(cmd: String, args: [String]) -> Bool {
+        var words = (cmd.split(separator: " ").map(String.init) + args)[...]
+        guard let head = words.first, phase1Commands.contains(head) else { return false }
+        var command: any ParsableCommand.Type = SafariBrowser.self
+        while !command.configuration.subcommands.isEmpty {
+            guard let word = words.popFirst() else { return false }
+            if VariableStore.containsReference(word) { return true }
+            guard let next = command.configuration.subcommands.first(where: { $0._commandName == word }) else { return false }
+            command = next
+        }
+        return true
+    }
+
+    /// Whether the commands that are started here keep away from the daemon, which writes requests and results to its log.
+    @TaskLocal static var avoidsDaemon = false
 
     /// Executes the running `safari-browser` binary with the given
     /// arguments. Drains both pipes concurrently and relays stderr on either
@@ -76,11 +141,14 @@ enum CommandDispatch {
             FileHandle.standardError.write(Data($0.utf8))
         }
     ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
+        // What the run says of the pacing (#289) and of the profile (#554), and that this command keeps away from the daemon (#493).
+        let own = CommandPacing.variables.merging(PreferredProfile.variables) { $1 }.merging(avoidsDaemon ? [MCPWorkerContext.directKey: "1"] : [:]) { $1 }
+        return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = MCPCommandProcess()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
+                if !own.isEmpty { process.environment = ProcessInfo.processInfo.environment.merging(own) { $1 } }
                 let stdoutPipe = Pipe()
                 let stderrPipe = Pipe()
                 process.standardOutput = stdoutPipe
@@ -109,7 +177,7 @@ enum CommandDispatch {
                         let errorText = PerformanceTrace.isEnabled(ProcessInfo.processInfo.environment)
                             ? PerformanceTrace.removingOwnSummaryLines(from: stderrText, processID: process.processIdentifier)
                             : stderrText
-                        let combined = errorText.isEmpty ? stdoutText : errorText
+                        let combined = errorText.isEmpty ? stdoutText : withoutLeadingNotes(errorText)
                         throw SafariBrowserError.appleScriptFailed(
                             combined.trimmingCharacters(in: .whitespacesAndNewlines))
                     }
@@ -121,18 +189,23 @@ enum CommandDispatch {
         }
     }
 
+    /// What the message of a failed step is made of: not what the command said on the way to its error (#377, #379),
+    /// the lines that this program itself begins with `note: ` or `[daemon fallback: `. Only at the front, because
+    /// behind the first line of an error the text can be that of a page. They stay on stderr.
+    static func withoutLeadingNotes(_ text: String) -> String {
+        var rest = text[...]
+        while rest.hasPrefix("note: ") || rest.hasPrefix("[daemon fallback: ") {
+            guard let end = rest.firstIndex(of: "\n") else { return text }
+            rest = rest[rest.index(after: end)...]
+        }
+        return rest.allSatisfy(\.isWhitespace) ? text : String(rest)
+    }
+
     private final class PipeData: @unchecked Sendable {
         private let lock = NSLock()
         private var data = Data()
         func set(_ value: Data) { lock.lock(); defer { lock.unlock() }; data = value }
         var value: Data { lock.lock(); defer { lock.unlock() }; return data }
-    }
-
-    private static func currentExecutablePath() -> String {
-        // ProcessInfo's arguments[0] is reliable when invoked via PATH
-        // resolution by the shell; fall back to /proc-style introspection
-        // on macOS via _NSGetExecutablePath if needed (kept simple here).
-        return CommandLine.arguments.first ?? "safari-browser"
     }
 }
 
@@ -150,6 +223,19 @@ struct SubprocessStepDispatcher: StepDispatcher {
             args: args,
             sharedTargetArgs: sharedTargetArgs
         )
+    }
+}
+
+/// Runs what belongs to one step with the pacing of that step, which wins over that of the run (#289).
+struct PacedStepDispatcher: StepDispatcher {
+    let dispatcher: any StepDispatcher
+    let own: CommandPacing.Mode?
+
+    func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
+        let step = own.map { [CommandPacing.key: $0.rawValue] } ?? [:]
+        return try await CommandPacing.$variables.withValue(CommandPacing.variables.merging(step) { $1 }) {
+            try await dispatcher.dispatch(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs)
+        }
     }
 }
 

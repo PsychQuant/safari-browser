@@ -48,7 +48,9 @@ struct ResultSlot: Equatable, Sendable {
             && rest.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x7A) }
     }
 
-    private var ref: String { "window.\(key)" }
+    /// The slot as JavaScript names it.
+    var reference: String { "window.\(key)" }
+    private var ref: String { reference }
 
     // MARK: - bounded retention (#193)
 
@@ -64,7 +66,8 @@ struct ResultSlot: Equatable, Sendable {
     private static let nowExpression =
         "(function(){ try { var n = Date.now(); return typeof n === 'number' && n - n === 0 ? n : undefined; } catch (x) { return undefined; } })()"
 
-    /// The time stamp of a new slot: the clock, or nothing when it cannot be read (such a slot is never removed).
+    /// The time stamp of a new slot: the clock, or nothing when it cannot be read. Such a slot is not removed until a
+    /// read of it finds the clock again and stamps it (`touchStatement`).
     static let stampExpression = nowExpression
 
     /// Record a use of the slot `s`, which must be in scope. A clock that cannot be read leaves the stamp as it was.
@@ -75,7 +78,8 @@ struct ResultSlot: Equatable, Sendable {
     /// object, and its stamp `u` is a number older than `retentionMilliseconds`. A slot without a stamp (made by a
     /// CLI that did not stamp), a stamp that is not a number, and any other property are left alone, and so is
     /// everything when the clock cannot be read. The whole walk is in a `try`: a page that makes it fail loses
-    /// nothing but the removal. It declares nothing in the scope of the user's code (it is a function of its own).
+    /// nothing but the removal. A page that replaced `Object.keys` or `String.prototype.indexOf` can make it remove
+    /// another property of that page, which the page could remove itself. It declares nothing in the scope of the user's code (it is a function of its own).
     static let sweepExpression = """
         (function(){ try { var q = \(nowExpression); if (q === undefined) { return; } var names = Object.keys(window); \
         for (var i = 0; i < names.length; i++) { if (names[i].indexOf('\(keyPrefix)') === 0) { var v = window[names[i]]; \
@@ -97,13 +101,15 @@ struct ResultSlot: Equatable, Sendable {
     /// surrogate without a word (#255); U+FFFD has the same length and survives. A Safari without
     /// `toWellFormed` keeps the lone surrogate and the chunk read reports the length mismatch.
     ///
+    /// It answers an empty text: only a text answer carries the page's visibility (#321).
+    ///
     /// The user's expression is an ARGUMENT of the function that stores it, so it is evaluated where
     /// `do JavaScript` runs it, not inside a function that declares variables of its own: a `var s` or
     /// `var r` there would shadow a page global named `s` or `r` and the expression would read
     /// `undefined` without a word.
     func storeScript(_ expression: String) -> String {
         """
-        (\(Self.sweepExpression), \(ref) = \(ref) || { u: \(Self.stampExpression) }, (function(r){ if (typeof r.toWellFormed === 'function') { r = r.toWellFormed(); } var s = \(ref); s.text = r; s.len = r.length; \(Self.touchStatement) })('' + (
+        (\(Self.sweepExpression), \(ref) = \(ref) || { u: \(Self.stampExpression) }, (function(r){ if (typeof r.toWellFormed === 'function') { r = r.toWellFormed(); } var s = \(ref); s.text = r; s.len = r.length; \(Self.touchStatement) return ''; })('' + (
         \(expression)
         )))
         """
@@ -203,9 +209,11 @@ struct ResultSlot: Equatable, Sendable {
     }
 
     /// Whether another round trip to remove the slot is worth it after `error`. After a timeout it is not.
+    /// A daemon's client has an error of its own for it (#396).
     static func removalIsWorthTrying(after error: Error) -> Bool {
+        if let error = error as? DaemonClient.Error, error.isTimeout { return false }
         switch error as? SafariBrowserError {
-        case .timeout?, .processTimedOut?: return false
+        case .timeout?, .processTimedOut?, .noTabInFront?: return false
         default: return true
         }
     }

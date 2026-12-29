@@ -177,7 +177,7 @@ final class TargetingMissListingTests: XCTestCase, @unchecked Sendable {
     // MARK: verify F8, F10, F13 — what the hint says about the entries it points at
 
     /// Verify F8: `checkWindowID` labels a record without an id the way `entryLabel` does, so a `--window-id`
-    /// miss under `--profile` on legacy records gets the no-id hint, not `--window N` with the profile still set.
+    /// miss under `--profile` on records without window ids gets the no-id hint, not `--window N` with the profile still set.
     func testAWindowIDMissOnLegacyRecordsUnderAProfileSaysTheyHaveNoID() throws {
         let found = miss(.windowID(999), profile: "Work", in: Self.windows(ids: false))
         XCTAssertEqual(found.entries, [
@@ -309,6 +309,7 @@ final class TargetingMissListingTests: XCTestCase, @unchecked Sendable {
 
     /// The listing names every other profile's windows by Safari's number and profile, and now by id too; the
     /// hint says what happened and points at the ids, not at the `--url` substring advice or at `--window N`.
+    // spectra-scenario: document-targeting / a profile with no open window lists the others with their ids
     func testAProfileWithNoWindowListsTheOtherProfilesWindowsWithTheirIDs() throws {
         let found = miss(.windowIndex(2), profile: "Wrok")
         XCTAssertEqual(found.pattern, "(profile: \"Wrok\")")

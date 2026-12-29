@@ -245,7 +245,7 @@ extension SafariBridge {
     /// The checks of a step in the tab `resolved` names.
     static func stepChecks(for resolved: ResolvedWindowTarget, named: TargetDocument) -> AnchoredStepChecks {
         guard case .urlMatch = named else { return AnchoredStepChecks(urlGuard: nil) }
-        guard let matchedURL = resolved.matchedURL else {
+        guard let matchedURL = resolved.address else {
             // Nothing to compare with: refuse rather than run the step unchecked.
             return AnchoredStepChecks(urlGuard: "error \"SB_TARGET_CHANGED\" number \(WindowLevelMarker.targetChanged)")
         }
@@ -271,37 +271,46 @@ extension SafariBridge {
     // MARK: - close
 
     /// The one script `close` sends. With a tab it closes that tab, after the URL check when there is one;
-    /// without, the window's current tab (`closeCurrentTabScript`, whose text is unchanged).
+    /// without, the window's current tab. It answers where the closed tab was (`TabPlace`), read before it closes.
     ///
     /// No statement makes a tab current: closing a background tab leaves the visible tab alone (#348).
-    static func closeTabScript(windowReference: String, tab: Int?, guardClause: String?) -> String {
-        guard let tab else { return closeCurrentTabScript(windowRef: windowReference) }
+    static func closeTabScript(windowReference ref: String, tab: Int?, guardClause: String?) -> String {
         var lines = [
             "tell application \"Safari\"",
             "if (count of windows) = 0 then",
             "error \"Safari has no windows — nothing to close\"",
             "end if",
-            "if (count of tabs of \(windowReference)) = 0 then",
-            "error \"\(windowReference) has no tabs — nothing to close\"",
+            // #93: a window with no tab would answer -1728, which reads as a window that is not there.
+            "if (count of tabs of \(ref)) = 0 then",
+            "error \"\(ref) has no tabs — nothing to close\"",
             "end if",
-            "set _t to tab \(tab) of \(windowReference)",
         ]
-        if let guardClause { lines.append(guardClause) }
-        lines += ["close _t", "end tell"]
+        if let tab {
+            lines += [tabGoneCheck(windowReference: ref, tab: tab), "set _t to tab \(tab) of \(ref)"]
+            if let guardClause { lines.append(guardClause) }
+        }
+        lines += [
+            "set _place to (id of \(ref) as text) & \",\" & \(tab.map(String.init) ?? "(index of current tab of \(ref))")",
+            tab == nil ? "close current tab of \(ref)" : "close _t",
+            "return _place",
+            "end tell",
+        ]
         return lines.joined(separator: "\n")
     }
 
     /// Close the tab a window-level resolution named (#353, #348): one Apple event, by window id when one was
     /// read, and never a tab switch first.
-    static func closeResolvedTab(_ resolved: ResolvedWindowTarget, named: TargetDocument, profile: String?) async throws {
+    /// Answers where the closed tab was, when Safari said it.
+    @discardableResult
+    static func closeResolvedTab(_ resolved: ResolvedWindowTarget, named: TargetDocument, profile: String?) async throws -> TabPlace? {
         let window = actingWindow(for: resolved, named: named, profile: profile)
         let target = actedTarget(for: resolved, named: named, profile: profile)
         let script = closeTabScript(
             windowReference: window.reference,
             tab: resolved.anchorTabIndex,
-            guardClause: tabGuardClause(named: named, matchedURL: resolved.matchedURL))
-        try await translatingWindowLevelMarkers(target: target, profile: profile) {
-            _ = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
+            guardClause: tabGuardClause(named: named, matchedURL: resolved.address))
+        return try await translatingWindowLevelMarkers(target: target, profile: profile) {
+            TabPlace(answer: try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true))
         }
     }
 
@@ -338,7 +347,7 @@ extension SafariBridge {
         let script = bringTabForwardScript(
             windowReference: window.reference,
             tab: tab,
-            guardClause: tabGuardClause(named: named, matchedURL: resolved.matchedURL))
+            guardClause: tabGuardClause(named: named, matchedURL: resolved.address))
         try await translatingWindowLevelMarkers(target: target, profile: profile) {
             _ = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
         }
@@ -356,6 +365,8 @@ extension SafariBridge {
            let tab = resolved.anchorTabIndex {
             return .anchoredCurrentTab(windowID: id, tabInWindow: tab, profile: profile)
         }
+        // The front window of a command that names nothing: its error lists no other window's tabs (#515).
+        if case .frontWindow = named, (profile ?? "").isEmpty { return .frontWindow }
         return actedTarget(for: resolved, named: named, profile: profile)
     }
 
@@ -384,16 +395,6 @@ extension SafariBridge {
 
     // MARK: - open: reveal an existing tab
 
-    /// Where `focusExistingTab` reads Spaces from. Injectable so a test never asks the running Safari.
-    struct SpaceProbe: Sendable {
-        var current: @Sendable () -> UInt64?
-        var ofWindow: @Sendable (_ windowIndex: Int) -> UInt64?
-
-        static let live = SpaceProbe(
-            current: { SafariBridge.getCurrentSpace() },
-            ofWindow: { SafariBridge.detectWindowSpace(windowIndex: $0) })
-    }
-
     /// Layers 2 and 3 of the spatial gradient in one script: check that the tab still shows `url`, make it
     /// current when it is not, and for another window raise it and activate Safari. `window` is the id the
     /// enumeration read, or the position when its record carries none: the same statements either way, the
@@ -417,10 +418,12 @@ extension SafariBridge {
     /// A target that names a tab was refused unless that tab is its window's current tab, so the steps use
     /// `.anchoredCurrentTab`: each checks, in its own script, that the tab is still current, and fails when it
     /// is not, because the pixels would then be another tab's. A target that names only the window reads the
-    /// window's current tab, which is the tab the capture shows. `nil` when the window is named by its
-    /// position: the steps then resolve the options as they did before #353.
-    static func pageTarget(for resolved: ResolvedWindowTarget, named: TargetDocument, profile: String?) -> TargetDocument? {
-        guard case .id(let id) = actingWindow(for: resolved, named: named, profile: profile) else { return nil }
+    /// window's current tab, which is the tab the capture shows. When the window is named by its position, they go to
+    /// what this resolution found: the flags are not resolved a second time (#233).
+    static func pageTarget(for resolved: ResolvedWindowTarget, named: TargetDocument, profile: String?) -> TargetDocument {
+        guard case .id(let id) = actingWindow(for: resolved, named: named, profile: profile) else {
+            return concreteTarget(from: resolved, original: named, profile: profile)
+        }
         if let tab = resolved.anchorTabIndex {
             return .anchoredCurrentTab(windowID: id, tabInWindow: tab, profile: profile)
         }

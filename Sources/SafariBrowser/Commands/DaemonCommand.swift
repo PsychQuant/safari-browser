@@ -107,8 +107,7 @@ struct DaemonStartCommand: AsyncParsableCommand {
         }
         process.arguments = serveArgs
         process.standardInput = nil
-        let logFd = open(logPath, O_WRONLY | O_CREAT | O_APPEND, 0o644)
-        if logFd >= 0 {
+        if let logFd = DaemonLogFile.open(logPath) {
             let logHandle = FileHandle(fileDescriptor: logFd, closeOnDealloc: true)
             process.standardOutput = logHandle
             process.standardError = logHandle
@@ -193,7 +192,7 @@ struct DaemonStopCommand: AsyncParsableCommand {
 struct DaemonStatusCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "status",
-        abstract: "Print daemon pid / uptime / request count / pre-compiled script count / last activity"
+        abstract: "Print daemon pid / uptime / request count / pre-compiled script count / last request"
     )
 
     @OptionGroup var nameFlag: DaemonNameFlag
@@ -232,10 +231,21 @@ struct DaemonStatusCommand: AsyncParsableCommand {
         print("  uptime:             \(Int(uptime))s")
         print("  requests served:    \(requestCount)")
         print("  pre-compiled scripts: \(preCompiledCount)")
+        print("  last request:       \(Self.lastRequest(in: obj))")
     }
 }
 
 extension DaemonStatusCommand {
+    /// The time of the last request, that for a status not counted (#495). A daemon from before that does not send it;
+    /// its `lastActivityEpoch` is the time of the status itself.
+    static func lastRequest(in reply: [String: Any], timeZone: TimeZone = .current) -> String {
+        guard let value = reply["lastRequestEpoch"] else { return "not known (the daemon is of an older version)" }
+        guard let epoch = value as? Double else { return "none" }
+        let format = ISO8601DateFormatter()
+        format.timeZone = timeZone
+        return format.string(from: Date(timeIntervalSince1970: epoch))
+    }
+
     /// stdout keeps its fixed shape (the benchmark matches it whole); a build
     /// mismatch is said on stderr (#304). Separate from `run()` so the wiring
     /// is testable without a live daemon.
@@ -279,10 +289,10 @@ struct DaemonLogsCommand: AsyncParsableCommand {
 
 /// Return the absolute path of the currently-running binary via
 /// `_NSGetExecutablePath`. Used by `daemon start` to spawn itself as the
-/// serve child. `CommandLine.arguments[0]` is unreliable because it
+/// serve child, and for the steps of `exec` and `script run` (#493). `CommandLine.arguments[0]` is unreliable because it
 /// carries whatever form the shell resolved, and `URL(fileURLWithPath:)`
 /// reinterprets relative paths against the process cwd rather than PATH.
-private func currentExecutablePath() -> String {
+func currentExecutablePath() -> String {
     var size: UInt32 = 0
     _ = _NSGetExecutablePath(nil, &size)
     var buf = [CChar](repeating: 0, count: Int(size))

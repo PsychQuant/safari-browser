@@ -8,13 +8,13 @@ struct PdfCommand: AsyncParsableCommand {
 
     static let configuration = CommandConfiguration(
         commandName: "pdf",
-        abstract: "Export page as PDF (requires --allow-hid for keyboard simulation)"
+        abstract: "Export page as PDF (requires --allow-hid: it brings Safari to the front and presses keys; an agent should ask the person first)"
     )
 
     @Argument(help: "Output file path (default: page.pdf)")
     var path: String = "page.pdf"
 
-    @Flag(name: .long, help: "Allow keyboard/mouse simulation (required for PDF export)")
+    @Flag(name: .long, help: "Allow keyboard/mouse simulation (required for PDF export). Brings Safari to the front; an agent should ask the person first (#494).")
     var allowHid = false
 
     @Flag(name: .long, help: "Allow replacing an existing PDF destination (also requires --allow-hid)")
@@ -32,15 +32,16 @@ struct PdfCommand: AsyncParsableCommand {
         guard allowHid else {
             FileHandle.standardError.write(Data("""
                 PDF export requires System Events (keyboard/mouse simulation).
-                Re-run with --allow-hid:
-                  safari-browser pdf --allow-hid "\(path)"
-                ⚠️  --allow-hid will control your keyboard. Do not type until it completes.
+                Run the same command again with --allow-hid.
+                ⚠️  --allow-hid brings Safari to the front and controls your keyboard. Do not type until it completes.
+                An agent should ask the person first.
 
                 """.utf8))
             throw SafariBrowserError.appleScriptFailed("PDF export requires --allow-hid flag")
         }
 
         let destination = try Self.effectiveDestination(path, overwrite: overwrite)
+        try await BackgroundTabs.check(target, for: .reads)
         let published = try await PDFExportTransaction.run(destination: destination, overwrite: overwrite) { staging, deadline in
             if let nativeExporter = Self.nativeExporter {
                 try await nativeExporter(staging.path)
@@ -81,8 +82,9 @@ struct PdfCommand: AsyncParsableCommand {
     /// `exportNative` so a test can drive it against a fake Safari: the script itself goes straight to
     /// `osascript`.
     func plannedExport(stagingPath: String, remaining: () throws -> TimeInterval) async throws -> ExportPlan {
-        let target = try await self.target.pinWindowAtStart()
+        let target = try await self.target.pinWindowAtStart(for: .reads)
         let profile = target.resolveProfile()
+        try await SafariBridge.requireTabInFront(named: target.hasExplicitTarget || profile != nil)
         let named = target.resolve()
         let resolved = try await SafariBridge.resolveWindowLevelTarget(
             named: named, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
@@ -90,7 +92,7 @@ struct PdfCommand: AsyncParsableCommand {
             path: stagingPath,
             window: SafariBridge.actingWindow(for: resolved, named: named, profile: profile),
             tab: resolved.anchorTabIndex,
-            guardClause: SafariBridge.tabGuardClause(named: named, matchedURL: resolved.matchedURL),
+            guardClause: SafariBridge.tabGuardClause(named: named, matchedURL: resolved.address),
             timeout: try remaining())
         return ExportPlan(
             script: script,
@@ -99,7 +101,7 @@ struct PdfCommand: AsyncParsableCommand {
             switchesTab: resolved.tabIndexInWindow != nil)
     }
 
-    private func exportNative(to stagingPath: String, deadline: PDFExportDeadline) async throws {
+    func exportNative(to stagingPath: String, deadline: PDFExportDeadline) async throws {
         try deadline.check()
         let plan = try await plannedExport(stagingPath: stagingPath, remaining: { try deadline.remaining() })
 
@@ -121,7 +123,7 @@ struct PdfCommand: AsyncParsableCommand {
     }
 
     static let recoveryAdvice =
-        "PDF native export failed; inspect Safari and cancel any remaining save dialog before retrying. If the process was interrupted, the clipboard may need restoration.\n"
+        "PDF native export failed; inspect Safari and cancel any remaining save dialog before retrying.\n"
 
     /// Runs the export script of `plan` and words what it reports: the markers its first Safari block ends
     /// with become the miss or the target-changed error of the plan's target, and the advice about a save
@@ -145,9 +147,9 @@ struct PdfCommand: AsyncParsableCommand {
         }
     }
 
-    /// Whether a failed export may have left a save dialog or a changed clipboard behind. An error raised in
+    /// Whether a failed export may have left a save dialog behind. An error raised in
     /// the script's first Safari block (the window or the tab is gone, or the tab failed its URL check) comes
-    /// before any menu action, raise or clipboard write, and says so itself; advice to cancel a save dialog
+    /// before any menu action or raise, and says so itself; advice to cancel a save dialog
     /// after it would contradict it.
     static func needsRecoveryAdvice(after error: Error) -> Bool {
         switch error {
@@ -221,7 +223,9 @@ struct PdfCommand: AsyncParsableCommand {
             tell application "Safari"
                 if not (exists window id expectedID) then error "PDF target window disappeared"
                 if id of front window is not expectedID then error "PDF target window changed; cancel the save dialog before retrying"
-                if URL of current tab of front window is not expectedURL then error "PDF target page changed; cancel the save dialog before retrying"
+                considering case
+                    if URL of current tab of front window is not expectedURL then error "PDF target page changed; cancel the save dialog before retrying"
+                end considering
             end tell
             tell application "System Events" to tell process "Safari"
                 if not frontmost then error "Safari lost focus during PDF export; cancel the save dialog before retrying"

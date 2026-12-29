@@ -7,7 +7,7 @@ Define native Safari PDF export, shared file-dialog navigation, explicit overwri
 ## Requirements
 
 ### Requirement: Export page as PDF
-The PDF command SHALL export through one native script to a unique private staging `.pdf` path, using the same shared navigation generator as upload. It SHALL use clipboard path entry with restoration, named enabled initial confirmation without Return fallback, and polling under one shared deadline. Upload's default navigation behavior SHALL remain unchanged.
+The PDF command SHALL export through one native script to a unique private staging `.pdf` path, using the same shared navigation generator as upload. It SHALL use clipboard path entry with restoration as "Upload file via file dialog" of `file-upload` says, also what is said when the script is stopped before that (#549), named enabled initial confirmation without Return fallback, and polling under one shared deadline. Upload's default navigation behavior SHALL remain unchanged.
 
 The command SHALL observe native sheet closure and verify a complete independent PDF snapshot before atomically publishing to the effective destination. No extension SHALL resolve to `.pdf`; an explicit extension SHALL be preserved. Success SHALL identify the actual published path, not merely indicate that Save was dispatched.
 
@@ -35,6 +35,17 @@ The runner SHALL retain bounded escaped action traces after the subprocess compl
 - **WHEN** allow-hid and overwrite are supplied and a complete snapshot is ready
 - **THEN** the command atomically replaces the validated destination entry
 - **AND** Safari does not write directly to the published inode
+
+#### Scenario: PDF export requires --allow-hid
+
+- **WHEN** `pdf` runs without `--allow-hid`
+- **THEN** it fails before anything is done, and stderr suggests the command with it
+
+##### Example: what is suggested
+
+- **GIVEN** `pdf --profile Work page.pdf`
+- **WHEN** it runs
+- **THEN** stderr says to run the same command again with `--allow-hid`, and prints no command without the flags that name the window (#570)
 
 ---
 ### Requirement: PDF export command accepts full TargetOptions

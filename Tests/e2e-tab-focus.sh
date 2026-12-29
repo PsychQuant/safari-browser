@@ -27,6 +27,7 @@
 set -u
 
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
+export SAFARI_BROWSER_PROFILE= # the window of the test is in whichever profile Safari picks (#554)
 FIXTURE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/test-page.html"
 PASS=0
 FAIL=0
@@ -64,11 +65,14 @@ cleanup  # defensive pre-clean (belt & braces; nonce should make this a no-op)
 # Open a fresh window with tab A, then add tab B in the SAME window.
 # Run-unique nonces → exact-match focus-existing won't collapse them, so we
 # genuinely get two separate tabs.
-"$SB" open "$URL_A" --new-window >/dev/null 2>&1; sleep 1.5
-"$SB" open "$URL_B" --new-tab     >/dev/null 2>&1; sleep 1.5
+WIN=$("$SB" open "$URL_A" --new-window --allow-unscoped-window --foreground 2>/dev/null); sleep 1.5
+# Without these flags a command would be for whatever window is open, and with several it is refused (#287).
+[[ "$WIN" =~ ^--window-id\ [0-9]+\ --tab-in-window\ [0-9]+$ ]] || { echo "the test page did not open in a window of its own"; exit 1; }
+WIN=${WIN%% --tab-in-window*}
+"$SB" open "$URL_B" --new-tab $WIN --foreground >/dev/null 2>&1; sleep 1.5
 
 # After opening B with --new-tab, B should be the current tab.
-CUR=$("$SB" get url 2>/dev/null || true)
+CUR=$("$SB" get url $WIN 2>/dev/null || true)
 if [[ "$CUR" == *"$MARK_B"* ]]; then
     pass "setup: tab B is current after --new-tab"
 else
@@ -78,7 +82,7 @@ fi
 
 echo "## tab focus --url switches the active tab (no navigation)"
 "$SB" tab focus --url "$MARK_A" >/dev/null 2>&1; sleep 1
-CUR=$("$SB" get url 2>/dev/null || true)
+CUR=$("$SB" get url $WIN 2>/dev/null || true)
 if [[ "$CUR" == *"$MARK_A"* ]]; then
     pass "tab focus --url switches to A"
 else
@@ -87,7 +91,7 @@ fi
 
 # Switch back to B by URL — confirms it's a real switch, not a one-way fluke.
 "$SB" tab focus --url "$MARK_B" >/dev/null 2>&1; sleep 1
-CUR=$("$SB" get url 2>/dev/null || true)
+CUR=$("$SB" get url $WIN 2>/dev/null || true)
 if [[ "$CUR" == *"$MARK_B"* ]]; then
     pass "tab focus --url switches back to B"
 else
@@ -107,10 +111,10 @@ echo "## state-preservation: no re-navigation (form/scroll survive)"
 # Set a JS marker on tab A, switch away and back, confirm it survives — proving
 # `set current tab` did NOT reload the tab (the whole point vs open --replace-tab).
 "$SB" tab focus --url "$MARK_A" >/dev/null 2>&1; sleep 1
-"$SB" js "window.__sbTabFocusMarker = 'survived'" >/dev/null 2>&1
+"$SB" js "window.__sbTabFocusMarker = 'survived'" --url "$MARK_A" >/dev/null 2>&1
 "$SB" tab focus --url "$MARK_B" >/dev/null 2>&1; sleep 1
 "$SB" tab focus --url "$MARK_A" >/dev/null 2>&1; sleep 1
-MARKER=$("$SB" js "window.__sbTabFocusMarker || 'LOST'" 2>/dev/null || true)
+MARKER=$("$SB" js "window.__sbTabFocusMarker || 'LOST'" --url "$MARK_A" 2>/dev/null || true)
 if [[ "$MARKER" == *"survived"* ]]; then
     pass "JS state survives tab focus round-trip (no reload)"
 else

@@ -43,6 +43,7 @@ enum DaemonDispatch {
         cache: PreCompiledScripts.CompileCache
     ) async {
         await registerDemoHandlers(on: server, cache: cache)
+        await server.setPreCompiledCount(cache.count)
         await server.register("applescript.execute") { [cache] params in
             try await Handlers.appleScriptExecute(paramsData: params, cache: cache)
         }
@@ -75,6 +76,23 @@ enum DaemonDispatch {
                 try await body()
             }
         }
+    }
+
+    /// The steps of a request. The daemon runs them without a wait between them. The CLI does not send it a script with
+    /// a paced step (#289); one that comes anyway is refused here, so before its first step, not run faster than it asks.
+    static func stepsToRun(_ source: String, maxSteps: Int) throws -> [ScriptStep] {
+        let steps: [ScriptStep]
+        do {
+            steps = try ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)
+        } catch let parse as ScriptParseError {
+            throw ExecRunScriptError.parseError(parse.code, parse.message)
+        } catch {
+            throw ExecRunScriptError.parseError("invalidScriptFormat", "\(error)")
+        }
+        guard !steps.contains(where: { $0.pacing == .cauchy }) else {
+            throw ExecRunScriptError.malformedEnvelope("a step with \"pacing\": \"cauchy\" runs as its own command, not in the daemon")
+        }
+        return steps
     }
 
     /// Errors raised by `exec.runScript` for envelope-level problems.
@@ -204,14 +222,7 @@ enum DaemonDispatch {
                 guard let stepsJSON = String(data: stepsData, encoding: .utf8) else {
                     throw ExecRunScriptError.malformedEnvelope("steps could not be re-encoded as UTF-8")
                 }
-                let parsedSteps: [ScriptStep]
-                do {
-                    parsedSteps = try ScriptInterpreter.parseScript(source: stepsJSON, maxSteps: maxSteps)
-                } catch let parse as ScriptParseError {
-                    throw ExecRunScriptError.parseError(parse.code, parse.message)
-                } catch {
-                    throw ExecRunScriptError.parseError("invalidScriptFormat", "\(error)")
-                }
+                let parsedSteps = try stepsToRun(stepsJSON, maxSteps: maxSteps)
 
                 let context = DaemonRequestContext.current ?? DaemonRequestContext()
                 try context.configureDialogProbe(probeOptions)
@@ -221,8 +232,8 @@ enum DaemonDispatch {
                 // dispatcher so no step tries again: a `--window N` that arrives unpinned (the client's pin could
                 // not read the id) gets its one more attempt, and an id that arrives pinned under `--profile` is
                 // checked against it (the arguments are text from the client, not proof). The wrap, every step
-                // and the unwrap then address the same thing: the id, or the position if it could not be read
-                // here either. Without a marker the first step that needs the target does this.
+                // and the unwrap then address the same id. If it could not be read here either, nothing is
+                // marked, and the steps go to the position (#545). Without a marker the first step that needs the target does this.
                 let marked = markTabMode != .off
 
                 // Section 7 of tab-ownership-marker v2: wrap the ENTIRE script
@@ -234,7 +245,9 @@ enum DaemonDispatch {
                 // body runs directly, so the daemon path stays zero-overhead
                 // when no marker is requested.
                 let results: [StepResult] = try await DaemonRequestContext.$current.withValue(context) {
-                    let runTarget = marked ? try await target.pinWindowAtStart() : target
+                    // #494: the marker writes into the title of the tab before any step runs.
+                    if marked { try await BackgroundTabs.check(target, for: .changes) }
+                    let runTarget = marked ? try await target.pinWindowAtStart(for: .stepsDecide) : target
                     let interpreter = ScriptInterpreter(
                         maxSteps: maxSteps,
                         dispatcher: InProcessStepDispatcher(sharedTarget: marked ? runTarget : nil)

@@ -77,6 +77,15 @@ final class MCPPersistentRunnerFailureTests: XCTestCase, @unchecked Sendable {
         return false
     }
 
+    /// The file can be there before its text is (#478).
+    private func waitForText(_ text: String, in file: URL, attempts: Int) async -> Bool {
+        for _ in 0..<attempts {
+            if (try? String(contentsOf: file, encoding: .utf8)) == text { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return false
+    }
+
     func testCrashPartialWrongIDAndOversizedReplyNeverReplayTheEffect() async throws {
         let directory = try directory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -290,7 +299,7 @@ final class MCPPersistentRunnerFailureTests: XCTestCase, @unchecked Sendable {
         let active = Task { await runner.run(arguments: ["block", marker.path] + padding, input: Data(), expectedImage: image) }
         // The blocked run is cancelled only if shutdown reaches it before its own budget ends, so the wait
         // for the marker lasts as long as that budget (5 ms a step) and no shorter.
-        let started = await waitForFile(marker, attempts: Int(budget * 200)); XCTAssertTrue(started, "Fixture must actually reach the isolated execution")
+        let started = await waitForText("effect\n", in: marker, attempts: Int(budget * 200)); XCTAssertTrue(started, "Fixture must actually reach the isolated execution")
         let cleanup = await runner.shutdown(); XCTAssertNil(cleanup)
         let result = await active.value
         let blockedTook = blockedStartedAt.duration(to: .now)

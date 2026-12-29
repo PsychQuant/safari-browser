@@ -22,15 +22,33 @@ final class SafariBridgeTimeoutTests: XCTestCase {
             )
             XCTFail("Expected processTimedOut error but runShell returned normally")
         } catch let error as SafariBrowserError {
-            guard case .processTimedOut(_, let seconds) = error else {
+            guard case .processTimedOut(let command, let seconds) = error else {
                 XCTFail("Expected .processTimedOut but got \(error)")
                 return
             }
+            XCTAssertEqual(command, "/bin/sleep", "of any program, not only of osascript (#518)")
             XCTAssertEqual(seconds, 1)
         }
         let elapsed = Date().timeIntervalSince(start)
         // Should terminate within timeout + SIGTERM grace (1s) + overhead
         XCTAssertLessThan(elapsed, 5.0, "Timeout took too long: \(elapsed)s")
+    }
+
+    /// #518: what the program was given is a script, with the address of a page in it. The message and the payload,
+    /// which is what a caller sees that prints the error itself, name the program only.
+    // spectra-scenario: document-targeting / a program that runs out of time / a script with an address in it
+    func testATimeoutNamesTheProgramAndNotWhatItWasGiven() async throws {
+        let script = "delay 60\n-- https://a.example/reset?token=SECRET"
+        do {
+            _ = try await SafariBridge.runShell("/usr/bin/osascript", ["-e", script], timeout: 0.5)
+            XCTFail("it ends after 60 seconds")
+        } catch let error as SafariBrowserError {
+            guard case .processTimedOut = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(error.localizedDescription.hasPrefix("Process timed out after 1 seconds: /usr/bin/osascript\nHint: if this recurs, check Console.app"), error.localizedDescription)
+            for text in [error.localizedDescription, "\(error)"] {
+                for part in ["SECRET", "a.example", "delay"] { XCTAssertFalse(text.contains(part), text) }
+            }
+        }
     }
 
     func testRunShellPropagatesNonZeroExitWhenNotTimedOut() async throws {

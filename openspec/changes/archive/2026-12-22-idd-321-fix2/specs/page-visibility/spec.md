@@ -1,0 +1,85 @@
+## MODIFIED Requirements
+
+### Requirement: Reading commands say that a page is hidden
+
+`js`, `snapshot`, `get text`, `get source`, `get html`, `get value`, `get attr`, `get count`, `get box` and `wait --js` SHALL ask the page for `document.visibilityState` in the same AppleScript as their first read, right after it and without a process of its own. When the state is `hidden` they SHALL print one warning on stderr for the command, naming the three causes: the tab is not the current one, the window is covered completely, or the display sleeps. Their stdout and exit status SHALL NOT change. A state that is not `hidden`, or cannot be read, SHALL NOT be reported. The question SHALL NOT take longer than 2 seconds. Only the words `visible` and `hidden` count as a state: a page can replace the property. Two commands ask in their own way: `wait --js` in the JavaScript of the poll itself, so that asking takes nothing from its deadline and a property that throws does not fail the condition; and `get count`, and `get value` when the value is a number, in a second AppleScript, because the state cannot go in front of a number without changing how it is printed. That second question looks the tab up once more, so a tab that took its place in between is the one that answers. With `--large` or `--output`, `js` asks when it runs the code, not when it prepares the slot for the result. A step that `exec` runs inside the daemon does not warn.
+
+#### Scenario: A command reads a hidden page
+
+- **WHEN** a command of the list reads a tab whose page is hidden
+- **THEN** stderr has one warning, and stdout has what the page gave
+
+##### Example: js on a background tab
+
+- **GIVEN** tab 53 of window 1 is not the current tab
+- **WHEN** user runs `safari-browser js --window 1 --tab-in-window 53 "location.host"`
+- **THEN** stdout is the host, and stderr has one line that begins with `Warning: the page is hidden:`
+
+#### Scenario: A command reads a page that is not known to be hidden
+
+- **WHEN** the state is not `hidden`, or it could not be read
+- **THEN** nothing is said about it
+
+##### Example: visible, or no answer
+
+- **GIVEN** a page that answers `visible`, and one that answers nothing
+- **WHEN** `js` reads each of them
+- **THEN** stderr is empty for both
+
+### Requirement: wait names a hidden page at its timeout
+
+`wait --js` SHALL ask for the state at each poll. When it times out and the last state it could read was `hidden`, the error SHALL say that the page was hidden and why that matters. `wait --for-url` reads an address, which does not depend on drawing, and does not ask.
+
+#### Scenario: wait times out on a hidden page
+
+- **WHEN** the condition does not hold before the timeout and the page was hidden when it was last read
+- **THEN** the timeout error says so
+
+##### Example: the reason is in the error
+
+- **GIVEN** a hidden page where `window.ready` stays false
+- **WHEN** user runs `safari-browser wait --js "window.ready" --timeout 600`
+- **THEN** the error begins with `Timeout after 600 ms` and says that the page was hidden when it was last read
+- **AND** on a visible page the error does not mention it
+
+### Requirement: documents gives the visibility of each tab
+
+`documents --json` SHALL have `visibility` on every row: `visible`, `hidden` or `unknown`. A tab that is not the current one of its window is `hidden` without being asked, when the window has an id and the listing says which tab is the current one. The current tabs SHALL be asked in one AppleScript for all windows, with at most 1 second for each Apple event and at most 10 seconds in all; after 6 seconds no other window is asked, and the answers there are SHALL be kept; a window that is not known to be free of a dialog SHALL NOT be asked. A tab that did not answer, that is no longer the current one, or whose window has no id is `unknown`. The text listing SHALL ask only when a targeting flag or `--profile` is given, and then append `[hidden]` or `[visibility unknown]` to the rows of those states. Without any of these it SHALL run no JavaScript.
+
+#### Scenario: documents gives the visibility of each tab
+
+- **WHEN** user runs `safari-browser documents --json`
+- **THEN** each element has `visibility`
+
+##### Example: one script for all windows
+
+- **GIVEN** window 71 whose current tab is its second and visible, window 72 whose only tab is hidden, and window 73 that does not answer
+- **WHEN** user runs `safari-browser documents --json`
+- **THEN** the first tab of window 71 is `hidden`, its second is `visible`, the tab of window 72 is `hidden` and the tab of window 73 is `unknown`
+- **AND** one AppleScript asked all three windows
+
+### Requirement: A new window in a profile is told by its id
+
+`open <url> --new-window --profile P --allow-hid` SHALL press File > New Window > New P Window in Safari's menu, and open the URL in the window whose id was not there before and which belongs to P, once two listings in a row show it as the only one and no other was seen before it. When the id of a window that is already open cannot be read, nothing SHALL be pressed. The labels known are the English and the Traditional Chinese ones. When the menu or its item is not found, nothing SHALL be pressed. When no new window of P is seen within 5 seconds, more than one, or one whose id cannot be read, the URL SHALL NOT be opened anywhere and the error SHALL say which of these it was. When the GUI session is locked or not available the command SHALL fail before it presses anything. A window of P that the user opens at that moment, while the menu opens none, cannot be told from the command's own.
+
+#### Scenario: A new window is opened in a profile
+
+- **WHEN** the menu item was pressed and one new window of the profile appeared
+- **THEN** the URL is opened in that window, by its id
+
+##### Example: the new window gets the page
+
+- **GIVEN** windows 101 (Work) and 102 (Home)
+- **WHEN** the item is pressed for Work, and the windows 299 (Home) and 300 (Work) appear
+- **THEN** the URL is opened in window 300
+
+#### Scenario: The new window cannot be told
+
+- **WHEN** the item is not found, or not exactly one new window of the profile appears
+- **THEN** the command fails and the URL is not opened
+
+##### Example: no item, no window, two windows
+
+- **GIVEN** a menu without an item for Work, a press after which only a Home window appears, and one after which two Work windows appear
+- **WHEN** user runs the command for each
+- **THEN** each fails with its own message, and no window is navigated

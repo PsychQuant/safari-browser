@@ -53,13 +53,15 @@ final class WindowLevelTargetTests: XCTestCase {
     /// The close script sent before #353 for the front window, kept here as text so a change to it shows.
     private static let closeFrontWindowScript = """
         tell application "Safari"
-            if (count of windows) = 0 then
-                error "Safari has no windows — nothing to close"
-            end if
-            if (count of tabs of window 1) = 0 then
-                error "window 1 has no tabs — nothing to close"
-            end if
-            close current tab of window 1
+        if (count of windows) = 0 then
+        error "Safari has no windows — nothing to close"
+        end if
+        if (count of tabs of window 1) = 0 then
+        error "window 1 has no tabs — nothing to close"
+        end if
+        set _place to (id of window 1 as text) & "," & (index of current tab of window 1)
+        close current tab of window 1
+        return _place
         end tell
         """
 
@@ -90,8 +92,8 @@ final class WindowLevelTargetTests: XCTestCase {
         // `screenshot --profile Work`: `--profile` alone is a target, as it is for `close` (the list of cases
         // that keep the position has two entries, and this is not one of them).
         let scopedShot = try ScreenshotCommand.parse(["--profile", "Work", "/tmp/out.png"])
-        let scopedCapture = try await Fake().drive { try await scopedShot.resolveCapture() }
-        XCTAssertEqual(scopedCapture.capture?.window, .id(5822))
+        let scopedCapture = try await Fake().drive { try await scopedShot.resolveCaptureTarget() }
+        XCTAssertEqual(scopedCapture?.window, .id(5822))
 
         // `pdf --window 2` whose id could not be read: `window 2`, and no existence check of its own, so a
         // window that is gone ends the script with Safari's error, which is not turned into a miss.
@@ -114,7 +116,7 @@ final class WindowLevelTargetTests: XCTestCase {
             XCTAssertEqual(message, safariOwn, "by position the script's own error reaches the caller")
         }
 
-        // `close`: no flag — the script is the one sent before, and it names `window 1`.
+        // `close`: no flag — it names `window 1`.
         let plain = Fake()
         let plainError = await plain.run(CloseCommand.self, [])
         XCTAssertNil(plainError, plain.transcript)
@@ -176,11 +178,11 @@ final class WindowLevelTargetTests: XCTestCase {
             XCTAssertEqual(resolved.windowIndex, row.index, "\(row.0)")
             XCTAssertEqual(resolved.windowID, row.id, "\(row.0)")
             XCTAssertEqual(resolved.anchorTabIndex, row.tab, "\(row.0)")
-            XCTAssertEqual(resolved.matchedURL, row.url, "\(row.0)")
+            XCTAssertEqual(resolved.address, row.url, "\(row.0)")
         }
         // --first-match hands back the URL of the tab it chose.
         let first = try SafariBridge.pickFirstMatchFallback(matcher: .contains("work.example"), in: windows)
-        XCTAssertEqual(first.matchedURL, "https://work.example/a1")
+        XCTAssertEqual(first.address, "https://work.example/a1")
     }
 
     // MARK: the URL check before acting
@@ -637,7 +639,7 @@ final class WindowLevelTargetTests: XCTestCase {
         typealias Resolved = SafariBridge.ResolvedWindowTarget
         // A named tab of a window with an id: the anchored form, which checks it is still current.
         XCTAssertEqual(SafariBridge.clickTarget(
-            for: Resolved(windowIndex: 2, tabIndexInWindow: 2, windowID: 5822, anchorTabIndex: 2, matchedURL: "https://work.example/a2"),
+            for: Resolved(windowIndex: 2, tabIndexInWindow: 2, windowID: 5822, anchorTabIndex: 2, address: "https://work.example/a2"),
             named: .urlMatch(.contains("a2")), profile: nil),
             .anchoredCurrentTab(windowID: 5822, tabInWindow: 2, profile: nil))
         XCTAssertEqual(SafariBridge.clickTarget(
@@ -649,7 +651,9 @@ final class WindowLevelTargetTests: XCTestCase {
         XCTAssertEqual(SafariBridge.clickTarget(
             for: Resolved(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822), named: pinned, profile: nil), pinned)
         XCTAssertEqual(SafariBridge.clickTarget(
-            for: Resolved(windowIndex: 1, tabIndexInWindow: nil, windowID: 4711), named: .frontWindow, profile: nil), .windowIndex(1))
+            for: Resolved(windowIndex: 1, tabIndexInWindow: nil, windowID: 4711), named: .frontWindow, profile: nil), .frontWindow)
+        XCTAssertEqual(SafariBridge.clickTarget(
+            for: Resolved(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822), named: .windowIndex(2), profile: nil), .windowIndex(2))
     }
 
     func testPageTargetIsTheResolvedWindowOrItsCurrentTab() {
@@ -657,7 +661,7 @@ final class WindowLevelTargetTests: XCTestCase {
         // A tab the resolution named (it was the window's current tab, or the capture was refused): that tab,
         // only while it is still current.
         XCTAssertEqual(SafariBridge.pageTarget(
-            for: Resolved(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822, anchorTabIndex: 1, matchedURL: "https://work.example/a1"),
+            for: Resolved(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822, anchorTabIndex: 1, address: "https://work.example/a1"),
             named: .urlMatch(.contains("a1")), profile: nil),
             .anchoredCurrentTab(windowID: 5822, tabInWindow: 1, profile: nil))
         // A window with no tab named: the window by its id, keeping what a miss needs.
@@ -666,11 +670,12 @@ final class WindowLevelTargetTests: XCTestCase {
             for: Resolved(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822), named: pinned, profile: nil), pinned)
         XCTAssertEqual(SafariBridge.pageTarget(
             for: Resolved(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822), named: .frontWindow, profile: "Work"), .windowID(5822))
-        // By position there is none: the page steps resolve the options as before.
-        XCTAssertNil(SafariBridge.pageTarget(
-            for: Resolved(windowIndex: 1, tabIndexInWindow: nil, windowID: 4711), named: .frontWindow, profile: nil))
-        XCTAssertNil(SafariBridge.pageTarget(
-            for: Resolved(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822), named: .windowIndex(2), profile: nil))
+        // The id of `--window 2` could not be read at the start: the page steps go to what the resolution found, by its
+        // id when the listing had one, and are not resolved again.
+        XCTAssertEqual(SafariBridge.pageTarget(
+            for: Resolved(windowIndex: 2, tabIndexInWindow: nil, windowID: 5822), named: .windowIndex(2), profile: nil), .windowID(5822))
+        XCTAssertEqual(SafariBridge.pageTarget(
+            for: Resolved(windowIndex: 2, tabIndexInWindow: nil, windowID: nil), named: .windowIndex(2), profile: nil), .windowIndex(2))
     }
 
     func testActedTargetKeepsWhatAMissNeeds() {
@@ -679,7 +684,7 @@ final class WindowLevelTargetTests: XCTestCase {
         XCTAssertEqual(SafariBridge.actedTarget(
             for: Resolved(windowIndex: 3, tabIndexInWindow: nil, windowID: 5822), named: pinned, profile: nil), pinned)
         XCTAssertEqual(SafariBridge.actedTarget(
-            for: Resolved(windowIndex: 2, tabIndexInWindow: 2, windowID: 5822, anchorTabIndex: 2, matchedURL: "https://work.example/a2"),
+            for: Resolved(windowIndex: 2, tabIndexInWindow: 2, windowID: 5822, anchorTabIndex: 2, address: "https://work.example/a2"),
             named: .urlMatch(.contains("a2")), profile: "Work"),
             .resolvedTab(windowID: 5822, tabInWindow: 2, rematch: .contains("a2"), profile: "Work"))
         XCTAssertEqual(SafariBridge.actedTarget(

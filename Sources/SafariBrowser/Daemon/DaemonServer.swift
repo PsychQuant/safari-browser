@@ -384,6 +384,8 @@ enum DaemonServer {
         /// decision consumed by the production watchdog.
         private var idleTimeoutSeconds: TimeInterval = 600
         private var lastActivity: Date = Date()
+        /// The last request that did not ask for the status itself; that one would always be the last (#495).
+        private var lastRequest: Date?
 
         /// Served-request counter exposed for `daemon status`. Bumped by
         /// `recordActivity(at:)` on every dispatch — including malformed
@@ -396,11 +398,10 @@ enum DaemonServer {
         /// not require the cache actor — otherwise `daemon.status`
         /// queues behind a long-running AppleScript and the bypass is
         /// defeated. We capture `startedAt` directly on Instance and
-        /// expose it via a synchronous actor property; pre-compiled
-        /// count in the bypass path is read from a separate snapshot
-        /// updated by handlers AFTER they return from cache.execute.
+        /// expose it via a synchronous actor property; the pre-compiled
+        /// count is read from the cache without entering its actor.
         private var startedAt: Date = Date()
-        private var preCompiledCountSnapshot: Int = 0
+        private var preCompiledCount: PreCompiledScripts.CompileCache.Count?
 
         /// Section 6 of `daemon-security-hardening`. Optional callback
         /// fired by the lifecycle bypass when `daemon.shutdown` arrives.
@@ -578,18 +579,9 @@ enum DaemonServer {
         /// than on the Server wrapper actor.
         var currentUptimeSeconds: TimeInterval { Date().timeIntervalSince(startedAt) }
 
-        /// Snapshot of pre-compiled cache size, refreshed by handlers
-        /// after they complete `cache.execute(...)`. May lag the real
-        /// cache count by one update; that staleness is acceptable for
-        /// a status read because the cache count is informational only.
-        var currentPreCompiledCountSnapshot: Int { preCompiledCountSnapshot }
-
-        /// Update the pre-compiled count snapshot. Handlers SHOULD call
-        /// this with the latest value from the cache after each
-        /// successful execute, so the bypass status path can answer
-        /// without entering the cache actor.
-        func recordPreCompiledCountSnapshot(_ n: Int) {
-            preCompiledCountSnapshot = n
+        /// Where `daemon.status` reads the number of compiled scripts. Set with the handlers that use the cache.
+        func setPreCompiledCount(_ count: PreCompiledScripts.CompileCache.Count) {
+            preCompiledCount = count
         }
 
         /// Set the recorded daemon-start timestamp. Called once at
@@ -598,6 +590,7 @@ enum DaemonServer {
         func recordStartTimestamp(_ at: Date = Date()) {
             startedAt = at
             lastActivity = at
+            lastRequest = nil
         }
 
         /// Install the shutdown hook invoked by the lifecycle bypass on
@@ -872,7 +865,7 @@ enum DaemonServer {
             if let work = record.request {
                 work.result.cancel()
                 work.replyFinished.cancel()
-                operations[work.id]?.cancel()
+                if !work.request.isCleanUp { operations[work.id]?.cancel() }
             }
             return emission
         }
@@ -884,7 +877,8 @@ enum DaemonServer {
             // The authority check, activity change, handler selection and work
             // admission are one actor turn. Stop cannot interleave between them.
             recordActivity()
-            let work = RequestWork(connectionID: connectionID, request: request,
+            if LifecycleMethod(rawValue: request.method) != .status { lastRequest = Date() }
+            let work = RequestWork(connectionID: connectionID, connection: record.connection, request: request,
                                    log: LogSnapshot(writer: logWriter, full: logFull))
             record.request = work
             let handler = handlers[request.method]
@@ -911,6 +905,15 @@ enum DaemonServer {
                 await self.finishOperation(work.id)
             }
             return work
+        }
+
+        /// #242: nobody waits for the reply. The request is cancelled as at a shutdown, without a reply: what runs in
+        /// Safari is not interrupted, and no further step starts. What is owed to the page goes on (#496); only the end of
+        /// the daemon cancels it.
+        private func cancelForGoneClient(_ work: RequestWork) {
+            guard isCurrent(work) else { return }
+            work.result.cancel()
+            if !work.request.isCleanUp { operations[work.id]?.cancel() }
         }
 
         private func finishOperation(_ id: UUID) { operations.removeValue(forKey: id) }
@@ -945,8 +948,9 @@ enum DaemonServer {
             guard !Task.isCancelled, isCurrent(work) else { return nil }
             let payload: [String: Any] = [
                 "pid": Int(getpid()), "uptimeSeconds": currentUptimeSeconds,
-                "requestCount": currentRequestCount, "preCompiledCount": currentPreCompiledCountSnapshot,
+                "requestCount": currentRequestCount, "preCompiledCount": preCompiledCount?.value ?? 0,
                 "lastActivityEpoch": currentLastActivityEpoch,
+                "lastRequestEpoch": lastRequest?.timeIntervalSince1970 as Any? ?? NSNull(),
             ]
             return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
         }
@@ -1076,6 +1080,9 @@ enum DaemonServer {
             let requestIdJSON: Data
             let started: Date
             let rejection: Rejection?
+            /// #242: the command says that this script puts the page back as it was. It runs also for a client that is
+            /// gone, so this is known before anything asks for the client.
+            var isCleanUp = false
             struct Rejection: Sendable { let code: ErrorCode; let message: String }
 
             private static func malformedLogParams(_ byteCount: Int) -> Data {
@@ -1116,7 +1123,9 @@ enum DaemonServer {
                 }
                 do {
                     let params = try JSONSerialization.data(withJSONObject: paramsValue)
-                    return Self(method: method, params: params, requestIdJSON: id, started: started, rejection: nil)
+                    let cleanUp = method == "applescript.execute" && PerformanceTrace.literalTrue((paramsValue as? [String: Any])?["cleanup"])
+                    return Self(method: method, params: params, requestIdJSON: id, started: started, rejection: nil,
+                                isCleanUp: cleanUp)
                 } catch {
                     return Self(method: method, params: Data("{}".utf8), requestIdJSON: id,
                                 started: started, rejection: .init(code: .parseError, message: "unserialisable params"))
@@ -1178,13 +1187,15 @@ enum DaemonServer {
         private final class RequestWork: Sendable {
             let id = UUID()
             let connectionID: UUID
+            let connection: DaemonConnection
             let request: ParsedRequest
             let log: LogSnapshot
             let result = DaemonRequestCompletion<Reply>()
             let replyFinished = DaemonRequestCompletion<Bool>()
             let handoff = HandoffObservation()
-            init(connectionID: UUID, request: ParsedRequest, log: LogSnapshot) {
+            init(connectionID: UUID, connection: DaemonConnection, request: ParsedRequest, log: LogSnapshot) {
                 self.connectionID = connectionID
+                self.connection = connection
                 self.request = request
                 self.log = log
             }
@@ -1227,6 +1238,8 @@ enum DaemonServer {
                 let parsed = ParsedRequest.decode(line)
                 await instance.connectionObservation.beforeDispatch()
                 guard let work = await instance.beginRequest(parsed, connectionID: connection.id) else { return nil }
+                let watch = Self.watchClient(of: work, connection: connection, instance: instance)
+                defer { watch?.cancel() }
                 // Always consume this single-consumer gate, even if cancellation
                 // arrived while beginRequest returned, to release a winning value.
                 guard let reply = await work.result.wait() else {
@@ -1249,6 +1262,29 @@ enum DaemonServer {
                 if !sent || reply.closesConnection { return nil }
             }
             return nil
+        }
+
+        // MARK: - A client that goes away (#242)
+
+        /// How often a running request looks whether its client is still there. Most requests end before the first look.
+        /// What a request starts asks for itself (`DaemonRequestContext.checkStillWanted`); this ends the wait of one
+        /// that starts nothing.
+        static let clientCheckInterval: Duration = .milliseconds(200)
+
+        /// The lifecycle methods are not watched: an authorized shutdown goes on without its client.
+        private static func watchClient(
+            of work: RequestWork, connection: DaemonConnection, instance: Instance
+        ) -> Task<Void, Never>? {
+            guard LifecycleMethod(rawValue: work.request.method) == nil else { return nil }
+            return Task.detached(priority: .utility) {
+                while true {
+                    do { try await Task.sleep(for: clientCheckInterval) } catch { return }
+                    if connection.clientIsGone {
+                        await instance.cancelForGoneClient(work)
+                        return
+                    }
+                }
+            }
         }
 
         // MARK: - Lifecycle bypass and response selection
@@ -1302,19 +1338,24 @@ enum DaemonServer {
                 return Reply(bytes: encodeError(requestId: requestId, code: .methodNotFound,
                                                 message: "no handler: \(request.method)"), outcome: .methodNotFound)
             }
-            let context = DaemonRequestContext()
+            let context = DaemonRequestContext(clientIsGone: { work.connection.clientIsGone })
             do {
                 let result = try await DaemonRequestContext.$current.withValue(context) {
                     try await PerformanceTrace.$daemonErrorTimingSink.withValue({ context.recordErrorTiming($0) }) {
-                        try Task.checkCancellation()
-                        return try await handler(request.params)
+                        try await DaemonRequestContext.$isCleaningUp.withValue(request.isCleanUp) {
+                            try DaemonRequestContext.checkStillWanted()
+                            return try await handler(request.params)
+                        }
                     }
                 }
                 let response = encodeResult(requestId: requestId, resultData: result, diagnostics: context.diagnostics)
                 emitLog(work, result: result, error: nil)
                 return Reply(bytes: response, outcome: .result)
             } catch {
-                let response = encodeError(requestId: requestId, code: .handlerError, message: "\(error)",
+                // An error that has a text for people is sent as that text, the one that the command prints without
+                // the daemon (#379). The log keeps the error itself.
+                let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                let response = encodeError(requestId: requestId, code: .handlerError, message: text,
                                            diagnostics: context.diagnostics, timing: context.errorTiming)
                 emitLog(work, result: nil, error: "\(error)")
                 return Reply(bytes: response, outcome: .handlerError)

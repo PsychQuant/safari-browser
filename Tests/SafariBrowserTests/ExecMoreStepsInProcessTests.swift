@@ -215,11 +215,11 @@ final class ExecMoreStepsInProcessTests: XCTestCase, @unchecked Sendable {
 
     /// A `get` returns the stored value, an empty string for a missing key, as the CLI prints it.
     func testAStorageGetReturnsTheValueTheCLIPrints() async throws {
-        for answer in ["stored value", ""] {
-            let cliOut = try await withFake(Fake(), javaScriptAnswer: answer) {
+        for answer in ["stored value", "", "=x", "!x"] {
+            let cliOut = try await withFake(Fake(), javaScriptAnswer: "=" + answer) {   // the page puts a mark before a text (#569)
                 try await printed { try await runCLI("storage local get", ["k"] + targetArgs) }
             }
-            let stepOut = try await withFake(Fake(), javaScriptAnswer: answer) {
+            let stepOut = try await withFake(Fake(), javaScriptAnswer: "=" + answer) {
                 try await InProcessStepDispatcher().dispatch(cmd: "storage local get", args: ["k"], sharedTargetArgs: targetArgs)
             }
             XCTAssertEqual(stepOut, cliOut.trimmingCharacters(in: .newlines), "answer \"\(answer)\"")
@@ -329,6 +329,7 @@ final class ExecMoreStepsInProcessTests: XCTestCase, @unchecked Sendable {
 
     /// An ambiguous `--url` fails closed for these steps as for any command; a step's own `--first-match`
     /// (with a target flag) takes the first match, and the JavaScript goes to that tab.
+    // spectra-scenario: human-emulation / Ambiguous URL substring fails closed
     func testAnAmbiguousURLFailsClosedAndFirstMatchTakesTheFirstTab() async throws {
         let ambiguous = Fake()
         do {

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from dialog_ownership import fixture_is_active, fixture_dialog_expectations, guarded_dismiss
@@ -11,7 +12,8 @@ from dialog_ownership import fixture_is_active, fixture_dialog_expectations, gua
 SCRIPT = Path(__file__).with_name('e2e-dialog.sh')
 
 class HarnessBoundaryTests(unittest.TestCase):
-    def run_harness(self, *, missing_clock=False, invalid_clock=False, broken_temp=False, known_dialog=False, locked=False):
+    def run_harness(self, *, missing_clock=False, invalid_clock=False, broken_temp=False, known_dialog=False, locked=False,
+                    listing=None):
         with tempfile.TemporaryDirectory(prefix='dialog-harness-') as directory:
             root = Path(directory)
             log = root / 'calls'
@@ -30,9 +32,12 @@ class HarnessBoundaryTests(unittest.TestCase):
                 executable('mktemp', 'exit 1\n')
             response = 'blocking dialog present' if known_dialog else 'unexpected daemon failure'
             code = 0 if known_dialog else 2
+            note = ''
+            if listing:
+                response, note, code = listing
             binary = executable('fake-browser',
                 f'echo "$*" >> {shlex.quote(str(log))}\n'
-                f'if [[ "$1" == dialog ]]; then echo {shlex.quote(response)}; exit {code}; fi\nexit 1\n')
+                f'if [[ "$1" == dialog ]]; then echo {shlex.quote(response)}; echo {shlex.quote(note)} >&2; exit {code}; fi\nexit 1\n')
             session_check = executable('session-check', 'exit 77\n' if locked else 'exit 0\n')
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
                        SAFARI_BROWSER_BIN=str(binary), DIALOG_TEST_SESSION_CHECK=str(session_check))
@@ -66,6 +71,35 @@ class HarnessBoundaryTests(unittest.TestCase):
     def test_known_existing_dialog_remains_environment_skip(self):
         result, _ = self.run_harness(known_dialog=True)
         self.assertEqual(result.returncode, 77, result.stdout + result.stderr)
+
+    # What `dialog list` writes when there is no dialog, and its errors, shortened. The incomplete one names
+    # Accessibility on purpose: that word alone does not mean that a permission is missing (#326).
+    note = 'Only dialogs that Safari exposes to other programs can be found.'
+    incomplete = ('Error: Dialog inspection could not inspect its scope completely. A dialog may not be '
+                  'exposed through the native Accessibility tree.')
+    denied = 'Error: Accessibility permission required for `screenshot dialog list`.'
+    several = 'Error: 2 native dialog candidates were found; refusing to guess which one you meant.'
+
+    def test_no_dialog_passes_the_preflight_whatever_is_said_on_stderr(self):
+        _, calls = self.run_harness(listing=('no blocking dialog found', self.note, 0))
+        self.assertIn('dialog dismiss --help', calls)
+
+    def test_an_incomplete_scan_is_a_failure_and_a_missing_permission_a_skip(self):
+        for error, code in ((self.incomplete, 1), (self.denied, 77), (self.several, 77)):
+            result, calls = self.run_harness(listing=('', error, 1))
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            self.assertNotIn('dismiss', calls)
+
+    def test_the_many_window_harness_tells_the_same_errors_apart(self):
+        script = SCRIPT.with_name('e2e-dialog-windows.py')
+        for error, code in ((self.incomplete, 1), (self.denied, 77), (self.several, 77)):
+            with tempfile.TemporaryDirectory(prefix='dialog-windows-') as directory:
+                binary = Path(directory) / 'fake-browser'
+                binary.write_text(f'#!/bin/bash\necho {shlex.quote(error)} >&2\nexit 1\n')
+                binary.chmod(0o755)
+                result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=10,
+                                        env=dict(os.environ, SAFARI_BROWSER_BIN=str(binary)))
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
 
 class DialogOwnershipTests(unittest.TestCase):
     warning = '⚠ BLOCKING DIALOG in window id 42: "test" — buttons: "OK"'
