@@ -79,6 +79,8 @@ final class WindowChoiceTests: XCTestCase {
     }
 
     // spectra-scenario: document-targeting / Several windows need a target / a target, or one window
+    // spectra-scenario: document-targeting / Default targeting with no flags
+    // spectra-scenario: tab-management / List tabs of front window
     func testATargetOrOneWindowIsEnough() async throws {
         for flags in [["--window", "1"], ["--window-id", "5822"], ["--url", "work.example/b1"], ["--profile", "Work"], ["--document", "1"]] {
             let (error, fake) = try await run(["click", "#a"] + flags)
