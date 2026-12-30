@@ -10,12 +10,15 @@ import Foundation
 /// - `--url <substring>` (standalone)
 /// - `--window N` (standalone, or paired with `--tab-in-window`)
 /// - `--window N --tab-in-window M` (composite, same-URL escape hatch — #28)
+/// - `--window-id W` (standalone, or paired with `--tab-in-window`) — the
+///   window by its stable AppleScript id (#352)
 /// - `--tab N` (standalone, **deprecated** — alias for `--document`)
 /// - `--document N` (standalone)
 ///
 /// Exclusivity rules:
-/// 1. `--tab-in-window` SHALL pair with `--window`; solo usage is rejected.
-/// 2. `--window` SHALL NOT combine with `--url`, `--tab`, or `--document`.
+/// 1. `--tab-in-window` SHALL pair with `--window` or `--window-id`; solo usage is rejected.
+/// 2. `--window` SHALL NOT combine with `--url`, `--tab`, or `--document`;
+///    `--window-id` SHALL NOT combine with any of those or with `--window`.
 /// 3. `--url`, `--tab`, `--document` are mutually exclusive with each other.
 struct TargetOptions: ParsableArguments {
     @Option(
@@ -55,19 +58,56 @@ struct TargetOptions: ParsableArguments {
     var urlRegex: String?
 
     @Option(
-        name: .long,
+        name: .customLong("profile"),
         help: ArgumentHelp(
             "Restrict target resolution to windows of the given Safari profile (e.g. \"個人\", \"Work\").",
-            discussion: "Detection is by window-name parsing: Safari 17+ prepends the active profile to each window's title with em-dash separator (`<profile> — <title>`). AppleScript has no `current profile` property, so window-name parsing is the only reliable mechanism — verified against Safari 18 in Issue #47. Combine with --url / --window / etc. to disambiguate same-URL tabs across profiles. Profile = nil windows (default profile or pre-multi-profile Safari) never match — exact-match semantics. Case-sensitive.\n\nHonored by all targeting-capable commands — the Issue #51 rollout is complete, so --profile is enforced at the SafariBridge boundary everywhere it applies. The rare exceptions that cannot honor it (e.g. `open --new-window`, where Safari's API has no profile selector) emit an explicit note instead of silently dropping it. A profile name must be non-empty, at most 256 characters, free of control characters, and must not contain the em-dash separator Safari places between profile and window title (such a name is unparseable — see #55)."
+            discussion: "Detection is by window-name parsing: Safari 17+ names the window of a named profile `<profile> — <title>`, and the title of the current tab is taken off the end. When the title is not at the end, because the page changed it meanwhile or Safari cut one of the two, the profile is what is in front of the first ` — `, and a window whose title holds ` — ` itself has none. AppleScript has no `current profile` property, so window-name parsing is the only reliable mechanism — verified against Safari 18 in Issue #47. Combine with --url / --window / etc. to disambiguate same-URL tabs across profiles. Windows without a profile in their name never match — exact-match semantics. Case-sensitive.\n\nHonored by all targeting-capable commands — the Issue #51 rollout is complete, so --profile is enforced at the SafariBridge boundary everywhere it applies. The one command that cannot honor it, `open --new-window` (Safari's API has no profile selector), fails without opening anything unless `--allow-hid` (through Safari's menu, which brings the window to the front, so an agent should ask the person first, #321) or `--allow-unscoped-window` (any profile, #383) is given. A profile name must be non-empty, at most 256 characters, and free of control characters. A name with an em-dash of its own is compared whole, as `documents --json` lists it. Without this flag the profile is the one of the variable SAFARI_BROWSER_PROFILE, or of ~/.config/safari-browser/config.json; `safari-browser config` shows it (#554)."
         )
     )
-    var profile: String?
+    var profileFlag: String?
+
+    /// The profile whose windows count: the flag, else the preferred one of the person (#554).
+    var profile: String? {
+        get { profileFlag ?? PreferredProfile.current?.name }
+        set { profileFlag = newValue }
+    }
 
     @Option(
         name: .long,
-        help: "Target the document of the Nth Safari window (1-indexed). Pair with --tab-in-window to select a specific tab."
+        help: ArgumentHelp(
+            "Target the document of the Nth Safari window (1-indexed). Pair with --tab-in-window to select a specific tab.",
+            discussion: "N counts windows from the front when the command starts. Most commands that read or act on a tab resolve it to that window's stable id once, before anything else, and then address the window by id (as --window-id does), so a window raised mid-command does not redirect later steps; if that window closes mid-command the command fails instead of using the window now in position N. --tab-in-window M stays a position inside that window. If the id cannot be read at start, a note says so and N stays a position; with --profile, an enumeration that times out or fails is the command's error instead. `close`, `screenshot`, `pdf` and `upload` then act on the window by that id as well (#353); with no targeting flag they keep the front window. `tab <N>` without --profile still looks the position up."
+        )
     )
     var window: Int?
+
+    @Option(
+        name: .customLong("window-id"),
+        help: ArgumentHelp(
+            "Target the Safari window whose stable id is W (its current tab; pair with --tab-in-window for another tab).",
+            discussion: "The id is Safari's own `id of window`: it does not change while the window is open, unlike --window N, which counts windows from the front when each command starts, so a window raised between two commands does not change which window the reference names. Read the ids from `safari-browser documents --json` (`window_id`). A window id that does not exist, or one outside --profile, fails with \"No Safari document matches\"; it never falls back to the front window. `close`, `screenshot`, `pdf`, and `upload` with `--native` or `--allow-hid` find the window by its id and act on it by that id (#353): `close` closes the tab it resolved without switching tabs, and a native upload sends no keystroke unless that window is Safari's front window. Mutually exclusive with --window, --url, --url-exact, --url-endswith, --url-regex, --tab and --document."
+        )
+    )
+    var windowID: Int?
+
+    /// #354: the `--window N` a `--window-id` was read from by `pinWindowAtStart()` at command start.
+    /// Private (not in `--help` or the MCP tool schema): it exists so `exec`, which hands its target to
+    /// each step as command-line arguments (`ScriptInterpreter.encodeTargetArgs`), keeps naming the
+    /// user's `--window N` in a miss. It changes only the wording of an error, never the target.
+    @Option(
+        name: .customLong("pinned-from-window"),
+        help: ArgumentHelp("The --window number a --window-id was read from at command start (internal).",
+                           visibility: .private)
+    )
+    var pinnedFromWindow: Int?
+
+    /// #354 (verify round 2): the window id and the profile `pinWindowAtStart()` checked it against, in this
+    /// process. Not an option: no flag, environment variable or daemon request can set it, and
+    /// `ScriptInterpreter.encodeTargetArgs` does not carry it, so the check is made again by whichever process
+    /// receives the arguments. It is the only thing that lets a call skip its `--profile` check
+    /// (`SafariBridge.PinnedFrom.check`); `--pinned-from-window` alone never does. It names the id it was made
+    /// for, so a copy whose `windowID` or `profile` is changed afterwards no longer has it (verify round 3).
+    var profileCheckedAtStart: SafariBridge.PinnedFrom.ProfileCheck?
 
     @Option(
         name: .long,
@@ -84,8 +124,8 @@ struct TargetOptions: ParsableArguments {
     @Option(
         name: .long,
         help: ArgumentHelp(
-            "Target the Nth tab within --window M (1-indexed). Same-URL escape hatch.",
-            discussion: "Requires --window. Example: --window 1 --tab-in-window 2 targets the second tab of window 1, useful when multiple tabs share the same URL."
+            "Target the Nth tab within --window M or --window-id W (1-indexed). Same-URL escape hatch.",
+            discussion: "Requires --window or --window-id. Example: --window 1 --tab-in-window 2 targets the second tab of window 1, useful when multiple tabs share the same URL."
         )
     )
     var tabInWindow: Int?
@@ -178,15 +218,15 @@ struct TargetOptions: ParsableArguments {
     /// run-time) so even parse-only tooling surfaces the warning.
     func validate() throws {
         if let msg = TargetOptions.deprecationMessage(tab: tab) {
-            FileHandle.standardError.write(Data(msg.utf8))
+            Self.emitPinNote(msg, to: nil)   // to the caller of a step that a daemon runs, not to the daemon's stderr (#570)
         }
 
         try validateMarkTabFlags()
 
-        // Rule 1: --tab-in-window requires --window
-        if tabInWindow != nil && window == nil {
+        // Rule 1: --tab-in-window requires --window or --window-id
+        if tabInWindow != nil && window == nil && windowID == nil {
             throw ValidationError(
-                "--tab-in-window requires --window (e.g. --window 1 --tab-in-window 2)"
+                "--tab-in-window requires --window or --window-id (e.g. --window 1 --tab-in-window 2)"
             )
         }
 
@@ -232,6 +272,17 @@ struct TargetOptions: ParsableArguments {
             document.map { _ in "--document" },
         ].compactMap { $0 }
 
+        // Rule 2 (#352): --window-id names the window by id; every other
+        // flag that names a window or tab is a second, competing target.
+        if windowID != nil {
+            let others = standaloneFlags + (window != nil ? ["--window"] : [])
+            if !others.isEmpty {
+                throw ValidationError(
+                    "--window-id is mutually exclusive with \(others.joined(separator: ", "))"
+                )
+            }
+        }
+
         // Rule 2: --window not combinable with standalone flags
         if window != nil && !standaloneFlags.isEmpty {
             throw ValidationError(
@@ -252,6 +303,18 @@ struct TargetOptions: ParsableArguments {
         if let w = window, w < 1 {
             throw ValidationError("--window must be >= 1 (1-indexed), got \(w)")
         }
+        if let id = windowID, id < 1 {
+            throw ValidationError("--window-id must be a Safari window id (>= 1), got \(id)")
+        }
+        // #354: only meaningful next to the id it describes.
+        if let n = pinnedFromWindow {
+            if windowID == nil {
+                throw ValidationError("--pinned-from-window requires --window-id")
+            }
+            if n < 1 {
+                throw ValidationError("--pinned-from-window must be >= 1 (1-indexed), got \(n)")
+            }
+        }
         if let t = tab, t < 1 {
             throw ValidationError("--tab must be >= 1 (1-indexed), got \(t)")
         }
@@ -267,45 +330,61 @@ struct TargetOptions: ParsableArguments {
         // attempt to smuggle control sequences into stderr / shared logs
         // (self-DoS only on a personal-Mac CLI, but failing fast surfaces
         // intent errors early). Checks ordered cheap → specific.
-        if let p = profile {
-            // #61: empty value expresses no intent — mirror --url-endswith "".
-            if p.isEmpty {
-                throw ValidationError(
-                    "--profile requires a non-empty name (an empty profile matches nothing)."
-                )
-            }
-            // #65: cap length so a typo can't produce a 1MB stderr line.
-            if p.count > 256 {
-                throw ValidationError(
-                    "--profile name too long (\(p.count) chars; limit 256). Real Safari profile names are short."
-                )
-            }
-            // #63 + #65: reject control chars / ANSI escapes at the boundary.
-            if p.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
-                throw ValidationError(
-                    "--profile contains control characters; use printable Unicode only."
-                )
-            }
-            // #55: parseProfile splits window titles on this exact separator,
-            // so a profile name containing it could never match its own
-            // window. Reuse the parser's constant so the two can't drift.
-            if p.contains(SafariBridge.UrlMatcher.profileSeparator) {
-                throw ValidationError(
-                    "--profile cannot contain the \"\(SafariBridge.UrlMatcher.profileSeparator)\" separator "
-                    + "(Safari uses it to delimit profile from window title; such a name is unmatchable). See #55."
-                )
-            }
+        if let p = profileFlag {
+            if let problem = Self.problem(ofProfile: p) { throw ValidationError("--profile \(problem)") }
+        } else {
+            try PreferredProfile.requireUsable()
         }
+    }
+
+    static func hasControlCharacter(_ text: String) -> Bool { text.unicodeScalars.contains { $0.properties.generalCategory == .control } }
+
+    /// What is wrong with the name of a profile, wherever it was given; nil when nothing is.
+    static func problem(ofProfile name: String) -> String? {
+        // #61: empty value expresses no intent — mirror --url-endswith "".
+        if name.isEmpty { return "requires a non-empty name (an empty profile matches nothing)." }
+        if name.allSatisfy(\.isWhitespace) { return "requires a non-empty name (a blank profile matches nothing)." }
+        // #65: cap length so a typo can't produce a 1MB stderr line.
+        if name.count > 256 { return "name too long (\(name.count) chars; limit 256). Real Safari profile names are short." }
+        // #63 + #65: reject control chars / ANSI escapes at the boundary.
+        if hasControlCharacter(name) {
+            return "contains control characters; use printable Unicode only."
+        }
+        return nil
+    }
+
+    /// True when one of the four flags that match a tab by its URL was given (#233). The one list:
+    /// a command that wrote its own forgot the three newer ones.
+    var hasURLFlag: Bool {
+        url != nil || urlExact != nil || urlEndswith != nil || urlRegex != nil
+    }
+
+    /// True when a flag that names a tab was given (#210). `--profile` and
+    /// `--first-match` only narrow or relax a selection; on their own they name
+    /// nothing, so a command that refuses to act without an explicit target
+    /// must not count them.
+    var hasExplicitTarget: Bool {
+        hasURLFlag || window != nil || windowID != nil || tab != nil || document != nil
     }
 
     /// Convert the parsed flags into a `TargetDocument`. Precedence
     /// (already checked as mutually exclusive by `validate()`):
+    /// 0. `--window-id` (with or without `--tab-in-window`) → `.windowID(w, tabInWindow: m)`
     /// 1. `--window + --tab-in-window` → `.windowTab(w, m)`
     /// 2. `--url` → `.urlContains`
     /// 3. `--window` only → `.windowIndex`
     /// 4. `--tab` / `--document` → `.documentIndex`
     /// 5. none → `.frontWindow`
     func resolve() -> SafariBridge.TargetDocument {
+        // #352: by stable window id, always as `.windowID`. Every consumer treats
+        // a `.resolvedTab` as already checked, so a user's flags must not produce
+        // one: nothing would notice a missing window or tab before the first
+        // action, and `open` would still make a new window.
+        if let id = windowID {
+            return .windowID(id, tabInWindow: tabInWindow, pinnedFrom: pinnedFromWindow.map {
+                SafariBridge.PinnedFrom(window: $0, check: profileCheckedAtStart)
+            })
+        }
         if let w = window, let m = tabInWindow {
             return .windowTab(window: w, tabInWindow: m)
         }
@@ -338,6 +417,114 @@ struct TargetOptions: ParsableArguments {
         return .frontWindow
     }
 
+    /// #354: the command-start step. `--window N` (and `--window N --tab-in-window M`) counts windows from
+    /// the front, and every Apple event that names `window N` looks the position up again, so a window raised
+    /// between two steps of one command redirected the later steps. This reads the id of the window that is
+    /// N now, once, and returns a copy in which `--window N` has become `--window-id W` (`--tab-in-window M`,
+    /// `--profile` and every other flag kept, `pinnedFromWindow` = N for the wording of a miss). Every later
+    /// `resolve()` / `resolveProfileScoped()` / `resolveFirstMatchOnce()` / `resolveWithFirstMatch()` on the
+    /// copy therefore addresses the window as `--window-id W` does. `--tab-in-window M` stays a position inside
+    /// that window (#188).
+    ///
+    /// - Without `--profile`: one small query, the one `js` anchors with (#180, #255) — `readWindowAnchor`
+    ///   for `--window N`, `readTabAnchor` plus `1 <= M <= tab count` for `--tab-in-window M`.
+    /// - With `--profile`: N counts that profile's windows, which only the enumeration knows, so the id is
+    ///   the one one profile-scoped enumeration reads (no dialog probe: the command's own first step probes).
+    ///   That enumeration is the profile check for the whole command: a pinned id is not checked again per
+    ///   Apple event (a window's profile does not change while it is open), so the pin costs no enumeration
+    ///   beyond the one the first step made before (verify F5). The copy records the check in
+    ///   `profileCheckedAtStart`, which no flag can set; that record, not `--pinned-from-window`, is what the
+    ///   bridge accepts in place of its own check.
+    /// - An id that arrived pinned (`--window-id W --pinned-from-window N`, as `exec` hands it to a step) under
+    ///   `--profile`: the arguments prove nothing about W, so it is checked against the profile once, here,
+    ///   and only then recorded the same way. An id of another profile is refused before anything reads it.
+    /// - The id cannot be read — no N-th window, a window with no tab, tab M outside the window (the anchor
+    ///   query, or the profile enumeration's not-found answer), an enumeration record without an id (`missing value`), and, without
+    ///   `--profile`, an anchor query that did not answer: `self` unchanged, so the first step fails — or runs —
+    ///   exactly as before (#87 / #97, the js/wait precedent), and `note` gets one line saying the position is
+    ///   used. Under `--profile`, an enumeration that times out or fails is thrown, not retried by the first
+    ///   step (verify F18), and so is cancellation.
+    /// - Any other flag set: `self` unchanged, nothing sent.
+    ///
+    /// Call it in `run()` after the command's own argument checks and before anything else reaches Safari
+    /// (including the `--mark-tab` wrap): `let target = try await self.target.pinWindowAtStart(for: .reads)`. `close`,
+    /// `screenshot`, `pdf` and the native upload paths use the same line, and then act on the window by the id
+    /// (`SafariBridge.actingWindow`, #353).
+    ///
+    /// `use` says what the command does with the page. It decides what happens to a command that names no tab after a
+    /// page was opened in the background (#494, `BackgroundTabs.check`).
+    func pinWindowAtStart(for use: PageUse, note: ((String) -> Void)? = nil) async throws -> TargetOptions {
+        try await BackgroundTabs.check(self, for: use)
+        if awaitsProfileCheckAtStart, let profile, let windowID {
+            // The enumeration refuses an id of another profile. Only after it does the copy carry the proof.
+            _ = try await SafariBridge.resolveNativeTarget(
+                from: resolve(), firstMatch: firstMatch, warnWriter: nil, profile: profile, probeDialog: false)
+            var checked = self
+            checked.profileCheckedAtStart = .init(profile: profile, windowID: windowID)
+            return checked
+        }
+        guard let n = window, windowID == nil else { return self }
+        let id: Int?
+        if let profile, !profile.isEmpty {
+            let positional: SafariBridge.TargetDocument = tabInWindow.map { .windowTab(window: n, tabInWindow: $0) }
+                ?? .windowIndex(n)
+            do {
+                id = try await SafariBridge.resolveNativeTarget(
+                    from: positional, firstMatch: firstMatch, warnWriter: nil, profile: profile, probeDialog: false).windowID
+            } catch SafariBrowserError.documentNotFound {
+                // No N-th window of the profile, or no tab M in it: the first step reports it in its own words.
+                id = nil
+            }
+        } else if let m = tabInWindow {
+            let anchor = await SafariBridge.readTabAnchor(windowIndex: n)
+            id = anchor.flatMap { m >= 1 && m <= $0.tabCount ? $0.windowID : nil }
+        } else {
+            id = await SafariBridge.readWindowAnchor(index: n)?.windowID
+        }
+        try Task.checkCancellation()
+        guard let id, id > 0 else {
+            Self.emitPinNote(Self.pinFallbackNote(window: n), to: note)
+            return self
+        }
+        var pinned = self
+        pinned.window = nil
+        pinned.windowID = id
+        pinned.pinnedFromWindow = n
+        // Under `--profile` the id came from that profile's windows in the enumeration just made.
+        if let profile, !profile.isEmpty { pinned.profileCheckedAtStart = .init(profile: profile, windowID: id) }
+        return pinned
+    }
+
+    /// #354 (verify round 2): an id that arrived pinned (`--window-id W --pinned-from-window N`, from `exec` or
+    /// typed by hand) under a `--profile` it has not been checked against in this process.
+    var awaitsProfileCheckAtStart: Bool {
+        guard window == nil, let windowID, pinnedFromWindow != nil, let profile, !profile.isEmpty else { return false }
+        return profileCheckedAtStart != .init(profile: profile, windowID: windowID)
+    }
+
+    /// #354 verify F20: the one line a command prints when `--window N` stays a position.
+    static func pinFallbackNote(window n: Int) -> String {
+        "note: the id of window \(n) could not be read when the command started (no such window or tab, or Safari "
+            + "did not answer in time), so --window \(n) is looked up by its position at each step; a window raised "
+            + "mid-command can take its place.\n"
+    }
+
+    /// The same line for `js` and `wait`, which do not pin: they read the id of the window with its current tab, and
+    /// `resolved` is still a position when that gave none (#377).
+    func noteUnreadWindow(_ resolved: SafariBridge.TargetDocument) {
+        guard let window else { return }
+        switch resolved {
+        case .windowIndex, .windowTab: Self.emitPinNote(Self.pinFallbackNote(window: window), to: nil)
+        default: return
+        }
+    }
+
+    private static func emitPinNote(_ line: String, to note: ((String) -> Void)?) {
+        if let note { note(line) }
+        else if let context = DaemonRequestContext.current { context.emit(line) }
+        else { FileHandle.standardError.write(Data(line.utf8)) }
+    }
+
     /// Default warn-writer shared by every command that wires
     /// `--first-match` plumb-through. Writes UTF-8 encoded messages to
     /// stderr so users see which tab was chosen from a multi-match
@@ -352,16 +539,38 @@ struct TargetOptions: ParsableArguments {
     /// window/tab (via `resolveToConcreteTarget`, reusing the #47 filter), so
     /// downstream bridge calls inherit profile scoping without each needing a
     /// `profile:` parameter. When absent, returns `resolve()` unchanged so the
-    /// no-profile path is byte-identical. Used by commands whose downstream
-    /// bridge methods don't take `profile:` (get text/html, save-image, upload).
-    func resolveProfileScoped() async throws -> SafariBridge.TargetDocument {
+    /// no-profile path is byte-identical. Commands whose downstream bridge
+    /// methods don't take `profile:` (get text/html, save-image, upload) call
+    /// `resolveFirstMatchOnce`, which falls back to this.
+    func resolveProfileScoped(
+        warnWriter: @escaping (String) -> Void = TargetOptions.stderrWarnWriter
+    ) async throws -> SafariBridge.TargetDocument {
         guard let profile = profile, !profile.isEmpty else { return resolve() }
         return try await SafariBridge.resolveToConcreteTarget(
             resolve(),
             firstMatch: firstMatch,
-            warnWriter: Self.stderrWarnWriter,
+            warnWriter: warnWriter,
             profile: profile
         )
+    }
+
+    /// `resolveProfileScoped`, and `--first-match` honoured (#220, #231). `resolveProfileScoped`
+    /// resolves to a concrete tab only for `--profile`; for a command whose reads take no
+    /// `firstMatch`, an ambiguous `--url` therefore threw although the flag was given. Given
+    /// `--first-match` and no `--profile`, a URL-pattern target is resolved once here to a concrete
+    /// tab — one enumeration, one warning — and every later read follows that tab. Every other
+    /// combination is exactly what `resolveProfileScoped` returns: the flag is a no-op without a
+    /// URL-matching flag (`document-targeting`), and with `--profile` the profile-scoped
+    /// resolution already carries it. `warnWriter` receives the multi-match warning.
+    func resolveFirstMatchOnce(
+        warnWriter: @escaping (String) -> Void = TargetOptions.stderrWarnWriter
+    ) async throws -> SafariBridge.TargetDocument {
+        let named = resolve()
+        if firstMatch, profile == nil, case .urlMatch = named {
+            return try await SafariBridge.resolveToConcreteTarget(
+                named, firstMatch: true, warnWriter: warnWriter, profile: nil)
+        }
+        return try await resolveProfileScoped(warnWriter: warnWriter)
     }
 
     /// Convenience wrapper that bundles the resolved `TargetDocument`
@@ -388,9 +597,8 @@ struct TargetOptions: ParsableArguments {
         )
     }
 
-    /// Sibling accessor for the `--profile` CLI flag (Issue #47).
-    /// Returns the parsed profile string, or `nil` when the user did
-    /// not pass `--profile`. Kept separate from `resolveWithFirstMatch()`
+    /// Sibling accessor for the profile (Issue #47): that of `--profile`, else
+    /// the preferred one (#554), or `nil` when there is neither. Kept separate from `resolveWithFirstMatch()`
     /// so adding profile filtering doesn't churn the existing 38
     /// command call sites that destructure the 3-tuple — Step 5 of the
     /// plan plumbs `targetOptions.resolveProfile()` through alongside
@@ -410,7 +618,7 @@ struct TargetOptions: ParsableArguments {
     /// the matching `target.warnIfProfileUnsupported(...)` call from
     /// that command's `run()`. The two are mirrored — the warning
     /// helper exists for commands NOT in this list.
-    static let honoredProfileCommandsHelp = "js, get url, get title, get source, get value, get attr, get count, get box, screenshot, documents, click, fill, type, press, select, hover, dblclick, drag, focus, scroll, scrollintoview, highlight, check, uncheck, is visible, is exists, is enabled, is checked, errors, console, cookies get, cookies set, cookies clear, storage local get, storage local set, storage local remove, storage local clear, storage session get, storage session set, storage session remove, storage session clear, back, forward, reload, set media, close, mouse move, mouse down, mouse up, mouse wheel, pdf, snapshot, tabs, tab switch, tab is-marked, tab unmark, find, wait, exec, get text, get html, save-image, upload, open"
+    static let honoredProfileCommandsHelp = "js, get url, get title, get source, get value, get attr, get count, get box, screenshot, documents, click, fill, type, press, select, hover, dblclick, drag, focus, scroll, scrollintoview, highlight, check, uncheck, is visible, is exists, is enabled, is checked, errors, console, cookies get, cookies set, cookies clear, storage local get, storage local set, storage local remove, storage local clear, storage session get, storage session set, storage session remove, storage session clear, back, forward, reload, set media, close, mouse move, mouse down, mouse up, mouse wheel, pdf, snapshot, tabs, tab switch, tab is-marked, tab unmark, find, wait, exec, get text, get html, save-image, save-pdf, upload, open"
 
     /// Emit a stderr warning when `--profile` was passed but the
     /// invoking command does not yet honor the filter at the

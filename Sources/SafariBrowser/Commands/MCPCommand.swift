@@ -24,23 +24,25 @@ struct MCPCommand: AsyncParsableCommand {
         }
     }
 
+    /// The runner of the chosen mode, with the limits as they were given.
+    func makeRunner(executable: URL) -> any MCPCommandRunning {
+        switch workerMode {
+        case .persistent: MCPPersistentRunner(executable: executable, timeout: timeout, idleTimeout: workerIdleTimeout)
+        case .isolated: MCPProcessRunner(executable: executable, timeout: timeout)
+        }
+    }
+
     mutating func run() async throws {
         let catalog = try MCPToolCatalog(metadata: Data(SafariBrowser._dumpHelp().utf8))
         let identity = try MCPWorkerContext.currentImageIdentifier()
         let executable = try MCPWorkerContext.executableURL()
-        let runner: any MCPCommandRunning
-        switch workerMode {
-        case .persistent:
-            runner = MCPPersistentRunner(executable: executable, timeout: timeout, idleTimeout: workerIdleTimeout)
-        case .isolated:
-            runner = MCPProcessRunner(executable: executable, timeout: timeout)
-        }
+        let runner = makeRunner(executable: executable)
         let reader = try MCPStdioReader(fileDescriptor: STDIN_FILENO)
         let writer: MCPStdioWriter
         do { writer = try MCPStdioWriter(fileDescriptor: STDOUT_FILENO) }
         catch { await reader.close(); throw error }
         let pump = try MCPResponsePump(writer: writer, onFailure: { await reader.close() })
-        let session = MCPSession(catalog: catalog, runner: runner, expectedImage: identity) { frame in
+        let session = MCPSession(catalog: catalog, runner: runner, expectedImage: identity, buildVersion: BuildVersion.value) { frame in
             do { try await pump.enqueue(frame) }
             catch { await reader.close(); throw error }
         }

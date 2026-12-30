@@ -30,18 +30,57 @@ enum BlockingDialogState: Sendable, Equatable {
 enum BlockingDialogWarning {
     static func firstLine(windowKey: BlockingDialogGate.WindowKey, dialog: SafariBridge.BlockingDialog) -> String {
         "⚠ BLOCKING DIALOG in \(windowKey.humanDescription): \(messageText(dialog))"
-            + " — buttons: \(buttonsText(dialog)). Run: safari-browser dialog list"
+            + " — buttons: \(buttonsText(dialog)). Run: \(listCommand(windowKey))"
     }
 
     /// The probe could not establish a complete answer for this target.
     static func unmappableLine(windowKey: BlockingDialogGate.WindowKey) -> String {
         "⚠ dialog probe could not inspect \(windowKey.humanDescription) completely;"
-            + " a blocking dialog there would go unnoticed — run: safari-browser dialog list"
+            + " a blocking dialog there would go unnoticed — run: \(listCommand(windowKey))"
+    }
+
+    /// Only the window that is meant, when its id is known: a scan of all windows can fail because of another one (#326).
+    static func listCommand(_ key: BlockingDialogGate.WindowKey) -> String {
+        guard case .id(let id) = key, id > 0 else { return "safari-browser dialog list" }
+        return "safari-browser dialog list --window-id \(id)"
     }
 
     static func probeUnavailableLine() -> String {
-        "⚠ dialog probe unavailable (Accessibility not granted) — a blocking dialog would go unnoticed;"
-            + " grant Accessibility or run: safari-browser setup"
+        // #401: the pane is named both ways; macOS 27 no longer calls it Accessibility.
+        "⚠ dialog probe unavailable (\(SetupCommand.accessibilityPaneName) not granted) — a blocking dialog would go unnoticed;"
+            + " grant it or run: safari-browser setup"
+    }
+
+    /// #399: a call into the tab timed out and the probe could not look, because Accessibility is not
+    /// granted. A page dialog (`alert` / `confirm` / `prompt`) holds the tab exactly like this, so say
+    /// so before the timeout's own Console.app hint, which is the least likely cause here.
+    /// Without a key it was a whole script of `exec` that a daemon ran: which step waits, and where, is not known.
+    static func possibleDialogLine(windowKey: BlockingDialogGate.WindowKey?) -> String {
+        "⚠ \(windowKey?.humanDescription ?? "the script") did not answer, and the dialog probe is unavailable (Accessibility not granted):"
+            + " a page dialog (alert, confirm, prompt) may be blocking \(windowKey == nil ? "a" : "this") tab, and one in another Safari window can do the same; it cannot be confirmed without Accessibility."
+            + " Look at the Safari window (check other Spaces too), or grant Accessibility (run: safari-browser setup)."
+            + " If the page was just submitting a form, check whether it went through before submitting again."
+    }
+
+    /// #489: a call into the tab timed out, and nothing in its own window explains it. While a dialog is open in one
+    /// window, `do JavaScript` gets no answer from the pages of the others. Ids only: the dialog can be in a window of
+    /// another profile. Nil when a complete look found no dialog, or there was no look.
+    static func otherWindowLine(windowKey: BlockingDialogGate.WindowKey?, observation: WindowDialogObservation) -> String? {
+        if windowKey == nil, observation.isDenied { return possibleDialogLine(windowKey: nil) }
+        let ids = observation.windowIDsWithDialog
+        // The window of the target is one of Safari's. When it is not in the list, the look did not see all of them.
+        var incomplete = observation.isIncomplete
+        if case .id(let own) = windowKey, own > 0, observation.misses(own) { incomplete = true }
+        guard !ids.isEmpty || incomplete else { return nil }
+        // What an incomplete look saw can turn out to be a page window whose own nodes could not be read.
+        let seen = ids.isEmpty ? "not every Safari window could be read"
+            : "a dialog \(incomplete ? "may be" : "is") open in " + ids.map { "window id \($0)" }.joined(separator: " and ")
+                + (incomplete ? " (not every Safari window could be read)" : "")
+        var first = ids.first
+        if case .id(let own) = windowKey, ids.contains(own) { first = own } // the likeliest cause
+        return "⚠ \(windowKey?.humanDescription ?? "the script") did not answer, and \(seen): a dialog keeps the page of its own window from answering,"
+            + " and can keep the pages of all other Safari windows from it too. Nothing was pressed. Read it with:"
+            + " \(first.map { listCommand(.id($0)) } ?? listCommand(.front))"
     }
 
     /// Quoted dialog text, or an explicit stand-in. Saying nothing about an
@@ -120,6 +159,28 @@ final class BlockingDialogGate: @unchecked Sendable {
         }
     }
 
+    /// A JS invocation includes target resolution and multiple protocol calls.
+    /// Its single probe allowance must survive cache expiry, without extending
+    /// the lifetime of the evidence itself. Task-local ownership also separates
+    /// nested and concurrent invocations in a persistent process.
+    private final class ProbeAllowance: @unchecked Sendable {
+        private let lock = NSLock()
+        private var available = true
+
+        func claim() -> Bool {
+            lock.withLock {
+                guard available else { return false }
+                available = false
+                return true
+            }
+        }
+    }
+    @TaskLocal private static var invocationAllowance: ProbeAllowance?
+
+    static func withSingleProbe<T>(_ operation: () async throws -> T) async rethrows -> T {
+        try await $invocationAllowance.withValue(ProbeAllowance()) { try await operation() }
+    }
+
     private static let processGate = BlockingDialogGate()
     static var shared: BlockingDialogGate {
         DaemonRequestContext.current?.gate ?? MCPInvocationContext.current?.gate ?? processGate
@@ -137,6 +198,8 @@ final class BlockingDialogGate: @unchecked Sendable {
 
     private let lock = NSLock()
     private let probe: (WindowKey, TimeInterval) -> BlockingDialogState
+    /// A gate with a probe of its own (a test) never looks at the real windows.
+    private let hasOwnProbe: Bool
     private let stderr: (String) -> Void
     private let environment: [String: String]
     private let now: () -> TimeInterval
@@ -152,8 +215,16 @@ final class BlockingDialogGate: @unchecked Sendable {
     private static let singleProbeBudget: TimeInterval = 0.1
     private var budgetCommitted: TimeInterval = 0
     private var budgetEpoch: UInt64 = 0
-    private var warnedPresent = false
+    /// The dialog that was named in each window, until the window is seen without one. Another one that is seen after a
+    /// timeout is named too (#570).
+    private var named: [WindowKey: SafariBridge.BlockingDialog] = [:]
+    private var hasNamedOne = false
+    private var lookedAtOtherWindows = false
     private var warnedUnavailable = false
+    /// #399: some check in this gate's scope came back `accessibilityDenied`. Kept after the verdict
+    /// itself expires, because the check after a timeout comes 30 s later and may not be allowed
+    /// another probe (`withSingleProbe`).
+    private var sawAccessibilityDenied = false
 
     init(
         probe: ((WindowKey) -> BlockingDialogState)? = nil,
@@ -162,6 +233,7 @@ final class BlockingDialogGate: @unchecked Sendable {
         now: (() -> TimeInterval)? = nil,
         ttl: TimeInterval = 2
     ) {
+        hasOwnProbe = probe != nil
         if let probe { self.probe = { key, _ in probe(key) } }
         else { self.probe = { key, budget in SafariBridge.detectBlockingDialog(windowKey: key, budget: budget) } }
         self.stderr = stderr ?? { FileHandle.standardError.write(Data($0.utf8)) }
@@ -185,22 +257,24 @@ final class BlockingDialogGate: @unchecked Sendable {
 
     /// Keep the short state lock away from AX work: the bounded worker may be
     /// waiting on an unresponsive application while other windows need a result.
+    /// `namesItAgain`: a dialog is named although the command named one before (#548).
     @discardableResult
-    func check(_ key: WindowKey, forceRefresh: Bool = false) -> BlockingDialogState {
+    func check(_ key: WindowKey, forceRefresh: Bool = false, namesItAgain: Bool = false) -> BlockingDialogState {
         guard environment[Self.optOutVariable] != "1" else { return .unprobed }
         let started = now()
-        let lookup: (cached: BlockingDialogState?, token: UInt64, reserved: TimeInterval, epoch: UInt64) = lock.withLock {
+        let lookup: (cached: BlockingDialogState?, token: UInt64, reserved: TimeInterval, epoch: UInt64, limited: Bool) = lock.withLock {
             if !forceRefresh, let cached = cache[key],
                started >= cached.at, started - cached.at < ttl {
-                return (cached.state, 0, 0, budgetEpoch)
+                return (cached.state, 0, 0, budgetEpoch, false)
             }
             generation &+= 1
             latestProbe[key] = generation
             cache.removeValue(forKey: key)
             let available = max(0, Self.commandBudget - budgetCommitted)
-            let reserved = available >= 0.001 ? min(Self.singleProbeBudget, available) : 0
+            let limited = available >= 0.001 && !(Self.invocationAllowance?.claim() ?? true)
+            let reserved = available >= 0.001 && !limited ? min(Self.singleProbeBudget, available) : 0
             budgetCommitted += reserved
-            return (nil, generation, reserved, budgetEpoch)
+            return (nil, generation, reserved, budgetEpoch, limited)
         }
         let result: BlockingDialogState
         let reused = lookup.cached != nil
@@ -228,17 +302,22 @@ final class BlockingDialogGate: @unchecked Sendable {
         }
         let messages: [String] = lock.withLock {
             var lines: [String] = []
+            if result == .accessibilityDenied { sawAccessibilityDenied = true }
             switch result {
-            case .present(let dialog) where !warnedPresent:
-                warnedPresent = true
+            case .present(let dialog) where !hasNamedOne || namesItAgain || (forceRefresh && named[key] != dialog):
+                named[key] = dialog; hasNamedOne = true
                 lines.append(BlockingDialogWarning.firstLine(windowKey: key, dialog: dialog) + "\n")
             case .accessibilityDenied where !warnedUnavailable:
                 warnedUnavailable = true
                 lines.append(BlockingDialogWarning.probeUnavailableLine() + "\n")
-            case .unprobed where !warnedUnavailable && !reused:
+            case .unprobed where !warnedUnavailable && !reused && !lookup.limited:
                 warnedUnavailable = true
                 lines.append(BlockingDialogWarning.unmappableLine(windowKey: key) + "\n")
-            case .present, .accessibilityDenied, .unprobed, .clear:
+            case .present(let dialog) where named[key] != dialog:
+                named[key] = nil  // the one that was named has gone
+            case .clear:
+                named[key] = nil
+            case .present, .accessibilityDenied, .unprobed:
                 break
             }
             return lines
@@ -247,9 +326,32 @@ final class BlockingDialogGate: @unchecked Sendable {
         for message in messages { stderr(message) }
         if environment[Self.debugVariable] == "1" {
             let ms = Int((max(0, now() - started) * 1000).rounded())
-            stderr("dialog probe: \(key.humanDescription) \(reused ? "(cached)" : "\(ms) ms") → \(result.debugName)\n")
+            let cost = lookup.limited ? "(skipped: invocation limit)" : reused ? "(cached)" : "\(ms) ms"
+            stderr("dialog probe: \(key.humanDescription) \(cost) → \(result.debugName)\n")
         }
         return result
+    }
+
+    /// #399: whether a call that just timed out may be held by a dialog the probe could not see.
+    /// `after` is what the check made after the timeout returned: denied now, or no answer now
+    /// (budget, invocation limit) after a denial earlier in this gate's scope. A probe that worked
+    /// (`clear`, `present`) answers the question instead.
+    func dialogCannotBeRuledOutForLackOfAccessibility(after: BlockingDialogState) -> Bool {
+        switch after {
+        case .accessibilityDenied: return true
+        case .unprobed: return lock.withLock { sawAccessibilityDenied }
+        case .clear, .present: return false
+        }
+    }
+
+    /// #489: the line about a dialog in another window, after a timeout that nothing in the target's own window
+    /// explains. All windows are looked at once per command, outside the budget of the entry probes: the command has
+    /// just waited for the whole time limit.
+    func otherWindowLine(than key: WindowKey?, after: BlockingDialogState) -> String? {
+        guard after == .clear || after == .unprobed, environment[Self.optOutVariable] != "1",
+              !hasOwnProbe || WindowDialogObservation.provider != nil,
+              lock.withLock({ defer { lookedAtOtherWindows = true }; return !lookedAtOtherWindows }) else { return nil }
+        return BlockingDialogWarning.otherWindowLine(windowKey: key, observation: .capture { $0.lookForDialogs() })
     }
 
     /// Refuse JavaScript only on current evidence for this exact target.
@@ -277,8 +379,10 @@ final class BlockingDialogGate: @unchecked Sendable {
             latestProbe.removeAll()
             budgetCommitted = 0
             budgetEpoch &+= 1
-            warnedPresent = false
+            named.removeAll(); hasNamedOne = false
+            lookedAtOtherWindows = false
             warnedUnavailable = false
+            sawAccessibilityDenied = false
         }
     }
 }
@@ -289,6 +393,10 @@ private extension BlockingDialogState {
         case .unprobed: return "unprobed"
         case .accessibilityDenied: return "accessibility denied"
         case .clear: return "clear"
+        case .present(let dialog) where !dialog.path.isEmpty:
+            // #328: where the node was, so a false positive can be named.
+            return "present at " + TerminalText.escaped(
+                dialog.path.joined(separator: " > "), limit: TerminalText.dialogFieldLimit)
         case .present: return "present"
         }
     }

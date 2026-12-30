@@ -92,6 +92,37 @@ final class BlockingDialogGateTests: XCTestCase {
         XCTAssertTrue(stderr.lines[0].hasPrefix("⚠ BLOCKING DIALOG"), stderr.lines[0])
     }
 
+    /// Another dialog that is there after a timeout is named too, and the one that was named before is not named again (#570).
+    // spectra-scenario: blocking-dialog-probe / A dialog is named / another dialog after a timeout
+    func testAnotherDialogAfterATimeoutIsNamed() {
+        var open = sample, nothing = false
+        let (gate, stderr) = makeGate(probe: { _ in nothing ? .clear : .present(open) }), other = Dialog(message: "Leave the page?", buttons: ["OK"])
+        _ = gate.check(.id(2838))
+        _ = gate.check(.id(2838), forceRefresh: true)
+        XCTAssertEqual(stderr.lines.count, 1, "the same one: \(stderr.lines)")
+        open = other
+        _ = gate.check(.id(7))
+        XCTAssertEqual(stderr.lines.count, 1, "a step that did not run out of time says nothing: \(stderr.lines)")
+        for _ in 1...2 { _ = gate.check(.id(2838), forceRefresh: true) }
+        XCTAssertEqual(stderr.lines.count, 2, "once: \(stderr.lines)")
+        XCTAssertTrue(stderr.lines.last?.contains("Leave the page?") == true, "\(stderr.lines)")
+        // The same words in another window, and again in this one after it was seen without a dialog.
+        _ = gate.check(.id(9), forceRefresh: true)
+        XCTAssertEqual(stderr.lines.count, 3, "another window: \(stderr.lines)")
+        nothing = true; _ = gate.check(.id(2838), forceRefresh: true); nothing = false
+        for _ in 1...2 { _ = gate.check(.id(2838), forceRefresh: true) }
+        XCTAssertEqual(stderr.lines.count, 4, "a second one that is alike: \(stderr.lines)")
+        // Another one was seen in between, without a timeout.
+        var clock = 0.0
+        let (between, heard) = makeGate(probe: { _ in .present(open) }, now: { clock })
+        for (dialog, ranOut) in [(sample, false), (other, false), (sample, true), (sample, true)] { open = dialog; clock += 10; _ = between.check(.id(1), forceRefresh: ranOut) }
+        XCTAssertEqual(heard.lines.count, 2, "the second one that is alike: \(heard.lines)")
+        // Without a timeout nothing more is named, also when the first one has gone.
+        let (plain, said) = makeGate(probe: { _ in nothing ? .clear : .present(open) })
+        _ = plain.check(.id(1)); nothing = true; _ = plain.check(.id(1), forceRefresh: true); nothing = false; _ = plain.check(.id(2))
+        XCTAssertEqual(said.lines.count, 1, "no call ran out of time: \(said.lines)")
+    }
+
     func testNoWarningWhenNoDialog() {
         let (gate, stderr) = makeGate(probe: { _ in .clear })
         _ = gate.check(.front)
@@ -348,11 +379,157 @@ final class BlockingDialogGateTests: XCTestCase {
         XCTAssertEqual(stderr.lines.filter { $0.contains("BLOCKING DIALOG") }.count, 1)
     }
 
+    func testSingleProbeScopeDoesNotExtendEvidenceOrBorrowAnotherWindow() async throws {
+        var clock: TimeInterval = 100
+        let calls = Counter()
+        let (gate, _) = makeGate(probe: { _ in calls.increment(); return .present(self.sample) }, now: { clock })
+        try await BlockingDialogGate.withSingleProbe {
+            XCTAssertEqual(gate.check(.id(1)), .present(sample))
+            XCTAssertEqual(gate.check(.id(1)), .present(sample))
+            XCTAssertEqual(gate.check(.id(2)), .unprobed)
+            clock += 2.1
+            XCTAssertEqual(gate.state(for: .id(1)), .unprobed)
+            XCTAssertEqual(gate.check(.id(1)), .unprobed)
+            try gate.throwIfBlocked(.id(1))
+            XCTAssertEqual(gate.check(.id(1), forceRefresh: true), .unprobed)
+            XCTAssertEqual(calls.value, 1)
+        }
+    }
+
+    func testPolicySkippedProbeDoesNotClaimInspectionFailed() async {
+        for debug in [false, true] {
+            var clock: TimeInterval = 100
+            let calls = Counter()
+            let (gate, stderr) = makeGate(probe: { _ in calls.increment(); return .clear },
+                environment: [BlockingDialogGate.debugVariable: debug ? "1" : "0"], now: { clock })
+            await BlockingDialogGate.withSingleProbe {
+                XCTAssertEqual(gate.check(.id(1)), .clear)
+                clock += 2.1
+                XCTAssertEqual(gate.check(.id(1)), .unprobed)
+            }
+            XCTAssertEqual(calls.value, 1)
+            XCTAssertFalse(stderr.lines.contains { $0.contains("could not inspect") }, "policy skip is not an inspection failure")
+            if debug {
+                XCTAssertTrue(stderr.lines.last?.contains("skipped: invocation limit") == true, "debug must identify why no provider ran")
+                XCTAssertEqual(stderr.lines.count, 2)
+            } else {
+                XCTAssertTrue(stderr.lines.isEmpty)
+            }
+        }
+    }
+
+    func testPolicySkipLeavesLaterRealProbeWarningsAvailable() async {
+        let outcomes: [BlockingDialogState] = [.unprobed, .accessibilityDenied, .present(sample)]
+        for outcome in outcomes {
+            var clock: TimeInterval = 100
+            var observed: BlockingDialogState = .clear
+            let calls = Counter()
+            let (gate, stderr) = makeGate(probe: { _ in calls.increment(); return observed }, now: { clock })
+            await BlockingDialogGate.withSingleProbe {
+                XCTAssertEqual(gate.check(.id(1)), .clear)
+                clock += 2.1
+                XCTAssertEqual(gate.check(.id(1)), .unprobed)
+            }
+            XCTAssertTrue(stderr.lines.isEmpty)
+            observed = outcome
+            XCTAssertEqual(gate.check(.id(2)), outcome)
+            XCTAssertEqual(calls.value, 2)
+            XCTAssertEqual(stderr.lines.count, 1, "a skipped check must not consume the later real-warning flag")
+            guard let warning = stderr.lines.first else { continue }
+            switch outcome {
+            case .unprobed: XCTAssertTrue(warning.contains("could not inspect"))
+            case .accessibilityDenied: XCTAssertTrue(warning.contains("Accessibility"))
+            case .present: XCTAssertTrue(warning.contains("BLOCKING DIALOG"))
+            case .clear: XCTFail("unreachable fixture")
+            }
+        }
+    }
+
+    func testTimeBudgetExhaustionStillWarnsAndIsNotInvocationLimit() {
+        var clock: TimeInterval = 100
+        let calls = Counter()
+        let (gate, stderr) = makeGate(probe: { _ in
+            calls.increment()
+            clock += 0.1
+            return .clear
+        }, environment: [BlockingDialogGate.debugVariable: "1"], now: { clock })
+        XCTAssertEqual(gate.check(.id(1)), .clear)
+        XCTAssertEqual(gate.check(.id(2)), .clear)
+        XCTAssertEqual(gate.check(.id(3)), .unprobed)
+        XCTAssertEqual(calls.value, 2)
+        XCTAssertEqual(stderr.lines.filter { $0.contains("could not inspect") }.count, 1)
+        XCTAssertFalse(stderr.lines.contains { $0.contains("invocation limit") })
+    }
+
+    func testSingleProbeForceRefreshInvalidatesCachedClearWithoutAnotherProbe() async {
+        let calls = Counter()
+        let (gate, _) = makeGate(probe: { _ in calls.increment(); return .clear })
+        await BlockingDialogGate.withSingleProbe {
+            XCTAssertEqual(gate.check(.id(1)), .clear)
+            XCTAssertEqual(gate.check(.id(1), forceRefresh: true), .unprobed)
+            XCTAssertEqual(gate.state(for: .id(1)), .unprobed)
+            XCTAssertEqual(calls.value, 1)
+        }
+    }
+
+    func testSingleProbeAllowanceIsRestoredAfterFailureAndFreshForNextCommand() async {
+        enum FixtureError: Error { case stopped }
+        let calls = Counter()
+        let (gate, _) = makeGate(probe: { _ in calls.increment(); return .clear })
+        do {
+            try await BlockingDialogGate.withSingleProbe {
+                XCTAssertEqual(gate.check(.id(1)), .clear)
+                throw FixtureError.stopped
+            }
+            XCTFail("fixture must throw")
+        } catch FixtureError.stopped {} catch { XCTFail("unexpected error: \(error)") }
+        // Existing non-JS refresh policy is restored, even after a thrown command.
+        XCTAssertEqual(gate.check(.id(1), forceRefresh: true), .clear)
+        gate.beginCommand()
+        await BlockingDialogGate.withSingleProbe {
+            XCTAssertEqual(gate.check(.id(1)), .clear)
+            XCTAssertEqual(gate.check(.id(2)), .unprobed)
+        }
+        XCTAssertEqual(calls.value, 3)
+    }
+
     func testEveryUnicodeLineSeparatorAndAllNewlineMessage() {
         for separator in ["\n", "\r", "\u{000B}", "\u{000C}", "\u{0085}", "\u{2028}", "\u{2029}"] {
             XCTAssertEqual(BlockingDialogWarning.oneLine("a" + separator + "b"), "a b")
             XCTAssertEqual(BlockingDialogWarning.messageText(Dialog(message: separator, buttons: [])), "(no readable message)")
         }
+    }
+
+    /// #328: the next false positive must be nameable from the debug line —
+    /// where in the window the probe found the node, never what it said.
+    func testDebugLineNamesTheRolePathOfAPresentDialog() {
+        let dialog = Dialog(message: "page title text", buttons: ["OK"],
+                            path: ["AXWindow/AXStandardWindow", "AXSplitGroup", "AXTabGroup", "AXGroup/AXDialog"])
+        let (gate, stderr) = makeGate(probe: { _ in .present(dialog) },
+            environment: [BlockingDialogGate.debugVariable: "1"])
+        gate.check(.id(42))
+        let line = stderr.lines.first { $0.hasPrefix("dialog probe:") } ?? ""
+        XCTAssertTrue(line.hasSuffix("→ present at AXWindow/AXStandardWindow > AXSplitGroup > AXTabGroup > AXGroup/AXDialog"), line)
+        XCTAssertFalse(line.contains("page title text"), line)
+    }
+
+    func testDebugLineWithoutPathAndWithHostilePathStaysOneLine() {
+        let (plain, plainErr) = makeGate(probe: { [sample] _ in .present(sample) },
+            environment: [BlockingDialogGate.debugVariable: "1"])
+        plain.check(.id(42))
+        XCTAssertTrue(plainErr.lines.contains { $0.hasPrefix("dialog probe:") && $0.hasSuffix("→ present") })
+
+        let hostile = Dialog(message: "", buttons: [], path: ["AXWin\ndow", "AX\u{1B}[31mGroup"])
+        let (gate, stderr) = makeGate(probe: { _ in .present(hostile) },
+            environment: [BlockingDialogGate.debugVariable: "1"])
+        gate.check(.id(42))
+        // `lines` splits on LF, so a raw newline in a label would show up as a
+        // second, unprefixed line instead of one escaped line.
+        let debugLines = stderr.lines.filter { $0.contains("AXWin") || $0.contains("Group") }
+        XCTAssertEqual(debugLines.count, 1, "\(stderr.lines)")
+        XCTAssertTrue(debugLines.first?.hasSuffix(#"→ present at AXWin\ndow > AX\u{1B}[31mGroup"#) == true,
+                      "\(stderr.lines)")
+        XCTAssertFalse(stderr.lines.joined().contains("\u{1B}"))
     }
 
     func testDebugRequiresExactlyOne() {

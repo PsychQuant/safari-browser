@@ -2,203 +2,111 @@ import Foundation
 import XCTest
 @testable import SafariBrowser
 
+/// #101: what a page has to satisfy just before the file dialog opens. The tab switch and the read before it make the
+/// same comparison in AppleScript (`SafariBridge.tabGuardClause`); the worker gets it as data.
 final class NativeUploadTargetConstraintTests: XCTestCase {
     private typealias Constraint = NativeUploadTargetConstraint
     private typealias Matcher = SafariBridge.UrlMatcher
+    private static let page = "https://a.example/Upload?q=1"
 
-    private func constraint(_ matcher: Matcher?, profile: String? = nil) throws -> Constraint {
-        let value = try Constraint.from(.resolvedTab(
-            windowID: 42, tabInWindow: 2, rematch: matcher, profile: profile
-        ))
+    private func constraint(_ matcher: Matcher, at address: String? = page, firstMatch: Bool = false, windowID: Int? = 42) throws -> Constraint {
+        let value = try Constraint.from(.urlMatch(matcher), resolved: .init(
+            windowIndex: 1, tabIndexInWindow: nil, windowID: windowID, anchorTabIndex: 2, address: address), firstMatch: firstMatch)
         return try XCTUnwrap(value)
     }
 
-    private func decode(_ json: String) throws -> Constraint {
-        try JSONDecoder().decode(Constraint.self, from: Data(json.utf8))
-    }
-
-    func testExactTargetRejectsChangedSlot() throws {
-        let value = try XCTUnwrap(Constraint.from(.urlMatch(.exact("https://example.test/upload"))))
-        XCTAssertTrue(value.matches(url: "https://example.test/upload", windowName: "Upload"))
-        XCTAssertFalse(value.matches(url: "https://example.test/other", windowName: "Upload"))
-    }
-
-    func testAllMatchersPreserveUnicodeAndCaseSemantics() throws {
-        let cases: [(Matcher, String, String)] = [
-            (.contains("台灣/檔案"), "https://EXAMPLE.test/台灣/檔案?q=1", "https://EXAMPLE.test/台灣/檔"),
-            (.contains("Case"), "https://example.test/Case", "https://example.test/case"),
-            (.exact("https://EXAMPLE.test/台灣🧪"), "https://EXAMPLE.test/台灣🧪", "https://example.test/台灣🧪"),
-            (.endsWith("/台灣/Case🧪"), "https://example.test/台灣/Case🧪", "https://example.test/台灣/case🧪"),
-            (.regex(try NSRegularExpression(pattern: "台灣/.+🧪$")), "https://example.test/台灣/Case🧪", "https://example.test/台灣/Case🧪/"),
-            (.regex(try NSRegularExpression(pattern: "Case")), "https://example.test/Case", "https://example.test/case"),
-        ]
-        for (matcher, accepted, rejected) in cases {
-            let value = try constraint(matcher)
-            XCTAssertTrue(value.matches(url: accepted, windowName: "任意標題"), matcher.description)
-            XCTAssertFalse(value.matches(url: rejected, windowName: "任意標題"), matcher.description)
-            XCTAssertEqual(value.matches(url: accepted, windowName: ""), matcher.matches(accepted))
+    /// Whether the clause of the scripts lets `url` through, run by the fake Safari.
+    private func clauseAllows(_ url: String, _ matcher: Matcher, at address: String, firstMatch: Bool, windowID: Int?) async throws -> Bool {
+        let clause = try XCTUnwrap(SafariBridge.tabGuardClause(
+            for: .init(windowIndex: 1, tabIndexInWindow: nil, windowID: windowID, anchorTabIndex: 1, address: address), named: .urlMatch(matcher), firstMatch: firstMatch))
+        let fake = WindowLevelFakeSafari(windows: [.init(id: 42, profile: "Work", tabs: [url])])
+        do {
+            _ = try await fake.drive { try await SafariBridge.runAppleScript("tell application \"Safari\"\nset _t to tab 1 of window id 42\n\(clause)\nend tell") }
+            return true
+        } catch SafariBrowserError.appleScriptFailed(let message) where message.contains("SB_TARGET_CHANGED") {
+            return false
         }
     }
 
-    func testProfileAndMatcherBothRequired() throws {
-        for matcher in [Matcher.contains("upload"), .exact("https://example.test/upload"), .endsWith("/upload"),
-                        .regex(try NSRegularExpression(pattern: "/upload$"))] {
-            let value = try constraint(matcher, profile: "工作🧪")
-            XCTAssertTrue(value.matches(url: "https://example.test/upload", windowName: "工作🧪 — 頁面 — 子標題"))
-            XCTAssertFalse(value.matches(url: "https://example.test/other", windowName: "工作🧪 — 頁面"))
-            for name in ["個人 — 頁面", "工作🧪", "工作🧪 - 頁面", "工作🧪X — 頁面", " — 工作🧪"] {
-                XCTAssertFalse(value.matches(url: "https://example.test/upload", windowName: name), name)
-            }
-        }
-    }
-
-    func testProfileOnlyUsesExistingFirstSeparatorAndCaseSemantics() throws {
-        let value = try constraint(nil, profile: "Work")
-        XCTAssertTrue(value.matches(url: "anything", windowName: "Work — Title — More"))
-        XCTAssertTrue(value.matches(url: "", windowName: "Work — "))
-        XCTAssertFalse(value.matches(url: "anything", windowName: "work — Title"))
-        XCTAssertFalse(value.matches(url: "anything", windowName: "Title — Work"))
-    }
-
-    func testExplicitProfileSurvivesPositionalTargetKinds() throws {
-        for target: SafariBridge.TargetDocument in [.frontWindow, .windowIndex(2), .documentIndex(3), .windowTab(window: 2, tabInWindow: 4)] {
-            let value = try XCTUnwrap(Constraint.from(target, profile: "Work"))
-            XCTAssertTrue(value.matches(url: "anything", windowName: "Work — Upload"))
-            XCTAssertFalse(value.matches(url: "anything", windowName: "Personal — Upload"))
-        }
-    }
-
-    func testExplicitProfileCannotOverrideConflictingCarriedProfile() throws {
-        let target = SafariBridge.TargetDocument.resolvedTab(windowID: 42, tabInWindow: 1, rematch: nil, profile: "Work")
-        XCTAssertThrowsError(try Constraint.from(target, profile: "Personal"))
-        let same = try XCTUnwrap(Constraint.from(target, profile: "Work"))
-        XCTAssertTrue(same.matches(url: "anything", windowName: "Work — Upload"))
-        XCTAssertThrowsError(try Constraint.from(.frontWindow, profile: ""))
-    }
-
-    func testPositionalTargetsHaveNoConstraint() throws {
-        let targets: [SafariBridge.TargetDocument] = [
-            .frontWindow, .windowIndex(2), .documentIndex(3), .windowTab(window: 2, tabInWindow: 4),
-            .resolvedTab(windowID: 42, tabInWindow: 2, rematch: nil, profile: nil),
-        ]
-        for target in targets { XCTAssertNil(try Constraint.from(target)) }
-    }
-
-    func testJSONRoundTripsAllKindsAndProfileCombinations() throws {
-        let matchers: [Matcher?] = [
-            nil, .contains("台灣"), .exact("https://example.test/🧪"), .endsWith(".TXT"),
-            .regex(try NSRegularExpression(pattern: "^台灣/.+TXT$", options: [.caseInsensitive, .anchorsMatchLines])),
-        ]
-        for matcher in matchers {
-            for profile in [nil, "工作🧪"] as [String?] where matcher != nil || profile != nil {
-                let value = try constraint(matcher, profile: profile)
-                let decoded = try JSONDecoder().decode(Constraint.self, from: JSONEncoder().encode(value))
-                XCTAssertEqual(decoded, value)
-                XCTAssertEqual(decoded.matcher, matcher)
-                XCTAssertEqual(decoded.profile, profile)
-                for url in ["台灣/report.txt", "https://example.test/🧪", "other"] {
-                    for name in ["工作🧪 — 標題", "個人 — 標題", "無設定檔"] {
-                        XCTAssertEqual(decoded.matches(url: url, windowName: name), value.matches(url: url, windowName: name))
+    /// One comparison in two forms: both answer the same for every address, flag and way of finding the tab.
+    // spectra-scenario: file-upload / The page changes before the file dialog opens / the comparison of the worker
+    func testTheComparisonIsTheOneOfTheScripts() async throws {
+        let long = "https://a.example/Upload?q=" + String(repeating: "x", count: 2_500)
+        let matchers: [Matcher] = [.contains("a.example"), .contains("Upload"), .exact(Self.page), .endsWith("?q=1"), .endsWith("#part"),
+                                   .contains("#part"), .contains(""), .regex(try NSRegularExpression(pattern: "Upload"))]
+        var allowed = 0, refused = 0
+        for address in [Self.page, Self.page + "#part", long, long + "#part"] {
+            let shown = [address, Self.page, Self.page + "#other", Self.page + "#part", Self.page + "&r=2", "https://a.example/upload?q=1", "https://a.example/other",
+                         "https://b.example/Upload?q=1", "about:blank", long, long + "y", long + "#x", String(long.dropLast(600))]
+            for matcher in matchers {
+                for firstMatch in [false, true] {
+                    for id in [42, nil] as [Int?] {
+                        let value = try constraint(matcher, at: address, firstMatch: firstMatch, windowID: id)
+                        for url in shown {
+                            let clause = try await clauseAllows(url, matcher, at: address, firstMatch: firstMatch, windowID: id)
+                            XCTAssertEqual(value.matches(url), clause, "\(matcher.description) first \(firstMatch) id \(String(describing: id))\nfound at \(address)\nshown \(url)")
+                            if clause { allowed += 1 } else { refused += 1 }
+                        }
                     }
                 }
             }
         }
+        XCTAssertTrue(allowed > 100 && refused > 100, "\(allowed), \(refused)")
     }
 
-    func testRegexOptionsPreservedAndAffectMatching() throws {
-        let cases: [(String, NSRegularExpression.Options, String)] = [
-            ("ABC", .caseInsensitive, "abc"),
-            ("a b # comment", .allowCommentsAndWhitespace, "ab"),
-            ("a.b", .ignoreMetacharacters, "a.b"),
-            ("a.b", .dotMatchesLineSeparators, "a\nb"),
-            ("^b$", .anchorsMatchLines, "a\nb\nc"),
-            ("a.b", .useUnixLineSeparators, "a\rb"),
-            ("\\b台灣\\b", .useUnicodeWordBoundaries, "台灣"),
-        ]
-        for (pattern, options, accepted) in cases {
-            let regex = try NSRegularExpression(pattern: pattern, options: options)
-            let value = try constraint(.regex(regex))
-            let decoded = try JSONDecoder().decode(Constraint.self, from: JSONEncoder().encode(value))
-            XCTAssertEqual(decoded.matcher, .regex(regex))
-            XCTAssertTrue(decoded.matches(url: accepted, windowName: ""), "\(pattern): \(options)")
+    func testTheSamePageGoesOnAndANeighbourDoesNot() throws {
+        let value = try constraint(.contains("a.example"), at: Self.page + "#top")
+        XCTAssertTrue(value.matches(Self.page))
+        XCTAssertTrue(value.matches(Self.page + "#bottom"))
+        XCTAssertFalse(value.matches("https://a.example/other"), "it still has what --url asks for, and is another page")
+        XCTAssertFalse(value.matches(Self.page.lowercased()))
+        // Of several tabs the first: the whole address.
+        let first = try constraint(.contains("a.example"), at: Self.page + "#top", firstMatch: true)
+        XCTAssertTrue(first.matches(Self.page + "#top"))
+        XCTAssertFalse(first.matches(Self.page))
+    }
+
+    /// Two spellings of one letter are two addresses.
+    func testTheAddressIsComparedByItsBytes() throws {
+        let composed = "https://a.example/caf\u{E9}", decomposed = "https://a.example/cafe\u{301}"
+        XCTAssertEqual(composed, decomposed)
+        for matcher in [Matcher.contains("a.example"), .regex(try NSRegularExpression(pattern: "a"))] {
+            XCTAssertFalse(try constraint(matcher, at: composed).matches(decomposed))
+            XCTAssertTrue(try constraint(matcher, at: composed).matches(composed))
         }
     }
 
-    func testCompiledRegexRetainedAcrossMatches() throws {
-        let original = try NSRegularExpression(pattern: "^台灣$", options: .caseInsensitive)
-        let value = try constraint(.regex(original))
-        guard case .regex(let retained) = value.matcher else { return XCTFail("Missing regex") }
-        XCTAssertTrue(retained === original)
-        let decoded = try JSONDecoder().decode(Constraint.self, from: JSONEncoder().encode(value))
-        guard case .regex(let first) = decoded.matcher else { return XCTFail("Missing decoded regex") }
-        for _ in 0..<10 {
-            XCTAssertTrue(decoded.matches(url: "台灣", windowName: ""))
-            guard case .regex(let current) = decoded.matcher else { return XCTFail("Missing cached regex") }
-            XCTAssertTrue(first === current)
+    func testATabThatWasNotFoundByItsURLHasNothingToCompare() throws {
+        let resolved = SafariBridge.ResolvedWindowTarget(windowIndex: 1, tabIndexInWindow: 2, windowID: 42)
+        for target: SafariBridge.TargetDocument in [.frontWindow, .windowIndex(2), .documentIndex(3), .windowTab(window: 2, tabInWindow: 4), .windowID(42, tabInWindow: 2)] {
+            XCTAssertNil(try Constraint.from(target, resolved: resolved, firstMatch: false))
         }
     }
 
-    func testClosedSchemaRejectsUnknownFieldsTypesAndCombinations() throws {
-        let invalid = [
-            #"{}"#, #"[]"#, #"null"#, #"{"profile":null}"#, #"{"profile":42}"#,
-            #"{"profile":""}"#, #"{"profile":"Work","script":"do shell script"}"#,
-            #"{"matcher":null}"#, #"{"matcher":"upload"}"#,
-            #"{"matcher":{"kind":"exact","pattern":"x","extra":true}}"#,
-            #"{"matcher":{"kind":"exact","pattern":"x","options":0}}"#,
-            #"{"matcher":{"kind":"contains","pattern":"x","options":null}}"#,
-            #"{"matcher":{"kind":"endsWith","pattern":"x","profile":"Work"}}"#,
-            #"{"matcher":{"kind":"unknown","pattern":"x"}}"#,
-            #"{"matcher":{"kind":"exact"}}"#, #"{"matcher":{"pattern":"x"}}"#,
-            #"{"matcher":{"kind":1,"pattern":"x"}}"#,
-            #"{"matcher":{"kind":"exact","pattern":null}}"#,
-            #"{"matcher":{"kind":"exact","pattern":42}}"#,
-            #"{"matcher":{"kind":"regex","pattern":"x"}}"#,
-            #"{"matcher":{"kind":"regex","pattern":"[","options":0}}"#,
-            #"{"matcher":{"kind":"regex","pattern":"x","options":128}}"#,
-            #"{"matcher":{"kind":"regex","pattern":"x","options":-1}}"#,
-            #"{"matcher":{"kind":"regex","pattern":"x","options":1.5}}"#,
-            #"{"matcher":{"kind":"regex","pattern":"x","options":true}}"#,
-            #"{"matcher":{"kind":"regex","pattern":"x","options":"1"}}"#,
-            #"{"matcher":{"kind":"regex","pattern":"x","options":null}}"#,
-            #"{"matcher":{"kind":"regex","pattern":"x","options":18446744073709551616}}"#,
-            #"{"matcher":{"kind":"regex","pattern":"x","options":0,"extra":false}}"#,
-        ]
-        for json in invalid { XCTAssertThrowsError(try decode(json), json) }
+    /// The resolution read no address: every page is refused.
+    func testWithoutAnAddressNothingIsAllowed() throws {
+        for matcher in [Matcher.contains("a"), .regex(try NSRegularExpression(pattern: "a"))] {
+            XCTAssertFalse(try constraint(matcher, at: nil).matches(Self.page))
+        }
     }
 
-    func testConstructionRejectsNULAndUTF8OverLimits() throws {
-        for matcher in [Matcher.contains("x\0y"), .exact("x\0y"), .endsWith("x\0y"),
-                        .contains(String(repeating: "🧪", count: 16_385))] {
-            XCTAssertThrowsError(try Constraint.from(.urlMatch(matcher)))
-        }
-        for profile in ["", "x\0y", String(repeating: "🧪", count: 1_025)] {
-            XCTAssertThrowsError(try constraint(.contains("x"), profile: profile))
-        }
-        XCTAssertNoThrow(try constraint(.contains(String(repeating: "🧪", count: 16_384))))
-        XCTAssertNoThrow(try constraint(nil, profile: String(repeating: "🧪", count: 1_024)))
-    }
-
-    func testDecodeRejectsNULAndUTF8OverLimits() throws {
-        for kind in ["contains", "exact", "endsWith", "regex"] {
-            for pattern in ["x\0y", String(repeating: "🧪", count: 16_385)] {
-                var matcher: [String: Any] = ["kind": kind, "pattern": pattern]
-                if kind == "regex" { matcher["options"] = 0 }
-                let data = try JSONSerialization.data(withJSONObject: ["matcher": matcher])
-                XCTAssertThrowsError(try JSONDecoder().decode(Constraint.self, from: data))
+    func testItSurvivesTheWayToTheWorker() throws {
+        for matcher in [Matcher.contains("台灣🧪"), .exact(Self.page), .endsWith("1"), .regex(try NSRegularExpression(pattern: "Upload"))] {
+            for firstMatch in [false, true] {
+                let value = try constraint(matcher, at: "https://a.example/台灣🧪/Upload?q=1", firstMatch: firstMatch)
+                XCTAssertEqual(try JSONDecoder().decode(Constraint.self, from: JSONEncoder().encode(value)), value)
             }
         }
-        for profile in ["x\0y", String(repeating: "🧪", count: 1_025)] {
-            let data = try JSONSerialization.data(withJSONObject: ["profile": profile])
-            XCTAssertThrowsError(try JSONDecoder().decode(Constraint.self, from: data))
-        }
+        XCTAssertThrowsError(try JSONDecoder().decode(Constraint.self, from: Data(#"{"flag":"script","pattern":"x","address":"a","isCut":false}"#.utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(Constraint.self, from: Data(#"{"flag":"contains","pattern":"x"}"#.utf8)))
+        XCTAssertFalse(try JSONDecoder().decode(Constraint.self, from: Data(#"{"flag":"contains","address":"a","isCut":false}"#.utf8)).matches("a"))
     }
 
-    func testEmptyMatcherPatternsKeepExistingSemantics() throws {
-        for matcher in [Matcher.contains(""), .exact(""), .endsWith("")] {
-            let value = try constraint(matcher)
-            for url in ["", "https://example.test"] {
-                XCTAssertEqual(value.matches(url: url, windowName: ""), matcher.matches(url))
-            }
-        }
+    /// A pattern that the worker cannot take stops the upload; it is never left out.
+    func testAPatternThatIsTooLongIsRefused() throws {
+        XCTAssertNoThrow(try constraint(.contains(String(repeating: "x", count: 65_536))))
+        XCTAssertThrowsError(try constraint(.contains(String(repeating: "x", count: 65_537))))
+        // By the whole address: the pattern is not sent.
+        XCTAssertNoThrow(try constraint(.contains(String(repeating: "x", count: 65_537)), firstMatch: true))
     }
 }

@@ -69,6 +69,63 @@ final class SetupCommandTests: XCTestCase {
         XCTAssertTrue(notes.contains("'+'"), notes)
     }
 
+    /// #401: run by its bare name through `PATH`, `argv[0]` is `safari-browser`, and joining it to the
+    /// current directory named a file that does not exist. The executable's own URL decides, symlinks
+    /// resolved; `argv[0]` is not consulted when that URL is known.
+    func testResolvedBinaryPathComesFromTheExecutableNotFromABareArgv0() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sb-setup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let real = dir.appendingPathComponent("real-safari-browser")
+        try Data("x".utf8).write(to: real)
+        let link = dir.appendingPathComponent("bin-safari-browser")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+
+        let path = SetupCommand.resolvedBinaryPath(executableURL: link, argv0: "safari-browser")
+        XCTAssertEqual(path, real.resolvingSymlinksInPath().path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path), path)
+        XCTAssertNotEqual(path, URL(fileURLWithPath: "safari-browser").path, "the cwd-joined argv[0] came back")
+    }
+
+    func testArgv0IsUsedOnlyWhenTheExecutableURLIsUnknown() {
+        XCTAssertEqual(SetupCommand.resolvedBinaryPath(executableURL: nil, argv0: "/usr/bin/true"),
+                       URL(fileURLWithPath: "/usr/bin/true").resolvingSymlinksInPath().path)
+    }
+
+    func testTheRunningBinaryPathNamesAFileThatExists() {
+        let path = SetupCommand.resolvedBinaryPath()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path), path)
+    }
+
+    /// #401: the System Settings deep link measured to land on the pane on macOS 27 (#400) comes first;
+    /// the older link is kept after it.
+    func testTheAccessibilityLinkMeasuredOnMacOS27ComesFirst() {
+        XCTAssertEqual(SetupCommand.accessibilityPaneLinks, [
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        ])
+    }
+
+    func testOpenSettingsMovesToTheNextLinkOnlyWhenOpenRefusesOne() {
+        var tried: [String] = []
+        SetupCommand.openFirst(["a", "b"], using: { tried.append($0); return true })
+        XCTAssertEqual(tried, ["a"])
+        tried = []
+        SetupCommand.openFirst(["a", "b"], using: { tried.append($0); return false })
+        XCTAssertEqual(tried, ["a", "b"])
+    }
+
+    /// #401: macOS 27 shows the Accessibility pane as 覆蓋系統與 App 防護 (zh-Hant, #400); the guidance
+    /// names it both ways, in `setup` and in the warning every JavaScript command prints.
+    func testThePaneIsNamedBothWays() {
+        XCTAssertTrue(SetupCommand.accessibilityPaneName.contains("Accessibility"))
+        XCTAssertTrue(SetupCommand.accessibilityPaneName.contains("覆蓋系統與 App 防護"))
+        XCTAssertTrue(SetupCommand.afterNotes.contains("覆蓋系統與 App 防護"), SetupCommand.afterNotes)
+        let line = BlockingDialogWarning.probeUnavailableLine()
+        XCTAssertTrue(line.contains("覆蓋系統與 App 防護"), line)
+        XCTAssertTrue(line.contains("safari-browser setup"), line)
+    }
+
     func testResolvedBinaryPathIsAbsolute() {
         // System Settings lists a real file; a relative path or a symlink name
         // sends the reader looking for something that is not in the list.

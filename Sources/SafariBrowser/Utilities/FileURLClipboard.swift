@@ -92,21 +92,41 @@ final class FileURLClipboard {
     private let originalItems: [NSPasteboardItem]
     private var outcome: RestoreOutcome?
     private var restorationFailed = false
-    private var exclusivity: FileURLClipboardExclusivity?
+    private let turn: Turn
+
+    /// The right to use one pasteboard for a native upload. It is taken apart from the clipboard itself: a
+    /// command takes its turn before it touches Safari, and changes the clipboard only after its warning.
+    /// `release` may be called more than once.
+    @MainActor
+    final class Turn {
+        fileprivate let operations: Operations
+        private let exclusivity: FileURLClipboardExclusivity
+        init(operations: Operations) throws {
+            self.operations = operations
+            exclusivity = try FileURLClipboardExclusivity(identity: operations.boardIdentity, directory: operations.lockDirectory)
+        }
+        func release() { exclusivity.release() }
+    }
+
+    static func reserve(_ pasteboard: NSPasteboard) throws -> Turn { try Turn(operations: Operations(pasteboard: pasteboard)) }
 
     convenience init(fileURL: URL, pasteboard: NSPasteboard = .general,
                      maximumBytes: Int = 64 * 1024 * 1024) throws {
         try self.init(fileURL: fileURL, operations: Operations(pasteboard: pasteboard), maximumBytes: maximumBytes)
     }
 
-    init(fileURL: URL, operations: Operations, maximumBytes: Int = 64 * 1024 * 1024) throws {
+    convenience init(fileURL: URL, operations: Operations, maximumBytes: Int = 64 * 1024 * 1024) throws {
         guard fileURL.isFileURL, maximumBytes >= 0 else { throw ClipboardError.invalidInput }
-        // Acquire before snapshot: a second cooperating upload must never
+        try self.init(fileURL: fileURL, turn: Turn(operations: operations), maximumBytes: maximumBytes)
+    }
+
+    init(fileURL: URL, turn: Turn, maximumBytes: Int = 64 * 1024 * 1024) throws {
+        guard fileURL.isFileURL, maximumBytes >= 0 else { throw ClipboardError.invalidInput }
+        // The turn was taken before this snapshot: a second cooperating upload must never
         // mistake our temporary file URL for the user's original clipboard.
-        let exclusivity = try FileURLClipboardExclusivity(identity: operations.boardIdentity,
-                                                        directory: operations.lockDirectory)
+        let operations = turn.operations
         var initialized = false
-        defer { if !initialized { exclusivity.release() } }
+        defer { if !initialized { turn.release() } }
         let initialCount = operations.changeCount()
         guard let items = operations.readItems() else { throw ClipboardError.unreadable }
         var totalBytes = 0
@@ -124,7 +144,7 @@ final class FileURLClipboard {
         guard operations.changeCount() == initialCount else { throw ClipboardError.changedDuringSnapshot }
         self.operations = operations
         self.originalItems = originalItems
-        self.exclusivity = exclusivity
+        self.turn = turn
         // clearContents establishes ownership. writeObjects populates that owner
         // without a second clear. Never adopt a subsequently observed owner.
         ownedChangeCount = operations.clear()
@@ -147,7 +167,7 @@ final class FileURLClipboard {
 
     @discardableResult
     func restore() throws -> RestoreOutcome {
-        defer { exclusivity?.release(); exclusivity = nil }
+        defer { turn.release() }
         guard !restorationFailed else { throw ClipboardError.restorationFailed }
         if let outcome { return outcome }
         guard operations.changeCount() == ownedChangeCount else {

@@ -20,8 +20,12 @@
 set -u
 
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
-TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/csp-strict-page.html"
-LOCK=(--url csp-strict-page)
+# Its window opens in whichever profile Safari picks, so a preferred one must not count (#287).
+export SAFARI_BROWSER_PROFILE=
+# Of this run only: with every profile looked at, a tab of somebody else can show the same page.
+TEST_URL="csp-strict-page.html?run=$$-$RANDOM"
+TEST_PAGE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/$TEST_URL"
+LOCK=(--url "$TEST_URL")
 PASS=0
 FAIL=0
 
@@ -34,9 +38,9 @@ echo ""
 
 # Setup — retry once: `open` right after a prior `close` can hit the
 # resolve/settle race (#78).
-if ! $SB open "$TEST_PAGE" 2>/dev/null; then
+if ! $SB open "$TEST_PAGE" --new-window --allow-unscoped-window --foreground 2>/dev/null; then
     sleep 2
-    $SB open "$TEST_PAGE" 2>/dev/null || { echo "FATAL: could not open test page"; exit 1; }
+    $SB open "$TEST_PAGE" --new-window --allow-unscoped-window --foreground 2>/dev/null || { echo "FATAL: could not open test page"; exit 1; }
 fi
 sleep 2
 
@@ -87,14 +91,14 @@ fi
 # Pins the doJavaScriptLarge invariant (#76 verify round): a legitimately
 # empty result must NOT be misread as a parse failure (no "undefined",
 # no spurious syntax error, exit 0).
-RESULT=$($SB js --large "''" "${LOCK[@]}" 2>&1); RC=$?
+RESULT=$($SB js --large "''" "${LOCK[@]}"); RC=$?
 if [ "$RC" -eq 0 ] && [ -z "$RESULT" ]; then
     pass "js --large legitimately-empty expression result"
 else
     fail "js --large legitimately-empty expression result" "rc=$RC got: $RESULT"
 fi
 
-RESULT=$($SB js --large "return '';" "${LOCK[@]}" 2>&1); RC=$?
+RESULT=$($SB js --large "return '';" "${LOCK[@]}"); RC=$?
 if [ "$RC" -eq 0 ] && [ -z "$RESULT" ]; then
     pass "js --large legitimately-empty statement result"
 else

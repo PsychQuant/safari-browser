@@ -1,53 +1,33 @@
-## Problem
+## Why
 
-#101 的原生上傳仍依賴 Go-to-Folder 鍵盤序列；面板未出現或焦點變更會造成 #67 的失敗。原生 file URL 剪貼簿與具名 AX 動作已完成特殊路徑實測，可正式取代此序列。
+`upload --native` 用鍵盤把路徑打進「前往檔案夾」面板：Cmd+Shift+G、貼上文字、Return。面板沒有出現或焦點換了就失敗（#67、#101），等待用固定的秒數（#171），按下確認之前沒有看選到的是哪一個檔（#169）。
 
-## Root Cause
+## What Changes
 
-檔案路徑以文字而非檔案 URL 交給系統，必須額外叫出路徑輸入 sheet；成功也未以頁面實際選取結果驗證。
-
-## Proposed Solution
-
-原生上傳改用完整剪貼簿快照、NSURL 物件、AX Paste 與必要時具名 Upload。單一有界腳本綁定原視窗、頁面與 input，驗證完成後才回報成功；錯誤與逾時仍還原可確認屬於本次的剪貼簿。
-
-## Success Criteria
-
-- 原生上傳沒有鍵盤／滑鼠事件及 Go-to-Folder 路徑。
-- 隱藏／特殊字元路徑、大檔案、完整 targeting 與 JS 上限契約維持。
-- 失去焦點、身分變更、選取不符、額外面板及逾時均明確失敗，不重送確認。
-- 使用者剪貼簿多項目／型別可還原，較新內容可保留；警告仍在原生干擾前送往 stderr。
+- 檔案以 URL 放進剪貼簿，用輔助使用權限選 Safari「編輯」選單的「貼上」，面板還開著時按具名的「打開」或「上傳」。不送按鍵，也不開「前往檔案夾」。
+- 剪貼簿的全部項目與型別先讀下來，結束時放回；期間有別的內容進去就保留。同一個使用者一次只有一個原生上傳。
+- 點欄位、貼上、確認在同一個 worker 程序裡做完。它先查視窗、分頁與網址，都對了才把視窗叫到前面、點欄位，所以頁面換掉時不會留下開著的面板。
+- 按下確認之前讀面板選到的檔；讀不到、選到別的、不只一個，就不按。頁面收到那個檔才算成功。
+- 等待改成看得到的狀態，不等固定的秒數。時間到時的錯誤與說明照 #518、#548。
+- 視窗一律以 id 指名，沒有給目標時也是。Safari 不給 id 時不開面板。
 
 ## Capabilities
 
 ### New Capabilities
 
-無。
+(none)
 
 ### Modified Capabilities
 
-- `file-upload`: 原生 file URL Paste、具名確認、選取結果驗證與剪貼簿生命週期。
-- `non-interference`: 原生上傳改成焦點／面板／剪貼簿干擾，保留具名例外但不再宣稱控制鍵盤。
+- `file-upload`: 原生上傳怎麼選檔、剪貼簿、視窗與頁面的檢查、成功的條件
+- `non-interference`: 警告的內容改成面板與剪貼簿；只剩 `pdf` 送按鍵
+- `document-targeting`: 原生上傳的分頁檢查由點擊改到 worker；沒有 id 時停下
+- `pdf-export`: 剪貼簿怎麼放回去的條文移到這裡，只剩它把路徑打進面板
 
 ## Impact
 
-UploadCommand、上傳專用剪貼簿 helper、Swift 回歸與本機驗收腳本、CLI 說明、docs/operation-paths.md、CHANGELOG 與上述兩份規格。PDF 路徑由 #102 獨立處理。
-
-## 審查補充
-
-R2 要求事件當下保存檔案交付證據、拒絕資料夾欄位，並補實際 WebKit 頁面事件順序與負時間邊界測試；仍屬同一原生單檔上傳範圍。
-
-## #169 補充
-
-共用 #101 單一流程，將確認前的選取證據改為直接 C AX 讀取；支援已實測的 ColumnView、ListView、IconView 並拒絕未知模式。新增 NativeUploadSelectionProbe.swift 與 NativeUploadWorker.swift，前者負責有界唯讀選取證明，後者以固定結構請求執行既有腳本，不接受任意程式碼。擴充 file-upload 規格、相關測試及效能證據；不改 PDF 或 JS 上傳。
-
-## #179 原生目標條件補充
-
-原生 resolver 結果沒有攜帶原 URL matcher。上傳流程將從 scoped TargetDocument 保留封閉的 NativeUploadTargetConstraint，跨固定 request 傳遞，並在建立頁面 owner／任何檔案動作前，以 native bridge 重驗原條件。影響限上傳、request／worker／script 與相關測試；不改一般 JS 的 retry，也不改跨指令狀態快取。
-
-## #171 依證據就緒取代固定停頓
-
-貼上後固定100 ms不能證明選取就緒，也讓已就緒的路徑固定多等。沿用同一原生流程，先將完整可讀但零選取區分成 PENDING；未知、錯檔與歧義仍拒絕。立即以完成憑證或原生選取前進，只有 PENDING 才在原剩餘時間內重查，不重送 Paste、不放寬確認前檢查。影響 NativeUploadSelectionProbe、NativeUploadScript、其 adapter／worker tests 與 file-upload 規格；共用 #101 的同 fixture 原生驗收。PDF、截圖、顯式 wait／jitter 與故障恢復僅留在 #171 盤點，這次不修改。
-
-## R3 原始目標與最終確認修正
-
-審查重現 profile-only／profile＋window 在 collapse 後丟失 profile 和 stable window ID；改由 UploadCommand 的唯讀準備邊界直接使用原始 target／profile，只解析一次並把 typed constraint 送入 request。最後一次原生選取後補完整 owner 重驗，並重新讀取 receipt；若其間已交付，直接進只讀完成，不再公告或確認。此為 #179 與既有確認契約的必要修正，不縮小原條件範圍。
+- Affected specs: file-upload, non-interference, document-targeting, pdf-export
+- Affected code:
+  - New: Sources/SafariBrowser/Utilities/FileURLClipboard.swift, Sources/SafariBrowser/Utilities/NativeUploadRunner.swift, Sources/SafariBrowser/Utilities/NativeUploadScript.swift, Sources/SafariBrowser/Utilities/NativeUploadSelectionProbe.swift, Sources/SafariBrowser/Utilities/NativeUploadTargetConstraint.swift, Sources/SafariBrowser/Utilities/NativeUploadWorker.swift
+  - Modified: Sources/SafariBrowser/Commands/UploadCommand.swift, Sources/SafariBrowser/SafariBridge+WindowLevel.swift, Sources/SafariBrowser/Utilities/Errors.swift
+  - Removed: (none)

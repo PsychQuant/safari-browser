@@ -7,7 +7,7 @@ Define native Safari PDF export, shared file-dialog navigation, explicit overwri
 ## Requirements
 
 ### Requirement: Export page as PDF
-The PDF command SHALL export through one native script to a unique private staging `.pdf` path, using the same shared navigation generator as upload. It SHALL use clipboard path entry with restoration, named enabled initial confirmation without Return fallback, and polling under one shared deadline. Upload's default navigation behavior SHALL remain unchanged.
+The PDF command SHALL export through one native script to a unique private staging `.pdf` path, using the same shared navigation generator as upload. It SHALL use clipboard path entry with restoration as "Upload file via file dialog" of `file-upload` says, also what is said when the script is stopped before that (#549), named enabled initial confirmation without Return fallback, and polling under one shared deadline. Upload's default navigation behavior SHALL remain unchanged.
 
 The command SHALL observe native sheet closure and verify a complete independent PDF snapshot before atomically publishing to the effective destination. No extension SHALL resolve to `.pdf`; an explicit extension SHALL be preserved. Success SHALL identify the actual published path, not merely indicate that Save was dispatched.
 
@@ -36,9 +36,21 @@ The runner SHALL retain bounded escaped action traces after the subprocess compl
 - **THEN** the command atomically replaces the validated destination entry
 - **AND** Safari does not write directly to the published inode
 
+#### Scenario: PDF export requires --allow-hid
+
+- **WHEN** `pdf` runs without `--allow-hid`
+- **THEN** it fails before anything is done, and stderr suggests the command with it
+
+##### Example: what is suggested
+
+- **GIVEN** `pdf --profile Work page.pdf`
+- **WHEN** it runs
+- **THEN** stderr says to run the same command again with `--allow-hid`, and prints no command without the flags that name the window (#570)
+
+---
 ### Requirement: PDF export command accepts full TargetOptions
 
-The `pdf` command SHALL accept `--url <pattern>`, `--window <n>`, `--tab <n>`, and `--document <n>` targeting flags in addition to the existing `--allow-hid` requirement. When targeting flags are supplied, the system SHALL resolve the target to a physical window index via the native path resolver, switch to the target tab if needed, raise that window to the front, and dispatch the PDF file-dialog keystroke sequence against the resolved window.
+The `pdf` command SHALL accept `--url <pattern>`, `--window <n>`, `--tab <n>`, and `--document <n>` targeting flags in addition to the existing `--allow-hid` requirement. When targeting flags are supplied, the system SHALL resolve the target through the native path resolver, after `--window <n>` was resolved to the window's id at command start (document-targeting, "Window number resolved to its id at command start"), and SHALL then run one export script that names the window `window id <id>` (document-targeting, "Window-level commands act on the window they resolved"). In its first Safari block that script SHALL, in this order: fail with no menu action sent when the window is no longer open; when the resolution names a tab, fail the same way when the window has no tab at that position, then read the page URL that every later check compares with, once, from that tab, make the URL check of document-targeting on what it read when the tab was found by its URL, and make the tab the window's current tab when it is not; when the resolution names no tab, read that URL from the window's current tab; raise the window; activate Safari. No separate AppleScript SHALL switch the tab. The checks the script makes before each later step compare the id of Safari's front window with `<id>` and the URL of its current tab with the URL read, and stop the export when either differs. When the command fails because its target was not found, or because a check failed before the script did anything (a document-not-found error, or a target-changed error that says nothing was done), it SHALL NOT print the advice to look for a save dialog that may still be open: none was opened. After any other failure it SHALL print that advice. From the end of the first Safari block on, also before the save sheet is on screen, a window that disappears or is no longer Safari's front window stops the script with the owner check's own error, which is not a document-not-found error and after which the advice is printed.
 
 The `pdf` command SHALL NOT reject `--url`, `--tab`, or `--document` at validation time.
 
@@ -62,6 +74,39 @@ The `pdf` command SHALL NOT reject `--url`, `--tab`, or `--document` at validati
 - **WHEN** Safari has no window whose URL contains `xyz`
 - **AND** user runs `safari-browser pdf --url xyz --allow-hid /tmp/out.pdf`
 - **THEN** the system SHALL throw `documentNotFound` before dispatching any keystroke
+
+#### Scenario: pdf names the window by its id from the first step of the export script
+
+- **WHEN** user runs `safari-browser pdf --allow-hid --window 2 /tmp/out.pdf` and window 2 has id 5822 when the command starts
+- **THEN** the export script checks that `window id 5822` exists, reads the URL of `current tab of window id 5822`, and raises `window id 5822`
+- **AND** the script does not name `window 2`
+
+##### Example: export script by window id
+
+Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.example/1`, `https://home.example/2`, `https://home.example/3`; window 2 has id 5822 and tabs `https://work.example/a1`, `https://work.example/a2`; window 3 has id 6933 and the tab `https://work.example/b1`. Tab 1 is the current tab of each window.
+
+| Command | First Safari block of the export script |
+| --- | --- |
+| `pdf --allow-hid --window 2 out.pdf` | the existence check on `window id 5822`; the URL of `current tab of window id 5822`; `set index of window id 5822 to 1`; `activate`; no statement about a tab |
+| `pdf --allow-hid --url work.example/a2 out.pdf` | the existence check; the URL of `tab 2 of window id 5822`, read once, and the URL check on what was read; tab 2 is made current; the raise and `activate`, in that order |
+| `pdf --allow-hid --url work.example --first-match out.pdf`, when tab 1 closes after the resolution and `https://work.example/a2` takes its position | the URL check fails: nothing is made current or raised |
+| `pdf --allow-hid --url work.example/a1 out.pdf` | the existence check; the URL of `tab 1 of window id 5822`, read once, and the URL check on what was read; no tab is made current; the raise and `activate` |
+| `pdf --allow-hid --window-id 5822 --tab-in-window 2 out.pdf` | the existence check; the check that the window has a tab 2; its URL is read; tab 2 is made current; the raise and `activate`, in that order; no URL check |
+| `pdf --allow-hid --window-id 5822 --tab-in-window 2 out.pdf`, when window id 5822 has one tab by the time the script runs | the block ends with error number 9003 before anything is switched, raised or activated; the command fails with a document-not-found error whose pattern is `window id 5822 tab 2` |
+| `pdf --allow-hid out.pdf` | unchanged: `set pdfWindowID to id of window 1` |
+| `pdf --allow-hid --window 2 out.pdf`, when the script reports that window id 5822 is gone | the command fails with a document-not-found error whose pattern is `window 2 (window id 5822 at command start)` |
+
+##### Example: save-dialog advice after a failed export
+
+| The export failed with | Advice about a save dialog that may still be open |
+| --- | --- |
+| a document-not-found error | not printed |
+| a target-changed error raised before any action | not printed |
+| the owner check's own error, before or after the save sheet is on screen | printed |
+| any other error: an AppleScript error, a timeout, a cancellation | printed |
+
+`pdf` raises a target-changed error only before any action.
+
 
 <!-- @trace
 source: clipboard-path-input

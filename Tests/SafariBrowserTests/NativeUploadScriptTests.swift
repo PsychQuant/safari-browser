@@ -4,15 +4,15 @@ import XCTest
 @testable import SafariBrowser
 
 final class NativeUploadScriptTests: XCTestCase {
-    private func script(window: Int? = 2, windowID: Int? = nil, tabIndex: Int? = nil, deadlineUptime: Double? = nil, targetCheckRequired: Bool = false) -> String {
-        NativeUploadScript.make(selector: "input[data-name=\"a'\\b\"]", path: "/tmp/隱藏 ' café.txt", fileSize: 17, modificationTimeMilliseconds: 123456, clipboardChangeCount: 42, window: window, timeout: 8, nonce: "test-'\\nonce", windowID: windowID, tabIndex: tabIndex, deadlineUptime: deadlineUptime, targetCheckRequired: targetCheckRequired)
+    private func script(windowID: Int = 901, tabIndex: Int? = nil, deadlineUptime: Double? = nil, targetCheckRequired: Bool = false) -> String {
+        NativeUploadScript.make(selector: "input[data-name=\"a'\\b\"]", path: "/tmp/隱藏 ' café.txt", fileSize: 17, modificationTimeMilliseconds: 123456, clipboardChangeCount: 42, timeout: 8, nonce: "test-'\\nonce", windowID: windowID, tabIndex: tabIndex, deadlineUptime: deadlineUptime, targetCheckRequired: targetCheckRequired)
     }
 
     func testGeneratedScriptCompilesWithoutRunningSafari() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }
-        for generated in [script(window: nil), script(window: 2), script(windowID: 901, tabIndex: 4, deadlineUptime: 1234.5), script(windowID: 901, tabIndex: 4, deadlineUptime: 1234.5, targetCheckRequired: true)] {
+        for generated in [script(), script(windowID: 901, tabIndex: 4, deadlineUptime: 1234.5), script(windowID: 901, tabIndex: 4, deadlineUptime: 1234.5, targetCheckRequired: true)] {
             let source = dir.appendingPathComponent("upload.applescript")
             try generated.write(to: source, atomically: true, encoding: .utf8)
             _ = try await SafariBridge.runShell("/usr/bin/osacompile", ["-o", dir.appendingPathComponent("upload.scpt").path, source.path], timeout: 10)
@@ -26,7 +26,7 @@ final class NativeUploadScriptTests: XCTestCase {
         }
         XCTAssertTrue(source.contains("systemUptime"))
         XCTAssertTrue(source.contains("changeCount"))
-        XCTAssertTrue(source.contains("set uploadWindowID to id of window 2"))
+        XCTAssertTrue(source.contains("set uploadWindowID to 901"))
         XCTAssertTrue(source.contains("Unexpected sheet before native upload"))
         XCTAssertTrue(source.contains("Nested sheet appeared"))
         XCTAssertTrue(source.contains("SBNativeUploadBridge's logConfirmation:confirmationTitle"))
@@ -339,10 +339,10 @@ final class NativeUploadScriptTests: XCTestCase {
     }
 
     func testAbsoluteDeadlineAndStableTargetContract() throws {
-        let source = script(window: 2, windowID: 901, tabIndex: 4, deadlineUptime: 1234.5)
+        let source = script(windowID: 901, tabIndex: 4, deadlineUptime: 1234.5)
         XCTAssertTrue(source.contains("set uploadEndTime to 1234.5"))
         XCTAssertFalse(source.contains("systemUptime()) as real) + 8"))
-        XCTAssertTrue(source.contains("set uploadWindowID to id of window id 901"))
+        XCTAssertTrue(source.contains("set uploadWindowID to 901"))
         XCTAssertTrue(source.contains("if uploadTabIndex is not 4 then error"))
         XCTAssertTrue(source.contains("with timeout of 1 second"))
         let tabCheck = try XCTUnwrap(source.range(of: "if uploadTabIndex is not 4 then error"))
@@ -376,6 +376,7 @@ final class NativeUploadScriptTests: XCTestCase {
         property uploadEndTime : 0
         property menuCleanupCalled : false
         property pageCleanupCalled : false
+        property uploadOpened : true
         \(deadlineHandler)
         on verifyUploadCompletionTarget()
             my checkUploadDeadline()
@@ -390,14 +391,43 @@ final class NativeUploadScriptTests: XCTestCase {
         try
             try
                 \(terminal)
-        on error finalError
-            return finalError & "|" & menuCleanupCalled & "|" & pageCleanupCalled
+        on error finalError number finalNumber
+            return finalError & " (" & finalNumber & ")|" & menuCleanupCalled & "|" & pageCleanupCalled
         end try
         """
         let result = try await SafariBridge.runShell("/usr/bin/osascript", ["-e", isolated], timeout: 3)
-        XCTAssertTrue(result.hasPrefix("Native upload deadline expired"), result)
-        XCTAssertTrue(result.hasSuffix("|true|true"), result)
+        // The number is what the caller knows the timeout by, and what a dialog that is open is said with.
+        XCTAssertEqual(result, "Native upload deadline expired (\(NativeUploadScript.deadlineOver))|true|true")
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - startTime, 3)
+    }
+
+    /// After the click a file dialog can be open. A timeout has words of its own for that, and before the click there is none.
+    // spectra-scenario: file-upload / The upload stops with its file dialog open
+    func testAnErrorAfterTheClickSaysThatTheDialogMayBeOpen() async throws {
+        let source = script()
+        let handler = try XCTUnwrap(source.range(of: "on error uploadError number uploadErrorNumber"))
+        for (opened, number, says) in [(true, -2700, true), (false, -2700, false), (true, NativeUploadScript.deadlineOver, false)] {
+            let isolated = """
+            property uploadOpened : \(opened)
+            on cancelOwnedUploadMenu()
+            end cancelOwnedUploadMenu
+            on cleanupUploadPage()
+            end cleanupUploadPage
+            try
+                try
+                    error "stopped" number \(number)
+                \(source[handler.lowerBound...])
+            on error message number code
+                return message & "|" & code
+            end try
+            """
+            let result = try await SafariBridge.runShell("/usr/bin/osascript", ["-e", isolated], timeout: 30)
+            XCTAssertEqual(result, "stopped\(says ? NativeUploadScript.dialogMayBeOpen : "")|\(number)")
+        }
+        // The two places that say whether the field was clicked.
+        let click = try XCTUnwrap(source.range(of: "set openResult to do JavaScript")), before = try XCTUnwrap(source.range(of: "set uploadOpened to true"))
+        XCTAssertLessThan(before.lowerBound, click.lowerBound)
+        XCTAssertTrue(source[click.upperBound...].contains("if openResult is not \"OK\" then set uploadOpened to false"))
     }
 
     func testPreconfirmationExecutesNativeSelectionAndRejectsUncertainEvidence() async throws {

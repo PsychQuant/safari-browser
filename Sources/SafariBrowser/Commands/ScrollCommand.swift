@@ -32,13 +32,17 @@ struct ScrollCommand: AsyncParsableCommand {
             throw ValidationError("Direction must be up, down, left, or right")
         }
 
+        // #354: --window N becomes the id of that window, once — after the arguments are checked (verify F12),
+        // before anything reaches Safari.
+        let target = try await self.target.pinWindowAtStart(for: .changes)
+
         guard let selector else {
             // Page-level path unchanged.
-            _ = try await SafariBridge.doJavaScript("window.scrollBy(\(x), \(y))", target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile())
+            try await SafariBridge.carryOut("window.scrollBy(\(x), \(y))", target: target.resolve(), firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: target.resolveProfile())
             return
         }
 
-        let result = try await SafariBridge.doJavaScript(
+        let result = try await SafariBridge.act(
             ScrollCommand.containerScrollJS(selector: selector, x: x, y: y),
             target: target.resolve(),
             firstMatch: target.firstMatch,

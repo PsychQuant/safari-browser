@@ -72,7 +72,7 @@ final class DaemonRequestPreflightTests: XCTestCase {
                 }
                 guard client >= 0 else { return }
                 defer { close(client) }
-                var enabled: Int32 = 1, timeout = timeval(tv_sec: 1, tv_usec: 0)
+                var enabled: Int32 = 1, timeout = timeval(tv_sec: 60, tv_usec: 0)
                 _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
                 _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
                 _ = setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -103,9 +103,10 @@ final class DaemonRequestPreflightTests: XCTestCase {
 
         func request(params: Data) async throws -> Data {
             try await DaemonClient.sendRequest(name: name, method: "fixture.request", params: params,
-                requestId: 7, timeout: 2, socketDir: directory.path)
+                requestId: 7, timeout: 60, socketDir: directory.path)
         }
-        func wait() -> Bool { group.wait(timeout: .now() + 2) == .success }
+        /// The times are for a busy machine; nothing here waits for them to pass (#570).
+        func wait() -> Bool { group.wait(timeout: .now() + 60) == .success }
         func stop() { stopped.set(); _ = group.wait(timeout: .now() + 2) }
         deinit { stop(); unlink(path); try? FileManager.default.removeItem(at: directory) }
     }
@@ -120,6 +121,27 @@ final class DaemonRequestPreflightTests: XCTestCase {
         } catch let error as DaemonClient.Error {
             XCTAssertTrue(error.description.contains("request too large"))
             XCTAssertNil(error.fallbackReason)
+        }
+        XCTAssertTrue(peer.wait())
+        XCTAssertEqual(peer.observed.received.count, 0)
+    }
+
+    /// #355 verify round 1, persistent-daemon "Client requires a capability before sending a request that needs it",
+    /// scenario "an oversize exec script and a daemon without the capability": the capability is checked before the
+    /// request size, so the client gets a fallback (`missingCapability`) and runs the script step by step instead of
+    /// failing with `requestTooLarge`. Nothing is sent.
+    func testAMissingCapabilityIsReportedBeforeTheRequestSize() async throws {
+        let peer = try Peer(limitJSON: "\"64\"")   // announces a request-line limit and no capabilities
+        defer { peer.stop() }
+        let params = try JSONSerialization.data(withJSONObject: ["source": String(repeating: "x", count: 100)])
+        do {
+            _ = try await DaemonClient.sendRequest(name: peer.name, method: "exec.runScript", params: params,
+                requestId: 7, timeout: 2, socketDir: peer.directory.path, requiredCapability: .sourceForm)
+            XCTFail("a daemon without the capability must not receive the request")
+        } catch let error as DaemonClient.Error {
+            guard case .missingCapability(let capability) = error else { return XCTFail("expected missingCapability, got \(error)") }
+            XCTAssertEqual(capability, "sourceForm")
+            XCTAssertNotNil(error.fallbackReason, "the caller falls back to the step-by-step path")
         }
         XCTAssertTrue(peer.wait())
         XCTAssertEqual(peer.observed.received.count, 0)

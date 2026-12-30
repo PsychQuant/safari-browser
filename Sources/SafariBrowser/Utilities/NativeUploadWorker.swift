@@ -11,7 +11,6 @@ struct NativeUploadRequest: Codable, Sendable, Equatable {
     var fileSize: Int64
     var modificationTimeMilliseconds: Int64
     var clipboardChangeCount: Int
-    var window: Int?
     var timeout: Double
     var nonce: String
     var windowID: Int
@@ -35,7 +34,7 @@ struct NativeUploadRequest: Codable, Sendable, Equatable {
             throw ValidationError("Invalid native upload request encoding or size")
         }
         let allowed: Set<String> = ["version", "selector", "path", "fileSize", "modificationTimeMilliseconds",
-                                   "clipboardChangeCount", "window", "timeout", "nonce", "windowID", "tabIndex", "deadlineUptime", "targetConstraint"]
+                                   "clipboardChangeCount", "timeout", "nonce", "windowID", "tabIndex", "deadlineUptime", "targetConstraint"]
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys).isSubset(of: allowed) else {
             throw ValidationError("Invalid native upload request schema")
@@ -46,7 +45,7 @@ struct NativeUploadRequest: Codable, Sendable, Equatable {
     func makeScript() -> String {
         NativeUploadScript.make(selector: selector, path: path, fileSize: fileSize,
             modificationTimeMilliseconds: modificationTimeMilliseconds, clipboardChangeCount: clipboardChangeCount,
-            window: window, timeout: timeout, nonce: nonce, windowID: windowID, tabIndex: tabIndex,
+            timeout: timeout, nonce: nonce, windowID: windowID, tabIndex: tabIndex,
             deadlineUptime: deadlineUptime, targetCheckRequired: targetConstraint != nil)
     }
 }
@@ -69,7 +68,6 @@ enum NativeUploadWorkerValidation {
               (0...safeInteger).contains(request.fileSize),
               (-safeInteger...safeInteger).contains(request.modificationTimeMilliseconds),
               request.clipboardChangeCount >= 0, request.clipboardChangeCount <= Int(Int32.max),
-              request.window.map({ $0 > 0 && $0 <= Int(Int32.max) }) ?? true,
               request.windowID > 0, request.windowID <= Int(UInt32.max),
               request.tabIndex.map({ $0 > 0 && $0 <= Int(Int32.max) }) ?? true,
               request.timeout.isFinite, (0.001...86_400).contains(request.timeout),
@@ -98,15 +96,12 @@ enum NativeUploadWorkerContext {
         return result
     }
 
-    static func targetMatches(windowID: Int, url: String, windowName: String, request: NativeUploadRequest?,
+    static func targetMatches(windowID: Int, url: String, request: NativeUploadRequest?,
                               now: () -> Double, clipboardCount: () -> Int) -> Bool {
         guard let request, let constraint = request.targetConstraint, windowID == request.windowID,
               now() < request.deadlineUptime,
               clipboardCount() == request.clipboardChangeCount else { return false }
-        guard constraint.matches(url: url, windowName: windowName) else { return false }
-        // Regex matching may take time; recheck the lease and clock before
-        // allowing the script to activate or open anything in this window.
-        return now() < request.deadlineUptime && clipboardCount() == request.clipboardChangeCount
+        return constraint.matches(url) && now() < request.deadlineUptime && clipboardCount() == request.clipboardChangeCount
     }
 
     /// Returning true authorizes the script to continue to its final guarded
@@ -138,10 +133,10 @@ final class SBNativeUploadBridge: NSObject {
             clipboardCount: { NSPasteboard.general.changeCount }, probe: NativeUploadSelectionProbe.check) as NSString
     }
 
-    @objc(targetMatchesWindow:urlString:windowName:)
-    static func targetMatchesWindow(_ windowID: Int, urlString: String, windowName: String) -> Bool {
+    @objc(targetMatchesWindow:urlString:)
+    static func targetMatchesWindow(_ windowID: Int, urlString: String) -> Bool {
         MainActor.preconditionIsolated()
-        return NativeUploadWorkerContext.targetMatches(windowID: windowID, url: urlString, windowName: windowName,
+        return NativeUploadWorkerContext.targetMatches(windowID: windowID, url: urlString,
             request: NativeUploadWorkerContext.request, now: { ProcessInfo.processInfo.systemUptime },
             clipboardCount: { NSPasteboard.general.changeCount })
     }

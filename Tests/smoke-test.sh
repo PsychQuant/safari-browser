@@ -86,9 +86,6 @@ assert_contains "--profile >256 chars rejected" "$OUT" "too long"
 # Control char (#63)
 OUT=$("$SB" click "#x" --profile $'work\x1b[2J' 2>&1 || true)
 assert_contains "--profile control char rejected" "$OUT" "control characters"
-# Em-dash separator (#55) — Safari's profile/title delimiter
-OUT=$("$SB" click "#x" --profile "R&D $(printf '\xe2\x80\x94') Lab" 2>&1 || true)
-assert_contains "--profile with ' — ' separator rejected (#55)" "$OUT" "separator"
 # Valid profile must NOT trip validation (will fail later on Safari, but not at validate)
 OUT=$("$SB" click "#x" --profile "個人" 2>&1 || true)
 assert_not_contains "valid --profile passes validation" "$OUT" "control characters"
@@ -143,6 +140,22 @@ assert_contains "--mark-tab + --mark-tab-persist mutually exclusive" "$OUT" "mut
 # pdf without --allow-hid refuses before any keystroke
 OUT=$("$SB" pdf /tmp/smoke.pdf 2>&1 || true)
 assert_contains "pdf without --allow-hid refuses" "$OUT" "--allow-hid"
+echo ""
+
+# ─────────────────────────────────────────────────────────────────────
+echo "## pdf-cache refusals (#210) — no Safari, no cache read, nothing written"
+PDFC_DIR=$(mktemp -d)
+OUT=$("$SB" pdf-cache get "$PDFC_DIR/out.pdf" 2>&1 || true)
+assert_contains "pdf-cache get without a selection names the three forms" "$OUT" "--source webkit-pdfs --file"
+assert_exit "pdf-cache get without a selection exits 1" 1 -- "$SB" pdf-cache get "$PDFC_DIR/out.pdf"
+OUT=$("$SB" pdf-cache get "$PDFC_DIR/out.pdf" --profile Work 2>&1 || true)
+assert_contains "pdf-cache get refuses --profile (only the default profile's cache is read)" "$OUT" "--profile is not supported"
+assert_exit "pdf-cache get --profile is a usage error (exit 64)" 64 -- "$SB" pdf-cache get "$PDFC_DIR/out.pdf" --profile Work --key abcd1234
+assert_exit "pdf-cache get --key too short is a usage error (exit 64)" 64 -- "$SB" pdf-cache get "$PDFC_DIR/out.pdf" --key abcd
+assert_exit "pdf-cache get with two selections is a usage error (exit 64)" 64 -- "$SB" pdf-cache get "$PDFC_DIR/out.pdf" --key abcd1234 --url plaud
+assert_exit "pdf-cache get --file without --source webkit-pdfs is a usage error (exit 64)" 64 -- "$SB" pdf-cache get "$PDFC_DIR/out.pdf" --file a.pdf
+if [[ -z "$(ls -A "$PDFC_DIR")" ]]; then pass "every refusal left the destination folder empty"; else fail "a refusal created a file" "$(ls -A "$PDFC_DIR")"; fi
+rm -rf "$PDFC_DIR"
 echo ""
 
 # ─────────────────────────────────────────────────────────────────────

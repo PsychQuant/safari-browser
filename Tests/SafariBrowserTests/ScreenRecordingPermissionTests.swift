@@ -167,7 +167,7 @@ final class ScreenRecordingPermissionTests: XCTestCase {
         }
     }
 
-    // MARK: - Reactive rewrap classifier (pure, mirrors #67 staleDialogGuidance)
+    // MARK: - Reactive rewrap classifier (pure)
 
     func testClassifierMatchesScreencaptureDenialSignatures() {
         // The exact stderr observed in #70 (wrapped by runShell's generic

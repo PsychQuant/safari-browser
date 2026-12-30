@@ -15,10 +15,12 @@ struct ErrorsCommand: AsyncParsableCommand {
     @OptionGroup var target: TargetOptions
 
     func run() async throws {
+        // #354: --window N becomes the id of that window, once, before anything reaches Safari.
+        let target = try await self.target.pinWindowAtStart(for: start || clear ? .changes : .reads)
         let documentTarget = target.resolve()
         let profile = target.resolveProfile()
         if start {
-            _ = try await SafariBridge.doJavaScript("""
+            try await SafariBridge.carryOut("""
                 (function(){
                     if (!window.__sbErrorsInstalled) {
                         window.__sbErrors = window.__sbErrors || [];
@@ -30,13 +32,13 @@ struct ErrorsCommand: AsyncParsableCommand {
                         };
                     }
                 })()
-                """, target: documentTarget, profile: profile)
+                """, target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
         } else if clear {
-            _ = try await SafariBridge.doJavaScript("window.__sbErrors = []", target: documentTarget, profile: profile)
+            try await SafariBridge.carryOut("window.__sbErrors = []", target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
         } else {
-            let result = try await SafariBridge.doJavaScript(
-                "(window.__sbErrors || []).join('\\n')",
-                target: documentTarget, profile: profile
+            let result = try await SafariBridge.value(
+                of: "(window.__sbErrors || []).join('\\n')",
+                target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile
             )
             if !result.isEmpty {
                 print(result)

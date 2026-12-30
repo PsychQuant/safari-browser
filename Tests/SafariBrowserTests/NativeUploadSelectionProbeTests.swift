@@ -243,12 +243,8 @@ final class NativeUploadSelectionProbeTests: XCTestCase {
             } else {
                 XCTAssertTrue(oracle.hasPrefix("/private/var/"), oracle)
             }
-            var captured: String?
-            try await UploadCommand.performNativeUpload(fileURL: file, selector: "#owned", window: nil,
-                timeout: 10, pasteboard: board, windowID: 42, warn: { _ in }, runRequest: { request in
-                    captured = request.path
-                })
-            let parentPath = try XCTUnwrap(captured)
+            let uploaded = try await NativeUploadRun.of(file: file, board: board)
+            let parentPath = try XCTUnwrap(uploaded.requests.first).path
             // Foundation intentionally presents the /tmp and /var aliases on
             // this host. POSIX realpath is the independent identity oracle;
             // requiring its spelling from Foundation would invent a failure.
@@ -282,12 +278,8 @@ final class NativeUploadSelectionProbeTests: XCTestCase {
         let initialOracle = try filesystemRealPath(original)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        var capturedPath: String?
-        try await UploadCommand.performNativeUpload(fileURL: original, selector: "#owned", window: nil,
-            timeout: 10, pasteboard: board, windowID: 42, warn: { _ in }, runRequest: { request in
-                capturedPath = request.path
-            })
-        let captured = try XCTUnwrap(capturedPath)
+        let uploaded = try await NativeUploadRun.of(file: original, board: board)
+        let captured = try XCTUnwrap(uploaded.requests.first).path
         XCTAssertEqual(try filesystemRealPath(URL(fileURLWithPath: captured)), initialOracle)
         let provider = fixture("ListView")
         provider.useRealFilesystem = true

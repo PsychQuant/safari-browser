@@ -6,7 +6,7 @@ final class NativeUploadWorkerTests: XCTestCase {
     private let image = String(repeating: "a", count: 32)
     private func request() -> NativeUploadRequest {
         NativeUploadRequest(selector: "input[type=file]", path: "/tmp/隱藏 ' café.txt", fileSize: 17,
-            modificationTimeMilliseconds: -627, clipboardChangeCount: 42, window: 2, timeout: 8,
+            modificationTimeMilliseconds: -627, clipboardChangeCount: 42, timeout: 8,
             nonce: "148D368A-54B0-4AC6-927C-CC4FAB64B86E", windowID: 8128, tabIndex: 1, deadlineUptime: 107)
     }
     private func validate(_ value: NativeUploadRequest, parent: String? = "/private/bin/safari-browser",
@@ -29,7 +29,7 @@ final class NativeUploadWorkerTests: XCTestCase {
             { $0.path = "relative.txt" }, { $0.path = "/tmp/../private/secret" }, { $0.path = "/tmp/a\0b" },
             { $0.path = "/" }, { $0.fileSize = -1 }, { $0.fileSize = 9_007_199_254_740_992 },
             { $0.modificationTimeMilliseconds = Int64.max }, { $0.clipboardChangeCount = -1 },
-            { $0.window = 0 }, { $0.windowID = 0 }, { $0.tabIndex = 0 },
+            { $0.windowID = 0 }, { $0.tabIndex = 0 },
             { $0.timeout = .nan }, { $0.timeout = 0 }, { $0.timeout = 86_401 },
             { $0.deadlineUptime = .infinity }, { $0.deadlineUptime = 100 }, { $0.deadlineUptime = 109 },
             { $0.nonce = "not a nonce" }
@@ -187,8 +187,8 @@ extension NativeUploadWorkerTests {
     }
     private func constrainedRequest() throws -> NativeUploadRequest {
         var value = request()
-        value.targetConstraint = try NativeUploadTargetConstraint.from(.resolvedTab(windowID: 8128, tabInWindow: 1,
-            rematch: .exact("https://fixture.invalid/upload"), profile: "Work"))
+        value.targetConstraint = try NativeUploadTargetConstraint.from(.urlMatch(.exact("https://fixture.invalid/upload")),
+            resolved: .init(windowIndex: 1, tabIndexInWindow: nil, windowID: 8128, anchorTabIndex: 1, address: "https://fixture.invalid/upload"), firstMatch: false)
         return value
     }
 
@@ -199,11 +199,10 @@ extension NativeUploadWorkerTests {
         XCTAssertFalse(request().makeScript().contains("my verifyUploadRequestedTarget()"))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
         let invalidConstraints: [[String: Any]] = [
-            ["profile": "Work", "script": "arbitrary"],
-            ["matcher": ["kind": "exact", "pattern": "https://fixture.invalid/upload", "script": "arbitrary"]],
-            ["matcher": ["kind": "script", "pattern": "arbitrary"]],
-            ["matcher": ["kind": "regex", "pattern": "[", "options": 0]],
-            ["profile": NSNull()], [:]
+            ["flag": "script", "pattern": "arbitrary", "address": "a", "isCut": false],
+            ["flag": "exact", "pattern": 42, "address": "a", "isCut": false],
+            ["flag": "exact", "pattern": "a", "isCut": false],
+            ["address": NSNull(), "isCut": false], [:]
         ]
         for constraint in invalidConstraints {
             var invalid = object; invalid["targetConstraint"] = constraint
@@ -211,16 +210,13 @@ extension NativeUploadWorkerTests {
         }
     }
 
-    func testTargetConstraintChecksOriginalURLAndProfile() throws {
+    func testTargetConstraintChecksTheAddressOfThePage() throws {
         let value = try constrainedRequest()
-        func check(url: String = "https://fixture.invalid/upload", name: String = "Work — Fixture") -> Bool {
-            NativeUploadWorkerContext.targetMatches(windowID: 8128, url: url, windowName: name,
-                request: value, now: {100}, clipboardCount: {42})
+        func check(_ url: String) -> Bool {
+            NativeUploadWorkerContext.targetMatches(windowID: 8128, url: url, request: value, now: {100}, clipboardCount: {42})
         }
-        XCTAssertTrue(check())
-        XCTAssertFalse(check(url: "https://fixture.invalid/other"))
-        XCTAssertFalse(check(name: "Personal — Fixture"))
-        XCTAssertFalse(check(name: "Fixture"))
+        XCTAssertTrue(check("https://fixture.invalid/upload"))
+        XCTAssertFalse(check("https://fixture.invalid/other"))
     }
 
     func testTargetConstraintRejectsAbsentExpiredOrWrongWindowBeforeClipboard() throws {
@@ -228,7 +224,7 @@ extension NativeUploadWorkerTests {
         let value = try constrainedRequest()
         func check(_ value: NativeUploadRequest?, windowID: Int = 8128, now: Double = 100) -> Bool {
             NativeUploadWorkerContext.targetMatches(windowID: windowID, url: "https://fixture.invalid/upload",
-                windowName: "Work — Fixture", request: value, now: {now},
+                request: value, now: {now},
                 clipboardCount: { clipboardReads += 1; return 42 })
         }
         XCTAssertFalse(check(nil))
@@ -243,7 +239,7 @@ extension NativeUploadWorkerTests {
         for (times, counts) in [([100.0, 100.0], [42, 42]), ([100.0, 107.0], [42, 42]), ([100.0, 100.0], [42, 43]), ([100.0, 100.0], [43, 42])] {
             var timeIndex = 0; var countIndex = 0
             let result = NativeUploadWorkerContext.targetMatches(windowID: 8128, url: "https://fixture.invalid/upload",
-                windowName: "Work — Fixture", request: value,
+                request: value,
                 now: { defer { timeIndex += 1 }; return times[min(timeIndex, times.count - 1)] },
                 clipboardCount: { defer { countIndex += 1 }; return counts[min(countIndex, counts.count - 1)] })
             XCTAssertEqual(result, times[1] < 107 && counts == [42, 42])
@@ -254,7 +250,7 @@ extension NativeUploadWorkerTests {
     func testTargetConstraintObjCBridgeRejectsAbsentOrExpiredContextWithoutUI() throws {
         let script = try XCTUnwrap(NSAppleScript(source: """
         use framework "Foundation"
-        return (current application's SBNativeUploadBridge's targetMatchesWindow:8128 urlString:"https://fixture.invalid/upload" windowName:"Work — Fixture") as boolean
+        return (current application's SBNativeUploadBridge's targetMatchesWindow:8128 urlString:"https://fixture.invalid/upload") as boolean
         """))
         var error: NSDictionary?
         XCTAssertFalse(script.executeAndReturnError(&error).booleanValue)

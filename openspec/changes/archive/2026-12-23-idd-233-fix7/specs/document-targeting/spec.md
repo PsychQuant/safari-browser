@@ -1,0 +1,126 @@
+## MODIFIED Requirements
+
+### Requirement: A tab resolved from a URL pattern is checked again when its content is read
+
+When a command resolved a URL flag (`--url`, `--url-exact`, `--url-endswith`, `--url-regex`) to a tab whose window id is known, each later read of that tab through the bridge's JavaScript entry point or its page-text read (`get text` without a selector) SHALL check first that the tab's URL still satisfies the pattern. For the first three flags the check is in the same AppleScript as the read; for `--url-regex` it is a script of its own just before it. The check and the read are separate Apple events, so a navigation that lands between them is not detected. A script that writes to the page through the same entry point (`tab unmark`, for one) is checked and made again in the same way, warnings included. The page steps of `screenshot` (`--full`, `--element`) are the exception: they check the position of the tab, not its URL, as the screenshot specification says.
+
+When the check fails, or the tab or its window is gone, the pattern SHALL be looked up once more, within the profile the tab was resolved in, and the read SHALL be made again only in a tab of the same window. Otherwise the command SHALL fail and SHALL NOT print the other page's content.
+
+With `--first-match`, a command that hands the flag to those reads SHALL apply it to that second lookup as well: when several tabs match by then, the first of them is taken, and when it is in the same window the read is made there. Once that read was answered and an empty text was not found to be a dialog's doing, a second warning on standard error names the tab; when the second lookup ends on a tab that changed again, the command fails and that warning SHALL NOT be printed. When a single tab matches by then, it is used without a warning.
+
+The later reads of one command (a text or HTML too long for one answer, the steps of `find`, the second read of `snapshot`, `js --large`) SHALL go to the tab the read before them was answered by, so that tab is looked up once and named once. What a read in parts stored is in the page of one tab: when that tab changes in the middle, the command fails. The element that `find` found is in the page of one tab as well: when a later step comes to another tab, or the page no longer has the element, the command SHALL fail and SHALL NOT click or fill anything, not an element that an earlier `find` left there either. When `js` sent its code to another tab than the one whose address it had read, that address SHALL NOT be used to tell a navigation. When the code itself took its tab away from the pattern, `js` SHALL report that navigation, whether another tab still matches or not, and SHALL NOT name another tab: nothing ran there. `js --large` reads its result in steps, so its tab can also be closed or moved in between. It SHALL compare the addresses of all tabs of the window from before the code was sent with those afterwards, as `wait --for-url` does, and SHALL report a navigation only when they show that this tab itself went to another address; otherwise it SHALL fail. A navigation of that tab that somebody else made meanwhile is taken for one of the code. Without `--large`, only the address at the position of the tab is compared, so a tab that is closed right after the code ran can be taken for one that navigated. A step of `exec` that a daemon runs itself prints none of these warnings, as it does not print the first one; a step that `exec` runs as a command of its own prints what that command prints. `get text`, `get html`, `get value` and the element read of `save-image` hand the flag on. `save-image --with-cookies` SHALL NOT: with several other matches it fails as ambiguous. A single other match in the same window is still used there, and the cookie download then looks its target up for itself, so the two steps are not guaranteed to run in one tab.
+
+#### Scenario: A resolved tab that navigates before get text reads it
+
+- **WHEN** a URL flag matches one tab, and that tab navigates to a URL the pattern does not match after the resolution and before the read
+- **THEN** `get text` fails with the target-changed error
+- **AND** prints no text
+
+##### Example: each URL flag
+
+| Flag | Tab at resolution | Tab at the read | Result |
+| ---- | ----------------- | --------------- | ------ |
+| `--url w1.example/2` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
+| `--url-exact https://w1.example/2` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
+| `--url-endswith w1.example/2` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
+| `--url-regex w1\.example/2$` | `https://w1.example/2` | `https://elsewhere.example/` | target changed |
+
+#### Scenario: The first match navigates away before the read
+
+- **WHEN** `--url w1.example --first-match` was resolved to tab 1 of a window whose tabs 1, 2 and 3 match, and tab 1 navigates elsewhere before the read
+- **THEN** the read is made in tab 2 of that window
+- **AND** standard error names tab 2 in a second `--first-match` warning
+
+##### Example: each command
+
+| Command | First read goes to |
+| ------- | ------------------ |
+| `get text` | tab 2 |
+| `get text "#sel"` | tab 2 |
+| `get html "#sel"` | tab 2 |
+| `save-image out --element svg` | tab 2 |
+
+##### Example: get value
+
+- **GIVEN** the same window, and tab 1 navigates elsewhere right after the first lookup
+- **WHEN** `get value "#f" --url w1.example --first-match` runs
+- **THEN** the value is read in tab 2, and standard error names tab 1 and then tab 2
+
+##### Example: a long text
+
+- **GIVEN** the same window, tab 2 holds a text too long for one answer, and tab 1 navigates elsewhere before the first read, or only before the text is read in parts
+- **WHEN** `get text --url w1.example --first-match` runs
+- **THEN** the whole text of tab 2 is printed, the tabs were listed twice, and standard error names tab 1 and then tab 2, each once
+
+##### Example: js --large, before the code is sent
+
+- **GIVEN** tabs 1 and 2 match, and tab 1 leaves the pattern after `js --large '__reload()'` made the place for its result there
+- **WHEN** the code runs in tab 2 and replaces the page at the same address
+- **THEN** the command fails because the page was replaced, no navigation is reported, and tab 2 is named once
+
+#### Scenario: The cookie download does not follow the first match
+
+- **WHEN** `save-image --with-cookies` was resolved with `--first-match`, the tab navigates elsewhere before the read, and several other tabs match
+- **THEN** the command fails as ambiguous and reads no tab
+
+##### Example: several other matches
+
+- **GIVEN** tabs 1, 2 and 3 of one window match `w1.example`, and tab 1 navigates elsewhere right after the first lookup
+- **WHEN** `save-image out --element img --with-cookies --url w1.example --first-match` runs
+- **THEN** it fails with the ambiguous-match error, and standard error names tab 1 only
+
+#### Scenario: The code of js navigates its own tab
+
+- **WHEN** `js` runs code in the tab `--url` found, and the code takes that tab to an address the pattern does not match
+- **THEN** the command reports the navigation and the new address, and the exit code is 0
+
+##### Example: with and without another match
+
+- **GIVEN** `--url w1.example --first-match` found tab 1, and tab 2 matches as well, or no other tab does
+- **WHEN** the code, with and without `--large`, takes tab 1 to `https://elsewhere.example/home`
+- **THEN** the note names that address, and no warning names tab 2
+
+#### Scenario: The tab of js --large goes away while its result is read
+
+- **WHEN** the tab in which `js --large` ran its code is closed or moved before the result was read
+- **THEN** the command does not say that the code navigated the page, and fails unless the tab is found again where it moved to
+
+##### Example: closed and moved
+
+- **GIVEN** `js --large --url w1.example --first-match` stored a result of 300,000 characters in tab 1, and tab 2 matches as well, or not
+- **WHEN** tab 1 is closed, or moved behind the others, before the first part is read
+- **THEN** standard error names no address the code went to, and the exit code is 0 only for the moved tab when no other one matches
+
+#### Scenario: The tab goes away between two steps of find
+
+- **WHEN** `find` with `--first-match` found an element in tab 1, tab 1 leaves the pattern before the click or the fill, and tab 2 matches
+- **THEN** the command fails and nothing is clicked or filled in either tab
+
+##### Example: click and fill
+
+- **GIVEN** an earlier `find` left another element in tab 2
+- **WHEN** `find role x click` or `find role x fill hello` comes to tab 2 for its last step
+- **THEN** that element gets no click and no value, and the exit code is not 0
+
+#### Scenario: The second choice navigates away too
+
+- **WHEN** the tab the second lookup picked navigates elsewhere before it is read
+- **THEN** the command fails with the target-changed error
+- **AND** standard error holds only the first `--first-match` warning
+
+##### Example: get text and get value
+
+- **GIVEN** tabs 1, 2 and 3 of one window match `w1.example`, tab 1 navigates elsewhere after the first lookup and tab 2 after the second
+- **WHEN** `get text --url w1.example --first-match` or `get value "#f" --url w1.example --first-match` runs
+- **THEN** it fails with the target-changed error, two lookups were made, and one warning was printed
+
+#### Scenario: A tab that navigates during upload --js
+
+- **WHEN** the tab of `upload --js --url w1.example/2` navigates to a URL the pattern does not match while the file is being transferred, and no other tab matches
+- **THEN** the command fails and puts nothing into the file input
+
+##### Example: the tab leaves the pattern
+
+- **GIVEN** the tab navigates right after the page side of the transfer was prepared
+- **WHEN** the next step looks the pattern up
+- **THEN** the command fails with the document-not-found error, and no script that sets the input's files is sent

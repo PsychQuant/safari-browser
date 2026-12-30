@@ -5,7 +5,7 @@ import XCTest
 
 final class FileDialogConfirmationPolicyTests: XCTestCase {
     func testPDFExportMenuSupportsMeasuredTraditionalChineseWithoutPrintFallback() {
-        let script = PdfCommand.exportScript(path: "/tmp/fixture.pdf", windowIndex: 1)
+        let script = PdfCommand.exportScript(path: "/tmp/fixture.pdf", window: .position(1))
         XCTAssertTrue(script.contains("輸出為PDF⋯"))
         XCTAssertTrue(script.contains("menu bar items of menu bar 1"))
         XCTAssertTrue(script.contains("click exportItem"))
@@ -47,7 +47,7 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
     }
 
     func testDefaultExportRefusesLateReplacementInsteadOfConfirmingIt() {
-        let script = PdfCommand.exportScript(path: "/tmp/fixture.pdf", windowIndex: 1)
+        let script = PdfCommand.exportScript(path: "/tmp/fixture.pdf", window: .position(1))
         let replacement = PdfCommand.completionWaitScript()
         XCTAssertTrue(script.contains(replacement))
         XCTAssertTrue(replacement.contains("Unexpected PDF staging confirmation"))
@@ -75,6 +75,16 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
             }
             XCTFail("overwrite must not authorize keyboard control")
         } catch { XCTAssertTrue(String(describing: error).contains("--allow-hid")) }
+    }
+
+    /// It would be another command without the flags that name the window (#570).
+    // spectra-scenario: pdf-export / PDF export requires --allow-hid / what is suggested
+    func testNoCommandWithoutItsWindowIsSuggested() async throws {
+        let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
+        err.start()
+        do { try await PdfCommand.parse(["--profile", "Work", "$(id).pdf"]).run(); XCTFail("without --allow-hid") } catch {}
+        let said = err.stop()
+        XCTAssertTrue(said.contains("Run the same command again with --allow-hid"), said); XCTAssertFalse(said.contains("safari-browser pdf"), said)
     }
 
     func testPreflightCountsDanglingLinkAsExistingAndRejectsDirectoryOrNUL() throws {
@@ -106,6 +116,7 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         XCTAssertEqual(calls.text, "")
     }
 
+    // spectra-scenario: non-interference / Initial press has an uncertain result
     func testGeneratedConfirmationControlFlowWithSyntheticOperations() async throws {
         // Execute the actual generated control flow, replacing only external
         // UI operations with pure AppleScript effects. Never address Safari.
@@ -144,12 +155,13 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let scripts = [PdfCommand.exportScript(path: "/tmp/fixture.pdf", windowIndex: 1),
-                       PdfCommand.exportScript(path: "/tmp/fixture.pdf", windowIndex: 1, timeout: 2),
-                       NativeUploadScript.make(selector: "input[type=file]", path: "/tmp/fixture.txt", fileSize: 7, modificationTimeMilliseconds: 1_700_000_000_000, clipboardChangeCount: 12, window: 1, timeout: 2, nonce: "fixture"),
-                       SafariBridge.fileDialogNavigationOuterScript(path: "/tmp/fixture.txt"),
-                       UploadCommand.nativeTargetPreparationScript(windowID: 8128, tabIndex: 3),
-                       UploadCommand.nativeTargetPreparationScript(windowID: 8128, tabIndex: nil)]
+        let scripts = [PdfCommand.exportScript(path: "/tmp/fixture.pdf", window: .position(1)),
+                       PdfCommand.exportScript(path: "/tmp/fixture.pdf", window: .position(1), timeout: 2),
+                       NativeUploadScript.make(selector: "input[type=file]", path: "/tmp/fixture.txt", fileSize: 7, modificationTimeMilliseconds: 1_700_000_000_000,
+                                               clipboardChangeCount: 12, timeout: 2, nonce: "fixture", windowID: 8128, tabIndex: 3, targetCheckRequired: true),
+                       NativeUploadScript.make(selector: "input[type=file]", path: "/tmp/fixture.txt", fileSize: 7, modificationTimeMilliseconds: 1_700_000_000_000,
+                                               clipboardChangeCount: 12, timeout: 2, nonce: "fixture", windowID: 8128),
+                       SafariBridge.fileDialogNavigationOuterScript(path: "/tmp/fixture.txt")]
         for (index, script) in scripts.enumerated() {
             let source = directory.appendingPathComponent("\(index).applescript")
             try script.write(to: source, atomically: true, encoding: .utf8)

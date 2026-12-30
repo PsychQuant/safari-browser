@@ -18,7 +18,9 @@ struct DragCommand: AsyncParsableCommand {
     @OptionGroup var documentTarget: TargetOptions
 
     func run() async throws {
-        let result = try await SafariBridge.doJavaScript("""
+        // #354: --window N becomes the id of that window, once, before anything reaches Safari.
+        let documentTarget = try await self.documentTarget.pinWindowAtStart(for: .changes)
+        let result = try await SafariBridge.act("""
             (function(){
                 var src = \(source.resolveRefJS);
                 if (!src) return 'SRC_NOT_FOUND';

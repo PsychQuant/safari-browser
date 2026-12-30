@@ -82,7 +82,7 @@ final class LocalDataTextBoundaryTests: XCTestCase {
     func testAllDialogErrorsUseSafeFieldsAndCannotForgeNumberedLines() {
         let errors: [SafariBrowserError] = [
             .javaScriptDialogBlocking(message: attack, buttons: [attack]),
-            .ambiguousBlockingDialog(messages: [attack, "real"]),
+            .ambiguousBlockingDialog(messages: [attack, "real"], scope: "Safari window id 42"),
             .dialogButtonNotFound(titled: attack, available: [attack]),
             .dialogButtonAmbiguous(titled: attack, count: 2),
             .dialogChangedBeforePress(nowMessage: attack, nowButtons: [attack]),

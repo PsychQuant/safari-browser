@@ -10,16 +10,30 @@ SAFARI_BROWSER_BIN ?= .build/debug/$(BINARY_NAME)
 export SAFARI_BROWSER_BIN
 
 .PHONY: test-native-upload-harness
-.PHONY: test-repository-tracking
+.PHONY: test-repository-tracking test-stamp-version test-release test-strict-build
 .PHONY: test-data-interruption test-mutation-gate test-daemon-executor test-daemon-peer-disconnect test-dialog-harness test-install-atomic test-signature-entrypoint
-.PHONY: build build-debug install install-signed clean \
+.PHONY: build build-debug install install-signed release-signed clean \
         verify-developer-id verify-install-signature \
         test test-unit test-smoke test-all test-install-signature \
         test-install-signature-strict \
-        test-e2e test-e2e-profile test-tab-focus test-daemon-parity test-dialog test-exec-script test-mark-tab test-csp test-target-identity test-reference-edges
+        test-e2e test-e2e-profile test-tab-focus test-daemon-parity test-dialog test-exec-script test-mark-tab test-save-pdf test-save-pdf-webkit test-upload-frame-webkit test-csp test-target-identity test-reference-edges
 
+# The release build is wrapped so the binary learns its own version (#278).
+# scripts/stamp-version.sh writes `git describe` into the tracked placeholder
+# for the duration of the compile and puts the placeholder back afterwards.
 build:
-	swift build -c release
+	scripts/stamp-version.sh Sources/SafariBrowser/BuildVersion.swift -- swift build -c release
+
+# Behavior tests for the stamping wrapper (no Safari, no real build). Under /bin/bash,
+# the bash 3.2 that stamp-version.sh's own #! names: with a newer bash first on PATH the
+# suite passed while one of its cases failed under 3.2 (#311).
+test-stamp-version:
+	/bin/bash scripts/stamp-version-test.sh
+
+# Behavior tests for the release script (#280). swift, codesign and notarytool are
+# replaced by shims: no certificate, no network, no real build.
+test-release:
+	/bin/bash scripts/release-test.sh
 
 # The signature guard. Swift, not shell: it reads the Security framework
 # directly, so the designated requirement is an OBJECT rather than text
@@ -107,7 +121,8 @@ install: build
 # and has already started by the time it fails — measured, not assumed. The
 # guard still aborts the target; it just no longer saves you the build.
 verify-developer-id:
-	@test -n "$(DEVELOPER_ID)" || { echo "DEVELOPER_ID is unset — see CLAUDE.md 'Apple Developer / Notarization Pipeline'"; exit 1; }
+	@test -n "$(DEVELOPER_ID)" || { echo "DEVELOPER_ID is unset — the SHA-1 of your Developer ID Application certificate"; \
+	  echo "  (security find-identity -v -p codesigning); see docs/release.md"; exit 1; }
 
 # Install with a Developer ID signature. This is the path to a Full Disk Access
 # grant that SURVIVES rebuilds: the designated requirement names an identity
@@ -170,6 +185,33 @@ install-signed: verify-developer-id build $(VERIFY_BIN)
 	@echo "    it persists while the signing identity and designated requirement stay the same."
 	@echo "  Next: $(BINARY_NAME) setup   # grant Accessibility / Screen Recording"
 
+# A binary to give to OTHER people: Universal, Developer ID signed with a secure
+# timestamp, and with NOTARIZE=1 accepted by Apple's notary service (#280). What it
+# does that install-signed deliberately does not: build both architectures, sign with
+# --timestamp, run the notarization round-trip, and refuse to build from anything but
+# a clean tree whose HEAD carries exactly one release tag.
+#
+# NOTARIZE defaults to 0 so that typing this target by accident submits nothing for
+# notarization: you get dist/<tag>-DRYRUN/, signed for real but marked as not notarized.
+# (Signing still asks Apple's timestamp server for a timestamp; RELEASE_TIMESTAMP=none
+# avoids that for an offline run.) `DEVELOPER_ID=<sha1> NOTARIZE=1 make release-signed`
+# is the documented one-shot form, so NOTARIZE is deliberately accepted from the
+# environment as well as the command line.
+# The logic is in scripts/release.sh (tested by `make test-release`); it never tags,
+# pushes or calls gh. One-time setup and the steps after it: docs/release.md.
+#
+# `env -u` drops variables the script reads as private knobs (the tests use them) so an
+# ENTITLEMENTS or DIST_DIR exported for some other project cannot change what is signed
+# or where it lands. make itself passes command-line variables through to recipes.
+# EXPECTED_TEAM_ID (the team a release must be signed by, #310) is not dropped: the
+# script takes it from the environment or from the git-ignored .env, and refuses without it.
+NOTARIZE ?= 0
+NOTARY_PROFILE ?= che-mcps-notary
+release-signed: verify-developer-id $(VERIFY_BIN)
+	env -u ENTITLEMENTS -u DIST_DIR -u BINARY_NAME \
+	  DEVELOPER_ID="$(DEVELOPER_ID)" NOTARIZE="$(NOTARIZE)" NOTARY_PROFILE="$(NOTARY_PROFILE)" \
+	  VERIFY_BIN="$(VERIFY_BIN)" scripts/release.sh
+
 # Is the installed binary's grant rebuild-proof? Reads only — no certificate,
 # no Full Disk Access, no Safari.
 #
@@ -200,6 +242,14 @@ test:
 
 test-repository-tracking:
 	python3 Tests/repository-tracking-test.py
+
+# Sources and the tests, compiled with warnings as errors; on failure every warning is
+# listed (#438). Its builds are in .build/strict*, so the usual .build is not rebuilt. A
+# newer toolchain can turn it red with warnings of its own: that is meant to be seen, and
+# the message names the toolchain.
+test-strict-build:
+	bash scripts/strict-build-test.sh
+	bash scripts/strict-build.sh
 
 test-unit:
 	python3 Tests/unit-runner-test.py
@@ -259,9 +309,10 @@ test-mutation-gate:
 # test-install-signature-strict` refuses to pass on a partial run — that is
 # the target to use on a machine that has both identities, and the one this
 # repo's own verification uses.
-test-all: test-native-upload-harness test-performance-trace test-repository-tracking test-unit test-smoke test-daemon-executor test-daemon-peer-disconnect test-daemon-socket-dir test-dialog-harness test-signature-entrypoint test-data-interruption test-mcp test-mcp-termination test-command-pacing test-background-dialog-harness test-current-dialog-harness
+test-all: test-native-upload-harness test-stamp-version test-release test-performance-trace test-repository-tracking test-unit test-smoke test-daemon-executor test-daemon-peer-disconnect test-daemon-socket-dir test-dialog-harness test-signature-entrypoint test-data-interruption test-mcp test-mcp-termination test-command-pacing test-background-dialog-harness test-current-dialog-harness
 	@ALLOW_INCOMPLETE=1 $(MAKE) --no-print-directory test-install-signature
-	@echo "✓ unit + smoke + install-signature green"
+	@$(MAKE) --no-print-directory test-strict-build
+	@echo "✓ unit + smoke + install-signature + strict build green"
 
 # ── Live-Safari tiers (local only — Safari must be running) ──────────
 # Each depends on build-debug + runs against $SAFARI_BROWSER_BIN (the fresh
@@ -294,6 +345,23 @@ test-exec-script: build-debug
 
 test-mark-tab: build-debug
 	./Tests/e2e-mark-tab.sh
+
+# #338: opens a foreground Safari window; needs E2E_SAVE_PDF_OK=1. Not during a call.
+test-save-pdf: build-debug
+	./Tests/e2e-save-pdf.sh
+
+# #338: the page script on a real WebKit (an off-screen WKWebView), with no Safari.
+# The second step is the case the e2e cannot run: no access to Safari's folders, as without Full Disk Access.
+# Safari refuses Apple events from a sandboxed process, so this one is the command against a fake page.
+test-save-pdf-webkit:
+	SAVE_PDF_WEBKIT=1 swift test --filter TabPDFWebKitTests
+	sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "$(HOME)/Library/Containers/com.apple.Safari"))' \
+		xcrun xctest -XCTest SafariBrowserTests.SavePDFCommandTests/testTheOutputLineHasNoQuery .build/debug/SafariBrowserTests.xctest 2>&1 \
+		| grep 'Executed 1 test, with 0 failures'
+
+# #396: upload --js --frame on a real WebKit (an off-screen WKWebView), with no Safari and no server.
+test-upload-frame-webkit:
+	UPLOAD_WEBKIT=1 swift test --filter UploadFrameWebKitTests
 
 # #76: js on strict-CSP pages (eval-free wrappers) + interaction commands.
 test-csp: build-debug

@@ -43,6 +43,11 @@
 - [x] 2.20 原始條件與單次原生解析：補齊 Native upload preserves requested target constraints 的 profile-only／window與z-order情境，以正式 UploadCommand 唯讀準備和 request round-trip 驗條件與首次 stable ID 不遺失，並涵蓋所有 matcher、無條件位置與歧義拒絕。
 - [x] 2.21 最終選取後的 owner 與交付重驗：履行 Native upload rechecks delivery after final selection evidence，以實際 AppleScript adapter 先 RED 再 GREEN，驗讀取中四種 owner 變化零確認、晚到有效 receipt 與消耗 input 不再確認、晚到錯誤 metadata 拒絕；保留2次原生選取並更新量測限制。
 
+## 2C. 併入目前的 main（2026-12-30）
+
+- [x] 2.22 併入 main 並改寫 target 條件、錯誤階段、剪貼簿的保留順序與逾時的說法；規格 delta 對照現行規格重寫，並加上 document-targeting 與 pdf-export。
+- [x] 2.23 worker 與 AppleScript 的網址比較用同一組資料對照；點欄位之前的檢查、視窗換順序、沒有 id、兩個上傳同時跑，都以測試固定。
+
 ## 3. 實際驗證與交付
 
 - [ ] 3.1 執行完整 make test-all 及自有 GUI 特殊路徑、不同起始資料夾、大檔、焦點／錯誤／逾時案例；核對實際檔名／內容、自有面板清理及剪貼簿還原，並記錄同 fixture System Events／直接 AX 查詢結果與等待差異。

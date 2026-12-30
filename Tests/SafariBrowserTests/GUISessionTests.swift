@@ -16,22 +16,30 @@ final class GUISessionTests: XCTestCase {
         XCTAssertEqual(GUISession(readDictionary: { [kCGSessionLoginDoneKey as String: false] }).state, .unavailable)
     }
 
+    /// Counts the times a scan began.
+    private final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func add() { lock.withLock { count += 1 } }
+        var times: Int { lock.withLock { count } }
+    }
+
     func testDialogScanDoesNotInspectUnavailableSessions() {
-        for (session, expected) in [(locked, SafariBridge.DialogScan.sessionLocked),
-                                    (unavailable, .sessionUnavailable)] {
-            var calls = 0
-            XCTAssertEqual(SafariBridge.scanBlockingDialogs(session: session, inspect: {
-                calls += 1
-                return .none
-            }), expected)
-            XCTAssertEqual(calls, 0)
+        for (session, expected, asks) in [(locked, SafariBridge.DialogScan.sessionLocked, 0),
+                                          (unavailable, .sessionUnavailable, 0),
+                                          (available, .one(.init(message: "Source Body", buttons: ["Cancel", "Continue"])), 1)] {
+            let asked = Asked()
+            let probe = GlobalDialogProbe { () -> DialogTreeScannerTests.Provider in
+                asked.add()
+                return DialogTreeScannerTests.dialog
+            }
+            GlobalDialogProbe.$shared.withValue(probe) {
+                for windowIDs in [nil, [42]] as [Set<Int>?] {
+                    XCTAssertEqual(SafariBridge.observeBlockingDialogs(windowIDs: windowIDs, session: session).scanResult, expected)
+                }
+            }
+            XCTAssertEqual(asked.times, asks * 2)
         }
-        var calls = 0
-        XCTAssertEqual(SafariBridge.scanBlockingDialogs(session: available, inspect: {
-            calls += 1
-            return .none
-        }), .none)
-        XCTAssertEqual(calls, 1)
     }
 
     func testDialogPressDoesNotInspectDecideOrActWhenSessionUnavailable() {
@@ -68,7 +76,7 @@ final class GUISessionTests: XCTestCase {
 
     func testCaptureResolverDoesNotResolveAnyWindowWhenSessionUnavailable() async throws {
         for (session, expected) in [(locked, GUISession.State.locked), (unavailable, .unavailable)] {
-            for window in [nil, 2] as [Int?] {
+            for window in [nil, .position(2), .id(5822)] as [SafariBridge.ActingWindow?] {
                 var calls = 0
                 do {
                     _ = try await SafariBridge.resolveWindowForCapture(window: window, session: session, resolve: { _ in
@@ -86,8 +94,8 @@ final class GUISessionTests: XCTestCase {
                 XCTAssertEqual(calls, 0)
             }
         }
-        let result = try await SafariBridge.resolveWindowForCapture(window: 2, session: available, resolve: { window in
-            XCTAssertEqual(window, 2)
+        let result = try await SafariBridge.resolveWindowForCapture(window: .id(5822), session: available, resolve: { window in
+            XCTAssertEqual(window, .id(5822))
             return ("42", nil)
         })
         XCTAssertEqual(result.cgID, "42")

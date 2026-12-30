@@ -4,6 +4,12 @@ import Foundation
 /// Swift caller; this script only verifies that its file URL is still owned.
 /// AX acknowledgments never count as upload completion.
 enum NativeUploadScript {
+    /// The number the script ends with when its time is over. It stops itself before the watchdog of the process does,
+    /// to leave time to clean up; for the caller both are the same timeout.
+    static let deadlineOver = 9004
+    /// Added to an error that comes after the file field was clicked. A timeout has words of its own.
+    static let dialogMayBeOpen = ". The file dialog of Safari may still be open: press Esc in it before another try"
+
     private static func stateKey(_ nonce: String) -> String { "__sbNativeUpload_" + nonce }
 
     /// The receipt literal occurs only in this initializer's private scope. No
@@ -138,15 +144,14 @@ enum NativeUploadScript {
         """
         my checkUploadDeadline()
         my checkUploadClipboard()
-        tell application "Safari" to set requestedWindowName to name of window id uploadWindowID
-        set requestedTargetMatches to (current application's SBNativeUploadBridge's targetMatchesWindow:uploadWindowID urlString:uploadPageURL windowName:requestedWindowName) as boolean
+        set requestedTargetMatches to (current application's SBNativeUploadBridge's targetMatchesWindow:uploadWindowID urlString:uploadPageURL) as boolean
         my checkUploadDeadline()
         my checkUploadClipboard()
-        if not requestedTargetMatches then error "Native upload target no longer matches the original URL/profile; no chooser was opened"
+        if not requestedTargetMatches then error "SB_TARGET_CHANGED" number \(SafariBridge.WindowLevelMarker.targetChanged)
         """
     }
 
-    static func make(selector: String, path: String, fileSize: Int64, modificationTimeMilliseconds: Int64, clipboardChangeCount: Int, window: Int?, timeout: Double, nonce: String, windowID: Int? = nil, tabIndex: Int? = nil, deadlineUptime: Double? = nil, targetCheckRequired: Bool = false) -> String {
+    static func make(selector: String, path: String, fileSize: Int64, modificationTimeMilliseconds: Int64, clipboardChangeCount: Int, timeout: Double, nonce: String, windowID: Int, tabIndex: Int? = nil, deadlineUptime: Double? = nil, targetCheckRequired: Bool = false) -> String {
         let requestedTargetHandler = targetCheckRequired ? """
         on verifyUploadRequestedTarget()
             \(requestedTargetGuardScript())
@@ -162,8 +167,9 @@ enum NativeUploadScript {
         let open = openJS(selector: selector, nonce: nonce).escapedForAppleScript
         let completion = completionJS(selector: selector, nonce: nonce).escapedForAppleScript
         let cleanup = cleanupJS(nonce: nonce).escapedForAppleScript
-        let targetWindow = windowID.map { "window id \($0)" } ?? window.map { "window \($0)" } ?? "front window"
-        let expectedTabGuard = tabIndex.map { "if uploadTabIndex is not \($0) then error \"Native upload target tab changed before capture\"" } ?? ""
+        // The markers of the window-level commands (#353): nothing was opened yet when one of them ends the script.
+        let tabIsThere = tabIndex.map { SafariBridge.tabGoneCheck(windowReference: "window id \(windowID)", tab: $0) } ?? ""
+        let expectedTabGuard = tabIndex.map { "if uploadTabIndex is not \($0) then error \"SB_TARGET_CHANGED\" number \(SafariBridge.WindowLevelMarker.targetChanged)" } ?? ""
         // Production provides an absolute monotonic deadline before spawning
         // osascript, reserving time within its unchanged watchdog for cleanup.
         let endTime = deadlineUptime.map(String.init(describing:))
@@ -184,9 +190,10 @@ enum NativeUploadScript {
         property uploadMenuTracking : false
         property uploadMenuCancelAttempted : false
         property uploadInitialized : false
+        property uploadOpened : false
 
         on checkUploadDeadline()
-            if ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) >= uploadEndTime then error "Native upload deadline expired; no verified new file selection. Inspect and cancel any remaining chooser before retrying"
+            if ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) >= uploadEndTime then error "Native upload deadline expired" number \(deadlineOver)
         end checkUploadDeadline
 
         on checkUploadClipboard()
@@ -208,7 +215,9 @@ enum NativeUploadScript {
             tell application "Safari"
                 if not (exists window id uploadWindowID) then error "Native upload target window disappeared"
                 if index of current tab of window id uploadWindowID is not uploadTabIndex then error "Native upload target tab changed"
-                if URL of current tab of window id uploadWindowID is not uploadPageURL then error "Native upload target page changed"
+                considering case
+                    if URL of current tab of window id uploadWindowID is not uploadPageURL then error "Native upload target page changed"
+                end considering
             end tell
         end verifyUploadNativeTarget
 
@@ -343,7 +352,9 @@ enum NativeUploadScript {
         my checkUploadDeadline()
         my checkUploadClipboard()
         tell application "Safari"
-            set uploadWindowID to id of \(targetWindow)
+            set uploadWindowID to \(windowID)
+            \(SafariBridge.windowGoneCheck(windowID: windowID))
+            \(tabIsThere)
             set uploadTabIndex to index of current tab of window id uploadWindowID
             \(expectedTabGuard)
             set uploadPageURL to URL of current tab of window id uploadWindowID
@@ -368,7 +379,9 @@ enum NativeUploadScript {
             my verifyUploadNativeTarget()
             tell application "Safari"
                 if id of front window is not uploadWindowID then error "Native upload target window changed before opening"
-                if URL of current tab of window id uploadWindowID is not uploadPageURL then error "Native upload target page changed before opening"
+                considering case
+                    if URL of current tab of window id uploadWindowID is not uploadPageURL then error "Native upload target page changed before opening"
+                end considering
             end tell
             tell application "System Events" to tell process "Safari"
                 if exists sheet 1 of front window then error "Unexpected sheet before native upload; no chooser was opened"
@@ -387,7 +400,9 @@ enum NativeUploadScript {
                 if exists sheet 1 of front window then error "Unexpected sheet before native upload; no chooser was opened"
             end tell
             my verifyUploadState()
+            set uploadOpened to true
             tell application "Safari" to set openResult to do JavaScript "\(open)" in current tab of window id uploadWindowID
+            if openResult is not "OK" then set uploadOpened to false
             if openResult is not "OK" then error "Native upload input could not open its chooser: " & openResult
 
             repeat
@@ -507,6 +522,7 @@ enum NativeUploadScript {
         on error uploadError number uploadErrorNumber
             my cancelOwnedUploadMenu()
             my cleanupUploadPage()
+            if uploadOpened and uploadErrorNumber is not \(deadlineOver) then set uploadError to uploadError & "\(dialogMayBeOpen)"
             error uploadError number uploadErrorNumber
         end try
         """

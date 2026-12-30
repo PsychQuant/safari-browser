@@ -9,58 +9,58 @@ import XCTest
 /// forms and the CSP-refusal hint detector.
 final class JSWrapperTests: XCTestCase {
 
-    // MARK: - expressionWrapper
+    // MARK: - inlineExpression (#255; the properties #76 pinned on the old expression wrapper)
 
-    func testExpressionWrapper_containsNoEval() {
-        let wrapper = JSWrapper.expressionWrapper("1 + 1")
+    func testInlineExpression_containsNoEval() {
+        let wrapper = JSWrapper.inlineExpression("1 + 1")
         XCTAssertFalse(wrapper.contains("eval("))
         XCTAssertFalse(wrapper.contains("new Function"))
     }
 
-    func testExpressionWrapper_inlinesCodeVerbatim() {
+    func testInlineExpression_inlinesCodeVerbatim() {
         let code = "document.querySelector('.msg').scrollTop"
-        let wrapper = JSWrapper.expressionWrapper(code)
-        XCTAssertTrue(wrapper.contains(code))
+        XCTAssertTrue(JSWrapper.inlineExpression(code).contains(code))
     }
 
-    func testExpressionWrapper_keepsResultProtocol() {
-        // The __sbLen / __sbResult protocol is what JSCommand reads back;
-        // both the success and the catch(e) runtime-error branch must set it.
-        let wrapper = JSWrapper.expressionWrapper("1")
-        XCTAssertTrue(wrapper.contains("window.__sbLen = r.length"))
-        XCTAssertTrue(wrapper.contains("window.__sbResult = r"))
-        XCTAssertTrue(wrapper.contains("window.__sbLen = -1"))
+    func testInlineExpression_reportsThroughItsOwnReply() {
+        // The success and the catch(e) runtime-error branch both answer with the prefixed reply
+        // JSCommand parses; the large-result branch parks the value for the slow path.
+        let wrapper = JSWrapper.inlineExpression("1")
+        XCTAssertTrue(wrapper.contains("'SB1:OK:' + r.length + ':' + r"))
+        XCTAssertTrue(wrapper.contains("'SB1:ERR:' + (function(e){"))
+        XCTAssertTrue(wrapper.contains("m = '' + (e && e.message !== undefined ? e.message : e)"),
+                      "the thrown value is turned into text inside its own try, so the catch cannot throw")
         XCTAssertTrue(wrapper.contains("catch"))
     }
 
-    func testExpressionWrapper_newlineGuardsAroundCode() {
+    func testInlineExpression_newlineGuardsAroundCode() {
         // A trailing line comment in user code must not swallow the closing
         // paren: `('' + (1+1 // c))` is a SyntaxError, `('' + (1+1 // c\n))`
         // is fine. Guard = newline between code and the closing paren.
-        let wrapper = JSWrapper.expressionWrapper("1+1 // trailing comment")
+        let wrapper = JSWrapper.inlineExpression("1+1 // trailing comment")
         XCTAssertTrue(wrapper.contains("1+1 // trailing comment\n"))
     }
 
-    // MARK: - statementWrapper
+    // MARK: - inlineStatement
 
-    func testStatementWrapper_containsNoEval() {
-        let wrapper = JSWrapper.statementWrapper("var a = 2; a + 3;")
+    func testInlineStatement_containsNoEval() {
+        let wrapper = JSWrapper.inlineStatement("var a = 2; a + 3;")
         XCTAssertFalse(wrapper.contains("eval("))
         XCTAssertFalse(wrapper.contains("new Function"))
     }
 
-    func testStatementWrapper_wrapsCodeAsFunctionBody() {
+    func testInlineStatement_wrapsCodeAsFunctionBody() {
         // Statements run as a function body so `return` yields a value.
         let code = "var a = 2;\nreturn a + 3;"
-        let wrapper = JSWrapper.statementWrapper(code)
+        let wrapper = JSWrapper.inlineStatement(code)
         XCTAssertTrue(wrapper.contains(code))
         XCTAssertTrue(wrapper.contains("function"))
-        XCTAssertTrue(wrapper.contains("window.__sbLen = r.length"))
-        XCTAssertTrue(wrapper.contains("window.__sbLen = -1"))
+        XCTAssertTrue(wrapper.contains("'SB1:OK:' + r.length + ':' + r"))
+        XCTAssertTrue(wrapper.contains("'SB1:ERR:' + (function(e){"))
     }
 
-    func testStatementWrapper_newlineGuardsAroundCode() {
-        let wrapper = JSWrapper.statementWrapper("doWork() // done")
+    func testInlineStatement_newlineGuardsAroundCode() {
+        let wrapper = JSWrapper.inlineStatement("doWork() // done")
         XCTAssertTrue(wrapper.contains("doWork() // done\n"))
     }
 
@@ -68,26 +68,92 @@ final class JSWrapperTests: XCTestCase {
 
     func testLargeExpression_capturesRuntimeErrorsInBand() {
         // `do JavaScript` swallows uncaught runtime throws silently, so the
-        // large forms must record them to __sbLargeErr in-band; user code
+        // large forms must record them in the call's own slot in-band; user code
         // stays newline-guarded against trailing comments.
-        let form = JSWrapper.largeExpression("1+1 // c")
+        let slot = ResultSlot.make()
+        let form = JSWrapper.largeExpression("1+1 // c", slot: slot)
         XCTAssertTrue(form.contains("(\n1+1 // c\n)"))
-        XCTAssertTrue(form.contains("window.__sbLargeErr = e.message"))
+        XCTAssertTrue(form.contains("window.\(slot.key).threw = true;"), "the throw is flagged before anything that can fail: \(form)")
+        XCTAssertTrue(form.contains("window.\(slot.key).err = (function(m){"), "the thrown value is recorded whatever it is: \(form)")
+        XCTAssertTrue(form.contains("window.\(slot.key).started = true;"), "the slot is marked before the code runs: \(form)")
+        XCTAssertLessThan(try XCTUnwrap(form.range(of: ".started = true")).lowerBound, try XCTUnwrap(form.range(of: "1+1 // c")).lowerBound,
+                          "the mark comes before the user's code")
+        XCTAssertFalse(form.contains("var "), "a `var` in the wrapper shadows a page global of that name inside the user's code")
         XCTAssertTrue(form.contains("catch"))
         XCTAssertFalse(form.contains("eval("))
         XCTAssertFalse(form.contains("new Function"))
+        XCTAssertFalse(form.contains("__sbLargeErr"), "a name every call shares (#190)")
     }
 
     func testLargeStatement_isFunctionBodyWithErrorCapture() {
-        let form = JSWrapper.largeStatement("var a = 1;\nreturn a;")
+        let slot = ResultSlot.make()
+        let form = JSWrapper.largeStatement("var a = 1;\nreturn a;", slot: slot)
         XCTAssertTrue(form.contains("(function(){\nvar a = 1;\nreturn a;\n})()"))
-        XCTAssertTrue(form.contains("window.__sbLargeErr = e.message"))
+        XCTAssertTrue(form.contains("window.\(slot.key).threw = true;"), form)
+        XCTAssertTrue(form.contains("window.\(slot.key).err = (function(m){"), form)
+        XCTAssertTrue(form.contains("window.\(slot.key).started = true;"), form)
+        XCTAssertFalse(form.replacingOccurrences(of: "var a = 1;", with: "").contains("var "), "the wrapper itself declares nothing")
+        XCTAssertTrue(form.contains(slot.key))
         XCTAssertFalse(form.contains("eval("))
+        XCTAssertFalse(form.contains("__sbLargeErr"))
     }
 
-    func testPresetLargeProtocolGlobals_includesErrorSlot() {
-        XCTAssertTrue(JSWrapper.presetLargeProtocolGlobals.contains("__sbLargeErr"))
-        XCTAssertTrue(JSWrapper.presetLargeProtocolGlobals.contains("__sbResultLen"))
+    func testLargeFormsRecordTheirErrorInTheSlotTheyWereGiven() {
+        // run for real: the error ends up where `ResultSlot.errorScript` reads it
+        let forms: [(ResultSlot) -> String] = [
+            { JSWrapper.largeExpression("(function(){ throw new Error('boom') })()", slot: $0) },
+            { JSWrapper.largeStatement("throw new Error('boom')", slot: $0) },
+        ]
+        for form in forms {
+            let page = FakePage()
+            let slot = ResultSlot.make()
+            _ = page.evaluate(slot.presetScript)
+            _ = page.evaluate(slot.storeScript(form(slot)))
+            XCTAssertEqual(page.evaluate(slot.errorScript), "E:boom")
+            XCTAssertEqual(page.evaluate(slot.lengthScript), "0", "the wrapper returned '' after recording: a length of 0, not the sentinel")
+            XCTAssertEqual(page.evaluate(slot.progressScript), "threw:0", "the code threw: the flag says so even if the message cannot be read back")
+        }
+    }
+
+    func testALargeFormThatDoesNotParseLeavesTheSlotUnstarted() {
+        // nothing ran, so nothing is marked: this is what lets the other form be tried
+        let page = FakePage()
+        let slot = ResultSlot.make()
+        _ = page.evaluate(slot.presetScript)
+        _ = page.evaluate(slot.storeScript(JSWrapper.largeExpression("var a = 1; a", slot: slot)))
+        XCTAssertEqual(page.evaluate(slot.progressScript), "idle:undefined")
+    }
+
+    func testALargeFormMarksTheSlotBeforeTheCodeRunsAndTheMarkSurvivesAThrow() {
+        let page = FakePage()
+        let slot = ResultSlot.make()
+        _ = page.evaluate(slot.presetScript)
+        // the code reads the mark: it must already be there
+        _ = page.evaluate(slot.storeScript(JSWrapper.largeExpression("window.\(slot.key).started === true ? 'marked' : 'unmarked'", slot: slot)))
+        XCTAssertEqual(page.evaluate("window.\(slot.key).text"), "marked")
+    }
+
+    func testTheMarkIsNotMadeInAPageThatWasReplaced() {
+        // a page without the slot gets no slot saying the code ran
+        let page = FakePage()
+        let slot = ResultSlot.make()
+        _ = page.evaluate(JSWrapper.largeExpression("1", slot: slot))
+        XCTAssertFalse(page.has(slot.key))
+    }
+
+    func testEveryKindOfThrownValueIsRecorded() {
+        let cases: [(code: String, recorded: String)] = [
+            ("throw 'boom'", "E:boom"), ("throw null", "E:null"), ("throw undefined", "E:undefined"), ("throw 42", "E:42"),
+            ("throw ''", "E:"), ("throw {message: 'in object'}", "E:in object"), ("throw {code: 7}", "E:[object Object]"),
+            ("throw Symbol('s')", "E:Symbol(s)"), ("throw Object.create(null)", "E:unprintable exception"),
+        ]
+        for (code, recorded) in cases {
+            let page = FakePage()
+            let slot = ResultSlot.make()
+            _ = page.evaluate(slot.presetScript)
+            _ = page.evaluate(slot.storeScript(JSWrapper.largeStatement(code, slot: slot)))
+            XCTAssertEqual(page.evaluate(slot.errorScript), recorded, code)
+        }
     }
 
     // MARK: - cspEvalHint

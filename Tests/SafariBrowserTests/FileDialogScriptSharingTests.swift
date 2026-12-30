@@ -2,8 +2,8 @@ import XCTest
 @testable import SafariBrowser
 
 /// #105 — the Go-to-Folder navigation sequence existed twice: once in
-/// `SafariBridge.navigateFileDialog` (which `pdf` calls) and once inlined in
-/// `UploadCommand.uploadViaNativeDialog`.
+/// `SafariBridge.navigateFileDialog` and once inlined in `UploadCommand`. Since #101 `upload` does not use it: `pdf`
+/// is the only command that types a path into a file dialog.
 ///
 /// The duplication was deliberate, not an oversight. #15 found that splitting
 /// the flow across two `osascript` invocations left a window where another app
@@ -16,7 +16,7 @@ import XCTest
 /// caller embeds in its own single invocation. One source of truth, atomicity
 /// preserved.
 ///
-/// These tests guard the property that actually regresses — that both callers
+/// These tests guard the property that actually regresses — that the callers
 /// keep using the generator instead of drifting back into private copies.
 final class FileDialogScriptSharingTests: XCTestCase {
 
@@ -105,6 +105,16 @@ final class FileDialogScriptSharingTests: XCTestCase {
                       "the script actually executed must contain the shared fragment")
     }
 
+    /// #101: an upload does not type a path. Its worker chooses the file by its URL on the clipboard, so the fragment that
+    /// presses keys is no part of it, and `pdf` is the one command that uses it.
+    func testUploadDoesNotUseTheFragment() {
+        let script = NativeUploadScript.make(selector: "#file", path: path, fileSize: 1, modificationTimeMilliseconds: 1,
+                                             clipboardChangeCount: 1, timeout: 5, nonce: "fixture", windowID: 42)
+        XCTAssertFalse(script.contains(SafariBridge.fileDialogNavigationScript(path: path)))
+        XCTAssertFalse(script.contains("keystroke"))
+        XCTAssertFalse(script.contains(SafariBridge.fileDialogConfirmationScript()))
+    }
+
     // MARK: - pdf, after #106
 
     /// #106. `pdf` used to run three osascript invocations — menu click, then
@@ -113,8 +123,9 @@ final class FileDialogScriptSharingTests: XCTestCase {
     /// closed for `upload`, left open here because #15's scope was upload.
     /// Sharing the navigation as *text* (#105) is what made merging possible
     /// without either caller giving up its single invocation.
+    // spectra-scenario: pdf-export / PDF export uses clipboard for path
     func testPdfExportIsOneScriptCarryingTheSharedFragment() {
-        let s = PdfCommand.exportScript(path: path, windowIndex: 2)
+        let s = PdfCommand.exportScript(path: path, window: .position(2))
 
         XCTAssertTrue(s.contains(SafariBridge.fileDialogNavigationScript(path: path, pdfSave: true)),
                       "pdf must embed the shared fragment, not a private copy")
@@ -127,12 +138,12 @@ final class FileDialogScriptSharingTests: XCTestCase {
     }
 
     func testPdfChecksFrontmostBeforeTouchingMenus() {
-        XCTAssertTrue(PdfCommand.exportScript(path: path, windowIndex: 1).contains("if not frontmost then"),
+        XCTAssertTrue(PdfCommand.exportScript(path: path, window: .position(1)).contains("if not frontmost then"),
                       "a menu click on the wrong app is as bad as a keystroke on the wrong app")
     }
 
     func testPdfRaisesTheResolvedWindow() {
-        XCTAssertTrue(PdfCommand.exportScript(path: path, windowIndex: 3)
+        XCTAssertTrue(PdfCommand.exportScript(path: path, window: .position(3))
             .contains("set index of window 3 to 1"),
             "keystrokes and menu clicks reach the front window, so the target must be raised")
     }
@@ -144,11 +155,6 @@ final class FileDialogScriptSharingTests: XCTestCase {
         XCTAssertFalse(s.contains("keystroke"))
     }
 
-    // Boundary of what the tests above can see: they reach `navigateFileDialog`
-    // and upload's effect plan. They do not reach `uploadViaNativeDialog` —
-    // whether it builds the plan at all, and what it does with it, is untested
-    // here (stated the same way in `InterferenceWarningTests`). And no
-    // output-string test can prove text *came from* the generator rather than
+    // Boundary of what the tests above can see: no output-string test can prove text *came from* the generator rather than
     // being a verbatim copy of it; that needs a source or architecture check.
-
 }

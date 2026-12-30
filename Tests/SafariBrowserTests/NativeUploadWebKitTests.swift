@@ -19,7 +19,7 @@ final class NativeUploadWebKitTests: XCTestCase {
             let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
             let size = try XCTUnwrap(attributes[.size] as? NSNumber).int64Value
             let date = try XCTUnwrap(attributes[.modificationDate] as? Date)
-            let expected = try UploadCommand.nativeModificationTimeMilliseconds(date)
+            let expected = try NativeUploadFile.milliseconds(date)
             let probe = UploadWebKitMetadataProbe(file: file, size: size, milliseconds: expected)
             let text = try await probe.run()
             let result = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
@@ -37,7 +37,7 @@ final class NativeUploadWebKitTests: XCTestCase {
         try Data("owned fixture".utf8).write(to: file)
         let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
         let date = try XCTUnwrap(attrs[.modificationDate] as? Date)
-        let expected = try UploadCommand.nativeModificationTimeMilliseconds(date)
+        let expected = try NativeUploadFile.milliseconds(date)
         for pageEvent in ["input", "change"] {
         for mutation in ["event.target.value='';", "event.target.replaceWith(event.target.cloneNode());", "history.pushState({},'', '#received');"] {
             let probe = UploadWebKitMetadataProbe(file: file, size: 13, milliseconds: expected, afterSelection: mutation, pageEvent: pageEvent)
@@ -57,7 +57,7 @@ final class NativeUploadWebKitTests: XCTestCase {
         try Data("owned fixture".utf8).write(to: file) // 13 bytes, not expected 14.
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
         let date = try XCTUnwrap(attributes[.modificationDate] as? Date)
-        let milliseconds = try UploadCommand.nativeModificationTimeMilliseconds(date)
+        let milliseconds = try NativeUploadFile.milliseconds(date)
         let probe = UploadWebKitMetadataProbe(file: file, size: 14, milliseconds: milliseconds, afterInitialization: """
         Object.defineProperty(Blob.prototype,'size',{get:function(){return 14;},configurable:true});
         Object.defineProperty(document.getElementById('fixture'),'files',{get:function(){return [{name:'owned.txt',size:14,lastModified:\(milliseconds)}];},configurable:true});
@@ -82,7 +82,7 @@ final class NativeUploadWebKitTests: XCTestCase {
         try Data("owned fixture".utf8).write(to: file) // Delegate really delivers 13 bytes.
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
         let date = try XCTUnwrap(attributes[.modificationDate] as? Date)
-        let milliseconds = try UploadCommand.nativeModificationTimeMilliseconds(date)
+        let milliseconds = try NativeUploadFile.milliseconds(date)
         let probe = UploadWebKitMetadataProbe(file: file, size: 14, milliseconds: milliseconds, beforeInitialization: """
         window.addEventListener('input', function(event){
           if(event.target.id!=='fixture' || !event.isTrusted) return;

@@ -91,6 +91,18 @@ with tempfile.TemporaryDirectory(prefix="sb-executor-") as directory:
         worker.start()
         assert sent.wait(2), "blocking request was not sent"
         time.sleep(0.3)
+        # #474: the status, with the number of compiled scripts, does not wait for the script that is running.
+        started = time.monotonic()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(2)
+            connection.connect(socket_path)
+            reader = connection.makefile("rb")
+            json.loads(reader.readline())
+            connection.sendall(b'{"method":"daemon.status","params":{},"requestId":140}\n')
+            reply = json.loads(reader.readline())
+            assert reply.get("requestId") == 140 and reply["result"]["preCompiledCount"] >= 2, reply
+        assert not replies, "the blocked script had ended already"
+        print(f"PASS status during blocked AppleScript: {time.monotonic() - started:.3f} s", flush=True)
         started = time.monotonic()
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(2)
@@ -123,6 +135,9 @@ with tempfile.TemporaryDirectory(prefix="sb-executor-") as directory:
     harness.write_text(r'''
 import Foundation
 
+/// The cache asks this before it runs a script. Nobody gives a request up here.
+enum DaemonRequestContext { static func checkStillWanted() throws {} }
+
 @main struct CacheHarness {
     static func main() async throws {
         let cache = PreCompiledScripts.CompileCache()
@@ -147,6 +162,7 @@ import Foundation
         "swiftc", "-swift-version", "6", "-parse-as-library",
         str(repo / "Sources/SafariBrowser/Daemon/PreCompiledScripts.swift"),
         str(repo / "Sources/SafariBrowser/Utilities/PerformanceTrace.swift"),
+        str(repo / "Sources/SafariBrowser/Utilities/AppleScriptSourceForm.swift"),
         str(harness), "-o", executable,
     ], timeout=30, label="compile cache harness")
     print(run_bounded([executable], timeout=5, label="cached sequence").strip())

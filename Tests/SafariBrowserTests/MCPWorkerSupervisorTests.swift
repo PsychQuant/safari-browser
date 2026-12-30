@@ -182,6 +182,81 @@ final class MCPWorkerSupervisorTests: XCTestCase {
         XCTAssertTrue(hasExited(member.pid))
     }
 
+    /// #559: a supervisor whose worker has ended has yet to write down how. It needs 0.4 s for that here, more than the
+    /// 0.15 s that a worker gets, and ends with 7. A busy machine can make it later than the second that it has, so one of
+    /// ten tries has to do; a KILL after 0.15 s ends every one of them. While a member of its group still runs, and for a
+    /// program that is no supervisor, nothing is waited for. One that does not end gets the KILL after that second, and never
+    /// before it: the 2 s that a call has for its cleanup are not over then.
+    // spectra-scenario: mcp-persistent-worker / Actual CLI completes during TERM grace / the supervisor is alone
+    func testASupervisorThatIsAloneMayFinish() throws {
+        let script = """
+        import os,signal,sys,time
+        signal.pthread_sigmask(signal.SIG_BLOCK,[signal.SIGTERM])
+        if sys.argv[1] == 'with a member' and os.fork() == 0:
+            time.sleep(60)
+        os.write(3, b'ready')
+        signal.sigwait([signal.SIGTERM])
+        time.sleep(60 if sys.argv[1] in ('with a member', 'alone and stuck') else .4)
+        os._exit(7)
+        """
+        for (kind, ends, limit) in [("alone", Int32(7) << 8, 0.9), ("alone and stuck", SIGKILL, 1.7), ("with a member", SIGKILL, 0.4), ("no supervisor", SIGKILL, 0.4)] {
+            var tries: [(status: Int32, seconds: TimeInterval)] = []
+            repeat {
+                var ready: [Int32] = [-1, -1]
+                XCTAssertEqual(pipe(&ready), 0)
+                defer { for fd in ready { Darwin.close(fd) } }
+                let leader = try MCPWorkerSpawn.child(executable: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-c", script, kind],
+                    environment: ProcessInfo.processInfo.environment, descriptors: [3: ready[1]], blockTermination: kind != "no supervisor")
+                defer { _ = leader.retire(timeout: 10) }
+                XCTAssertEqual(read(ready[0], until: 5, timeout: mcpStartupBudget), Data("ready".utf8))
+                let began = ProcessInfo.processInfo.systemUptime
+                guard case .reaped(let status) = leader.retire(timeout: 10) else { return XCTFail("\(kind) is not ended: \(tries)") }
+                tries.append((status, ProcessInfo.processInfo.systemUptime - began))
+                XCTAssertTrue(MCPWorkerGroup.containsOnly(group: leader.pid, allowed: [], allowZombies: true), "all of the group is gone")
+                if kind == "alone and stuck" { XCTAssertGreaterThanOrEqual(tries.last!.seconds, 1, "the second that it has") }
+            } while !(tries.last!.status == ends && tries.last!.seconds < limit) && tries.count < 10
+            XCTAssertEqual(tries.last?.status, ends, "\(kind): \(tries)")
+            XCTAssertLessThan(tries.last?.seconds ?? 10, limit, "\(kind): \(tries)")
+        }
+    }
+
+    /// #249: the late-join fixture of `MCPProcessOwnershipTests` waits for this signal instead of inferring
+    /// the first KILL from its own clock.
+    func testFirstKillSignalTurnsTrueInThePassThatSendsTheKillAndNotBefore() throws {
+        var ownerReady: [Int32] = [-1, -1]
+        XCTAssertEqual(pipe(&ownerReady), 0)
+        defer { for fd in ownerReady { Darwin.close(fd) } }
+        let owner = try MCPWorkerSpawn.child(executable: Self.fixture.get(), arguments: ["stopped-owner"],
+            environment: ProcessInfo.processInfo.environment, descriptors: [3: ownerReady[1]])
+        defer { _ = owner.retire() }
+        XCTAssertFalse(read(ownerReady[0]).isEmpty)
+        XCTAssertTrue(waitForState(owner.pid, state: SSTOP))
+        XCTAssertFalse(owner.firstKillSent, "Nothing has been signalled before retirement starts")
+        let termSentBy = ProcessInfo.processInfo.systemUptime
+        guard case .pending = owner.retire(timeout: 0) else { return XCTFail("First step released reservation") }
+        XCTAssertFalse(owner.firstKillSent, "The first step sends TERM only")
+        // Step until the signal turns true. The owner is stopped and ignores TERM, so only the KILL ends it.
+        let giveUp = ProcessInfo.processInfo.systemUptime + 10
+        var steps = 1
+        while !owner.firstKillSent, ProcessInfo.processInfo.systemUptime < giveUp {
+            usleep(10_000)
+            // Read before the step: the owner must still be alive in every step that has not sent the KILL.
+            XCTAssertEqual(try owner.observe(), .running, "The owner exited before the KILL was reported (step \(steps))")
+            let retirement = owner.retire(timeout: 0)
+            steps += 1
+            // The step that sends the KILL saw the owner alive, so it cannot have reaped it.
+            guard case .pending = retirement else { return XCTFail("Step \(steps) released reservation: \(retirement)") }
+        }
+        let reportedAfter = ProcessInfo.processInfo.systemUptime - termSentBy
+        XCTAssertTrue(owner.firstKillSent, "No step reported the first KILL within 10 s (\(steps) steps)")
+        // The product counts its 150 ms from a clock read later than `termSentBy`, so this cannot be early.
+        XCTAssertGreaterThanOrEqual(reportedAfter, 0.15, "The KILL was reported before the TERM grace had passed")
+        XCTAssertTrue(hasExited(owner.pid), "The signal was true but the stopped owner was not killed")
+        guard case .reaped(let status) = owner.retire(timeout: 3) else { return XCTFail("Retirement did not finish") }
+        XCTAssertEqual(status & 0x7f, SIGKILL)
+        XCTAssertTrue(owner.firstKillSent, "The signal stays true after the reservation is reaped")
+    }
+
     func testWorkerInheritsSupervisorGroupButNotLifetimeOrStatusDescriptors() throws {
         let pair = try launch()
         defer { _ = pair.child.retire() }

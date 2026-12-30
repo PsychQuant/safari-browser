@@ -305,7 +305,7 @@ final class CommandParsingTests: XCTestCase {
         ) { error in
             let desc = String(describing: error)
             XCTAssertTrue(
-                desc.contains("--js mode is capped at 10 MB"),
+                desc.contains("Without --native an upload is capped at 10 MB"),
                 "Expected 10 MB cap message, got: \(desc)"
             )
             XCTAssertTrue(
@@ -336,14 +336,8 @@ final class CommandParsingTests: XCTestCase {
     }
 
     func testUploadCommand_smartDefaultWithUrlTargetAllowsLargeFileAtValidate() throws {
-        // #26 updates the smart-default routing: --url with no explicit
-        // --js/--native now routes through the native-path resolver when
-        // Accessibility permission is granted, so validate() can no
-        // longer assume a large file + --url means JS. The 10 MB cap
-        // only fires at validate() for explicit --js, and at run() for
-        // the no-AX-perm JS fallback. Here we just assert validate()
-        // does NOT throw for the targeting+large-file combo — the
-        // runtime will decide the path.
+        // The 10 MB cap fires at validate() for an explicit --js, and at
+        // run() when no path is named (#494: that is JavaScript too).
         let tmpFile = try Self.createTempFile(sizeBytes: 11 * 1_048_576)
         defer { try? FileManager.default.removeItem(atPath: tmpFile) }
 
@@ -364,7 +358,7 @@ final class CommandParsingTests: XCTestCase {
             try UploadCommand.parse(["--js", "input", tmpFile, "--url", "plaud"]).validate()
         ) { error in
             let desc = String(describing: error)
-            XCTAssertTrue(desc.contains("--js mode is capped"), "Got: \(desc)")
+            XCTAssertTrue(desc.contains("an upload is capped"), "Got: \(desc)")
             XCTAssertTrue(desc.contains("--native"), "Error should point to --native, got: \(desc)")
         }
     }
@@ -382,7 +376,7 @@ final class CommandParsingTests: XCTestCase {
     }
 
     /// #24 source-level regression guard: the JS chunking path must use
-    /// `Array.push` + `join`, NOT `String +=`. The old `+=` pattern caused
+    /// an array + `join`, NOT `String +=`. The old `+=` pattern caused
     /// V8 O(n²) string concatenation which allocated ~83 GB of transient
     /// garbage for a 131 MB file and crashed Safari even on 128 GB RAM.
     /// This test reads the source file directly so a future refactor that
@@ -391,10 +385,10 @@ final class CommandParsingTests: XCTestCase {
         let sourcePath = Self.uploadCommandSourcePath()
         let src = try String(contentsOfFile: sourcePath, encoding: .utf8)
 
-        // Must use array push (O(1) amortized) for chunk accumulation.
+        // Must use an array (O(1) amortized) for chunk accumulation.
         XCTAssertTrue(
-            src.contains("__sbUploadChunks.push"),
-            "Chunked upload must use __sbUploadChunks.push to avoid V8 string concat O(n²) — see #24"
+            src.contains("s.chunks[\\(index)] = '"),
+            "Chunked upload must add each chunk to an array to avoid V8 string concat O(n²) — see #24"
         )
 
         // Must NOT use String += pattern on window.__sbUpload.
@@ -405,8 +399,8 @@ final class CommandParsingTests: XCTestCase {
 
         // Final join must be present for the DataTransfer injection.
         XCTAssertTrue(
-            src.contains("__sbUploadChunks.join"),
-            "DataTransfer injection must call __sbUploadChunks.join to materialize the full base64 string once"
+            src.contains(".chunks.join("),
+            "DataTransfer injection must call Array.join to materialize the full base64 string once"
         )
     }
 
@@ -545,7 +539,8 @@ final class CommandParsingTests: XCTestCase {
     }
 
     /// Source-level assertion: each native-path command routes
-    /// targeting flags through `SafariBridge.resolveNativeTarget` so
+    /// targeting flags through `SafariBridge.resolveNativeTarget` (since #353 by way of
+    /// `resolveWindowLevelTarget`, which calls it and words a pinned miss for the profile) so
     /// `--url plaud` on a non-front window correctly resolves + raises
     /// the plaud window before keystroke dispatch. This catches
     /// regressions where a refactor forgets to call the resolver and
@@ -557,13 +552,17 @@ final class CommandParsingTests: XCTestCase {
             "Sources/SafariBrowser/Commands/UploadCommand.swift",
             "Sources/SafariBrowser/Commands/CloseCommand.swift",
             "Sources/SafariBrowser/Commands/PdfCommand.swift",
+            "Sources/SafariBrowser/Commands/ScreenshotCommand.swift",
         ] {
             let src = try String(contentsOfFile: sourcePath, encoding: .utf8)
             XCTAssertTrue(
-                src.contains("resolveNativeTarget"),
-                "\(sourcePath) must call resolveNativeTarget to honor --url/--tab/--document (#26)"
+                src.contains("SafariBridge.resolveWindowLevelTarget("),
+                "\(sourcePath) must resolve through resolveWindowLevelTarget to honor --url/--tab/--document (#26, #353)"
             )
         }
+        let wrapper = try String(contentsOfFile: "Sources/SafariBrowser/SafariBridge+WindowLevel.swift", encoding: .utf8)
+        XCTAssertTrue(wrapper.contains("try await resolveNativeTarget("),
+                      "resolveWindowLevelTarget must call the native-path resolver")
     }
 
     // MARK: - #26 Tab-switch interference warning
@@ -675,19 +674,29 @@ final class CommandParsingTests: XCTestCase {
         )
     }
 
-    /// #26 regression guard: screenshot source must NOT call
-    /// `performTabSwitchIfNeeded`. Screenshot is non-interfering by
-    /// design — tab-switching a background tab would break that
-    /// contract. This source-level assertion catches any future
-    /// refactor that tries to make screenshot "helpful" by
-    /// auto-switching tabs.
+    /// #26 regression guard: screenshot must not switch tabs or raise a window. It is non-interfering by
+    /// design; making a background tab current would break that contract.
+    ///
+    /// A shape check on the source, naming the things that switch a tab or raise a window today (the function
+    /// this used to name, `performTabSwitchIfNeeded`, was removed in #353, so that check could no longer
+    /// fail). What the command sends is checked against a fake Safari in
+    /// `WindowLevelCaptureAndFocusTests.testScreenshotChangesNothingInSafari`.
     func testScreenshotCommand_sourceDoesNotTabSwitch() throws {
         let sourcePath = "Sources/SafariBrowser/Commands/ScreenshotCommand.swift"
         let src = try String(contentsOfFile: sourcePath, encoding: .utf8)
-        XCTAssertFalse(
-            src.contains("performTabSwitchIfNeeded"),
-            "ScreenshotCommand must NOT tab-switch — breaks non-interference spec #26"
-        )
+        let code = src.components(separatedBy: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+        for switching in ["bringResolvedTabForward", "bringTabForward", "focusExistingTab", "set current tab",
+                          "set index of", "performTabSwitchIfNeeded"] {
+            XCTAssertFalse(
+                code.contains(switching),
+                "ScreenshotCommand must NOT switch tabs or raise a window (\(switching)) — breaks non-interference spec #26"
+            )
+        }
+        // The check can fail: the functions it names exist where a tab is switched.
+        let upload = try String(contentsOfFile: "Sources/SafariBrowser/Commands/UploadCommand.swift", encoding: .utf8)
+        XCTAssertTrue(upload.contains("bringResolvedTabForward"), "the tab-switch function this guard names no longer exists")
     }
 
     // MARK: - PdfCommand target wiring (#23 → #26)
@@ -794,26 +803,5 @@ final class CommandParsingTests: XCTestCase {
     func testSnapshotCommand_defaultTargetIsFrontWindow() throws {
         let command = try SnapshotCommand.parse([])
         XCTAssertEqual(command.target.resolve(), .frontWindow)
-    }
-}
-
-// MARK: - Equatable conformance for tests
-
-extension SafariBridge.TargetDocument: Equatable {
-    public static func == (lhs: SafariBridge.TargetDocument, rhs: SafariBridge.TargetDocument) -> Bool {
-        switch (lhs, rhs) {
-        case (.frontWindow, .frontWindow):
-            return true
-        case (.windowIndex(let l), .windowIndex(let r)):
-            return l == r
-        case (.urlMatch(let l), .urlMatch(let r)):
-            return l == r
-        case (.windowTab(let lw, let lt), .windowTab(let rw, let rt)):
-            return lw == rw && lt == rt
-        case (.documentIndex(let l), .documentIndex(let r)):
-            return l == r
-        default:
-            return false
-        }
     }
 }

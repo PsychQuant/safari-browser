@@ -15,7 +15,8 @@ enum CLIExecution {
     static func diagnostic(for error: Error) -> Diagnostic {
         let code = SafariBrowser.exitCode(for: error).rawValue
         let message = SafariBrowser.fullMessage(for: error)
-        if let hint = SafariBrowser.gluedFlagHint(forErrorMessage: SafariBrowser.message(for: error)) {
+        let plain = SafariBrowser.message(for: error)
+        if let hint = SafariBrowser.gluedFlagHint(forErrorMessage: plain) ?? CommandPacing.placeHint(forErrorMessage: plain) {
             return Diagnostic(exitCode: code, stream: .stderr, bytes: Data((message + "\n" + hint + "\n").utf8))
         }
         // ArgumentParser's nonempty success messages are help/CleanExit; bare
@@ -24,10 +25,25 @@ enum CLIExecution {
                           bytes: message.isEmpty ? Data() : Data((message + "\n").utf8))
     }
 
+    /// The daemon and the MCP server, which work for other commands as long as they run.
+    static func isHost(_ command: any ParsableCommand) -> Bool {
+        command is DaemonServeCommand || command is MCPCommand || command is MCPSupervisorCommand || command is MCPPersistentWorkerCommand
+    }
+
+    /// What a host does for others goes by their settings (#554): a client of the daemon sends its profile with the
+    /// request, and the MCP server starts a command for each call.
+    static func preferredProfile(for command: any ParsableCommand) -> PreferredProfile.Setting {
+        isHost(command) ? .none : PreferredProfile.setting
+    }
+
+    /// `dialogProbe` is a test seam: what the persistent mode asks for a dialog, instead of Accessibility. So is `sleep`,
+    /// for the wait of the pacing.
     static func execute(arguments: [String]? = nil, mode: Mode = .standalone,
                         environment: [String: String] = ProcessInfo.processInfo.environment,
+                        dialogProbe: ((BlockingDialogGate.WindowKey) -> BlockingDialogState)? = nil,
+                        sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) },
                         diagnosticSink: (Stream, Data) -> Void = writeDiagnostic) async -> Int32 {
-        let invocation = mode == .persistent ? MCPInvocationContext(environment: environment) : nil
+        let invocation = mode == .persistent ? MCPInvocationContext(probe: dialogProbe, environment: environment) : nil
         let timing = mode == .persistent ? invocation?.timing
             : (PerformanceTrace.isEnabled(environment) ? PerformanceTrace.Collector() : nil)
         let span = timing?.begin(.command)
@@ -39,26 +55,41 @@ enum CLIExecution {
                 diagnosticSink(.stderr, line)
             }
         }
+        let preferred = PreferredProfile.read(environment: environment)
+        var words: [String] = []
         do {
-            try await MCPInvocationContext.$current.withValue(invocation) {
+            try await PreferredProfile.$setting.withValue(preferred) { try await MCPInvocationContext.$current.withValue(invocation) {
                 try await PerformanceTrace.$context.withValue(context) {
                     try MCPWorkerContext.validate(environment: environment,
                                                   currentImage: MCPWorkerContext.currentImageIdentifier)
-                    let command = try SafariBrowser.parseAsRoot(arguments)
+                    let given = try CommandPacing.takeFlags(arguments ?? Array(CommandLine.arguments.dropFirst()), environment: environment)
+                    words = given.rest
+                    let command = try SafariBrowser.parseAsRoot(given.rest)
                     try validate(command, mode: mode)
-                    // Long-lived hosts own no command-wide timing collector.
-                    if command is DaemonServeCommand || command is MCPCommand
-                        || command is MCPSupervisorCommand || command is MCPPersistentWorkerCommand {
-                        _ = timing?.finish(status: .ok)
+                    // The server starts commands of its own long after this run; it would lose the flag without a word.
+                    if command is MCPCommand, !given.variables.isEmpty {
+                        let variables = given.variables.merging([CommandPacing.key: "cauchy"], uniquingKeysWith: { flag, _ in flag })
+                            .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+                        throw ValidationError("--pacing is for one command. For the commands that the MCP server runs, start it with the variables: \(variables) safari-browser \(given.rest.map(SelfUpdateRunner.shellWord).joined(separator: " "))")
                     }
-                    try await runParsed(command, environment: environment)
+                    // Long-lived hosts own no command-wide timing collector.
+                    if isHost(command) { _ = timing?.finish(status: .ok) }
+                    try await PreferredProfile.$setting.withValue(preferredProfile(for: command)) {
+                        try await CommandPacing.$variables.withValue(given.variables) {
+                            try await runParsed(command, environment: environment.merging(given.variables, uniquingKeysWith: { _, flag in flag }), sleep: sleep)
+                        }
+                    }
                 }
-            }
+            } }
             finish(0)
             return 0
         } catch {
             let output = diagnostic(for: error)
             finish(output.exitCode)
+            // In front, where a script leaves the notes of a step out of its error (`withoutLeadingNotes`).
+            if let note = PreferredProfile.$setting.withValue(preferred, operation: { PreferredProfile.note(after: error, arguments: words) }) {
+                diagnosticSink(.stderr, Data(note.utf8))
+            }
             if !output.bytes.isEmpty { diagnosticSink(output.stream, output.bytes) }
             return output.exitCode
         }
@@ -83,7 +114,7 @@ enum CLIExecution {
         if exempt { return try await invoke(command, environment: environment, sleep: sleep) }
         let policy = try CommandPacing(environment: environment)
         try await CommandPacing.$currentEnabled.withValue(policy.isEnabled) {
-            if command is ExecCommand { try await invoke(command, environment: environment, sleep: sleep) }
+            if command is ExecCommand || command is ScriptCommand.Run { try await invoke(command, environment: environment, sleep: sleep) }
             else { try await policy.perform(sleep: sleep) { try await invoke(command, environment: environment, sleep: sleep) } }
         }
     }

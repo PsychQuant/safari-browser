@@ -21,7 +21,7 @@ final class NativeUploadReadinessTests: XCTestCase {
                             ownerFailure: String = "owner changed", receiptOutcome: String = "OK") async throws -> Result {
         let source = NativeUploadScript.make(selector: "#owned", path: "/tmp/owned.txt",
             fileSize: 5, modificationTimeMilliseconds: 123000, clipboardChangeCount: 42,
-            window: 1, timeout: 8, nonce: "owned-readiness")
+            timeout: 8, nonce: "owned-readiness", windowID: 1)
         let begin = try XCTUnwrap(source.range(of: "-- Paste can accept directly"))
         let end = try XCTUnwrap(source.range(of: "    repeat\n        my verifyUploadCompletionTarget()",
             options: .backwards, range: begin.upperBound..<source.endIndex))
