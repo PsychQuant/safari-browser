@@ -222,49 +222,97 @@ struct UploadCommand: AsyncParsableCommand {
         // With `--js` the size was checked before the run.
         if !js { try checkJsSizeCap() }
         // #51: scope to --profile via a concrete target; #231: and honour --first-match, once, instead of once per chunk.
-        // #354: --window N becomes the window's id once; the native paths are #353.
+        // #354: --window N becomes the window's id once, as the native paths do in `nativeUploadPlan` (#353).
         let scoped = try await target.pinWindowAtStart(for: .changes).resolveFirstMatchOnce()
         try await uploadViaJSDataTransfer(selector: selector, path: expandedPath, target: scoped, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
     }
 
-    /// Resolve the target to a (windowIndex, tabIndexInWindow) pair via
-    /// `SafariBridge.resolveNativeTarget`, perform the tab switch if
-    /// needed, then dispatch the native file-dialog keystroke path to
-    /// the resolved window.
+    /// What a native upload is about to do once its target is resolved and, when needed, switched to.
+    struct NativeUploadPlan {
+        /// How the dialog script names the window.
+        let window: SafariBridge.ActingWindow
+        /// The document the existence read and the file-input click address. For a named tab it is that tab
+        /// only while it is still its window's current tab (`SafariBridge.clickTarget`).
+        let jsTarget: SafariBridge.TargetDocument
+        /// The checks the read and the click make in their own script when `jsTarget` is a named tab of a
+        /// window known by its id (`SafariBridge.AnchoredStepChecks`); `nil` otherwise.
+        let stepChecks: SafariBridge.AnchoredStepChecks?
+        /// The target a miss is worded for.
+        let missTarget: SafariBridge.TargetDocument
+        let profile: String?
+        let effects: [NativeUploadEffect]
+    }
+
+    /// Everything a native upload does before System Events is involved (#353): `--window N` becomes the
+    /// window's id once (#354), the target is resolved, a tab the resolution named is checked and made current
+    /// when it is not, and the read that checks the target exists runs. Every step after the resolution names
+    /// the window by its id.
     ///
-    /// This is the #26 replacement for the old "native only accepts
-    /// --window" path. `--url` / `--tab` / `--document` flags all flow
-    /// through the resolver, eliminating the shell `documents | grep`
-    /// workaround and restoring AI-agent autonomy in multi-window
-    /// Safari sessions.
-    private func runNativeWithResolver(expandedPath: String) async throws {
-        let named = target.hasExplicitTarget || target.resolveProfile() != nil
-        try await SafariBridge.requireTabInFront(named: named)
-        let scoped = try await target.resolveProfileScoped()
-        let resolved = try await SafariBridge.resolveNativeTarget(from: scoped, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
+    /// This is the #26 path that lets `--url` / `--tab` / `--document` reach the native dialog. It is separate
+    /// from the part that runs the effects so a test can drive it against a fake Safari: the dialog script goes
+    /// straight to `osascript`.
+    ///
+    /// `notice` receives the tab-switch addendum, before the switch (the keyboard warning is the plan's first
+    /// effect). The preflight read comes before any warning, so a bad `--window 99` surfaces
+    /// `documentNotFound` with the listing before the user is told the keyboard is being taken over (#23).
+    func nativeUploadPlan(
+        expandedPath: String,
+        notice: (String) -> Void = Self.warnOnStderr
+    ) async throws -> NativeUploadPlan {
+        let target = try await self.target.pinWindowAtStart(for: .changes)
+        let profile = target.resolveProfile()
+        try await SafariBridge.requireTabInFront(named: target.hasExplicitTarget || profile != nil)
+        let named = target.resolve()
+        let resolved = try await SafariBridge.resolveWindowLevelTarget(
+            named: named, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
+        let window = SafariBridge.actingWindow(for: resolved, named: named, profile: profile)
+        let jsTarget = SafariBridge.clickTarget(for: resolved, named: named, profile: profile)
+        let missTarget = SafariBridge.actedTarget(for: resolved, named: named, profile: profile)
+        var stepChecks: SafariBridge.AnchoredStepChecks?
+        if case .anchoredCurrentTab = jsTarget { stepChecks = SafariBridge.stepChecks(for: resolved, named: named, firstMatch: target.firstMatch) }
 
         // Tab switch is a passively interfering side effect transitively
-        // authorized by --native / --allow-hid. The stderr warning in
-        // uploadViaNativeDialog covers keyboard control; here we add a
-        // tab-switch addendum when applicable so the user knows what
-        // extra interaction is about to happen.
+        // authorized by --native / --allow-hid. The keyboard warning is the
+        // plan's first effect; this addendum says what extra interaction is
+        // about to happen.
         if resolved.tabIndexInWindow != nil {
-            FileHandle.standardError.write(Data(
-                "ℹ️  Target tab will be brought to the front of its window before upload.\n".utf8
-            ))
+            notice("ℹ️  Target tab will be brought to the front of its window before upload.\n")
         }
-        try await SafariBridge.performTabSwitchIfNeeded(
-            window: resolved.windowIndex,
-            tab: resolved.tabIndexInWindow
-        )
+        try await SafariBridge.bringResolvedTabForward(resolved, named: named, firstMatch: target.firstMatch, profile: profile)
 
-        try await uploadViaNativeDialog(
-            selector: selector,
-            path: expandedPath,
-            timeout: timeout,
-            window: resolved.windowIndex,
-            named: named
-        )
+        // The read that checks the target exists. In a named tab it makes the three checks of such a step in
+        // its own script (still there, still current, and the URL check of a tab found by its URL): a tab that
+        // closed, lost its place to a neighbour or navigated since the tab script stops the upload here. The
+        // URL check is the script's, the same rule the click and the dialog script apply (verify r2).
+        _ = try await SafariBridge.translatingWindowLevelMarkers(
+            target: missTarget, profile: profile, translateNotFound: Self.wordsTheMiss(of: jsTarget), stage: .afterTabSwitch
+        ) {
+            try await SafariBridge.getCurrentURL(target: jsTarget, stepChecks: stepChecks)
+        }
+
+        // The dialog script checks a named tab once more, in its first Safari block, when it acts by id.
+        let dialogTab = window.windowID == nil ? nil : resolved.anchorTabIndex
+        return NativeUploadPlan(
+            window: window,
+            jsTarget: jsTarget,
+            stepChecks: stepChecks,
+            missTarget: missTarget,
+            profile: profile,
+            effects: UploadCommand.nativeUploadEffects(
+                selector: selector, path: expandedPath, window: window, tab: dialogTab,
+                // The same comparison the read and the click make.
+                guardClause: dialogTab == nil ? nil : SafariBridge.stepChecks(for: resolved, named: named, firstMatch: target.firstMatch).urlGuard))
+    }
+
+    /// Whether a page that is not there gets the listing of open tabs. The front window of a command that names nothing
+    /// has an error of its own (#515).
+    private static func wordsTheMiss(of page: SafariBridge.TargetDocument) -> Bool {
+        if case .frontWindow = page { return false }
+        return true
+    }
+
+    private func runNativeWithResolver(expandedPath: String) async throws {
+        try await runNativeUpload(nativeUploadPlan(expandedPath: expandedPath))
     }
 
     /// Says what to do about a file dialog that a failed step can have left open. `when` begins the line for a timeout.
@@ -329,36 +377,58 @@ struct UploadCommand: AsyncParsableCommand {
     /// Merges activate + wait + keystroke navigation into one osascript invocation
     /// to prevent focus-stealing race conditions between separate calls (fixes #15).
     ///
-    /// `window` selects which Safari window the keystrokes target. `nil`
-    /// preserves the legacy front-window behavior; an explicit index
-    /// raises `window N` to the front before activating Safari (#23).
-    private func uploadViaNativeDialog(selector: String, path: String, timeout: Double, window: Int? = nil, named: Bool) async throws {
-        // #23 verify R1: preflight the window so a bad `--window 99`
-        // surfaces `documentNotFound` with the available-docs listing
-        // before we touch System Events. The subsequent doJavaScript call
-        // on `.windowIndex(window)` would already error, but we want the
-        // error BEFORE we warn the user about keyboard takeover below.
-        if window != nil { _ = try await SafariBridge.getCurrentURL(target: Self.page(window: window, named: named)) }
-
+    /// The three things that reach outside the process are parameters (the System Events probe, the dialog
+    /// script's runner, stderr), so a test runs this function, wiring included, against a fake Safari: which
+    /// document gets the click and how a failed check is translated are decided here (#353 verify r1).
+    func runNativeUpload(
+        _ plan: NativeUploadPlan,
+        ensureLive: () async throws -> Void = { try await Self.fileDialog.prepare() },
+        runDialogScript: (String, TimeInterval) async throws -> Void = { try await Self.fileDialog.run($0, $1) },
+        warn: (String) -> Void = Self.warnOnStderr
+    ) async throws {
         // #20: probe System Events before sending any keystrokes. A silent hang
         // inside the combined osascript is the single worst failure mode of this
         // command, and System Events being down is by far the most common cause.
-        try await Self.fileDialog.prepare()
+        try await ensureLive()
 
-        // Everything below is the injectable interpreter, wired to its real
-        // implementations. The wiring is the only part a test cannot reach.
+        let timeout = self.timeout
         try await UploadCommand.runNativeUploadEffects(
-            UploadCommand.nativeUploadEffects(selector: selector, path: path, window: window),
-            jsTarget: Self.page(window: window, named: named),
-            warn: Self.warnOnStderr,
-            runJS: { js, target in try await SafariBridge.doJavaScript(js, target: target) },
+            plan.effects,
+            jsTarget: plan.jsTarget,
+            warn: warn,
+            // The click. A tab that stopped being current since the read fails its check here; by then the
+            // command may already have made that tab current.
+            runJS: { js, target in
+                try await SafariBridge.translatingWindowLevelMarkers(
+                    target: plan.missTarget, profile: plan.profile, translateNotFound: Self.wordsTheMiss(of: target), stage: .afterTabSwitch
+                ) {
+                    try await SafariBridge.doJavaScript(js, target: target, stepChecks: plan.stepChecks)
+                }
+            },
             // Subprocess-level timeout (#19) bounds the whole invocation in case
             // System Events or Safari's Apple Event dispatcher is blocked and
-            // the inner `maxWait to 10` loops never progress.
+            // the inner `maxWait to 10` loops never progress. A check that fails in this
+            // script's first Safari block comes after the click: a file dialog may be open.
             runScript: { script in
-                try await Self.fileDialog.run(script, timeout)
+                do {
+                    try await SafariBridge.translatingWindowLevelMarkers(
+                        target: plan.missTarget, profile: plan.profile, stage: .afterFileDialog
+                    ) {
+                        try await runDialogScript(script, timeout)
+                    }
+                } catch SafariBrowserError.documentNotFound(let pattern, let listing) {
+                    // The window or the tab was gone when the dialog script started, and that is after the
+                    // click: the miss says nothing of the file dialog the click may have opened.
+                    warn(UploadCommand.fileDialogMayBeOpenNote)
+                    throw SafariBrowserError.documentNotFound(pattern: pattern, availableDocuments: listing)
+                }
             })
     }
+
+    /// Printed after a document-not-found error that comes from the dialog script: the file input was clicked
+    /// before that script ran.
+    static let fileDialogMayBeOpenNote =
+        "⚠️  The file input was clicked before the target was found missing: a file dialog may be open. Dismiss it (Esc) before retrying.\n"
 
     /// Test seam: these two go to System Events themselves, not through the runner of the other scripts.
     struct FileDialog: Sendable {
@@ -378,9 +448,9 @@ struct UploadCommand: AsyncParsableCommand {
     /// three side effects lets a test run *this* function and watch what it
     /// actually does.
     ///
-    /// What remains beyond reach is the wiring in `uploadViaNativeDialog` that
-    /// binds `warn` to stderr and the runners to `SafariBridge` — three closure
-    /// literals with no branching.
+    /// The wiring that binds `warn` to stderr and the runners to `SafariBridge`
+    /// is `runNativeUpload`, whose outside dependencies are parameters, so a
+    /// test runs it too.
     static func runNativeUploadEffects(
         _ effects: [NativeUploadEffect],
         jsTarget: SafariBridge.TargetDocument,
@@ -427,7 +497,8 @@ struct UploadCommand: AsyncParsableCommand {
     }
 
     static func nativeUploadEffects(
-        selector: String, path: String, window: Int?
+        selector: String, path: String, window: SafariBridge.ActingWindow?,
+        tab: Int? = nil, guardClause: String? = nil
     ) -> [NativeUploadEffect] {
         [
             .warnOnStderr(keyboardControlWarning),
@@ -435,7 +506,7 @@ struct UploadCommand: AsyncParsableCommand {
                 selector: selector,
                 js: "(function(){ var el = \(selector.resolveRefJS); "
                     + "if (!el) return 'NOT_FOUND'; el.click(); return 'OK'; })()"),
-            .runCombinedScript(nativeDialogScript(path: path, window: window)),
+            .runCombinedScript(nativeDialogScript(path: path, window: window, tab: tab, guardClause: guardClause)),
         ]
     }
 
@@ -446,13 +517,73 @@ struct UploadCommand: AsyncParsableCommand {
     /// `window` raises that window first: keystrokes only ever reach the front
     /// window, so an explicit target has to be brought forward before the
     /// activate (#23).
-    static func nativeDialogScript(path: String, window: Int?) -> String {
-        let raisePrelude = window.map { idx in
-            "tell application \"Safari\" to set index of window \(idx) to 1\n"
+    ///
+    /// #353: by window id the script also checks who it is typing into. Its first Safari block ends the script
+    /// with `SB_WINDOW_GONE` when the window is gone and, when the resolution named a tab (`tab`), with
+    /// `SB_TAB_GONE` when that tab is gone and with `SB_TARGET_CHANGED` when it no longer passes the URL check
+    /// (`guardClause`, for a tab found by its URL) or is no longer the window's current tab; all of that
+    /// before anything is raised. It then reads the URL of the page the file dialog belongs to. Before every
+    /// keystroke, in every wait and before the confirming click `verifyUploadOwner` stops the script unless
+    /// that window is still open and is Safari's front window, the front window still shows that URL, and
+    /// Safari is the frontmost application: System Events types into whichever application is frontmost, and
+    /// Safari's own window order says nothing about that. By position, and with no window at all, the script
+    /// is the one sent before #353.
+    static func nativeDialogScript(
+        path: String, window: SafariBridge.ActingWindow?, tab: Int? = nil, guardClause: String? = nil
+    ) -> String {
+        let ownerID = window?.windowID
+        let dismiss = "If a file dialog is still open, dismiss it (Esc) before retrying."
+        let ownerHandler = ownerID.map { _ in
+            """
+            on verifyUploadOwner(expectedID, expectedURL)
+                tell application "Safari"
+                    if not (exists window id expectedID) then error "Upload target window is no longer open; no further keystroke was sent. \(dismiss)"
+                    if id of front window is not expectedID then error "Upload target window is not Safari's front window; no further keystroke was sent. \(dismiss)"
+                    considering case
+                        if URL of current tab of front window is not expectedURL then error "Upload target page changed; no further keystroke was sent. \(dismiss)"
+                    end considering
+                end tell
+                tell application "System Events" to tell process "Safari"
+                    if not frontmost then error "Safari is no longer the frontmost application; no further keystroke was sent. \(dismiss)"
+                end tell
+            end verifyUploadOwner
+
+
+            """
         } ?? ""
+        let ownerGuard = ownerID.map { "my verifyUploadOwner(\($0), uploadPageURL)" } ?? ""
+        let raisePrelude: String
+        switch window {
+        case .id(let id)?:
+            let reference = "window id \(id)"
+            var lines = ["tell application \"Safari\"", SafariBridge.windowGoneCheck(windowID: id)]
+            if let tab {
+                // The page's URL is read once: the URL check is made on that value, and it is the value every
+                // later owner check compares with. A second read after the checks could pick up a page that
+                // navigated in between and make it the expected one.
+                lines.append(SafariBridge.tabGoneCheck(windowReference: reference, tab: tab))
+                lines.append("set _t to tab \(tab) of \(reference)")
+                lines.append("set uploadPageURL to URL of _t")
+                if let guardClause { lines.append(SafariBridge.guardClause(guardClause, onValue: "uploadPageURL")) }
+                lines.append(
+                    "if (index of current tab of \(reference)) is not \(tab) then error \"SB_TARGET_CHANGED\" number \(SafariBridge.WindowLevelMarker.targetChanged)")
+            } else {
+                lines.append("set uploadPageURL to URL of current tab of \(reference)")
+            }
+            lines += [
+                "set index of \(reference) to 1",
+                "end tell",
+            ]
+            raisePrelude = lines.joined(separator: "\n") + "\n"
+        case .position(let index)?:
+            raisePrelude = "tell application \"Safari\" to set index of window \(index) to 1\n"
+        case nil:
+            raisePrelude = ""
+        }
+        let afterDialogAppeared = ownerGuard.isEmpty ? "" : "\n        \(ownerGuard)\n"
 
         return """
-            \(raisePrelude)tell application "Safari" to activate
+            \(ownerHandler)\(raisePrelude)tell application "Safari" to activate
             tell application "System Events"
                 tell process "Safari"
                     -- Verify Safari is frontmost before sending any keystrokes
@@ -470,8 +601,8 @@ struct UploadCommand: AsyncParsableCommand {
                             error "File dialog did not appear within " & maxWait & " seconds"
                         end if
                     end repeat
-
-            \(SafariBridge.fileDialogNavigationScript(path: path))
+            \(afterDialogAppeared)
+            \(SafariBridge.fileDialogNavigationScript(path: path, ownerGuard: ownerGuard))
                 end tell
             end tell
             """

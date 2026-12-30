@@ -118,7 +118,7 @@ final class FrontWindowClosedTests: XCTestCase, @unchecked Sendable {
         try await run(TabSwitchCommand.self, ["1"], on: fake, sent: sent)
         let switches = sent.all.filter { $0.contains("set current tab of") }
         XCTAssertEqual(switches.count, 1, sent.all.joined(separator: "\n---\n"))
-        XCTAssertTrue(switches[0].contains("set current tab of window id 101 to tab 1 of window id 101"), switches[0])
+        XCTAssertTrue(switches[0].makesCurrent(tab: 1, ofWindow: 101), switches[0])
     }
 
     /// A bad tab number in a front window that is still open is still an invalid tab index.

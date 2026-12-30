@@ -44,7 +44,7 @@ final class UploadGuidanceTests: XCTestCase {
             var printed: [String] = []
             do {
                 try await UploadCommand.runNativeUploadEffects(
-                    UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: 1), jsTarget: .windowIndex(1), warn: { printed.append($0) },
+                    UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: .position(1)), jsTarget: .windowIndex(1), warn: { printed.append($0) },
                     runJS: { _, _ in if let error = click as? any Error { throw error }; return click as! String },
                     runScript: { _ in
                         guard let script else { return XCTFail("the click failed: nothing is typed") }
@@ -104,7 +104,7 @@ final class UploadGuidanceTests: XCTestCase {
                             throw failure
                         }) {
                             try await UploadCommand.runNativeUploadEffects(
-                                UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: 1), jsTarget: .windowIndex(1), warn: { printed.append($0) },
+                                UploadCommand.nativeUploadEffects(selector: "#f", path: "/a", window: .position(1)), jsTarget: .windowIndex(1), warn: { printed.append($0) },
                                 runJS: { try await SafariBridge.doJavaScript($0, target: $1) }, runScript: { _ in XCTFail("the click failed") })
                         }
                     }

@@ -37,7 +37,7 @@ final class PDFNativeCompletionTests: XCTestCase {
     }
 
     func testStagingScriptHasNoReplacementShortcutAndCompiles() async throws {
-        let script = PdfCommand.exportScript(path: "/tmp/capture.pdf", windowIndex: 1, timeout: 60)
+        let script = PdfCommand.exportScript(path: "/tmp/capture.pdf", window: .position(1), timeout: 60)
         XCTAssertTrue(script.contains("set pdfEndTime"))
         XCTAssertTrue(script.contains(PdfCommand.completionWaitScript()))
         XCTAssertFalse(script.contains("click replaceBtn"))
@@ -53,7 +53,7 @@ final class PDFNativeCompletionTests: XCTestCase {
     /// #395 item 3 — the owner check compares the page URL case-sensitively, like
     /// the Swift matcher and the upload's owner check.
     func testOwnerCheckComparesTheURLInsideConsideringCase() {
-        let script = PdfCommand.exportScript(path: "/tmp/capture.pdf", windowIndex: 1, timeout: 60)
+        let script = PdfCommand.exportScript(path: "/tmp/capture.pdf", window: .position(1), timeout: 60)
         guard let start = script.range(of: "on verifyPDFOwner"),
               let end = script.range(of: "end verifyPDFOwner") else {
             return XCTFail("verifyPDFOwner handler not found")

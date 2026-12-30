@@ -671,7 +671,7 @@ final class URLTextTests: XCTestCase {
                 "self.url = url", "url: tab.url,", "for tab in window.tabs where matcher.matches(tab.url) {", "url: tab.url,",
                 "address: match.url", "for tab in window.tabs where matcher.matches(tab.url) {", "address: first.tab.url",
             ],
-            "Utilities/Errors.swift": [], "Commands/TabCommand.swift": [],
+            "Utilities/Errors.swift": [], "Commands/TabCommand.swift": [], "Commands/UploadCommand.swift": [],
             // The JSON of `tabs --json`, which the user asked for.
             "Commands/TabsCommand.swift": [#"["index": tab.index, "title": tab.title, "url": tab.url,"#],
         ]
@@ -702,8 +702,11 @@ final class URLTextTests: XCTestCase {
         // listing both show tab URLs in a `documentNotFound`; both redact.
         // 14 (#354 verify round 1): `pinnedWindowMiss` lists the tabs of a pinned window, or of the profile, after a
         // miss; it redacts.
-        // 15 (#322): `open` names the PDF that a tab still runs.
-        let counts = [("SafariBridge.swift", 15), ("Commands/JSCommand.swift", 1), ("Commands/UploadCommand.swift", 2), ("Utilities/Errors.swift", 1)]
+        // 16: 15 (#353 verify round 1): `windowIDMiss` lists the tabs of a window named by its id, under `--profile`, when
+        // the window is still open and the tab the target named is gone; it redacts. (`windowIDCandidateEntries` is
+        // `checkWindowID`'s listing moved into a function both share: the same site, counted once.)
+        // And (#322) `open` names the PDF that a tab still runs.
+        let counts = [("SafariBridge.swift", 16), ("Commands/JSCommand.swift", 1), ("Commands/UploadCommand.swift", 2), ("Utilities/Errors.swift", 1)]
         for (file, expected) in counts {
             let found = try source(file).components(separatedBy: "URLText.redactURL(").count - 1
             XCTAssertEqual(found, expected, "\(file): a redaction site was added or removed — decide it, then update this count")

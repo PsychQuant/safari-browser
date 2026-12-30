@@ -340,14 +340,17 @@ final class DaemonGoneClientTests: XCTestCase {
         }
     }
 
-    /// `screenshot` cannot run without a window here, so this reads its source: the scroll position is put back as something owed to the page.
-    func testTheScrollPositionOfAScreenshotIsOwedToThePage() throws {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/SafariBrowser/Commands/ScreenshotCommand.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
-        let back = #"window\.scrollTo\(\\\(sx\),\\\(sy\)\)"#
-        XCTAssertNotNil(source.range(of: back, options: .regularExpression))
-        XCTAssertNotNil(source.range(of: #"cleaningUp \{\s+try await SafariBridge\.doJavaScript\(""# + back, options: .regularExpression))
+    /// The scroll position is put back as something owed to the page: also when the client is gone.
+    func testTheScrollPositionOfAScreenshotIsOwedToThePage() async throws {
+        let sent = ExecSubprocessOutputTests.Output(), said = ExecSubprocessOutputTests.Output()
+        await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+            sent.append("\(DaemonRequestContext.isCleaningUp) \(script)")
+            return "OK"
+        }) {
+            await ScreenshotCommand.restoreScroll(x: 3, y: 120, docTarget: .windowID(71, tabInWindow: nil), capture: nil, wasCaptured: true, warn: { said.append($0) })
+        }
+        XCTAssertTrue(sent.text.hasPrefix("true ") && sent.text.contains("window.scrollTo(3,120)"), sent.text)
+        XCTAssertEqual(said.text, "")
     }
 
     /// The handler of `exec` asks the client of its own request, not a new one that never leaves.

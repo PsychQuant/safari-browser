@@ -3,7 +3,7 @@ import XCTest
 
 /// #105 — the Go-to-Folder navigation sequence existed twice: once in
 /// `SafariBridge.navigateFileDialog` (which `pdf` calls) and once inlined in
-/// `UploadCommand.uploadViaNativeDialog`.
+/// `UploadCommand.uploadViaNativeDialog` (since #353: `runNativeUpload`).
 ///
 /// The duplication was deliberate, not an oversight. #15 found that splitting
 /// the flow across two `osascript` invocations left a window where another app
@@ -137,7 +137,7 @@ final class FileDialogScriptSharingTests: XCTestCase {
     /// without either caller giving up its single invocation.
     // spectra-scenario: pdf-export / PDF export uses clipboard for path
     func testPdfExportIsOneScriptCarryingTheSharedFragment() {
-        let s = PdfCommand.exportScript(path: path, windowIndex: 2)
+        let s = PdfCommand.exportScript(path: path, window: .position(2))
 
         XCTAssertTrue(s.contains(SafariBridge.fileDialogNavigationScript(path: path, pdfSave: true)),
                       "pdf must embed the shared fragment, not a private copy")
@@ -150,12 +150,12 @@ final class FileDialogScriptSharingTests: XCTestCase {
     }
 
     func testPdfChecksFrontmostBeforeTouchingMenus() {
-        XCTAssertTrue(PdfCommand.exportScript(path: path, windowIndex: 1).contains("if not frontmost then"),
+        XCTAssertTrue(PdfCommand.exportScript(path: path, window: .position(1)).contains("if not frontmost then"),
                       "a menu click on the wrong app is as bad as a keystroke on the wrong app")
     }
 
     func testPdfRaisesTheResolvedWindow() {
-        XCTAssertTrue(PdfCommand.exportScript(path: path, windowIndex: 3)
+        XCTAssertTrue(PdfCommand.exportScript(path: path, window: .position(3))
             .contains("set index of window 3 to 1"),
             "keystrokes and menu clicks reach the front window, so the target must be raised")
     }
@@ -168,9 +168,11 @@ final class FileDialogScriptSharingTests: XCTestCase {
     }
 
     // Boundary of what the tests above can see: they reach `navigateFileDialog`
-    // and upload's effect plan. They do not reach `uploadViaNativeDialog` —
-    // whether it builds the plan at all, and what it does with it, is untested
-    // here (stated the same way in `InterferenceWarningTests`). And no
+    // and upload's effect plan. They do not reach `UploadCommand.runNativeUpload`
+    // (`uploadViaNativeDialog` until #353) — whether it builds the plan at all,
+    // and what it does with it, is untested here (stated the same way in
+    // `InterferenceWarningTests`); since #353 `WindowLevelNativeDialogTests` runs
+    // that function against a fake Safari, with the dialog script captured. And no
     // output-string test can prove text *came from* the generator rather than
     // being a verbatim copy of it; that needs a source or architecture check.
 
@@ -178,7 +180,7 @@ final class FileDialogScriptSharingTests: XCTestCase {
         let none = UploadCommand.nativeDialogScript(path: path, window: nil)
         XCTAssertFalse(none.contains("set index of window"),
                        "no targeting flag → no window raise")
-        let some = UploadCommand.nativeDialogScript(path: path, window: 3)
+        let some = UploadCommand.nativeDialogScript(path: path, window: .position(3))
         XCTAssertTrue(some.contains("set index of window 3 to 1"),
                       "keystrokes only reach the front window, so an explicit target must be raised first")
     }

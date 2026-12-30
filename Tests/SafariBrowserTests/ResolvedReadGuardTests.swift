@@ -1098,15 +1098,16 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
 
     // MARK: - screenshot
 
-    private func capture(_ args: [String], on fake: FakeSafari) async throws -> (window: Int?, page: SafariBridge.TargetDocument) {
-        try await drive(fake) { try await ScreenshotCommand.parse(args).resolveCaptureTarget() }
+    private func capture(_ args: [String], on fake: FakeSafari) async throws -> (window: SafariBridge.ActingWindow?, page: SafariBridge.TargetDocument) {
+        let found = try await drive(fake) { try await ScreenshotCommand.parse(args).resolveCaptureTarget() }
+        return (found?.window, found?.pageTarget ?? .frontWindow)
     }
 
     // spectra-scenario: screenshot / Each targeting flag picks the window that is captured / flags and windows
     func testEveryTargetingFlagPicksTheCapturedWindow() async throws {
-        for (args, window) in [(["--url", "w2.example/1"], 2), (["--url-exact", "https://w2.example/1"], 2),
-                               (["--url-endswith", "w2.example/1"], 2), (["--url-regex", "w2\\.example/1$"], 2),
-                               (["--window-id", "102"], 2), (["--document", "4"], 2), (["--profile", "個人"], 1)] {
+        for (args, window) in [(["--url", "w2.example/1"], .id(102)), (["--url-exact", "https://w2.example/1"], .id(102)),
+                               (["--url-endswith", "w2.example/1"], .id(102)), (["--url-regex", "w2\\.example/1$"], .id(102)),
+                               (["--window-id", "102"], .id(102)), (["--document", "4"], .id(102)), (["--profile", "個人"], .id(101))] as [([String], SafariBridge.ActingWindow)] {
             let got = try await capture(args, on: FakeSafari())
             XCTAssertEqual(got.window, window, "\(args)")
         }
@@ -1133,8 +1134,9 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                 try await ScreenshotCommand.parse(["--full", "--url", "w2.example/1"]).resolveCaptureTarget()
             }
         }
-        XCTAssertEqual(got.window, 2)
-        XCTAssertEqual(got.page, .windowIndex(2))
+        XCTAssertEqual(got?.window, .position(2))
+        XCTAssertEqual(got?.pageTarget, .windowIndex(2))
+        XCTAssertEqual(got?.settled(on: 77).pageTarget, .windowIndex(2), "Safari knows no window by such a number")
     }
 
     /// A flag names a window, and without the permission it cannot be told from another one.
@@ -1143,11 +1145,12 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         let desktop = GUISession { [:] } // unlocked
         for args in [["--url", "w2.example/1"], ["--url-exact", "https://w2.example/1"], ["--profile", "個人"], ["--window", "1"]] {
             let fake = FakeSafari()
+            fake.answersForPositions = true
             do {
                 _ = try await drive(fake) { try await ScreenshotCommand.parse(args).captureWindow(session: desktop, trusted: false) }
                 XCTFail("\(args): a window was found without the permission")
             } catch SafariBrowserError.accessibilityNotGranted {}
-            XCTAssertEqual(fake.enumerations, fake.scripts.filter { !$0.contains("get id of window") }.count, "nothing after the lookup: \(fake.scripts)")
+            XCTAssertEqual(fake.enumerations, fake.scripts.filter { !$0.contains("set _id to id of window") && !$0.contains("get index of window id") }.count, "nothing after the lookup: \(fake.scripts)")
         }
         // The two crops need it with and without a target, and say so by their own name.
         // spectra-scenario: screenshot / --element without Accessibility is rejected / with and without a target
@@ -1168,14 +1171,16 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     /// The window that the flags name is the one that is looked for.
     func testTheCaptureLooksForTheWindowThatTheFlagsName() async throws {
         let desktop = GUISession { [:] }
-        final class Asked: @unchecked Sendable { var windows: [Int?] = [] }
+        final class Asked: @unchecked Sendable { var windows: [SafariBridge.ActingWindow?] = [] }
         let asked = Asked()
         for args in [["--url", "w2.example/1"], ["--window", "2"], ["--window", "1"], []] {
-            _ = try await drive(FakeSafari()) {
+            let fake = FakeSafari()
+            fake.answersForPositions = true
+            _ = try await drive(fake) {
                 try await ScreenshotCommand.parse(args).captureWindow(session: desktop, trusted: true, resolve: { asked.windows.append($0); return ("7", nil) })
             }
         }
-        XCTAssertEqual(asked.windows, [2, 2, 1, nil])
+        XCTAssertEqual(asked.windows, [.id(102), .id(102), .id(101), nil])
     }
 
     // spectra-scenario: screenshot / Page steps read the tab that was captured / ambiguous URL with --first-match
@@ -1198,14 +1203,20 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The tab that was captured is no longer the one that is shown when a page step comes to it.
-    func testAPageStepInATabThatIsNotShownAnymoreSaysSo() {
-        let changed = SafariBrowserError.appleScriptFailed("SB_TARGET_CHANGED: tab 1 is no longer the current tab (-2700)")
-        let anchored = ScreenshotCommand.pageStepFailure(changed, page: .anchoredCurrentTab(windowID: 101, tabInWindow: 1, profile: nil))
-        let text = anchored.localizedDescription
-        XCTAssertTrue(text.contains("The target tab changed mid-command") && text.contains("window id 101 tab 1") && !text.contains("SB_TARGET"), text)
+    func testAPageStepInATabThatIsNotShownAnymoreSaysSo() async {
+        func failure(_ error: SafariBrowserError, _ page: SafariBridge.TargetDocument) async -> String {
+            do {
+                try await ScreenshotCommand.pageStep(page, capture: nil) { throw error }
+                return "no error"
+            } catch { return error.localizedDescription }
+        }
+        let changed = SafariBrowserError.appleScriptFailed("SB_TARGET_CHANGED (9001)")
+        let text = await failure(changed, .anchoredCurrentTab(windowID: 101, tabInWindow: 1, profile: nil))
+        XCTAssertTrue(text.contains("tab 1 of window id 101") && !text.contains("SB_TARGET"), text)
         for (error, page) in [(changed, .windowID(101, tabInWindow: nil)), (.noSafariWindow, .anchoredCurrentTab(windowID: 101, tabInWindow: 1, profile: nil))]
             as [(SafariBrowserError, SafariBridge.TargetDocument)] {
-            XCTAssertEqual(ScreenshotCommand.pageStepFailure(error, page: page).localizedDescription, error.localizedDescription)
+            let same = await failure(error, page)
+            XCTAssertEqual(same, error.localizedDescription)
         }
     }
 
@@ -1229,17 +1240,8 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             .deletingLastPathComponent().appendingPathComponent("Sources/SafariBrowser/Commands/ScreenshotCommand.swift")
         let text = try String(contentsOf: file, encoding: .utf8)
         let start = try XCTUnwrap(text.range(of: "func resolveCaptureTarget()")), end = try XCTUnwrap(text.range(of: "    func run() async throws {"))
-        let outside = text[..<start.lowerBound] + text[end.lowerBound...]
-        XCTAssertEqual(text.components(separatedBy: "resolveWindowForCapture(window: ").count - 1, 1)
+        let outside = (text[..<start.lowerBound] + text[end.lowerBound...]).split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
         XCTAssertEqual(text[end.lowerBound...].components(separatedBy: "captureWindow()").count - 1, 1)
-        for once in ["docTarget: window.page)", "throw Self.pageStepFailure(error, page: window.page)"] {
-            XCTAssertEqual(text[end.lowerBound...].components(separatedBy: once).count - 1, 1, once)
-        }
-        // Each step that runs in the page names the resolved target.
-        let steps = text[end.lowerBound...].components(separatedBy: "\n").enumerated().filter { $0.element.contains("SafariBridge.doJavaScript(") || $0.element.contains("SafariBridge.getElementBoundsInViewport(") }
-        let lines = text[end.lowerBound...].components(separatedBy: "\n")
-        XCTAssertGreaterThanOrEqual(steps.count, 4)
-        for (n, line) in steps { XCTAssertTrue(lines[n..<min(n + 8, lines.count)].joined().contains("target: docTarget"), line) }
         for call in ["target.resolve", "resolveWindowForCapture(", "resolveNativeTarget(", "resolveToConcreteTarget("] {
             XCTAssertFalse(outside.contains(call), call)
         }

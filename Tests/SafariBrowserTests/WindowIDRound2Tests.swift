@@ -30,7 +30,7 @@ final class WindowIDRound2Tests: XCTestCase, @unchecked Sendable {
         try await run(TabSwitchCommand.self, ["2", "--window-id", "202"], on: fake)
         let sent = acting(fake)
         XCTAssertEqual(sent.count, 1, transcript(fake))
-        XCTAssertTrue(sent[0].contains("set current tab of window id 202 to tab 2 of window id 202"), transcript(fake))
+        XCTAssertTrue(sent[0].makesCurrent(tab: 2, ofWindow: 202), transcript(fake))
         XCTAssertFalse(fake.scripts.contains { $0.contains("front window") }, transcript(fake))
     }
 
@@ -86,7 +86,7 @@ final class WindowIDRound2Tests: XCTestCase, @unchecked Sendable {
         try await run(TabFocusCommand.self, ["--window-id", "101", "--tab-in-window", "2"], on: fake)
         let switches = fake.scripts.filter { $0.contains("set current tab of") }
         XCTAssertEqual(switches.count, 1, transcript(fake))
-        XCTAssertTrue(switches[0].contains("set current tab of window id 101 to tab 2 of window id 101"), transcript(fake))
+        XCTAssertTrue(switches[0].makesCurrent(tab: 2, ofWindow: 101), transcript(fake))
     }
 
     // MARK: findings 2, 3 — `open` with a missing id

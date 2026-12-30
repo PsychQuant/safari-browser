@@ -315,6 +315,8 @@ struct InProcessStepDispatcher: StepDispatcher {
         // finishes after the request was cancelled still returns a target: check again before the
         // command runs, so no command's AppleScript follows a cancellation.
         try Task.checkCancellation()
+        // #510: a window without an id is a number of Safari's own by now, not to be counted within the profile again.
+        let within = SafariBridge.profile(target.resolveProfile(), for: resolved, foundBy: target.resolve())
 
         switch cmd {
         case "js":
@@ -340,28 +342,28 @@ struct InProcessStepDispatcher: StepDispatcher {
             guard cmdArgs.count == 1 else { throw ScriptDispatchError.unsupportedArguments(cmd) }
             try await ClickCommand.perform(
                 selector: cmdArgs[0], target: resolved, firstMatch: target.firstMatch,
-                warnWriter: nil, profile: target.resolveProfile())
+                warnWriter: nil, profile: within)
             return ""
 
         case "fill":
             guard cmdArgs.count == 2 else { throw ScriptDispatchError.unsupportedArguments(cmd) }
             try await FillCommand.perform(
                 selector: cmdArgs[0], text: cmdArgs[1], target: resolved, firstMatch: target.firstMatch,
-                warnWriter: nil, profile: target.resolveProfile())
+                warnWriter: nil, profile: within)
             return ""
 
         case "type":
             guard cmdArgs.count == 2 else { throw ScriptDispatchError.unsupportedArguments(cmd) }
             try await TypeCommand.perform(
                 selector: cmdArgs[0], text: cmdArgs[1], target: resolved, firstMatch: target.firstMatch,
-                warnWriter: nil, profile: target.resolveProfile())
+                warnWriter: nil, profile: within)
             return ""
 
         case "press":
             guard cmdArgs.count == 1 else { throw ScriptDispatchError.unsupportedArguments(cmd) }
             try await PressCommand.perform(
                 key: cmdArgs[0], target: resolved, firstMatch: target.firstMatch,
-                warnWriter: nil, profile: target.resolveProfile())
+                warnWriter: nil, profile: within)
             return ""
 
         case "storage local get", "storage local set", "storage local remove", "storage local clear",
@@ -378,11 +380,11 @@ struct InProcessStepDispatcher: StepDispatcher {
             default: throw ScriptDispatchError.unsupportedArguments(cmd)
             }
             guard parts[2] == "get" else {
-                try await SafariBridge.carryOut(script, target: resolved, firstMatch: target.firstMatch, warnWriter: nil, profile: target.resolveProfile())
+                try await SafariBridge.carryOut(script, target: resolved, firstMatch: target.firstMatch, warnWriter: nil, profile: within)
                 return ""
             }
             return try await SafariBridge.value(
-                of: script, target: resolved, firstMatch: target.firstMatch, warnWriter: nil, profile: target.resolveProfile())
+                of: script, target: resolved, firstMatch: target.firstMatch, warnWriter: nil, profile: within)
 
         case "get url":
             return try await SafariBridge.getCurrentURL(

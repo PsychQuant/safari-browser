@@ -33,7 +33,8 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             }
             if script.contains("set _id to id of window 2") { return "202\u{1D}1" }
             if script.hasSuffix("to get id of window 1") { return "101" }
-            if script.contains("return _place") { return "\(script.contains("window id 202") || script.contains("of window 2") ? 202 : 101),\(Fake.int(after: "close tab ", in: script) ?? 1)\n" }
+            if script.contains("return _place") { return "\(script.contains("window id 202") || script.contains("of window 2") ? 202 : 101),\(Fake.int(after: "& \",\" & ", in: script) ?? 1)\n" }
+            if let id = Fake.int(after: "get index of window id ", in: script) { return "\((fake.windows.firstIndex { $0.id == id } ?? -1) + 1)" }
             guard script.contains("make new ") else { return reply }
             if fake.windows.isEmpty || (unnamed && !script.contains("make new tab")) { return "0,1\n" } // Safari made it and gives its window no id
             return script.contains("window id 202") ? "202,2\n" : "101,3\n"
@@ -233,7 +234,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             XCTAssertNil(ran.error)
             XCTAssertEqual(forward(fake).count, 1, "\(args)")
             XCTAssertTrue(forward(fake).allSatisfy {
-                $0.contains("set current tab of window id 202 to tab 2 of window id 202") && !$0.contains("activate") && !$0.contains("set index")
+                $0.makesCurrent(tab: 2, ofWindow: 202) && !$0.contains("activate") && !$0.contains("set index")
             }, "\(args): \(forward(fake))")
         }
     }
@@ -253,7 +254,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             if out.isEmpty {
                 XCTAssertTrue(last.contains("set index of window id 202 to 1"), "\(args): \(last)")
                 let second = args.contains("2") || args.contains("work.example/2")
-                XCTAssertEqual(last.contains("set current tab of window id 202 to tab 2 of window id 202"), second, "\(args): \(last)")
+                XCTAssertEqual(last.makesCurrent(tab: 2, ofWindow: 202), second, "\(args): \(last)")
             }
             if let made = fake.scripts.first(where: { $0.contains("make new tab") }) {
                 XCTAssertTrue(made.contains("set current tab to newTab") && made.contains("set index of window id") && made.contains("activate"), "\(args): \(made)")
@@ -261,7 +262,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         }
         let other = Fake()
         _ = await run([["open", "https://own.example/2", "--foreground"]], on: other)
-        XCTAssertTrue(forward(other).contains { $0.contains("set current tab of window id 101 to tab 2") }, "\(forward(other))")
+        XCTAssertTrue(forward(other).contains { $0.makesCurrent(tab: 2, ofWindow: 101) }, "\(forward(other))")
         XCTAssertFalse(other.scripts.contains { $0.contains("make new") || $0.contains("set URL") }, "\(other.scripts)")
         XCTAssertTrue(SafariBridge.openURLInNewWindowScript(Self.page, foreground: true).contains("activate"))
         let fake = Fake()
@@ -272,10 +273,10 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     // spectra-scenario: navigation / Close tab / one behind the current tab
     // spectra-scenario: document-targeting / Keystroke operations resolve target when flag given / close sends no keys
     func testATabBehindTheCurrentOneIsClosedWhereItIs() async throws {
-        for (args, place) in [(["--url", "own.example/2"], "close tab 2 of window 1"), (["--url", "work.example/1"], "close current tab of window 2"), (["--window", "2"], "close current tab of window 2")] {
+        for (args, place) in [(["--url", "own.example/2"], "set _t to tab 2 of window id 101"), (["--url", "work.example/1"], "set _t to tab 1 of window id 202"), (["--window", "2"], "close current tab of window id 202")] {
             let fake = Fake(), ran = await run([["close"] + args], on: fake)[0]
             XCTAssertNil(ran.error)
-            let closing = fake.scripts.filter { $0.contains(" close ") }
+            let closing = fake.scripts.filter { $0.contains("\nclose _t\n") || $0.contains("\nclose current tab") }
             XCTAssertEqual(closing.count, 1, "\(args)")
             XCTAssertTrue(closing.allSatisfy { $0.contains(place + "\n") }, "\(args): \(closing)")
             XCTAssertEqual(forward(fake), [], "\(args)")
@@ -295,7 +296,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
                 return script.contains("set windowCount to count of windows") ? #"{{1, 101, "w", 3, {"https://a.example/", "https://b.example/"}, {"a", "b"}}}"# : "101,1\n"
             }) { try await CloseCommand.parse(["--window-id", "101", "--tab-in-window", "1"]).run() }
         }
-        XCTAssertEqual(scripts.all.filter { $0.contains("close tab 1 of window 1") }.count, 1, "\(scripts.all)")
+        XCTAssertEqual(scripts.all.filter { $0.contains("set _t to tab 1 of window id 101\n") && $0.contains("\nclose _t\n") }.count, 1, "\(scripts.all)")
         XCTAssertFalse(scripts.all.contains { s in Self.forward.contains { s.contains($0) } }, "\(scripts.all)")
     }
 
@@ -304,12 +305,15 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     func testNoOtherPlaceInTheSourceBringsAnythingForward() throws {
         let allowed: [String: Int] = [
             // The calls that ask one of these to do it count as well: a new one would else pass here. They are
-            // focusTabScript 3, showScript 3, openURL without a window 1, new tab 4, new window 2, the tab switch of the
-            // native commands 1, tab N 1, the file dialog 1, and `make new document` 3: without a window, and in
+            // showScript 3, openURL without a window 1, new tab 4, new window 2, tab N 1, the file dialog 1, and
+            // `make new document` 3: without a window, and in
             // `--new-window`, which puts the first window back. Calls: focusExistingTab, which only `--foreground` runs, 2
             // and 1 for a new tab; showScript for `open` and for `tab N`; and the functions themselves, 4, and the one that types a path into a file dialog, 1. A value that is
             // handed on counts too, because it can be `true`: 5 for a new tab or window
-            "SafariBridge.swift": 34,
+            "SafariBridge.swift": 30,
+            // A tab that is shown only when it is not yet, for the page that is open already and for the native commands 1;
+            // the page that is open already, whose window is raised only when the caller says so, 2
+            "SafariBridge+WindowLevel.swift": 3,
             // `--foreground`: the page that is open already 1, a new tab 1; a window made through the menu 2. The flag of
             // the command, handed on: 5 to where the page goes, and the report 1
             "OpenCommand.swift": 10,
@@ -317,8 +321,8 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             "SetupCommand.swift": 1, // `setup` opens the System Settings, which the person asked for
             "DaemonConnection.swift": 1, // a dispatch source, nothing of Safari
             "ProfileWindow.swift": 1, // `--new-window --profile --allow-hid`
-            "UploadCommand.swift": 6, // `--native`: three with the switch to the tab, the text of an error, and its script 2
-            "PdfCommand.swift": 5, // `--allow-hid`, with the switch to the tab, and its script 2
+            "UploadCommand.swift": 6, // `--native`: the text of an error, and its script 2
+            "PdfCommand.swift": 4, // `--allow-hid`, and its script 2
         ]
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         var found: [String: Int] = [:]
@@ -335,11 +339,11 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(found, allowed)
     }
 
-    /// How many times each file of the source presses a key, comments aside.
+    /// How many times each file of the source presses a key, comments and the messages that say "no keystroke" aside.
     private static func placesThatPressKeys() throws -> [String: Int] {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         var found: [String: Int] = [:]
-        let word = try NSRegularExpression(pattern: #"\b(?:keystroke|key code|key down|key up)\b|CGEvent|IOHIDPost|AXUIElementPostKeyboardEvent"#)
+        let word = try NSRegularExpression(pattern: #"(?<!\bno )(?<!\bno further )\b(?:keystroke|key code|key down|key up)\b|CGEvent|IOHIDPost|AXUIElementPostKeyboardEvent"#)
         for case let url as URL in try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)) where url.pathExtension == "swift" {
             for line in try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
                 where !["//", "--"].contains(where: line.trimmingCharacters(in: .whitespaces).hasPrefix) {
@@ -793,7 +797,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         XCTAssertNotNil(click.range(of: #"window (id 202|2)\b"#, options: .regularExpression), click)
         XCTAssertNil(click.range(of: #"front window|window (id 101|id 303|1|3)\b"#, options: .regularExpression), click)
         XCTAssertEqual(dialogs.count, 1)
-        XCTAssertTrue(dialogs.allSatisfy { $0.hasPrefix(#"tell application "Safari" to set index of window 2 to 1"#) }, "\(dialogs)")
+        XCTAssertTrue(dialogs.allSatisfy { $0.contains("set index of window id 202 to 1") && $0.range(of: #"window (?!id )[0-9]"#, options: .regularExpression) == nil }, "\(dialogs)")
     }
 
     /// `upload --native` for a page that is shown already: no switch, and then the window is raised for the keys.
@@ -801,9 +805,9 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     func testATabThatIsShownIsNotSwitchedBeforeTheKeys() async throws {
         let fake = Fake(), (ran, dialogs) = await upload(["--native", "--url", "own.example/1"], on: fake)
         XCTAssertNil(ran.error, String(describing: ran.error))
-        XCTAssertEqual(forward(fake), [])
+        XCTAssertTrue(forward(fake).allSatisfy { $0.contains("if (index of current tab of window id 101) is not 1 then set current tab") && !$0.contains("activate") }, "\(forward(fake))")
         let script = try XCTUnwrap(dialogs.first)
-        let raise = try XCTUnwrap(script.range(of: "set index of window 1 to 1")), keys = try XCTUnwrap(script.range(of: "keystroke"))
+        let raise = try XCTUnwrap(script.range(of: "set index of window id 101 to 1")), keys = try XCTUnwrap(script.range(of: "keystroke \""))
         XCTAssertTrue(raise.lowerBound < keys.lowerBound)
     }
 }

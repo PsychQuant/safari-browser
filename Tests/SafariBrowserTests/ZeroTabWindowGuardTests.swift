@@ -256,9 +256,9 @@ final class ZeroTabWindowGuardTests: XCTestCase {
     /// at itself, and not the one in front.
     // spectra-scenario: document-targeting / No tab in front / which page the file dialog is for
     func testTheUploadDialogIsForThePageInFrontOnlyWithoutATarget() async throws {
-        guard case .frontWindow = UploadCommand.page(window: 1, named: false) else { return XCTFail("the front window") }
-        guard case .windowIndex(1) = UploadCommand.page(window: 1, named: true) else { return XCTFail("window 1") }
-        guard case .frontWindow = UploadCommand.page(window: nil, named: true) else { return XCTFail("no window known") }
+        let first = SafariBridge.ResolvedWindowTarget(windowIndex: 1, tabIndexInWindow: nil, windowID: 7)
+        guard case .frontWindow = SafariBridge.clickTarget(for: first, named: .frontWindow, profile: nil) else { return XCTFail("the front window") }
+        guard case .windowIndex(1) = SafariBridge.clickTarget(for: first, named: .windowIndex(1), profile: nil) else { return XCTFail("window 1") }
         // Window 1 has a page, window 99 is not there: it stops before it says that it takes the keyboard.
         let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
         let ran = try? await dialogCommand("upload", ["--window", "99"]) { script in
@@ -609,7 +609,7 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         // exists, and that false negative is the one #86 removed from the
         // existence probe. Guard the count first, and say what is actually
         // wrong.
-        let s = SafariBridge.closeTabScript(windowRef: "window 3")
+        let s = SafariBridge.closeTabScript(windowReference: "window 3", tab: nil, guardClause: nil)
         guard let body = guardBody(s, after: "if (count of tabs of window 3) = 0 then") else {
             return XCTFail("tab-count guard missing, unclosed, or no longer `= 0`")
         }
@@ -627,7 +627,7 @@ final class ZeroTabWindowGuardTests: XCTestCase {
     func testCloseCurrentTabScript_zeroWindowsGuardComesFirst() {
         // With no windows at all, `count of tabs of front window` would itself
         // raise -1728 — the guard has to be reachable to be useful.
-        let s = SafariBridge.closeTabScript(windowRef: "front window")
+        let s = SafariBridge.closeTabScript(windowReference: "front window", tab: nil, guardClause: nil)
         guard let winGuard = s.range(of: "if (count of windows) = 0 then"),
               let tabGuard = s.range(of: "count of tabs of front window") else {
             return XCTFail("script missing windows / tab guards")

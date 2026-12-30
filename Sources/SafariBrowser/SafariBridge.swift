@@ -997,27 +997,34 @@ enum SafariBridge {
         return CGWindowID(exactly: id).flatMap(byID)
     }
 
-    /// Makes a tab the current one of its window and, with `raise`, brings that window and Safari to the front
-    /// (spatial gradient Layers 2 and 3). The window is named by its id. The tab is switched before the window is
-    /// raised: raising renumbers the windows, so a position (a listing without ids) would then name another one (#360).
-    static func focusTabScript(window: Int, windowID: Int?, tab: Int, raise: Bool) -> String {
-        let ref = windowID.map { "window id \($0)" } ?? "window \(window)"
-        return """
-            tell application "Safari"
-                set current tab of \(ref) to tab \(tab) of \(ref)
-                \(raise ? "set index of \(ref) to 1\n    activate" : "")
-            end tell
-            """
+    /// Runs `focusExistingScript` for the tab that shows `url` (spatial gradient Layers 2 and 3). The window is named by
+    /// its id, or by its position when the listing gave none. A tab that shows another address by now ends in
+    /// `targetChangedBeforeActing`, and a window or a tab that is gone in `documentNotFound` (#353): nothing is
+    /// switched or raised then, and no new tab is opened. The error for one that is gone lists the pages of `profile` only.
+    private static func reveal(_ match: TabMatch, url: String, raise: Bool, profile: String?) async throws {
+        let window: ActingWindow
+        let target: TargetDocument
+        if let id = match.windowID, id > 0 {
+            window = .id(id)
+            target = .resolvedTab(windowID: id, tabInWindow: match.tabInWindow, rematch: .exact(url), profile: profile)
+        } else {
+            window = .position(match.window)
+            target = .windowTab(window: match.window, tabInWindow: match.tabInWindow)
+        }
+        let script = focusExistingScript(window: window, tab: match.tabInWindow, url: url, raise: raise)
+        try await translatingWindowLevelMarkers(target: target, profile: profile) {
+            _ = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
+        }
     }
 
     /// `open` without `--foreground` found the page (#494): a tab of a window that is not in front becomes the current
     /// one there, and the window stays where it is. In the front window nothing is switched. What it did is one line.
-    static func useExistingTab(_ match: TabMatch) async throws -> String {
+    static func useExistingTab(_ match: TabMatch, url: String, profile: String? = nil) async throws -> String {
         if match.isCurrent { return "note: the page is open already, in the current tab of window \(match.window).\n" }
         guard match.window != 1 else {
             return "note: the page is open already, in tab \(match.tabInWindow) of the front window. The window was not switched to it; --foreground does that, and an agent should ask the person first.\n"
         }
-        try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
+        try await reveal(match, url: url, raise: false, profile: profile)
         return "note: the page is open already, in window \(match.window). Its tab is the current one there now, and the window was not raised; --foreground does that, and an agent should ask the person first.\n"
     }
 
@@ -1037,28 +1044,26 @@ enum SafariBridge {
     ///
     /// Answers which tab it was, when its window has an id.
     ///
-    /// The `url` parameter is used only by the `.crossSpaceNewTab`
-    /// branch to open a new tab with the requested URL. For the other
-    /// three branches it can be the empty string but callers typically
-    /// pass the match URL for consistency.
+    /// `url` is the address the match was found by. The script compares the tab with it before it changes anything
+    /// (`reveal`), and `.crossSpaceNewTab` opens it.
     @discardableResult
     static func focusExistingTab(
         _ match: TabMatch,
         action: FocusAction,
-        url: String = "",
+        url: String,
         profile: String? = nil,
         newTabWindow: () async throws -> NewTabWindow = { .front },
         warnWriter: ((String) -> Void)? = nil
     ) async throws -> TabPlace? {
         switch action {
         case .noop, .sameWindowTabSwitch:
-            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: true))
+            try await reveal(match, url: url, raise: true, profile: profile)
         case .sameSpaceRaise:
-            try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: true))
+            try await reveal(match, url: url, raise: true, profile: profile)
             warnWriter?("warning: open --focus-existing raised window \(match.window) to front (the matching tab lives in a background window).\n")
         case .crossSpaceTabSwitch:
             if !match.isCurrent {
-                try await runAppleScript(focusTabScript(window: match.window, windowID: match.windowID, tab: match.tabInWindow, raise: false))
+                try await reveal(match, url: url, raise: false, profile: profile)
             }
             warnWriter?("note: open --focus-existing found the page in window \(match.window), in a different macOS Space — its tab is the current one there, and the window was not raised.\n")
         case .crossSpaceNewTab:
@@ -1114,7 +1119,9 @@ enum SafariBridge {
         looksAtOtherWindows: Bool = true,
         diagnosticTarget: BackgroundTabDiagnosticTarget? = nil,
         warnWriter: ((String) -> Void)? = nil,
-        profile: String? = nil
+        profile: String? = nil,
+        sourceForm: Bool = false,
+        windowLevel: Bool = false
     ) async throws -> String {
         /// The lines about a dialog that can be the cause of a timeout.
         func explainTimeout(refusing: Bool) throws {
@@ -1130,6 +1137,11 @@ enum SafariBridge {
             }
         }
         do {
+            // #353 + #363: a script that answers a list is read in AppleScript source form; its
+            // misses are worded like those of any other targeted script.
+            if sourceForm {
+                return try await runAppleScriptSourceForm(script, timeout: timeout, warnWriter: warnWriter)
+            }
             return try await runAppleScript(script, timeout: timeout)
         } catch let error as DaemonClient.Error where error.isTimeout {
             // The error stays: it says that the script may have run in the daemon.
@@ -1160,68 +1172,87 @@ enum SafariBridge {
                 throw error
             }
             if case .appleScriptFailed(let msg) = error, isObjectNotFound(msg), listsTabsOnMiss {
-                // #352: a window id names one window, so no other window's tabs
-                // are listed (or read) when it is not there.
-                if case .windowID(let windowID, let tab, let pinnedFrom) = target {
-                    guard let pinnedFrom else {
-                        throw SafariBrowserError.documentNotFound(
-                            pattern: targetDescription(target),
-                            availableDocuments: [windowIDMissNote(pinnedFrom: nil, tabs: true)])
-                    }
-                    throw try await DaemonRequestContext.$isCleaningUp.withValue(false) {
-                        try await pinnedWindowMiss(windowID: windowID, tab: tab, pinnedFrom: pinnedFrom, profile: profile)
-                    }
-                }
-                // #362: an enumeration that failed says so. An empty list here
-                // would read as "nothing is open", a claim nobody checked.
-                // #373: the windows are kept beside their tabs (`listAllDocuments` is this
-                // enumeration, flattened), to tell a profile with no window from one whose
-                // windows have no tabs.
-                // #496: when a clean-up finds its tab gone, the list is for the message and not owed to the page.
-                let windows: [WindowInfo]
-                do {
-                    windows = try await DaemonRequestContext.$isCleaningUp.withValue(false) { try await listAllWindows() }
-                } catch is CancellationError where !DaemonRequestContext.isCleaningUp {
-                    throw CancellationError()
-                } catch let failure {
-                    throw SafariBrowserError.documentNotFound(
-                        pattern: targetDescription(target),
-                        availableDocuments: [SafariBrowserError.enumerationFailureNote(failure)])
-                }
-                var docs = flattenWindowsToDocuments(windows)
-                // #352: a target resolved within a profile reports within it. #362 verify r2 A: so does a
-                // raw target whose caller resolved it within `profile` and passed the profile separately
-                // (`get url`, `get title`, `get source`, `js` on a window, `close`).
-                let scope: String?
-                if case .resolvedTab(_, _, _, let carried?) = target { scope = carried } else { scope = profile }
-                if let scope {
-                    docs = docs.filter { $0.profile == scope }
-                    if docs.isEmpty {
-                        let note = windows.contains(where: { $0.profile == scope })
-                            ? noTabNote(profile: scope) : "(no window of profile \"\(scope)\" is open)"
-                        throw SafariBrowserError.documentNotFound(
-                            pattern: targetDescription(target), availableDocuments: [note])
-                    }
-                }
-                // #72: carry each tab's coordinates, not just its URL — the
-                // error's hint tells the reader to retarget with
-                // `--window N --tab-in-window M`, which is unusable advice
-                // when the listing does not say what N and M are. #362: a
-                // listing narrowed by a profile also names each window's id.
-                let scoped = scope != nil
-                throw SafariBrowserError.documentNotFound(
-                    pattern: targetDescription(target),
-                    availableDocuments: docs.map {
-                        "\(entryLabel(window: $0.window, tab: $0.tabInWindow, windowID: $0.windowID, scoped: scoped)): \(URLText.redactURL($0.url))"
-                    }
-                )
+                throw try await notFoundError(for: target, profile: profile, windowLevel: windowLevel)
             }
             throw error
         }
     }
 
+    /// What a targeted script's "object not found" (-1719 / -1728) becomes: `documentNotFound`, worded and
+    /// listed for the kind of target. Shared by `runTargetedAppleScript` and by the window-level scripts that
+    /// `osascript` runs directly and that announce a missing window themselves (#353).
+    ///
+    /// `windowLevel` is true for the window-level commands only (`close`, `pdf`, `screenshot`, native `upload`,
+    /// `open`'s reveal). It decides one thing: whether a miss on a window id that was typed, or that a
+    /// `--profile` resolution produced, lists that profile's windows. Every other command keeps the one note
+    /// it gave before #353 (document-targeting, "Document not found surfaces discoverable error", item 2).
+    static func notFoundError(
+        for target: TargetDocument, profile: String?, windowLevel: Bool = false
+    ) async throws -> SafariBrowserError {
+        if case .windowID(let windowID, let tab, let pinnedFrom) = target {
+            guard let pinnedFrom else {
+                // #353 verify r1: under `--profile` a miss on a window id lists that profile's windows, as the
+                // same miss does when the id is resolved (`checkWindowID`). Without it, `close --profile P`
+                // lost the listing it had before the window-level commands named windows by id.
+                // verify r2: only for those commands; `get url --window-id W --profile P` is not one.
+                if windowLevel, let scope = profile, !scope.isEmpty {
+                    return try await windowIDMiss(windowID: windowID, tab: tab, profile: scope)
+                }
+                return SafariBrowserError.documentNotFound(
+                    pattern: targetDescription(target),
+                    availableDocuments: [windowIDMissNote(pinnedFrom: nil, tabs: true)])
+            }
+            return try await DaemonRequestContext.$isCleaningUp.withValue(false) {
+                try await pinnedWindowMiss(windowID: windowID, tab: tab, pinnedFrom: pinnedFrom, profile: profile)
+            }
+        }
+        // #362: an enumeration that failed says so. An empty list here
+        // would read as "nothing is open", a claim nobody checked.
+        // #373: the windows are kept beside their tabs (`listAllDocuments` is this
+        // enumeration, flattened), to tell a profile with no window from one whose
+        // windows have no tabs.
+        // #496: when a clean-up finds its tab gone, the list is for the message and not owed to the page.
+        let windows: [WindowInfo]
+        do {
+            windows = try await DaemonRequestContext.$isCleaningUp.withValue(false) { try await listAllWindows() }
+        } catch is CancellationError where !DaemonRequestContext.isCleaningUp {
+            throw CancellationError()
+        } catch let failure {
+            return SafariBrowserError.documentNotFound(
+                pattern: targetDescription(target),
+                availableDocuments: [SafariBrowserError.enumerationFailureNote(failure)])
+        }
+        var docs = flattenWindowsToDocuments(windows)
+        // #352: a target resolved within a profile reports within it. #362 verify r2 A: so does a
+        // raw target whose caller resolved it within `profile` and passed the profile separately
+        // (`get url`, `get title`, `get source`, `js` on a window, `close`).
+        let scope: String?
+        if case .resolvedTab(_, _, _, let carried?) = target { scope = carried } else { scope = profile }
+        if let scope {
+            docs = docs.filter { $0.profile == scope }
+            if docs.isEmpty {
+                let note = windows.contains(where: { $0.profile == scope })
+                    ? noTabNote(profile: scope) : "(no window of profile \"\(scope)\" is open)"
+                return SafariBrowserError.documentNotFound(
+                    pattern: targetDescription(target), availableDocuments: [note])
+            }
+        }
+        // #72: carry each tab's coordinates, not just its URL — the
+        // error's hint tells the reader to retarget with
+        // `--window N --tab-in-window M`, which is unusable advice
+        // when the listing does not say what N and M are. #362: a
+        // listing narrowed by a profile also names each window's id.
+        let scoped = scope != nil
+        return SafariBrowserError.documentNotFound(
+            pattern: targetDescription(target),
+            availableDocuments: docs.map {
+                "\(entryLabel(window: $0.window, tab: $0.tabInWindow, windowID: $0.windowID, scoped: scoped)): \(URLText.redactURL($0.url))"
+            }
+        )
+    }
+
     /// Human-readable description of a target for error messages.
-    private static func targetDescription(_ target: TargetDocument) -> String {
+    static func targetDescription(_ target: TargetDocument) -> String {
         switch target {
         case .frontWindow: return "document 1 (default)"
         case .windowIndex(let n): return "window \(n)"
@@ -1263,6 +1294,50 @@ enum SafariBridge {
         }
         let what = tabs ? "is no longer open or has no such tab" : "is no longer open"
         return "(the window that was window \(pinnedFrom.window) at command start \(what); \(moved)"
+    }
+
+    /// What a miss during a command on `window id W` lists under `--profile`, when the id was typed or came
+    /// from the profile's own resolution (not from `--window N`, which is `pinnedWindowMiss`). A named tab that
+    /// is gone from a window that is still open lists that window's tabs; otherwise the profile's windows, each
+    /// by its id with its current tab, the listing `checkWindowID` gives for the same miss at resolution.
+    private static func windowIDMiss(windowID: Int, tab: Int?, profile: String) async throws -> SafariBrowserError {
+        let pattern = "\(windowIDDescription(windowID, tab: tab, pinnedFrom: nil)) (profile: \"\(profile)\")"
+        let windows: [WindowInfo]
+        do {
+            windows = try await listAllWindows()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return .documentNotFound(pattern: pattern, availableDocuments: [SafariBrowserError.enumerationFailureNote(error)])
+        }
+        if tab != nil, let window = windows.first(where: { $0.windowID == windowID && $0.profile == profile }) {
+            // A window with no tab left gets the note of a single-window listing: an empty list would be
+            // rendered as "no Safari documents are open".
+            guard !window.tabs.isEmpty else {
+                return .documentNotFound(pattern: pattern, availableDocuments: [windowWithoutTabsNote])
+            }
+            return .documentNotFound(pattern: pattern, availableDocuments: window.tabs.map {
+                "\(entryLabel(window: window.windowIndex, tab: $0.tabIndex, windowID: window.windowID, scoped: true)): \(URLText.redactURL($0.url))"
+            })
+        }
+        let scoped = windows.filter { $0.profile == profile }
+        guard !scoped.isEmpty else {
+            return .documentNotFound(pattern: pattern, availableDocuments: ["(no window of profile \"\(profile)\" is open)"])
+        }
+        return .documentNotFound(pattern: pattern, availableDocuments: windowIDCandidateEntries(scoped))
+    }
+
+    /// One line per window for a `--window-id` miss under `--profile`: the window by its id (or Safari's number
+    /// marked `(no window id)`) and its current tab. #362 verify F8: the same spelling as `entryLabel`, which
+    /// `listingWindowIDs` recognises.
+    static func windowIDCandidateEntries(_ candidates: [WindowInfo]) -> [String] {
+        candidates.map { w -> String in
+            let id = w.windowID.map { "window id \($0)" } ?? "window \(w.windowIndex) (no window id)"
+            // #355: a window read while a tab opened has tabs but none current.
+            let cur = w.tabs.first(where: { $0.isCurrent }).map { URLText.redactURL($0.url) }
+                ?? (w.tabs.isEmpty ? "(0 tabs)" : "(unknown)")
+            return "\(id): \(cur)"
+        }
     }
 
     /// #354 verify F1/F13: what a miss on an id `pinWindowAtStart` read from `--window N` lists. The pattern names
@@ -1713,55 +1788,6 @@ enum SafariBridge {
         """
     }
 
-    /// Close the current tab of the target window (#23). `nil` preserves
-    /// the legacy `front window` behavior; an explicit index targets
-    /// `window N`. This is window-scoped — there is no AppleScript
-    /// primitive for "close current tab of document N" — so `--url`,
-    /// `--tab`, `--document` are rejected at the CLI layer via
-    /// `WindowOnlyTargetOptions`.
-    ///
-    /// When `window` is supplied the call routes through
-    /// `runTargetedAppleScript` so `--window 99` surfaces a user-friendly
-    /// `documentNotFound` error listing every open document, matching the
-    /// error contract of all other targeted commands (#23 verify R1).
-    /// Exposed for unit-testing the guard structure, mirroring
-    /// `listAllWindowsScript` (ZeroTabWindowGuardTests). `windowRef` is a
-    /// literal AppleScript reference built from an Int or the constant
-    /// "front window" — never user text, so it cannot carry injection.
-    static func closeTabScript(_ tab: Int? = nil, windowRef: String) -> String {
-        """
-        tell application "Safari"
-            if (count of windows) = 0 then
-                error "Safari has no windows — nothing to close"
-            end if
-            if (count of tabs of \(windowRef)) = 0 then
-                error "\(windowRef) has no tabs — nothing to close"
-            end if
-            set _place to (id of \(windowRef) as text) & "," & \(tab.map(String.init) ?? "(index of current tab of \(windowRef))")
-            close \(tab.map { "tab \($0)" } ?? "current tab") of \(windowRef)
-            return _place
-        end tell
-        """
-    }
-
-    /// `profile` is the `--profile` the window was resolved within, so a miss lists that profile's tabs (#362).
-    /// Without a `tab` the current one is closed. Answers where the closed tab was.
-    @discardableResult
-    static func closeTab(_ tab: Int? = nil, window: Int? = nil, profile: String? = nil) async throws -> TabPlace? {
-        let windowRef = window.map { "window \($0)" } ?? "front window"
-        // #93: guard the tab count first. `close current tab of window N` on a
-        // 0-tab window raises -1728, which runTargetedAppleScript translates to
-        // `documentNotFound("window N")` — telling the user the window does not
-        // exist when it plainly does. That false negative is the exact failure
-        // #86 set out to remove from the existence probe; it survived here.
-        // Without `--window` the same call surfaces the raw -1728 instead.
-        let script = closeTabScript(tab, windowRef: windowRef)
-        if let window {
-            return TabPlace(answer: try await runTargetedAppleScript(script, target: .windowIndex(window), profile: profile))
-        }
-        return TabPlace(answer: try await runAppleScript(script))
-    }
-
     // MARK: - DOM element bounds (#30)
 
     /// #30: successful return from `getElementBoundsInViewport`.
@@ -1813,7 +1839,8 @@ enum SafariBridge {
     static func getElementBoundsInViewport(
         selector: String,
         target: TargetDocument = .frontWindow,
-        elementIndex: Int? = nil
+        elementIndex: Int? = nil,
+        stepChecks: AnchoredStepChecks? = nil
     ) async throws -> ElementBoundsResult {
         // JSON-encode the selector so backslashes/quotes/Unicode survive
         // injection into the JS source. Wrap in an array because
@@ -1878,7 +1905,7 @@ enum SafariBridge {
         })())
         """
 
-        let jsonString = try await doJavaScript(js, target: target)
+        let jsonString = try await doJavaScript(js, target: target, stepChecks: stepChecks)
         return try parseElementBoundsResponse(jsonString, selector: selector)
     }
 
@@ -2536,11 +2563,12 @@ enum SafariBridge {
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil,
-        captureURL: Bool = false
+        captureURL: Bool = false,
+        stepChecks: AnchoredStepChecks? = nil
     ) async throws -> String {
         var target = initialTarget
         return try await doJavaScript(code, following: &target, firstMatch: firstMatch, warnWriter: warnWriter,
-                                      profile: profile, captureURL: captureURL)
+                                      profile: profile, captureURL: captureURL, stepChecks: stepChecks)
     }
 
     /// The same place, whatever address it shows now (#496). For what may run in any page without harm, such as the
@@ -2558,7 +2586,8 @@ enum SafariBridge {
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
         profile: String? = nil,
-        captureURL: Bool = false
+        captureURL: Bool = false,
+        stepChecks: AnchoredStepChecks? = nil
     ) async throws -> String {
         try await withTabRetry(following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile) { target, script in
             // #126: a dialog freezes this tab's JavaScript. Refuse now, by name,
@@ -2566,7 +2595,7 @@ enum SafariBridge {
             // On the retry the re-resolve consulted the gate again; a spent JS
             // allowance may leave it unprobed.
             try BlockingDialogGate.shared.throwIfBlocked(script.key)
-            return try await dispatchJS(code, docRef: script.reference, target: target, dialogKey: script.key, diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, captureURL: captureURL, profile: profile)
+            return try await dispatchJS(code, docRef: script.reference, target: target, dialogKey: script.key, diagnosticTarget: script.diagnosticTarget, warnWriter: warnWriter, captureURL: captureURL, profile: profile, stepChecks: stepChecks)
         }
     }
 
@@ -2674,7 +2703,7 @@ enum SafariBridge {
         docRef: String,
         target: TargetDocument, dialogKey: BlockingDialogGate.WindowKey,
         diagnosticTarget: BackgroundTabDiagnosticTarget?, warnWriter: ((String) -> Void)?,
-        captureURL: Bool = false, profile: String? = nil
+        captureURL: Bool = false, profile: String? = nil, stepChecks: AnchoredStepChecks? = nil
     ) async throws -> String {
         try await checkRegexTarget(target, docRef: docRef, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget,
                                    warnWriter: warnWriter, profile: profile)
@@ -2682,7 +2711,7 @@ enum SafariBridge {
         PageVisibilityWatch.current?.place = docRef
         let watch = PageVisibilityWatch.current.flatMap { $0.asks ? $0 : nil }
         let reply = try await runTargetedAppleScript(
-            jsDispatchScript(code, docRef: docRef, target: target, captureURL: captureURL, visibility: watch != nil),
+            jsDispatchScript(code, docRef: docRef, target: target, captureURL: captureURL, visibility: watch != nil, stepChecks: stepChecks),
             target: target, dialogKey: dialogKey, diagnosticTarget: diagnosticTarget, warnWriter: warnWriter,
             profile: profile)
         return watch?.take(reply) ?? reply
@@ -2718,8 +2747,13 @@ enum SafariBridge {
     ///
     /// With `captureURL` (#255) the URL read comes BEFORE any guard, so the guard and the
     /// `do JavaScript` stay adjacent: whatever the guard confirmed is what the code runs in.
+    ///
+    /// `stepChecks` (#353) is given by the window-level commands for a step in a named tab: the anchored
+    /// script then also stops when the window has no tab at that position, before the current-tab check, and
+    /// runs the URL check of a tab found by its URL after it (`anchoredStepStatements`).
     static func jsDispatchScript(
-        _ code: String, docRef: String, target: TargetDocument, captureURL: Bool, visibility: Bool = false
+        _ code: String, docRef: String, target: TargetDocument, captureURL: Bool, visibility: Bool = false,
+        stepChecks: AnchoredStepChecks? = nil
     ) -> String {
         func run(_ ref: String) -> String { doJavaScriptStatement(code, in: ref, captureURL: captureURL, visibility: visibility) }
         // Before the guard, like the capture: the guard and the read stay adjacent.
@@ -2732,7 +2766,7 @@ enum SafariBridge {
                 "set _w to window id \(windowID)",
                 urlCaptureStatement(in: ref, captureURL: captureURL),
                 begin(ref),
-                "if (index of current tab of _w) is not \(tab) then error \"SB_TARGET_CHANGED: tab \(tab) is no longer the current tab of window id \(windowID)\" number 9001",
+            ] + anchoredStepStatements(windowID: windowID, tab: tab, checks: stepChecks) + [
                 run(ref),
             ]
         } else if case .resolvedTab(_, _, .some(let matcher), _) = target,
@@ -2969,7 +3003,8 @@ enum SafariBridge {
         target: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
         warnWriter: ((String) -> Void)? = nil,
-        profile: String? = nil
+        profile: String? = nil,
+        stepChecks: AnchoredStepChecks? = nil
     ) async throws -> String {
         // #168: an anchored current tab is read with the same current-tab
         // check `dispatchJS` gives `js` (#180), in the same AppleScript. A bare
@@ -2978,13 +3013,15 @@ enum SafariBridge {
         // (verify R2): a wait stuck behind a dialog must keep warning.
         if case .anchoredCurrentTab(let windowID, let tab, _) = target {
             BlockingDialogGate.shared.check(.id(windowID))
-            return try await runTargetedAppleScript("""
-                tell application "Safari"
-                    set _w to window id \(windowID)
-                    if (index of current tab of _w) is not \(tab) then error "SB_TARGET_CHANGED: tab \(tab) is no longer the current tab of window id \(windowID)" number 9001
-                    get URL of tab \(tab) of _w
-                end tell
-                """, target: target)
+            // #353: a window-level command's read also makes the other checks of a step in a named tab.
+            // Without them the text is the script `wait` sent before #353, indentation included: the
+            // daemon's compile cache keys on the text.
+            let statements = ["set _w to window id \(windowID)"]
+                + anchoredStepStatements(windowID: windowID, tab: tab, checks: stepChecks)
+                + ["get URL of tab \(tab) of _w"]
+            let script = (["tell application \"Safari\""] + statements.map { "    " + $0 } + ["end tell"])
+                .joined(separator: "\n")
+            return try await runTargetedAppleScript(script, target: target)
         }
         let docRef = try await resolveToAppleScript(
             target,
@@ -3733,8 +3770,8 @@ enum SafariBridge {
     /// AppleScript `window N` index. `tabIndexInWindow` is `nil` when no
     /// tab switch is needed — either the target is already the current
     /// tab, or the target request didn't specify a tab (`.frontWindow` /
-    /// `.windowIndex`). Native commands call `performTabSwitchIfNeeded`
-    /// with both fields before raising / keystroking.
+    /// `.windowIndex`). The native `upload` paths and `pdf` make that tab
+    /// current before raising / keystroking (`bringTabForwardStatements`).
     struct ResolvedWindowTarget: Sendable, Equatable {
         let windowIndex: Int
         let tabIndexInWindow: Int?
@@ -3863,15 +3900,7 @@ enum SafariBridge {
         }
         throw SafariBrowserError.documentNotFound(
             pattern: "\(named)\(scope)",
-            availableDocuments: candidates.map { w -> String in
-                // #362 verify F8: the same spelling as `entryLabel`, which `listingWindowIDs` recognises.
-                let id = w.windowID.map { "window id \($0)" } ?? "window \(w.windowIndex) (no window id)"
-                // #355: a window read while a tab opened has tabs but none current.
-                let cur = w.tabs.first(where: { $0.isCurrent }).map { URLText.redactURL($0.url) }
-                    ?? (w.tabs.isEmpty ? "(0 tabs)" : "(unknown)")
-                return "\(id): \(cur)"
-            }
-        )
+            availableDocuments: windowIDCandidateEntries(candidates))
     }
 
     /// Inner core (private) — unchanged switch logic operating on the
@@ -4584,21 +4613,6 @@ enum SafariBridge {
         }
     }
 
-    /// Switch window N's current tab to tab T if T is non-nil and
-    /// different from the current tab. Called by native-path commands
-    /// after `resolveNativeTarget` identifies a target tab. The tab
-    /// switch is classified as a passively interfering side effect
-    /// transitively authorized by `--native` / `--allow-hid` (#26
-    /// non-interference spec delta).
-    static func performTabSwitchIfNeeded(window: Int, tab: Int?) async throws {
-        guard let tab = tab else { return }
-        try await runAppleScript("""
-            tell application "Safari"
-                set current tab of window \(window) to tab \(tab) of window \(window)
-            end tell
-            """)
-    }
-
     /// List all tabs of the target window. `window: nil` means the front
     /// window (backward-compatible default). `tabs` / `switch-tab` only
     /// support window-level targeting because listing tabs at document
@@ -4761,16 +4775,21 @@ enum SafariBridge {
     /// capturing AX's different CG ID). The axWindow is nil only when
     /// the legacy front-window fallback path is taken (no Accessibility
     /// + no explicit `--window`).
+    ///
+    /// #353: `window` is how the command names the window it resolved (`window id W`, or a position when no
+    /// id was read); `missTarget` and `profile` word a miss. `nil` is the no-flag path.
     static func resolveWindowForCapture(
-        window: Int? = nil,
+        window: ActingWindow? = nil,
+        missTarget: TargetDocument? = nil,
+        profile: String? = nil,
         session: GUISession = .live,
         trusted: Bool = AXIsProcessTrusted(),
-        resolve: ((Int?) async throws -> (cgID: String, axWindow: AXUIElement?))? = nil
+        resolve: ((ActingWindow?) async throws -> (cgID: String, axWindow: AXUIElement?))? = nil
     ) async throws -> (cgID: String, axWindow: AXUIElement?) {
         try session.requireAvailable()
         if let resolve { return try await resolve(window) }
         if let window {
-            return try await getWindowIDViaAX(windowIndex: window, trusted: trusted)
+            return try await getWindowIDViaAX(window: window, missTarget: missTarget, profile: profile, trusted: trusted)
         }
         // Default path (no --window): prefer AX if granted, else legacy.
         if trusted {
@@ -4830,12 +4849,18 @@ enum SafariBridge {
     /// string, which the Swift side split on, so a title holding U+001F was cut there and the cut
     /// title could equal the title of another window with the same bounds.
     static func windowBoundsAndNameScript(windowIndex: Int) -> String {
+        windowBoundsAndNameScript(windowReference: "window \(windowIndex)")
+    }
+
+    /// The same read for any window reference: `window N`, or `window id W` once a window-level
+    /// command has resolved its target (#353).
+    static func windowBoundsAndNameScript(windowReference: String) -> String {
         """
         tell application "Safari"
-            set b to bounds of window \(windowIndex)
+            set b to bounds of \(windowReference)
             set n to ""
             try
-                set n to name of window \(windowIndex)
+                set n to name of \(windowReference)
                 if n is missing value then set n to ""
             end try
             \(windowBoundsAndNameReply)
@@ -4853,8 +4878,14 @@ enum SafariBridge {
     /// is returned with the characters Safari reported. Any other shape is one the script cannot
     /// produce and fails the read; the message names kinds and counts only, never the name (#227).
     static func decodeWindowBoundsAndName(_ text: String, windowIndex: Int) throws -> (bounds: String, name: String) {
+        try decodeWindowBoundsAndName(text, windowReference: "window \(windowIndex)")
+    }
+
+    /// The decoder for any window reference (`window N`, `window id W`); the reference is what the
+    /// message names.
+    static func decodeWindowBoundsAndName(_ text: String, windowReference: String) throws -> (bounds: String, name: String) {
         func unreadable(_ reason: String) -> SafariBrowserError {
-            .appleScriptFailed("the bounds and name of window \(windowIndex) could not be read: \(reason)")
+            .appleScriptFailed("the bounds and name of \(windowReference) could not be read: \(reason)")
         }
         let value: AppleScriptValue
         do {
@@ -4878,20 +4909,18 @@ enum SafariBridge {
         return try decodeWindowBoundsAndName(text, windowIndex: windowIndex)
     }
 
-    private static func getWindowIDViaAX(windowIndex: Int, trusted: Bool) async throws -> (cgID: String, axWindow: AXUIElement?) {
+    private static func getWindowIDViaAX(
+        window: ActingWindow,
+        missTarget: TargetDocument?,
+        profile: String?,
+        trusted: Bool
+    ) async throws -> (cgID: String, axWindow: AXUIElement?) {
         guard trusted else {
             throw SafariBrowserError.accessibilityNotGranted
         }
 
-        // Validate window N exists. Routes through runTargetedAppleScript so
-        // a bad `--window 99` surfaces `documentNotFound` with available-docs.
-        // #86: probe via `id of window N` (tab-independent) — the former
-        // `current tab of window N` raised -1728 for an existing 0-tab window.
-        _ = try await runTargetedAppleScript(
-            windowExistenceValidationScript(windowIndex: windowIndex),
-            target: .windowIndex(windowIndex))
-
-        // Read bounds of window N (AS). Used to match against AX windows below.
+        // Bounds and title of the window, read from Safari. By id the read says that the window is still open; by
+        // position they are matched against the AX windows below.
         // #91: the window title comes along for the ride. Maximized windows
         // share bounds exactly, which is the daily state on a multi-profile
         // machine — bounds alone can never separate them, and the resulting
@@ -4899,9 +4928,17 @@ enum SafariBridge {
         // the sessions where visual ground truth mattered most. Titles do
         // separate them, and both AppleScript and Accessibility expose the
         // same one, so it is a real second axis rather than another guess.
+        // #353: by window id it is one script (`readCaptureGeometry`), and a window that closed is
+        // `documentNotFound`; by position it is the existence probe (#86) and then the read, as before.
         // #363: the two arrive as an AppleScript list read in source form, so
         // the name is a field of its own and no character in it is a separator.
-        let (asBoundsRaw, asName) = try await readWindowBoundsAndName(windowIndex: windowIndex)
+        let fallbackTarget: TargetDocument
+        switch window {
+        case .id(let id): fallbackTarget = .windowID(id)
+        case .position(let index): fallbackTarget = .windowIndex(index)
+        }
+        let (asBoundsRaw, asName) = try await readCaptureGeometry(
+            window: window, missTarget: missTarget ?? fallbackTarget, profile: profile)
         let asTitle = asName.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = asBoundsRaw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         guard parts.count == 4 else {
@@ -4916,7 +4953,17 @@ enum SafariBridge {
         var windowsValue: CFTypeRef?
         let windowsErr = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsValue)
         guard windowsErr == .success, let axWindows = windowsValue as? [AXUIElement], !axWindows.isEmpty else {
-            throw SafariBrowserError.noSafariWindow
+            // Safari has just said where the window is.
+            throw window.windowID.map { SafariBrowserError.windowNotListedByAccessibility(windowID: $0) } ?? .noSafariWindow
+        }
+
+        // #391: by its id, which is the window number that `_AXUIElementGetWindow` gives and `screencapture -l` takes.
+        // Position, size and title are what several windows can share, and what a page can change.
+        if let id = window.windowID {
+            return (String(id), try listedWindow(id, among: axWindows) { element in
+                var number: CGWindowID = 0
+                return _AXUIElementGetWindow(element, &number) == .success ? number : nil
+            })
         }
 
         // Collect (axWindow, bounds, cgID) for every AX window.
@@ -4981,6 +5028,14 @@ enum SafariBridge {
 
         // Zero bounds match → AS and AX disagree. Fail loudly.
         throw SafariBrowserError.noSafariWindow
+    }
+
+    /// The window with that id, or an error: never one that only looks like it (#391).
+    static func listedWindow<Window>(_ id: Int, among windows: [Window], number: (Window) -> CGWindowID?) throws -> Window {
+        guard let found = windows.first(where: { number($0).map(Int.init) == id }) else {
+            throw SafariBrowserError.windowNotListedByAccessibility(windowID: id)
+        }
+        return found
     }
 
     /// The titles of windows for an error. A title is a text of the page (#581).
@@ -5846,7 +5901,7 @@ enum SafariBridge {
     /// as something this type executes.
     ///
     /// #105. This body used to exist twice — here and inlined inside
-    /// `UploadCommand.uploadViaNativeDialog`. The duplication was deliberate:
+    /// `UploadCommand.uploadViaNativeDialog` (since #353: `runNativeUpload`). The duplication was deliberate:
     /// #15 found that splitting the flow across two `osascript` invocations left
     /// a window in which another application could steal focus between them, and
     /// closed it by merging activate + wait + paste + click into one script,
@@ -5860,8 +5915,13 @@ enum SafariBridge {
     /// The fragment assumes it is placed inside `tell process "Safari"`, with a
     /// file dialog sheet already open on `front window`. It defines its own
     /// `maxWait`, so a caller that also needs one may set its own beforehand.
-    static func fileDialogNavigationScript(path: String, pdfSave: Bool = false) -> String {
-        let pdfGuard = pdfSave ? "my verifyPDFOwner(pdfWindowID, pdfPageURL)\nmy checkPDFDeadline(pdfEndTime)" : ""
+    ///
+    /// `ownerGuard` (#353) is a statement placed where `pdf` checks its owner: before each keystroke, in each
+    /// wait, and before the confirmation. `upload` passes its front-window check when it acts on a window id;
+    /// with `pdfSave` the two PDF lines are used and the argument is ignored. Without either the fragment is
+    /// the text sent before #353.
+    static func fileDialogNavigationScript(path: String, pdfSave: Bool = false, ownerGuard: String = "") -> String {
+        let pdfGuard = pdfSave ? "my verifyPDFOwner(pdfWindowID, pdfPageURL)\nmy checkPDFDeadline(pdfEndTime)" : ownerGuard
         let saveNameGuard = pdfSave ? """
         set expectedSaveFields to {}
         repeat with panelGroup in splitter groups of sheet 1 of front window
@@ -6014,7 +6074,7 @@ enum SafariBridge {
         runner: ((String, [String]) async throws -> Void)? = nil
     ) async throws {
         // #20: probe/restart System Events before touching the keyboard. Same
-        // rationale as `UploadCommand.uploadViaNativeDialog`.
+        // rationale as `UploadCommand.runNativeUpload`.
         if runner == nil {
             try await ensureSystemEventsLive()
         }

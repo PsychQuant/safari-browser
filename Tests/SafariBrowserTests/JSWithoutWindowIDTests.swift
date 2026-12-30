@@ -55,4 +55,34 @@ final class JSWithoutWindowIDTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), "x")
     }
+
+    /// #510: the other commands, which resolve the target and may look a tab up again, and the steps of a script in the
+    /// daemon. The window that was found within the profile is not counted within it once more.
+    // spectra-scenario: document-targeting / A window without an id is not counted within the profile twice / every command and step
+    func testNoOtherCommandCountsTheWindowWithinTheProfileTwice() async throws {
+        let commands: [[String]] = [["click", "a"], ["fill", "a", "x"], ["type", "a", "x"], ["press", "Enter"], ["reload"], ["back"],
+                                    ["storage", "local", "get", "k"], ["get", "text"], ["get", "url"], ["get", "title"], ["snapshot"], ["scroll", "down"]]
+        let targets: [(flags: [String], window: Int)] = [(["--document", "2"], 2), (["--window", "1"], 2), (["--window", "2"], 3), (["--url", "w2.example", "--first-match"], 2)]
+        for args in commands {
+            for (flags, window) in targets {
+                let world = World(), what = (args + flags).joined(separator: " ")
+                let command = try SafariBrowser.parseAsRoot(args + flags + ["--profile", "P"])
+                // Only where the scripts go matters: the page of this fake has no element and no storage.
+                if let command = command as? any AsyncParsableCommand { try? await run(command, in: world) }
+                XCTAssertEqual(Set(world.named.suffix(1)), [window], what)
+                XCTAssertFalse(world.named.contains { $0 != window && $0 != 1 }, "\(what): \(world.named)")
+            }
+        }
+        for (cmd, args) in [("click", ["a"]), ("fill", ["a", "x"]), ("type", ["a", "x"]), ("press", ["Enter"]), ("storage local get", ["k"]), ("get url", []), ("get text", []), ("js", ["1"])] {
+            for (flags, window) in targets {
+                let world = World()
+                try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                    try await DaemonRequestContext.$appleScriptRunner.withValue({ try world.respond($0) }) {
+                        _ = try? await InProcessStepDispatcher().dispatch(cmd: cmd, args: args, sharedTargetArgs: flags + ["--profile", "P"])
+                    }
+                }
+                XCTAssertEqual(Set(world.named), [window], "\(cmd) \(flags)")
+            }
+        }
+    }
 }

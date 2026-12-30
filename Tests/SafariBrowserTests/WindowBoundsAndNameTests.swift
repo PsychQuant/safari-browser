@@ -134,11 +134,13 @@ final class WindowBoundsAndNameTests: XCTestCase {
                 .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
                 .appendingPathComponent("Sources/SafariBrowser/SafariBridge.swift"),
             encoding: .utf8)
-        guard let start = bridge.range(of: "private static func getWindowIDViaAX(windowIndex: Int"),
+        guard let start = bridge.range(of: "private static func getWindowIDViaAX("),
               let end = bridge.range(of: "private static func getFrontWindowIDViaAX()", range: start.upperBound..<bridge.endIndex)
         else { return XCTFail("getWindowIDViaAX not found") }
         let body = String(bridge[start.upperBound..<end.lowerBound])
-        XCTAssertTrue(body.contains("try await readWindowBoundsAndName(windowIndex: windowIndex)"), "the read is gone")
+        // #353: the window is named by its id or its position; `readCaptureGeometry` reads either through
+        // `windowBoundsAndNameScript` in source form (its own tests run it against a fake Safari).
+        XCTAssertTrue(body.contains("try await readCaptureGeometry("), "the read is gone")
         XCTAssertFalse(body.contains(#"separatedBy: "\u{1F}""#), "the name is split on U+001F again")
         XCTAssertFalse(body.contains("character id 31"), "the script joins with U+001F again")
     }

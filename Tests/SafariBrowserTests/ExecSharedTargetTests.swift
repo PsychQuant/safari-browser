@@ -21,6 +21,8 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
         /// error message carries no numeric code (-1719 / -1728) and a curly
         /// apostrophe. osascript's text, which every fake used, ends in "(-1719)".
         var daemonShapedErrors = false
+        /// #353: which window has a position, and the position of a window, are answered, as Safari does.
+        var answersForPositions = false
         var scripts: [String] { lock.lock(); defer { lock.unlock() }; return sent }
         var enumerations: Int { scripts.filter { $0.contains("set windowCount to count of windows") }.count }
         var verifications: Int { scripts.filter { $0.contains("SB_TARGET_CHANGED") && $0.contains("return \"ok\"") }.count }
@@ -46,6 +48,13 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
             }
             if let id = Self.int(after: "URL of every tab of window id ", in: script), let window = windows.first(where: { $0.id == id }) {
                 return "{" + window.tabs.map(FakeEnumeration.quote).joined(separator: ", ") + "}"
+            }
+            if answersForPositions, let id = Self.int(after: "get index of window id ", in: script), let at = windows.firstIndex(where: { $0.id == id }) { return "\(at + 1)" }
+            if answersForPositions, let n = Self.int(after: "to get id of window ", in: script) ?? Self.int(after: "set _id to id of window ", in: script) {
+                guard windows.indices.contains(n - 1) else { throw SafariBrowserError.appleScriptFailed("execution error: Invalid index. (-1719)") }
+                let window = windows[n - 1]
+                guard script.contains("set _id to") else { return "\(window.id)" }
+                return "\(window.id)\u{1D}\(script.contains("count of tabs") ? window.tabs.count : 1)"
             }
             guard let tab = Self.int(after: "tab ", in: script), let id = Self.int(after: "window id ", in: script) else {
                 return "ok"

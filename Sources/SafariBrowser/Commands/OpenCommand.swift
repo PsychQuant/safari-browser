@@ -170,7 +170,7 @@ struct OpenCommand: AsyncParsableCommand {
             guard let match else {
                 return report(try await SafariBridge.openURLInNewTab(url, window: newTabWindow()))
             }
-            FileHandle.standardError.write(Data(try await SafariBridge.useExistingTab(match).utf8))
+            FileHandle.standardError.write(Data(try await SafariBridge.useExistingTab(match, url: url, profile: profile).utf8))
             return report(match.windowID.map { .init(window: $0, tab: match.tabInWindow) }, isNew: false)
         }
         if let found = try await SafariBridge.findExactMatchingTab(url: url, profile: profile) {

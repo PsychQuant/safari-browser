@@ -1212,13 +1212,13 @@ the window themselves and are not pinned; the list is closed: `js`, `wait` and
 themselves); `tab <N> --window N` without `--profile` (one Apple event that
 names the window by position); `open --new-window`, `documents` and
 `wait <ms>` (no existing tab); `pdf-cache get`; a command given no targeting
-flag (it runs only with one window open, #287); and `close`, `screenshot`, `pdf` and `upload`
-on its native path (#353). `upload` is pinned on its JavaScript path, the default.
+flag (it runs only with one window open, #287). `close`, `screenshot`, `pdf` and `upload` (on
+every path) are pinned, and then act on the window by that id (#353).
 `--window-id` takes Safari's own window id, which does not change while the
 window is open: read it from `documents --json` (`window_id`). A missing id, or
 a window outside `--profile`, fails with `No Safari document matches`; it never
 falls back to the front window. `close`, `screenshot`, `pdf`, and `upload` on
-its native path (`--native` or `--allow-hid`) find the window by its id but still act on it by its position
+its native path (`--native` or `--allow-hid`) find the window by its id and act on it by that id
 (#353).
 
 **Identity-anchored `--url` / `--document` resolution (#79)**: a `--url` or
@@ -1408,23 +1408,63 @@ safari-browser screenshot --window 2 out.png # captures window 2
 safari-browser pdf --window 2 --allow-hid out.pdf
 ```
 
-`pdf` and `upload --native` briefly **raise the resolved
-window to the front** before their respective System Events keystroke
-operations. Keystrokes inherently target the front window, so the raise
-is part of the operation, not just identification. When the resolver
-identifies a background tab within that window, these commands also
-briefly switch to that tab (`set current tab of window N to tab T`)
-before dispatching — documented as a passively interfering side effect
-transitively authorized by `--native` / `--allow-hid` in the
-non-interference spec. `close` does neither: it closes the tab where it is (#494).
+Once these commands have resolved their target they name the window by
+its stable id (`window id W`) in every step, not by its position (#353):
+a window raised between two steps no longer redirects the later ones, and
+a window that closed fails the command with `No Safari document matches`
+before anything is closed, typed or captured, and so does a window that
+is still open but no longer has the tab the target named. With no
+targeting flag they act on the front window, and only with one window
+open (#287). One limit: once
+`pdf`'s save sheet or `upload`'s file dialog is on screen, a window that
+disappears stops the script with its own message ("no further keystroke
+was sent"), not with `No Safari document matches`.
+
+`pdf` and `upload --native` briefly **raise the resolved window to the
+front** before their System Events keystrokes. Keystrokes inherently
+target the front window, so the raise is part of the operation, not just
+identification. When the target is a background tab within that window,
+they also switch to that tab first (`set current tab of window id W`) —
+a passively interfering side effect transitively authorized by
+`--native` / `--allow-hid` in the non-interference spec. Before every
+keystroke a native upload checks that the resolved window is still open
+and is Safari's front window, that it still shows the page the file
+dialog belongs to, and that Safari is the frontmost application; when
+any of these fails it stops and sends nothing further.
+
+`close` raises nothing and switches no tab: it closes the tab it
+resolved, in one step, and a background tab closes without changing the
+tab you are looking at (#348). A tab found by `--url` (or the other URL
+flags) is checked again in the step that acts on it: when the tab in
+that position no longer satisfies the flag, or shows another page than
+the one that was found, the command fails with a "Target tab changed"
+error and does not look for the tab again. The error says what
+had been done by then: nothing, for `close`, `pdf` and `open`; for a
+native upload, whether its tab script had already run or the file
+input had already been clicked. With `--url` a page may write
+something else behind the `#` of its address until the file dialog of
+`upload` or the export of `pdf` begins; from then on, and with
+`--first-match` or `--url-regex`, the whole address has to stay. Two tabs
+with the same address cannot be told apart, nor, where that part may
+change, two that differ only there.
 
 `screenshot` deliberately does **not** tab-switch — it observes without
-interfering. A target that resolves to a background tab is refused: the
-capture would show the window's current tab, another page. Users who need
-DOM-level content of a background tab should
-switch tabs first, or use document-scoped commands (`snapshot --url`,
-`get text --url`, `get source --url`) that read the page without
-touching window focus.
+interfering. A `--url` that resolves to a background tab is refused,
+because a window screenshot shows only the tab that is visible. Switch
+to the tab first, or use document-scoped commands (`snapshot --url`,
+`get text --url`, `get source --url`) that read via JavaScript without
+touching window focus. With `--full` or `--element` the page is read and
+scrolled in the window that was resolved. For a tab target each of those
+steps first checks, in the same script, that the tab is still there,
+that it is still the window's current tab and, for a tab found by its
+URL, that it passes the check above; otherwise the step does not run. The
+tab is checked in this way once more right before the picture is taken,
+also without `--full`; only when Safari gives no id for the window is it
+not. Every targeting
+flag counts as a target: `--profile` given alone, `--url-exact`,
+`--url-endswith` and `--url-regex` are resolved before anything is
+captured, and the window they name is the one captured (before #353
+`screenshot` captured the front window whatever they named, #233).
 
 `screenshot` (R7) uses the **AXUIElement private SPI**
 (`_AXUIElementGetWindow`) to map AppleScript window indices to CG
@@ -1445,10 +1485,12 @@ read/write also go through AX (`kAXPositionAttribute` /
 capture — eliminating the R6 cross-API mismatch where resize could
 hit a different window than the capture.
 
-Ambiguity is fail-closed: when several AX windows have the bounds of the
-requested one and their names do not tell them apart, the command throws
-`windowIdentityAmbiguous`; when none has them, it throws `noSafariWindow`.
-It does not guess. Previous rounds silently fell back to
+The window is found by the id that Safari gives it, which is its window
+number. When Accessibility lists no window with that number, the command
+says so and captures nothing. Only when Safari gives no id is it found by
+its bounds: when several AX windows have them and their names do not tell
+them apart, the command throws `windowIdentityAmbiguous`; when none has
+them, it throws `noSafariWindow`. It does not guess. Previous rounds silently fell back to
 "guess by AS-index = AX-index" — R7 removes that path entirely.
 
 ```bash
@@ -1464,9 +1506,12 @@ that don't need a CG window ID: `snapshot --url <pattern>`, `get text
 --url <pattern>`, `get source --url <pattern>`, etc. — these read the
 page itself without crossing the window-ID boundary.
 
-`screenshot` without a targeting flag (`--window`, `--window-id`, `--url`
-and its variants, `--document`, `--tab`, `--profile`), `--element` or
-`--content-only` still works without Accessibility — it captures the current front Safari window via legacy CG name match.
+`screenshot` with no targeting flag still works without Accessibility —
+it captures the current front Safari window via legacy CG name match.
+With any targeting flag (`--window`, `--window-id`, `--url` and its
+variants, `--tab`, `--document`, or `--profile` alone) it needs
+Accessibility and fails without it; it does not capture the front
+window in the target's place.
 
 ### Wait
 
