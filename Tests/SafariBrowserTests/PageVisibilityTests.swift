@@ -790,6 +790,31 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: document-listing / a new window is asked for while a tab closes
+    /// Before the press as well: the windows that are there have to be known.
+    func testAListingThatFailsBeforeThePressIsTakenAgain() async throws {
+        let gone = SafariBrowserError.appleScriptFailed("execution error: Can’t get tab 3 of window 1. Invalid index. (-1719)")
+        final class Count: @unchecked Sendable { var listed = 0; var pressed = 0 }
+        for failures in [1, SafariBridge.listingReadAttempts] {
+            let count = Count()
+            clock.now = 0
+            do {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
+                    if script.contains("System Events") { count.pressed += 1; return "PRESSED" }
+                    guard script.contains("set windowCount to count of windows") else { return "" }
+                    count.listed += 1
+                    if count.listed <= failures { throw gone }
+                    return FakeEnumeration.sourceForm(count.pressed == 0 ? [] : [.titledTabs(id: 300, profile: "Work", urls: ["https://a.example/"])])
+                }) { try await open() }
+                XCTAssertEqual(failures, 1, "three failed reads are the end")
+            } catch {
+                XCTAssertEqual(failures, SafariBridge.listingReadAttempts, "\(error)")
+                XCTAssertTrue(error.localizedDescription.contains("on each of 3 reads"), error.localizedDescription)
+            }
+            XCTAssertEqual(count.pressed, failures == 1 ? 1 : 0)
+        }
+    }
+
     /// Any other failure ends the command, which then says that the menu was pressed.
     func testAListingThatFailsAfterThePressSaysSo() async throws {
         for (failure, reason) in [(SafariBrowserError.processTimedOut(command: "x", seconds: 30) as Error, "timed out after 30 seconds"),

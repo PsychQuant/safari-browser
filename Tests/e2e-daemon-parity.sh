@@ -37,20 +37,22 @@ FIXTURE="file://$(cd "$(dirname "$0")" && pwd)/Fixtures/test-page.html"
 # Run-unique marker: makes the two duplicate tabs genuinely distinct URLs (so
 # the human-emulation `open` can't focus-existing-collapse them) while sharing a
 # substring that matches EXACTLY this run's tabs — immune to leftover fixture
-# tabs from other runs perturbing the match count.
-MARK="dpar$$"
-URL_A="${FIXTURE}?${MARK}=A"
-URL_B="${FIXTURE}?${MARK}=B"
+# tabs from other runs perturbing the match count. It has an end of its own, so that the mark of run 123 is not
+# in that of run 1234 (#582).
+MARK="dpar-$$-$RANDOM-"
+URL_A="${FIXTURE}?${MARK}A"
+URL_B="${FIXTURE}?${MARK}B"
 PASS=0
 FAIL=0
 DAEMON_ERR=$(mktemp "${TMPDIR:-/tmp}/parity-daemon-err.XXXXXX")
+STATELESS_ERR=$(mktemp "${TMPDIR:-/tmp}/parity-stateless-err.XXXXXX")
 
 pass() { PASS=$((PASS + 1)); echo "  ✓ $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  ✗ $1"; [[ -n "${2:-}" ]] && echo "      $2"; }
 
 cleanup() {
     SAFARI_BROWSER_NAME="$NAME" "$SB" daemon stop 2>/dev/null || true
-    rm -f "$DAEMON_ERR"
+    rm -f "$DAEMON_ERR" "$STATELESS_ERR"
     # Close exactly this run's tabs, matched by the run nonce. (The old
     # --url-endswith "test-page.html" never matched the ?<nonce>=A query suffix,
     # so it leaked a fixture tab every run — the accumulation that eventually
@@ -112,7 +114,7 @@ compare_parity() {
         # Stateless — never touch the env; daemon would auto-route if the socket
         # existed under $NAME, so we switch to a throwaway namespace to
         # guarantee the socket doesn't exist.
-        stateless_out=$(SAFARI_BROWSER_NAME="no-such-$$" "$SB" "$@" 2>/dev/null)
+        stateless_out=$(SAFARI_BROWSER_NAME="no-such-$$" "$SB" "$@" 2>"$STATELESS_ERR")
         stateless_exit=$?
 
         # Daemon mode opts in via the SAFARI_BROWSER_DAEMON=1 env var (the
@@ -130,6 +132,7 @@ compare_parity() {
 
         if [[ "$stateless_exit" == "$daemon_exit" && "$stateless_out" == "$daemon_out" ]]; then
             pass "$name  (exit=$stateless_exit, ${#stateless_out} bytes)"
+            SAME_OUT=$stateless_out SAME_EXIT=$stateless_exit
             return 0
         fi
         sleep 0.4  # let live state settle, then re-capture both modes
@@ -145,22 +148,52 @@ compare_parity() {
     return 1
 }
 
+# Both ways can agree on a failure as well, or on the page of another window. What they agree on has to be a success
+# with this text in it (#582).
+#   $1 - test name, $2 - the text, $3... - command args
+agree_on() {
+    local name="$1" text="$2"; shift 2
+    compare_parity "$name" "$@" || return 1
+    if [[ "$SAME_EXIT" -eq 0 && "$SAME_OUT" == *"$text"* ]]; then
+        pass "$name is about the page of the test"
+    else
+        fail "$name" "both agree, but not on the page of the test: exit=$SAME_EXIT ${SAME_OUT:0:200} $(head -c 200 "$STATELESS_ERR")"
+    fi
+}
+
+# Both ways agree on an empty title as well, while the page is still loading.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [[ "$("$SB" get title $WIN 2>/dev/null)" == *"Safari Browser Test Page"* ]] && break
+    sleep 0.5
+done
+
 # 1. documents
-compare_parity "documents" documents
+agree_on "documents" "$MARK" documents
 
 # 2. get url (the current tab of the window)
-compare_parity "get url (its window)" get url $WIN
+agree_on "get url (its window)" "$MARK" get url $WIN
 
 # 3. get title (the current tab of the window)
-compare_parity "get title (its window)" get title $WIN
+agree_on "get title (its window)" "Safari Browser Test Page" get title $WIN
 
 # 3b. Without a target: the same refusal when several windows are open, the same page otherwise (#287).
-compare_parity "get url (no target)" get url
+# Both ways agree as well on the page of another window, when the one of the test has closed, or on another error. So what
+# they agree on has to be the page of the test or that refusal (#582).
+if compare_parity "get url (no target)" get url; then
+    if [[ "$SAME_EXIT" -eq 0 && "$SAME_OUT" == *"$MARK"* ]]; then
+        pass "get url (no target) is about the page of the test"
+    elif [[ "$SAME_EXIT" -ne 0 ]] && grep -q "does not say which one it is for" "$STATELESS_ERR" \
+         && grep -q "does not say which one it is for" "$DAEMON_ERR"; then
+        pass "get url (no target) is refused, for several windows are open"
+    else
+        fail "get url (no target)" "neither the page of the test nor the refusal: exit=$SAME_EXIT ${SAME_OUT:0:200} / $(head -c 200 "$STATELESS_ERR") / $(head -c 200 "$DAEMON_ERR")"
+    fi
+fi
 
 # 4. --url hit — the run nonce matches exactly tab A right now (tab B isn't
 # open yet), so it's an unambiguous single-tab hit regardless of any leftover
 # test-page tabs from other runs.
-compare_parity "get url --url <nonce> (unique)" get url --url "$MARK"
+agree_on "get url --url <nonce> (unique)" "$MARK" get url --url "$MARK"
 
 # 5. Ambiguous --url — add tab B (a distinct nonced URL → a genuine second tab,
 # never a focus-existing no-op) so `--url <nonce>` now matches BOTH tabs. Both
@@ -172,7 +205,7 @@ compare_parity "get url --url <nonce> (unique)" get url --url "$MARK"
 # one tab and (correctly) NOT report ambiguity — a false negative. Poll the
 # precondition deterministically instead of a fixed sleep.
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [[ "$("$SB" documents 2>/dev/null | grep -c "$MARK")" -ge 2 ]] && break
+    [[ "$("$SB" documents 2>/dev/null | grep -cF -- "$MARK")" -ge 2 ]] && break
     sleep 0.5
 done
 

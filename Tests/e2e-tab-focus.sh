@@ -41,10 +41,11 @@ echo "Binary: $SB"
 echo ""
 
 # Run-unique marker. PID is stable within the run and distinct across runs, so
-# a crashed prior run's tabs (different PID) can never collide with this one.
-NONCE="sbtf$$"
-MARK_A="${NONCE}=AAA"
-MARK_B="${NONCE}=BBB"
+# a crashed prior run's tabs (different PID) can never collide with this one. It has an end of its own: the
+# address is looked for as a part, and the mark of run 123 would be in that of run 1234 as well (#582).
+NONCE="sbtf-$$-$RANDOM-"
+MARK_A="${NONCE}AAA"
+MARK_B="${NONCE}BBB"
 URL_A="${FIXTURE}?${MARK_A}"
 URL_B="${FIXTURE}?${MARK_B}"
 
@@ -80,42 +81,57 @@ else
     exit 77
 fi
 
+# `tab focus` to the tab with this mark. Sets CUR to the address of the current tab after it, and answers with 0 only
+# when the command succeeded and that tab is the current one: a check after it stands on both (#582).
+focus() {
+    local rc=0
+    "$SB" tab focus --url "$1" >/dev/null 2>&1 || rc=$?
+    sleep 1
+    CUR=$("$SB" get url $WIN 2>/dev/null) || CUR="(not read)"
+    [[ "$rc" -eq 0 ]] || { CUR="$CUR, tab focus exit $rc"; return 1; }
+    [[ "$CUR" == *"$1"* ]]
+}
+
 echo "## tab focus --url switches the active tab (no navigation)"
-"$SB" tab focus --url "$MARK_A" >/dev/null 2>&1; sleep 1
-CUR=$("$SB" get url $WIN 2>/dev/null || true)
-if [[ "$CUR" == *"$MARK_A"* ]]; then
+if focus "$MARK_A"; then
     pass "tab focus --url switches to A"
 else
     fail "tab focus did not switch to A" "current url: $CUR"
 fi
 
 # Switch back to B by URL — confirms it's a real switch, not a one-way fluke.
-"$SB" tab focus --url "$MARK_B" >/dev/null 2>&1; sleep 1
-CUR=$("$SB" get url $WIN 2>/dev/null || true)
-if [[ "$CUR" == *"$MARK_B"* ]]; then
-    pass "tab focus --url switches back to B"
+ON_B=""
+if focus "$MARK_B"; then
+    pass "tab focus --url switches back to B"; ON_B=1
 else
     fail "tab focus did not switch back to B" "current url: $CUR"
 fi
 
 echo "## idempotent — focusing the already-current tab is a no-op (exit 0)"
-"$SB" tab focus --url "$MARK_B" >/dev/null 2>&1
-RC=$?
-if [[ "$RC" -eq 0 ]]; then
-    pass "tab focus on already-current tab exits 0"
+if [[ -z "$ON_B" ]]; then
+    fail "tab focus on the current tab was not tried, because B is not the current one"
+elif focus "$MARK_B"; then
+    pass "tab focus on already-current tab exits 0 and stays there"
 else
-    fail "tab focus idempotent no-op should exit 0" "got exit $RC"
+    fail "tab focus idempotent no-op should exit 0 and stay" "current url: $CUR"
 fi
 
 echo "## state-preservation: no re-navigation (form/scroll survive)"
 # Set a JS marker on tab A, switch away and back, confirm it survives — proving
 # `set current tab` did NOT reload the tab (the whole point vs open --replace-tab).
-"$SB" tab focus --url "$MARK_A" >/dev/null 2>&1; sleep 1
-"$SB" js "window.__sbTabFocusMarker = 'survived'" --url "$MARK_A" >/dev/null 2>&1
-"$SB" tab focus --url "$MARK_B" >/dev/null 2>&1; sleep 1
-"$SB" tab focus --url "$MARK_A" >/dev/null 2>&1; sleep 1
-MARKER=$("$SB" js "window.__sbTabFocusMarker || 'LOST'" --url "$MARK_A" 2>/dev/null || true)
-if [[ "$MARKER" == *"survived"* ]]; then
+# The script in the page is asked for by the address, so it would answer from A also when a switch had failed.
+MARKER="(not asked)"
+if ! focus "$MARK_A"; then
+    fail "tab focus did not switch to A before the round trip" "current url: $CUR"
+elif ! "$SB" js "window.__sbTabFocusMarker = 'survived'" --url "$MARK_A" >/dev/null 2>&1; then
+    fail "the marker was not set in tab A"
+elif ! focus "$MARK_B"; then
+    fail "tab focus did not leave tab A" "current url: $CUR"
+elif ! focus "$MARK_A"; then
+    fail "tab focus did not come back to tab A" "current url: $CUR"
+elif ! MARKER=$("$SB" js "window.__sbTabFocusMarker || 'LOST'" --url "$MARK_A" 2>/dev/null); then
+    fail "the marker was not read from tab A"
+elif [[ "$MARKER" == *"survived"* ]]; then
     pass "JS state survives tab focus round-trip (no reload)"
 else
     fail "tab focus appears to have reloaded the tab (marker lost)" "got: $MARKER"
