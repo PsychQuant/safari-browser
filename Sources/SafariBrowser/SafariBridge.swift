@@ -6098,54 +6098,6 @@ enum SafariBridge {
         """
     }
 
-    /// The complete script `navigateFileDialog` runs. Pure, so the sharing
-    /// invariant with `PdfCommand` is testable without a Safari.
-    static func fileDialogNavigationOuterScript(path: String) -> String {
-        """
-        tell application "Safari" to activate
-        tell application "System Events"
-            tell process "Safari"
-                -- Verify Safari is frontmost before sending any keystrokes
-                if not frontmost then
-                    error "Safari is not frontmost — aborting to avoid sending keystrokes to wrong application"
-                end if
-
-        \(fileDialogNavigationScript(path: path))
-            end tell
-        end tell
-        """
-    }
-
-    /// Navigate a macOS file dialog using System Events.
-    /// Uses clipboard paste (Cmd+V) for path input instead of keystroke.
-    /// Saves and restores the user's clipboard content.
-    /// Requires: a file dialog sheet to be already open on Safari's front window.
-    ///
-    /// Compatibility entry point. PDF embeds the same navigation fragment in its own
-    /// combined script to retain a single invocation; upload has none of it since #101.
-    ///
-    /// `runner` exists so a test can observe the invocation this actually makes
-    /// — how many, and with what. Asserting on `fileDialogNavigationOuterScript`
-    /// alone would not notice this function drifting back to a private copy of
-    /// the script while the generator stayed behind for the tests to pass.
-    static func navigateFileDialog(
-        path: String,
-        runner: ((String, [String]) async throws -> Void)? = nil
-    ) async throws {
-        // #20: probe/restart System Events before touching the keyboard. Same
-        // rationale as `UploadCommand.runNativeUpload`.
-        if runner == nil {
-            try await ensureSystemEventsLive()
-        }
-
-        let args = ["-e", fileDialogNavigationOuterScript(path: path)]
-        if let runner {
-            try await runner("/usr/bin/osascript", args)
-        } else {
-            try await runFileDialogScript(fileDialogNavigationOuterScript(path: path))
-        }
-    }
-
     // MARK: - AppleScript Runner
 
     /// The limit that the caller of `runAppleScript` or `runAppleScriptSourceForm` set, for a runner that is asked in place

@@ -48,6 +48,7 @@
 - [x] 2.22 併入 main 並改寫 target 條件、錯誤階段、剪貼簿的保留順序與逾時的說法；規格 delta 對照現行規格重寫，並加上 document-targeting 與 pdf-export。
 - [x] 2.23 worker 與 AppleScript 的網址比較用同一組資料對照；點欄位之前的檢查、視窗換順序、沒有 id、兩個上傳同時跑，都以測試固定。
 - [x] 2.24 12-30 審查的修正：成敗只由頁面憑證決定、取消立刻結束、父程序結束時 worker 結束、不用標題認視窗、錯誤訊息照最後看到的寫；以執行腳本片段與真的 WebKit 測試固定。2.13 與 2.20 說的「Native upload preserves requested target constraints」已併入 file-upload 的「Upload command accepts full TargetOptions on all execution paths」。
+- [x] 2.25 #594 的小修正：已知結果時不再說「頁面可能已有檔案」，貼上之前頁面離開時則要說；短時限留一半給收尾；沒有人讀 stderr 時剪貼簿仍放回去；拿掉只剩測試在用的 `navigateFileDialog` 與它的腳本。
 
 ## 3. 實際驗證與交付
 

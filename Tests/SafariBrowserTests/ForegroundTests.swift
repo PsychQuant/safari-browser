@@ -310,7 +310,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             // `--new-window`, which puts the first window back. Calls: focusExistingTab, which only `--foreground` runs, 2
             // and 1 for a new tab; showScript for `open` and for `tab N`; and the functions themselves, 4, and the one that types a path into a file dialog, 1. A value that is
             // handed on counts too, because it can be `true`: 5 for a new tab or window
-            "SafariBridge.swift": 30,
+            "SafariBridge.swift": 28,
             // A tab that is shown only when it is not yet, for the page that is open already and for the native commands 1;
             // the page that is open already, whose window is raised only when the caller says so, 2
             "SafariBridge+WindowLevel.swift": 3,
@@ -327,7 +327,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         ]
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         var found: [String: Int] = [:]
-        let word = try NSRegularExpression(pattern: #"\bactivate(?![\w ]*[:?])\b|set index (?:of|to) |set current tab |set frontmost|make new document|AXRaise|(?:foreground|raise): (?!false\b|Bool\b)|usr/bin/open|NSWorkspace\.shared\.open|\b(?:showScript|focusExistingTab|switchToTab|performTabSwitchIfNeeded|ProfileWindow\.open|navigateFileDialog|NativeUploadScript\.make|exportScript)\("#)
+        let word = try NSRegularExpression(pattern: #"\bactivate(?![\w ]*[:?])\b|set index (?:of|to) |set current tab |set frontmost|make new document|AXRaise|(?:foreground|raise): (?!false\b|Bool\b)|usr/bin/open|NSWorkspace\.shared\.open|\b(?:showScript|focusExistingTab|switchToTab|performTabSwitchIfNeeded|ProfileWindow\.open|NativeUploadScript\.make|exportScript)\("#)
         for case let url as URL in try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)) where url.pathExtension == "swift" {
             for line in try String(contentsOf: url, encoding: .utf8).split(separator: "\n") {
                 let code = line.trimmingCharacters(in: .whitespaces)

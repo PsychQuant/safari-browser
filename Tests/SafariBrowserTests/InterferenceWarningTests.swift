@@ -131,7 +131,7 @@ final class InterferenceWarningTests: XCTestCase {
         })
         // The script ends before the watchdog, so that it can clean up.
         let left = try XCTUnwrap(run.requests.first?.deadlineUptime) - ProcessInfo.processInfo.systemUptime
-        XCTAssertLessThanOrEqual(left, 3 - 0.75)
+        XCTAssertLessThanOrEqual(left, 3 - 1.5)
         guard case SafariBrowserError.processTimedOut("native file upload", 3)? = run.error else { return XCTFail(String(describing: run.error)) }
         XCTAssertEqual(board.string(forType: .string), "previous clipboard")
     }
@@ -180,6 +180,26 @@ final class InterferenceWarningTests: XCTestCase {
         try await command.runNativeUpload(NativeUploadRun.plan(), file: NativeUploadFile(path: file.path), turn: .init(operations: operations),
                                           ensureLive: {}, runRequest: { _ in }, warn: { said.append($0) })
         XCTAssertEqual(said.filter { $0.contains("The clipboard could not be put back") }.count, 1, "\(said)")
+    }
+
+    /// Nobody reads stderr any more: a line is lost, and the clipboard still goes back.
+    // spectra-scenario: file-upload / Native upload restores clipboard / nobody reads stderr any more
+    func testAReaderOfStderrThatIsGoneDoesNotCostTheClipboard() async throws {
+        func ignored() -> Bool { var now = sigaction(); sigaction(SIGPIPE, nil, &now); return unsafeBitCast(now.__sigaction_u.__sa_handler, to: Int.self) == 1 }
+        let before = signal(SIGPIPE, SIG_DFL)
+        defer { signal(SIGPIPE, before) }
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let held = LockedFlag()
+        let run = try await NativeUploadRun.of(file: file, board: board, worker: { _ in held.set(ignored()) })
+        XCTAssertNil(run.error)
+        XCTAssertTrue(held.value, "the signal would end the command while the clipboard holds the file")
+        XCTAssertFalse(ignored(), "and afterwards it is as before")
+        // The write itself fails without ending the process.
+        let pipe = Pipe()
+        XCTAssertEqual(fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1), 0)
+        try pipe.fileHandleForReading.close()
+        FileDialogDiagnostics.say("a line\n", on: pipe.fileHandleForWriting)
     }
 
     /// A selector that the worker would refuse is a usage error, before the clipboard is touched.
@@ -266,4 +286,11 @@ final class InterferenceWarningTests: XCTestCase {
             guard case SafariBrowserError.fileNotFound = $0 else { return XCTFail("\($0)") }
         }
     }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool { lock.withLock { flag } }
+    func set(_ new: Bool) { lock.withLock { flag = new } }
 }

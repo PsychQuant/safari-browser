@@ -1,8 +1,8 @@
 import XCTest
 @testable import SafariBrowser
 
-/// #105 — the Go-to-Folder navigation sequence existed twice: once in
-/// `SafariBridge.navigateFileDialog` and once inlined in `UploadCommand`. Since #101 `upload` does not use it: `pdf`
+/// #105 — the Go-to-Folder navigation sequence existed twice: once in the
+/// bridge and once inlined in `UploadCommand`. Since #101 `upload` does not use it: `pdf`
 /// is the only command that types a path into a file dialog.
 ///
 /// The duplication was deliberate, not an oversight. #15 found that splitting
@@ -88,22 +88,6 @@ final class FileDialogScriptSharingTests: XCTestCase {
     }
 
     // MARK: - What the callers actually do
-
-    /// `navigateFileDialog` runs its script through an injected runner here, so
-    /// this observes the real invocation rather than a factory the function
-    /// might have stopped calling.
-    func testBridgeNavigationMakesExactlyOneOsascriptCallCarryingTheFragment() async throws {
-        var calls: [(String, [String])] = []
-        try await SafariBridge.navigateFileDialog(
-            path: path, runner: { cmd, args in calls.append((cmd, args)) })
-
-        XCTAssertEqual(calls.count, 1, "one invocation — a second opens a focus-stealing gap (#15)")
-        XCTAssertEqual(calls.first?.0, "/usr/bin/osascript")
-        XCTAssertEqual(calls.first?.1.first, "-e")
-        let script = calls.first?.1.last ?? ""
-        XCTAssertTrue(script.contains(SafariBridge.fileDialogNavigationScript(path: path)),
-                      "the script actually executed must contain the shared fragment")
-    }
 
     /// #101: an upload does not type a path. Its worker chooses the file by its URL on the clipboard, so the fragment that
     /// presses keys is no part of it, and `pdf` is the one command that uses it.

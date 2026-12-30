@@ -201,6 +201,7 @@ enum NativeUploadScript {
         property uploadInitialized : false
         property uploadOpened : false
         property uploadPasted : false
+        property uploadResultKnown : false
 
         on checkUploadDeadline()
             if ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) >= uploadEndTime then error "Native upload deadline expired" number \(deadlineOver)
@@ -224,6 +225,7 @@ enum NativeUploadScript {
         end readUploadCompletion
 
         on refuseUploadResult(uploadResult)
+            if uploadResult is "CANCELLED" or uploadResult starts with "MISMATCH" then set uploadResultKnown to true
             if uploadResult is "CANCELLED" then error "The file dialog closed and the page got no new file: it was cancelled, or the field holds this file already"
             if uploadResult is "OWNER_CHANGED" then error "The page or its file field changed while the file dialog was open"
             if uploadResult starts with "MISMATCH" then error "Native upload selected file verification failed: the page got another file (" & uploadResult & ")"
@@ -582,8 +584,9 @@ enum NativeUploadScript {
             if lastLook is "CANCELLED" then my refuseUploadResult(lastLook)
             if uploadOpened and uploadErrorNumber is not \(deadlineOver) then
                 set sheetState to my uploadSheetState()
-                -- A page that is gone says nothing any more, also while its dialog is still closing.
-                if uploadPasted and (lastLook is in {"OWNER_CHANGED", "INVALID_RECEIPT", "UNKNOWN"} or (lastLook is "PENDING" and sheetState is not "open")) then set uploadError to uploadError & "\(pageMayHaveTheFile)"
+                -- Only for what is not known. A page that is gone says nothing any more, also while its dialog is still
+                -- closing, and the person can have chosen the file by hand before Paste.
+                if not uploadResultKnown and (lastLook is "OWNER_CHANGED" or (uploadPasted and (lastLook is in {"INVALID_RECEIPT", "UNKNOWN"} or (lastLook is "PENDING" and sheetState is not "open")))) then set uploadError to uploadError & "\(pageMayHaveTheFile)"
                 if sheetState is not "none" then set uploadError to uploadError & "\(dialogMayBeOpen)"
             end if
             error uploadError number uploadErrorNumber

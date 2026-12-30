@@ -349,6 +349,9 @@ struct UploadCommand: AsyncParsableCommand {
         try await ensureLive()
         // Before the clipboard changes and before the dialog opens: both are interference.
         warn(Self.nativeInterferenceWarning)
+        // Whoever reads stderr can be gone (`exec` that was ended, `| head -1`). Then a line is lost, and not the clipboard.
+        let onBrokenPipe = signal(SIGPIPE, SIG_IGN)
+        defer { signal(SIGPIPE, onBrokenPipe) }
         let clipboard = try FileURLClipboard(fileURL: file.url, turn: turn)
         let failure: (any Error)?
         do {
@@ -358,7 +361,7 @@ struct UploadCommand: AsyncParsableCommand {
                 clipboardChangeCount: clipboard.ownedChangeCount,
                 timeout: timeout, nonce: UUID().uuidString, windowID: plan.windowID, tabIndex: plan.tab,
                 // The rest of the time is for the script to clean up after itself.
-                deadlineUptime: ProcessInfo.processInfo.systemUptime + timeout - min(3.0, timeout / 4),
+                deadlineUptime: ProcessInfo.processInfo.systemUptime + timeout - min(3.0, timeout / 2),
                 targetConstraint: plan.constraint)
             // A check that fails with one of these markers is made before the dialog opens.
             try await SafariBridge.translatingWindowLevelMarkers(
@@ -416,7 +419,7 @@ struct UploadCommand: AsyncParsableCommand {
     }
     @TaskLocal static var fileDialog = FileDialog.standard(inATest: NSClassFromString("XCTestCase") != nil)
 
-    static let warnOnStderr: @Sendable (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
+    static let warnOnStderr: @Sendable (String) -> Void = { FileDialogDiagnostics.say($0) }
 
     // MARK: - JS DataTransfer (--js flag)
 

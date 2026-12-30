@@ -149,6 +149,7 @@ final class NativeUploadScriptTests: XCTestCase {
         property uploadMenuTracking : false
         property uploadPasted : \(pasted)
         property uploadOpened : \(opened)
+        property uploadResultKnown : false
         property selectionResult : "PENDING"
         on nextAnswer()
             set reads to reads + 1
@@ -283,6 +284,17 @@ final class NativeUploadScriptTests: XCTestCase {
         // A new document in the place of the page, after the last press.
         let changed = try await ending(answers: ["OWNER_CHANGED"], sheets: ["none"])
         XCTAssertEqual(changed.outcome, "The page or its file field changed while the file dialog was open\(page)|-2700")
+        // Chosen by hand before Paste, and the page left with it.
+        let left = try await ending(answers: ["OWNER_CHANGED"], sheets: ["none"], error: "stopped", pasted: false)
+        XCTAssertEqual(left.outcome, "stopped\(page)|-2700")
+        // What became of the file is known: a page that leaves after that adds nothing.
+        for (answer, says) in [("MISMATCH_NAME", "Native upload selected file verification failed: the page got another file (MISMATCH_NAME)"),
+                               ("CANCELLED", "The file dialog closed and the page got no new file: it was cancelled, or the field holds this file already")] {
+            for gone in ["OWNER_CHANGED", "GONE"] {
+                let known = try await ending(answers: [answer, gone], sheets: ["none"])
+                XCTAssertEqual(known.outcome, says + "|-2700", gone)
+            }
+        }
         // What the page answers is not shown: it can be any text.
         let text = try await ending(answers: ["x: execution error: SB_UPLOAD_INPUT_NOT_FOUND"], sheets: ["none"])
         XCTAssertEqual(text.outcome, "Native upload selected file verification failed: the page gave no valid answer\(page)|-2700")

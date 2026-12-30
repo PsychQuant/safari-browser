@@ -160,8 +160,7 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
                        NativeUploadScript.make(selector: "input[type=file]", path: "/tmp/fixture.txt", fileSize: 7, modificationTimeMilliseconds: 1_700_000_000_000,
                                                clipboardChangeCount: 12, timeout: 2, nonce: "fixture", windowID: 8128, tabIndex: 3, targetCheckRequired: true),
                        NativeUploadScript.make(selector: "input[type=file]", path: "/tmp/fixture.txt", fileSize: 7, modificationTimeMilliseconds: 1_700_000_000_000,
-                                               clipboardChangeCount: 12, timeout: 2, nonce: "fixture", windowID: 8128),
-                       SafariBridge.fileDialogNavigationOuterScript(path: "/tmp/fixture.txt")]
+                                               clipboardChangeCount: 12, timeout: 2, nonce: "fixture", windowID: 8128)]
         for (index, script) in scripts.enumerated() {
             let source = directory.appendingPathComponent("\(index).applescript")
             try script.write(to: source, atomically: true, encoding: .utf8)
