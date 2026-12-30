@@ -76,6 +76,12 @@ class OwnershipTests(unittest.TestCase):
             h.observer_thread = Thread()
             self.assertEqual(h.cleanup(), ('retained', None))
             runner.native.assert_not_called()
+    def testTheWindowOpensThroughTheProgramAndInTheGivenProfile(self):
+        self.assertEqual(fixture.opening_arguments(self.url, 'Work'),
+                         ['open', self.url, '--new-window', '--profile', 'Work', '--allow-hid'])
+        self.assertNotIn('--profile', fixture.opening_arguments(self.url, None))
+        # It takes the profile of the window in front.
+        self.assertNotIn('make new', fixture.creation_script(self.url, self.marker))
     def testReservedCancellationCannotDispatchAgain(self):
         source = fixture.cleanup_script(42, self.url, self.marker, True)
         self.assertNotIn('perform action "AXPress"', source)

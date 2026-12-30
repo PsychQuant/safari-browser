@@ -8,6 +8,11 @@ Examples:
 Cancel races delivery intentionally: losing that race is a failure, not evidence
 of cancellation. A timeout that never shows the chooser is skipped. No view
 preferences are changed. Reports contain only owned metadata and fixed reasons.
+
+Give --profile on a Mac whose Safari has more than one: a new window goes into the
+profile of the window in front, which can be another person's. The files are made
+below --directory. The file dialog lists the folders above the file as well, so a
+folder with very many entries, such as the temporary one, can use up the time.
 """
 import argparse
 import hashlib
@@ -159,17 +164,27 @@ end timeout
 end considering'''
 
 
+def opening_arguments(url, profile):
+    """The program opens the window: `make new document` takes the profile of the window in front."""
+    if profile:
+        return ['open', url, '--new-window', '--profile', profile, '--allow-hid']
+    return ['open', url, '--new-window', '--allow-unscoped-window']
+
+
 def creation_script(url, marker):
     identity(1, url, marker)  # Validate interpolated literals before building source.
     return f'''considering case
 with timeout of 12 seconds
  tell application "Safari"
-  make new document with properties {{URL:"{url}"}}
-  set ownIDs to {{}}
-  repeat with candidate in windows
-   if (count tabs of candidate) is 1 then
-    if URL of current tab of candidate is "{url}" then set end of ownIDs to id of candidate
-   end if
+  repeat 60 times
+   set ownIDs to {{}}
+   repeat with candidate in windows
+    if (count tabs of candidate) is 1 then
+     if URL of current tab of candidate is "{url}" then set end of ownIDs to id of candidate
+    end if
+   end repeat
+   if (count ownIDs) is not 0 then exit repeat
+   delay 0.1
   end repeat
   if (count ownIDs) is not 1 then error "created identity unknown; no retry"
   set ownID to item 1 of ownIDs
@@ -348,6 +363,9 @@ class Harness:
         try:
             before = self.clipboard()
             (self.directory / 'owned-identity.json').write_text(json.dumps({'windowID': None, 'url': self.url, 'marker': self.marker, 'creationAttempted': True}))
+            opened, _ = self.runner.run([str(self.binary), *opening_arguments(self.url, self.options.profile)], 30)
+            if opened['status'] != 'ok' or opened['exitCode'] != 0:
+                raise RuntimeError('own_window_not_opened')
             created = self.runner.native(creation_script(self.url, self.marker), 17)
             if not created.isdecimal() or int(created) <= 0:
                 raise RuntimeError('created_identity_unknown')
@@ -392,6 +410,8 @@ def main(argv=None):
     parser.add_argument('--page-event', choices=['input', 'change'], default='change')
     parser.add_argument('--after-selection', choices=['keep', 'clear', 'replace', 'url'], default='keep')
     parser.add_argument('--timeout-seconds', type=float, default=3)
+    parser.add_argument('--profile', help='The Safari profile that the windows of the test open in')
+    parser.add_argument('--directory', type=Path, default=Path.home() / 'Library' / 'Caches' / 'safari-browser-live')
     options = parser.parse_args(argv)
     if not options.live_gui:
         print(json.dumps({'status': 'skip', 'reason': 'live_gui_not_requested'})); return 77
@@ -401,7 +421,8 @@ def main(argv=None):
         parser.error('--binary must identify an existing test executable')
     if not 1 <= options.size_bytes <= 32 * 1024 * 1024 or not .001 <= options.timeout_seconds <= 10:
         parser.error('fixture size must be 1..32 MiB and timeout .001..10 seconds')
-    directory = Path(tempfile.mkdtemp(prefix='sb-native-upload-'))
+    options.directory.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix='sb-native-upload-', dir=options.directory))
     os.chmod(directory, 0o700)
     report = {'schemaVersion': 1, 'cases': [], 'artifacts': str(directory)}
     try:
