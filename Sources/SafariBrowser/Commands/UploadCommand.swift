@@ -35,7 +35,8 @@ struct UploadCommand: AsyncParsableCommand {
         name: .long,
         help: """
             Seconds before the native file dialog subprocess is terminated (default: 60). \
-            The dialog, the menu item and the check of the chosen file share this one limit.
+            The dialog, the menu item and the check of the chosen file share this one limit, \
+            and up to 3 seconds of it are kept for the clean-up.
             """
     )
     var timeout: Double = 60.0
@@ -327,6 +328,8 @@ struct UploadCommand: AsyncParsableCommand {
         The time ran out while the file dialog was being used: the file dialog of Safari may be open.
         Before another try, look at Safari and close the dialog (press Esc), or finish it by hand: press Cmd+Shift+G in it
         and paste the file's full path (starting with /). Look at the page as well: it may have the file already.
+        The dialog lists the folders above the file too, and one with very many entries can need more than the time that was
+        given: use a longer --timeout, or a copy of the file in a small folder.
 
         """
 
