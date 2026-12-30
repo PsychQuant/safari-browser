@@ -301,6 +301,8 @@ final class NativeUploadScriptTests: XCTestCase {
             // The last look says it as well, in the place of another error and of the time that is over.
             let last = try await ending(answers: [answer], sheets: ["none"], error: "stopped")
             XCTAssertEqual(last.outcome, says + "|-2700")
+            let late = try await ending(answers: ["PENDING", answer], sheets: ["none"], error: "over", number: NativeUploadScript.deadlineOver)
+            XCTAssertEqual(late.outcome, says + "|-2700")
         }
         // What the page answers is not shown: it can be any text.
         let text = try await ending(answers: ["x: execution error: SB_UPLOAD_INPUT_NOT_FOUND"], sheets: ["none"])

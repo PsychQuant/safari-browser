@@ -13,11 +13,11 @@ The native file dialog path SHALL choose the file by its URL and press no key (#
 5. When a dialog is open in the window already, the command SHALL fail before the clipboard is changed and before Safari comes to the front, with the error that names it, as every command that runs JavaScript does (`blocking-dialog-probe`)
 6. One native upload SHALL run at a time for each user. A second one SHALL fail at once, before it asks Safari for anything and before the clipboard is read
 
-When the worker runs into the time limit (`--timeout`), or stops because it sees that the time is over, what the dialog did is not known. The error SHALL be the timeout, with the number of seconds that was given; only when the last question to the page finds that the dialog was cancelled, it SHALL be that. When the check that follows sees a dialog in that window, a line of its own SHALL name it (`blocking-dialog-probe`). It can be one that the page opened in the click, an alert for example, or the file dialog itself, and that check cannot tell them apart. So the error SHALL NOT say that a dialog blocks the tab, as it does for other commands (#548). In every case stderr SHALL say that the time ran out while the file dialog was being used, that it may be open, to close it with Esc before another try, and how to finish by hand: Cmd+Shift+G in the dialog, and the full path of the file (#518). A step before the worker that runs out of time SHALL NOT say anything of a dialog. What is said when the worker ran out of time SHALL also be to look at the page before another try, because the page can have the file by then.
+When the worker runs into the time limit (`--timeout`), or stops because it sees that the time is over, what the dialog did is not known. The error SHALL be the timeout, with the number of seconds that was given; only when the last question to the page finds that the dialog was cancelled or that the page got another file, it SHALL be that, and what follows here SHALL NOT be said. When the check that follows sees a dialog in that window, a line of its own SHALL name it (`blocking-dialog-probe`). It can be one that the page opened in the click, an alert for example, or the file dialog itself, and that check cannot tell them apart. So the error SHALL NOT say that a dialog blocks the tab, as it does for other commands (#548). With the timeout stderr SHALL always say that the time ran out while the file dialog was being used, that it may be open, to close it with Esc before another try, and how to finish by hand: Cmd+Shift+G in the dialog, and the full path of the file (#518). A step before the worker that runs out of time SHALL NOT say anything of a dialog. What is said when the worker ran out of time SHALL also be to look at the page before another try, because the page can have the file by then.
 
 The page SHALL decide whether the upload worked. Before the command reports an error that came after the click, the time limit of the script included, the script SHALL go on asking the page for about a second, in the tab by its place, also while a dialog is still seen, because it can be closing; when the page got the file, the command SHALL succeed. So a dialog that closed by itself, another application in front, something new in the clipboard or another tab that the page opened SHALL NOT make a failure of a file that arrived. After the button of the dialog was pressed the script presses nothing more, and SHALL NOT look any more at which application is in front or at the clipboard.
 
-An error that came after the click, other than the timeout, SHALL say what was seen last: that the dialog may still be open, when one is seen in that window or that cannot be told, and not when none is seen; and that the page may have the file already, when the page did not say what it got and either "Paste" was pressed and the page is another one now, does not answer or shows no dialog any more, or "Paste" was not pressed and the page is another one now or does not answer, with no dialog seen. When the page says that the dialog was cancelled or that it got another file, the error SHALL say that, also in the place of the error of the check that failed or of the time that is over, and SHALL NOT say that the page may have the file.
+When the page says that the dialog was cancelled or that it got another file, the error SHALL be that and nothing more, also in the place of the error of the check that failed. Another error that came after the click, other than the timeout, SHALL say what was seen last: that the dialog may still be open, when one is seen in that window or that cannot be told, and not when none is seen; and that the page may have the file already, when the page did not say what it got and either "Paste" was pressed and the page is another one now, does not answer or a dialog is not seen any more, or "Paste" was not pressed and the page is another one now or does not answer, and a dialog is not seen. That it cannot be told whether there is a dialog counts as not seen here.
 
 A relative path SHALL be read from the working directory of the command, whichever way the file goes, and `~` at its start as the home folder: the file dialog itself would read it from the folder that it shows. `.` is dropped and `..` stays as it is written, because a folder before it can be a symbolic link. `File not found` SHALL name the whole path that was looked at, or the path as it was given when the working directory is not known (#395).
 
@@ -144,8 +144,9 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 ##### Example: nobody reads stderr any more
 
 - **GIVEN** text in the clipboard, and an upload whose stderr goes to a program that has ended
-- **WHEN** a line would be written there
+- **WHEN** a line would be written there, from the check of System Events on
 - **THEN** the line is lost, the upload goes on, and the text is in the clipboard again at the end
+- **AND** a line before that check can end the command, when nothing is in the clipboard and no dialog is open yet
 
 ##### Example: the person copied something meanwhile
 
@@ -168,7 +169,7 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 | no file yet | that cannot be told | both |
 | it is another page now, or it does not answer | no | the page may have the file already |
 | it is another page now, or it does not answer | yes, it is closing for example | both |
-| it got another file | no | nothing |
+| it got another file, or the dialog was cancelled | yes, no, or that cannot be told | nothing: the error is that |
 
 #### Scenario: A dialog is open before a native upload
 
