@@ -256,7 +256,7 @@ struct JSCommand: AsyncParsableCommand {
                     // #76: user code calling eval()/new Function() on a strict-CSP page surfaces
                     // here as a caught EvalError — append the hint.
                     throw SafariBrowserError.appleScriptFailed(
-                        "JavaScript error: \(message)\(JSWrapper.cspEvalHint(for: message) ?? "")")
+                        "JavaScript error: \(TerminalText.visible(message))\(JSWrapper.cspEvalHint(for: message) ?? "")")
                 case .stored(let slot, let length):
                     codeRuns = true
                     do {
@@ -633,6 +633,6 @@ struct JSCommand: AsyncParsableCommand {
     ) async throws {
         let raw = try await SafariBridge.doJavaScript(slot.errorScript, following: &target, firstMatch: firstMatch)
         guard let errMsg = ResultSlot.parseError(raw) else { return }
-        throw SafariBrowserError.appleScriptFailed("JavaScript error: \(errMsg)\(JSWrapper.cspEvalHint(for: errMsg) ?? "")")
+        throw SafariBrowserError.appleScriptFailed("JavaScript error: \(TerminalText.visible(errMsg))\(JSWrapper.cspEvalHint(for: errMsg) ?? "")")
     }
 }

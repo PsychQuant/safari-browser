@@ -64,7 +64,7 @@ extension ScriptInterpreter {
             } catch let error as ScriptDispatchError {   // the same at every try
                 return "`\(check.js)` could not be asked: \(error.message)"
             } catch {   // the page can be on its way to another one
-                seen = "failed: \(quoted((error as? LocalizedError)?.errorDescription ?? "\(error)"))"
+                seen = "failed: \(quoted((error as? LocalizedError)?.errorDescription ?? "\(error)", isAnError: true))"
             }
             if ContinuousClock.now >= deadline {
                 return (check.within > 0 ? "after \(check.within) ms " : "") + "`\(check.js)` \(seen), and not \(quoted(expected))"
@@ -73,5 +73,6 @@ extension ScriptInterpreter {
         }
     }
 
-    private func quoted(_ text: String) -> String { "\"" + TerminalText.escaped(redact(text), limit: 200) + "\"" }
+    /// In an error the text of the page is escaped already (#581): a backslash of it stays one.
+    private func quoted(_ text: String, isAnError: Bool = false) -> String { "\"" + TerminalText.escaped(redact(text), limit: 200, keepsBackslashes: isAnError) + "\"" }
 }

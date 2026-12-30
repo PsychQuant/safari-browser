@@ -81,7 +81,7 @@ final class UploadFrameTests: XCTestCase, @unchecked Sendable {
         for (frame, expected) in [
             ("#gone", UploadFrameFailure.frameNotFound("#gone")),
             ("iframe", .severalFrames("iframe", 2)),
-            ("div", .notAFrame("div", "DIV")),
+            ("div", .notAFrame("div", "div")),
             ("#svg", .notAFrame("#svg", "iframe")),
             ("#foreign", .frameNotReadable("#foreign")),
             ("#refusing", .frameNotReadable("#refusing")),

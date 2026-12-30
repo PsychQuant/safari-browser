@@ -697,6 +697,50 @@ final class NamedScriptTests: XCTestCase {
         }
     }
 
+    /// What a page threw, and the text of a dialog, are shown with escapes in the place of control characters (#581).
+    // spectra-scenario: script-library / Secrets / a secret with a control character in an error
+    func testASecretIsFoundWhereItsControlCharactersAreEscaped() throws {
+        for secret in ["a\u{1B}b\"c", "tab\there\\n", "two\n\"lines\"", "sep\u{2028}\"x", "turn\u{202E}'s", "a'b\u{1B}\"c", "\u{301}a\u{1B}b\"", "\u{9B}1m\\", "a\\\u{1B}b"] {
+            let secrets = ScriptSecrets([secret])
+            func json(_ text: String) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: text, options: .fragmentsAllowed), as: UTF8.self) }
+            for show in [TerminalText.visible, { TerminalText.escaped($0) }, UploadFrame.oneLine] as [(String) -> String] {
+                for (text, wanted) in [("[" + secret + "]", "[(secret)]"), (try json(secret), "\"(secret)\""), (try json(json(secret)), #""\"(secret)\"""#), (secret.singleQuotedForShell, "'(secret)'")] {
+                    XCTAssertEqual(secrets.redacted(show(text)), show(wanted), "\(secret.debugDescription): \(show(text))")
+                }
+            }
+        }
+        // The dialog has one space for several, also in the JSON of the secret.
+        let folded = ScriptSecrets(["alpha  beta\n\"gamma"]).redacted(TerminalText.escaped(#""alpha beta\n\"gamma""#))
+        XCTAssertEqual(folded, #"\"(secret)\""#)
+        // The message of a step has no spaces at its ends, and lost them after the escapes were written.
+        for secret in ["key\t ", "\talpha ", "vault\u{C} ", "end\u{2028} "] {
+            let message = TerminalText.visible("JavaScript error: " + secret).trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertEqual(ScriptSecrets([secret]).redacted(message), "JavaScript error: (secret)", message)
+        }
+        // Only what is shown has these forms: a word of a step that looks like one is not the secret.
+        XCTAssertFalse(ScriptSecrets(["a\u{1B}b"]).isIn(#"a\u{1B}b"#))
+    }
+
+    /// What one form takes is still there for the others.
+    // spectra-scenario: script-library / Secrets / forms that overlap
+    func testFormsThatOverlapLeaveNoPartOfASecret() {
+        for (secrets, text, wanted) in [(["\u{1B}alpha\\"], TerminalText.visible("\u{1B}alpha\\\u{1B}alpha\\"), "(secret)"),
+                                        (["a\tTOKENa"], #"a\tTOKENa\u{9}TOKENa"#, "(secret)"), (["x\tvaultx\\t"], TerminalText.visible("x\\tvaultx\tvaultx\\t"), "(secret)"),
+                                        (["x\u{1B}p", "p4ssw0d"], #"[x\u{1B}p4ssw0d]"#, "[(secret)]"), (["abab"], "xababab-abab", "x(secret)-(secret)"), (["ab"], "ababc", "(secret)(secret)c"), (["ab", "b"], "ab b", "(secret) (secret)")] {
+            XCTAssertEqual(ScriptSecrets(secrets).redacted(text), wanted, "\(secrets) \(text)")
+        }
+        // As from a process of its own, and from a page that gives a long row back.
+        final class Sink: @unchecked Sendable { var all: [String] = []; func add(_ text: String) { all.append(text) } }
+        let sink = Sink()
+        ScriptSecrets(["a\u{1B}b"]).writer { sink.add($0) }(#"JavaScript error: a\u{1B}b"#)
+        XCTAssertEqual(sink.all, ["JavaScript error: (secret)"])
+        let many = ScriptSecrets((16..<48).map { String(repeating: "a", count: $0) })
+        XCTAssertEqual(many.redacted("b" + String(repeating: "a", count: 300_000) + "b"), "b(secret)b")
+        XCTAssertEqual(ScriptSecrets(["ab", "ba"]).redacted(String(repeating: "ab", count: 200_000) + "c"), "(secret)c")
+        XCTAssertEqual(ScriptSecrets(["ab"]).redacted("éab"), "é(secret)")
+        XCTAssertEqual(ScriptSecrets(["pa?s", "s#x"]).redactedInAddress("https://a.example/pa?s#x/y"), "https://a.example/(secret)?/y")
+    }
+
     // spectra-scenario: script-exec / unknown key is rejected / a check with a key that it does not have
     func testACheckThatCannotWorkIsRefusedAndAScriptWithOneRunsStepByStep() throws {
         for (check, word) in [(#""before": {"js": "1"}"#, "equals"), (#""before": {"js": "1", "equals": "1", "within": 5}"#, "within"),

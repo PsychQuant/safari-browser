@@ -31,7 +31,7 @@ extension UploadFrameFailure: LocalizedError, CustomStringConvertible {
         case .severalFrames(let frame, let count):
             return "--frame \(frame) matches \(count) elements. Give a selector that matches one frame."
         case .notAFrame(let frame, let tag):
-            return "--frame \(frame) matches <\(tag.lowercased())>, not a frame."
+            return "--frame \(frame) matches <\(tag)>, not a frame."
         case .frameNotReadable(let frame):
             return """
                 The page may not read the content of the frame \(frame). It shows a page of another origin, or it is still loading.
@@ -201,7 +201,7 @@ struct UploadFrame {
         return data
     }
 
-    /// Text of a page or a file name for a line of output: control characters and line ends are written as `\u{…}`.
+    /// A selector or a file name for a line of output: control characters and line ends are written as `\u{…}`.
     /// Backslashes directly before such a sequence, or before a `u{` of the text itself, are doubled, so that no two
     /// texts print the same. Any other backslash stays as it is, the one in a CSS selector for example.
     static func oneLine(_ text: String) -> String {
@@ -220,8 +220,9 @@ struct UploadFrame {
 
     /// Turns a script's answer into the error it names; `OK` is no error.
     private func check(_ answer: String) throws {
-        let parts = answer.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-        let detail = Self.oneLine(parts.count > 1 ? parts[1] : "")
+        // By its bytes: an accent behind the colon makes one character with it.
+        let parts = answer.utf8.split(separator: UInt8(ascii: ":"), maxSplits: 1, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+        let detail = TerminalText.visible(parts.count > 1 ? parts[1] : "")
         let selector = Self.oneLine(selector), frame = Self.oneLine(frame)
         switch parts[0] {
         case "OK": return
@@ -229,7 +230,7 @@ struct UploadFrame {
         case "BAD_FIELD": throw UploadFrameFailure.badSelector(selector)
         case "NO_FRAME": throw UploadFrameFailure.frameNotFound(frame)
         case "FRAMES": throw UploadFrameFailure.severalFrames(frame, Int(detail) ?? 0)
-        case "NOT_FRAME": throw UploadFrameFailure.notAFrame(frame, detail)
+        case "NOT_FRAME": throw UploadFrameFailure.notAFrame(frame, TerminalText.visible((parts.count > 1 ? parts[1] : "").lowercased()))
         case "NOT_READABLE": throw UploadFrameFailure.frameNotReadable(frame)
         case "NO_FIELD": throw UploadFrameFailure.fieldNotFound(selector, frame: frame)
         case "FIELDS": throw UploadFrameFailure.severalFields(selector, Int(detail) ?? 0, frame: frame)
@@ -239,7 +240,7 @@ struct UploadFrame {
         case "GONE": throw UploadFrameFailure.pageReplaced
         case "INCOMPLETE": throw UploadFrameFailure.incomplete
         case "": throw SafariBrowserError.appleScriptFailed("JS file injection failed: the page did not answer")
-        default: throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(Self.oneLine(answer))")
+        default: throw SafariBrowserError.appleScriptFailed("JS file injection failed: \(TerminalText.visible(answer))")
         }
     }
 }

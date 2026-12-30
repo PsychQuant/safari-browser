@@ -2359,9 +2359,9 @@ enum SafariBridge {
                 }
                 if let range = errorText.range(of: "HTTP:"),
                    let code = Int(errorText[range.upperBound...].prefix(while: { $0.isNumber })) {
-                    throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: code, reason: errorText)
+                    throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: code, reason: TerminalText.visible(errorText))
                 }
-                throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil, reason: errorText)
+                throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil, reason: TerminalText.visible(errorText))
             }
 
             // Soft warn if over 5 MB
@@ -3299,8 +3299,10 @@ enum SafariBridge {
         var isSilent = false
         /// What `body` answered, or nil from a page that is not the marked one, or that says nothing.
         func answer(in reply: String) throws -> String? {
-            if reply.hasPrefix("HERE") { return String(reply.dropFirst("HERE".count)) }
-            if reply.hasPrefix("FAILED") { throw SafariBrowserError.appleScriptFailed("JavaScript error: \(reply.dropFirst("FAILED".count))") }
+            // By its bytes: an accent at the beginning of the text makes one character with the last letter of the word.
+            func text(behind word: String) -> String? { reply.utf8.starts(with: word.utf8) ? String(decoding: reply.utf8.dropFirst(word.utf8.count), as: UTF8.self) : nil }
+            if let answer = text(behind: "HERE") { return answer }
+            if let error = text(behind: "FAILED") { throw SafariBrowserError.appleScriptFailed("JavaScript error: \(TerminalText.visible(error))") }
             if reply != "ELSEWHERE" { isSilent = true }
             return nil
         }
@@ -4970,9 +4972,7 @@ enum SafariBridge {
             // Still ambiguous: same bounds AND same (or unreadable) title.
             // Fail closed — a wrong window here is a screenshot of somebody
             // else's screen.
-            let titles = boundsMatches
-                .map { $0.title.isEmpty ? "(untitled)" : $0.title }
-                .joined(separator: " | ")
+            let titles = shownTitles(boundsMatches.map(\.title))
             throw SafariBrowserError.windowIdentityAmbiguous(
                 reason: "\(boundsMatches.count) Safari windows share bounds {\(asX),\(asY),\(asX + asW),\(asY + asH)}"
                     + " and could not be separated by title (titles: \(titles))"
@@ -4981,6 +4981,11 @@ enum SafariBridge {
 
         // Zero bounds match → AS and AX disagree. Fail loudly.
         throw SafariBrowserError.noSafariWindow
+    }
+
+    /// The titles of windows for an error. A title is a text of the page (#581).
+    static func shownTitles(_ titles: [String]) -> String {
+        titles.map { $0.isEmpty ? "(untitled)" : TerminalText.visible($0) }.joined(separator: " | ")
     }
 
     /// #23 verify R7→R9: AX-based front-window resolver with strict

@@ -7,8 +7,9 @@ struct ScriptSecrets: Sendable {
     static let mark = "(secret)"
     private let forms: [String]
     /// The same, the text of a dialog, which is shown on one line with one space for each run of them, and a word in the
-    /// single quotes of the shell, as `find` quotes what it searched for (#570). They are taken out of what is written, and
-    /// make no word of a step a secret: `a b` is not the secret `a  b`.
+    /// single quotes of the shell, as `find` quotes what it searched for (#570). All of them also with escapes in the place of
+    /// control characters, as an error shows a text of a page (#581). They are taken out of what is written, and make no word
+    /// of a step a secret: `a b` is not the secret `a  b`.
     private let shown: [String]
     /// The parameters that the values belong to, where there are some.
     private let named: [String: String]
@@ -19,7 +20,10 @@ struct ScriptSecrets: Sendable {
         self.named = named
         forms = Self.written(values.flatMap(Self.asGivenBack))
         let all = Self.written(values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] })
-        shown = Self.longestFirst(all + all.map(\.escapedForSingleQuotes))
+        let written = all + all.map(\.escapedForSingleQuotes), texts = written + written.map(BlockingDialogWarning.oneLine)
+        let escaped = texts.map(TerminalText.visible) + texts.map(UploadFrame.oneLine) + texts.map { TerminalText.escaped($0) }
+        // The message of a step loses the spaces at its ends after that.
+        shown = Self.longestFirst(texts + escaped + escaped.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
     }
 
     /// The steps write a slash of a string as `\/`, `JSON.stringify` of a page does not. Twice: a page can answer with the
@@ -48,7 +52,7 @@ struct ScriptSecrets: Sendable {
     private static func literal(_ value: String, _ options: JSONEncoder.OutputFormatting) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = options
-        return (try? encoder.encode(value)).map { String(String(decoding: $0, as: UTF8.self).dropFirst().dropLast()) } ?? value
+        return (try? encoder.encode(value)).map { String(decoding: $0.dropFirst().dropLast(), as: UTF8.self) } ?? value
     }
 
     var isEmpty: Bool { forms.isEmpty }
@@ -67,17 +71,44 @@ struct ScriptSecrets: Sendable {
         { sink(redacted($0)) }
     }
 
-    func redacted(_ text: String) -> String {
-        shown.reduce(text) { $0.replacingOccurrences(of: $1, with: Self.mark, options: .literal) }
+    func redacted(_ text: String) -> String { replaced(text) { _ in Self.mark } }
+
+    /// All places are looked for in the text as it is, and those that overlap are one: when one form was taken out after the
+    /// other, the first could take the beginning of the next, and the rest of that one stayed (#581).
+    private func replaced(_ text: String, with mark: (ArraySlice<UInt8>) -> String) -> String {
+        guard !shown.isEmpty else { return text }
+        let bytes = Array(text.utf8)
+        // For each place the length of the longest form that begins there. A list of the places can be far longer than the text.
+        var lengths: [UInt32] = []
+        bytes.withUnsafeBytes { whole in
+            guard let start = whole.baseAddress else { return }
+            for form in shown {
+                let form = Array(form.utf8)
+                var at = 0
+                while at < whole.count, let found = memmem(start + at, whole.count - at, form, form.count) {
+                    if lengths.isEmpty { lengths = .init(repeating: 0, count: whole.count) }
+                    let first = UnsafeRawPointer(found) - start
+                    lengths[first] = max(lengths[first], UInt32(clamping: form.count))
+                    at = first + 1
+                }
+            }
+        }
+        guard !lengths.isEmpty else { return text }
+        var out: [UInt8] = [], at = 0
+        while at < bytes.count {
+            guard lengths[at] > 0 else { out.append(bytes[at]); at += 1; continue }
+            let first = at
+            var end = at
+            repeat { end = max(end, at + Int(lengths[at])); at += 1 } while at < end
+            out += Array(mark(bytes[first..<end]).utf8)
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     /// An address is shown up to its first `?` or `#`. When that is in a secret, the text without the secret has to have it
     /// still, or what stands behind it would be shown.
     func redactedInAddress(_ address: String) -> String {
-        shown.reduce(address) { text, form in
-            let end = form.unicodeScalars.first { $0 == "?" || $0 == "#" }.map { String($0) } ?? ""
-            return text.replacingOccurrences(of: form, with: Self.mark + end, options: .literal)
-        }
+        replaced(address) { secret in Self.mark + (secret.first { $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") }.map { String(UnicodeScalar($0)) } ?? "") }
     }
 
     func redacted(_ results: [StepResult]) -> [StepResult] {
