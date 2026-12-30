@@ -8,7 +8,7 @@ enum NativeUploadScript {
     /// to leave time to clean up; for the caller both are the same timeout.
     static let deadlineOver = 9004
     /// Added to an error that comes after the file field was clicked. A timeout has words of its own.
-    /// Added when the file was pasted, no dialog is seen any more, and the page did not say what it got.
+    /// Added when a file can have reached the page and the page did not say what it got.
     static let pageMayHaveTheFile = ". The page may have the file already: look at it before another try"
     static let dialogMayBeOpen = ". The file dialog of Safari may still be open: press Esc in it before another try"
 
@@ -580,13 +580,14 @@ enum NativeUploadScript {
             if lastLook is "OK" then my waitForUploadSheetToClose()
             my cleanupUploadPage()
             if lastLook is "OK" then return "OK"
-            -- What the check that failed saw was the dialog going away.
-            if lastLook is "CANCELLED" then my refuseUploadResult(lastLook)
+            -- What the check that failed saw was the dialog going away: what the page says of it is the better error.
+            if lastLook is "CANCELLED" or lastLook starts with "MISMATCH" then my refuseUploadResult(lastLook)
             if uploadOpened and uploadErrorNumber is not \(deadlineOver) then
                 set sheetState to my uploadSheetState()
                 -- Only for what is not known. A page that is gone says nothing any more, also while its dialog is still
-                -- closing, and the person can have chosen the file by hand before Paste.
-                if not uploadResultKnown and (lastLook is "OWNER_CHANGED" or (uploadPasted and (lastLook is in {"INVALID_RECEIPT", "UNKNOWN"} or (lastLook is "PENDING" and sheetState is not "open")))) then set uploadError to uploadError & "\(pageMayHaveTheFile)"
+                -- closing. Before Paste the person can have chosen the file by hand, and then the dialog is gone.
+                set pageIsSilent to lastLook is in {"OWNER_CHANGED", "INVALID_RECEIPT", "UNKNOWN"}
+                if not uploadResultKnown and ((pageIsSilent and (uploadPasted or sheetState is not "open")) or (uploadPasted and lastLook is "PENDING" and sheetState is not "open")) then set uploadError to uploadError & "\(pageMayHaveTheFile)"
                 if sheetState is not "none" then set uploadError to uploadError & "\(dialogMayBeOpen)"
             end if
             error uploadError number uploadErrorNumber

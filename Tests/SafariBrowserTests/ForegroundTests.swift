@@ -308,7 +308,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             // showScript 3, openURL without a window 1, new tab 4, new window 2, tab N 1, the file dialog 1, and
             // `make new document` 3: without a window, and in
             // `--new-window`, which puts the first window back. Calls: focusExistingTab, which only `--foreground` runs, 2
-            // and 1 for a new tab; showScript for `open` and for `tab N`; and the functions themselves, 4, and the one that types a path into a file dialog, 1. A value that is
+            // and 1 for a new tab; showScript for `open` and for `tab N`; and the functions themselves, 4. A value that is
             // handed on counts too, because it can be `true`: 5 for a new tab or window
             "SafariBridge.swift": 28,
             // A tab that is shown only when it is not yet, for the page that is open already and for the native commands 1;

@@ -33,11 +33,6 @@ enum FileDialogDiagnostics {
         if let context = DaemonRequestContext.current {
             return { context.emit($0) }
         }
-        return { say($0) }
-    }
-
-    /// `FileHandle.write(_:)` ends the process when nobody reads any more, and the clipboard has to go back first.
-    static func say(_ text: String, on handle: FileHandle = .standardError) {
-        try? handle.write(contentsOf: Data(text.utf8))
+        return { StandardError.say($0) }
     }
 }

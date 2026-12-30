@@ -344,14 +344,15 @@ struct UploadCommand: AsyncParsableCommand {
         runRequest: @MainActor (NativeUploadRequest) async throws -> Void = { try await Self.fileDialog.run($0) },
         warn: (String) -> Void = Self.warnOnStderr
     ) async throws {
+        // Whoever reads stderr can be gone (`exec` that was ended, `| head -1`). Then a line is lost (`StandardError`), and
+        // neither the upload nor the clipboard.
+        let onBrokenPipe = signal(SIGPIPE, SIG_IGN)
+        defer { signal(SIGPIPE, onBrokenPipe) }
         // #20: probe System Events first. A silent hang inside the dialog's script is the worst failure
         // mode of this command, and System Events being down is by far the most common cause.
         try await ensureLive()
         // Before the clipboard changes and before the dialog opens: both are interference.
         warn(Self.nativeInterferenceWarning)
-        // Whoever reads stderr can be gone (`exec` that was ended, `| head -1`). Then a line is lost, and not the clipboard.
-        let onBrokenPipe = signal(SIGPIPE, SIG_IGN)
-        defer { signal(SIGPIPE, onBrokenPipe) }
         let clipboard = try FileURLClipboard(fileURL: file.url, turn: turn)
         let failure: (any Error)?
         do {
@@ -419,7 +420,7 @@ struct UploadCommand: AsyncParsableCommand {
     }
     @TaskLocal static var fileDialog = FileDialog.standard(inATest: NSClassFromString("XCTestCase") != nil)
 
-    static let warnOnStderr: @Sendable (String) -> Void = { FileDialogDiagnostics.say($0) }
+    static let warnOnStderr: @Sendable (String) -> Void = { StandardError.say($0) }
 
     // MARK: - JS DataTransfer (--js flag)
 

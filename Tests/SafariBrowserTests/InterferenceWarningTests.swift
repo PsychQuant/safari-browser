@@ -190,16 +190,17 @@ final class InterferenceWarningTests: XCTestCase {
         defer { signal(SIGPIPE, before) }
         let (file, board) = try fixture()
         defer { clean(file, board) }
-        let held = LockedFlag()
-        let run = try await NativeUploadRun.of(file: file, board: board, worker: { _ in held.set(ignored()) })
+        let held = LockedFlag(), first = LockedFlag()
+        let run = try await NativeUploadRun.of(file: file, board: board, prepare: { first.set(ignored()) }, worker: { _ in held.set(ignored()) })
         XCTAssertNil(run.error)
         XCTAssertTrue(held.value, "the signal would end the command while the clipboard holds the file")
+        XCTAssertTrue(first.value, "the first lines come before the clipboard is taken")
         XCTAssertFalse(ignored(), "and afterwards it is as before")
         // The write itself fails without ending the process.
         let pipe = Pipe()
         XCTAssertEqual(fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1), 0)
         try pipe.fileHandleForReading.close()
-        FileDialogDiagnostics.say("a line\n", on: pipe.fileHandleForWriting)
+        StandardError.say("a line\n", on: pipe.fileHandleForWriting)
     }
 
     /// A selector that the worker would refuse is a usage error, before the clipboard is touched.

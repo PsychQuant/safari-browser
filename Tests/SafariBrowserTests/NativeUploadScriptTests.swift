@@ -269,7 +269,6 @@ final class NativeUploadScriptTests: XCTestCase {
         let dialog = NativeUploadScript.dialogMayBeOpen, page = NativeUploadScript.pageMayHaveTheFile
         for (answers, sheets, says) in [(["PENDING"], ["open"], dialog), (["PENDING"], ["none"], page), (["PENDING"], ["unknown"], page + dialog),
                                         (["GONE"], ["none"], page), (["OWNER_CHANGED"], ["none"], page), (["OWNER_CHANGED"], ["open"], page + dialog), (["GONE"], ["open"], page + dialog), (["PENDING", "OWNER_CHANGED"], ["open"], page + dialog),
-                                        (["MISMATCH_NAME"], ["none"], ""),
                                         (["a text of the page"], ["none"], page)] {
             let end = try await ending(answers: answers, sheets: sheets, error: "stopped")
             XCTAssertEqual(end.outcome, "stopped\(says)|-2700", "\(answers) \(sheets)")
@@ -287,6 +286,11 @@ final class NativeUploadScriptTests: XCTestCase {
         // Chosen by hand before Paste, and the page left with it.
         let left = try await ending(answers: ["OWNER_CHANGED"], sheets: ["none"], error: "stopped", pasted: false)
         XCTAssertEqual(left.outcome, "stopped\(page)|-2700")
+        let closed = try await ending(answers: ["GONE"], sheets: ["none"], error: "stopped", pasted: false)
+        XCTAssertEqual(closed.outcome, "stopped\(page)|-2700")
+        // With the dialog still there, nothing was chosen in it.
+        let waiting = try await ending(answers: ["OWNER_CHANGED"], sheets: ["open"], error: "stopped", pasted: false)
+        XCTAssertEqual(waiting.outcome, "stopped\(dialog)|-2700")
         // What became of the file is known: a page that leaves after that adds nothing.
         for (answer, says) in [("MISMATCH_NAME", "Native upload selected file verification failed: the page got another file (MISMATCH_NAME)"),
                                ("CANCELLED", "The file dialog closed and the page got no new file: it was cancelled, or the field holds this file already")] {
@@ -294,6 +298,9 @@ final class NativeUploadScriptTests: XCTestCase {
                 let known = try await ending(answers: [answer, gone], sheets: ["none"])
                 XCTAssertEqual(known.outcome, says + "|-2700", gone)
             }
+            // The last look says it as well, in the place of another error and of the time that is over.
+            let last = try await ending(answers: [answer], sheets: ["none"], error: "stopped")
+            XCTAssertEqual(last.outcome, says + "|-2700")
         }
         // What the page answers is not shown: it can be any text.
         let text = try await ending(answers: ["x: execution error: SB_UPLOAD_INPUT_NOT_FOUND"], sheets: ["none"])

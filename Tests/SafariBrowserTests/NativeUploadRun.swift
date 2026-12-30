@@ -61,9 +61,9 @@ final class NativeUploadRun: @unchecked Sendable {
     /// The same for one field, without a command line.
     @MainActor
     static func of(_ selector: String = "#file", timeout: Double = 4, file: URL, board: NSPasteboard, plan: UploadCommand.NativeUploadPlan = plan(),
-                   warned: @MainActor (String) -> Void = { _ in },
+                   prepare: @MainActor () async throws -> Void = {}, warned: @MainActor (String) -> Void = { _ in },
                    worker: @MainActor (NativeUploadRequest) async throws -> Void = { _ in }) async throws -> NativeUploadRun {
         await of(try UploadCommand.parse(["--native", selector, file.path, "--timeout", String(timeout)]), plan,
-                 file: file, board: board, warned: warned, worker: worker)
+                 file: file, board: board, prepare: prepare, warned: warned, worker: worker)
     }
 }

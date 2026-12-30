@@ -339,7 +339,7 @@ enum SafariBridge {
         let line = text + "\n"
         if let warnWriter { warnWriter(line) }
         else if let context = DaemonRequestContext.current { context.emit(line) }
-        else { FileHandle.standardError.write(Data(line.utf8)) }
+        else { StandardError.say(line) }
     }
 
     /// #354: the current position of the window whose id `pinWindowAtStart` read. A window that is gone is the
@@ -5905,11 +5905,11 @@ enum SafariBridge {
         // Events. This violates the "don't interrupt unrelated automation"
         // spirit of the non-interference spec unless we explicitly name the
         // side effect, so the user at least sees what's happening.
-        FileHandle.standardError.write(Data("""
+        StandardError.say("""
             ⚠️  Restarting System Events. This will interrupt any other active
                System Events automation (Keyboard Maestro, Alfred, Shortcuts, etc.).
 
-            """.utf8))
+            """)
 
         // killall is best effort — if System Events is already dead, it will
         // exit non-zero and runShell will throw. We want to continue regardless.
@@ -5935,24 +5935,20 @@ enum SafariBridge {
         let waitingMessage = Task.detached {
             try? await Task.sleep(nanoseconds: 500_000_000)
             if Task.isCancelled { return }
-            FileHandle.standardError.write(
-                Data("⏳ Waiting for System Events...\n".utf8)
-            )
+            StandardError.say("⏳ Waiting for System Events...\n")
         }
         try await MCPInvocationContext.finishingAuxiliary(waitingMessage) {
             do {
                 try await probeSystemEvents()
                 return
             } catch {
-                FileHandle.standardError.write(
-                    Data("⚠️  System Events not responding, attempting restart...\n".utf8)
-                )
+                StandardError.say("⚠️  System Events not responding, attempting restart...\n")
             }
 
             // #20 F6: restartSystemEvents now throws, so the underlying error is
             // propagated directly. No redundant third probe.
             try await restartSystemEvents()
-            FileHandle.standardError.write(Data("✓ System Events recovered\n".utf8))
+            StandardError.say("✓ System Events recovered\n")
         }
     }
 
@@ -6134,7 +6130,7 @@ enum SafariBridge {
                 )
             },
             warnWriter: { msg in
-                FileHandle.standardError.write(Data(msg.utf8))
+                StandardError.say(msg)
             }
         )
     }
@@ -6185,7 +6181,7 @@ enum SafariBridge {
                 )
             },
             warnWriter: warnWriter ?? { msg in
-                FileHandle.standardError.write(Data(msg.utf8))
+                StandardError.say(msg)
             }
         )
     }
