@@ -4,6 +4,7 @@ safari.check
 safari.click
 safari.close
 safari.cloud-tabs
+safari.config
 safari.console
 safari.cookies.clear
 safari.cookies.get

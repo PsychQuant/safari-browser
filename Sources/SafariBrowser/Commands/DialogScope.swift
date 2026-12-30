@@ -19,8 +19,14 @@ struct DialogScopeOptions: ParsableArguments {
     @Option(name: .long, help: "Look only at the N-th window from the front (with --profile: of that profile)")
     var window: Int?
 
-    @Option(name: .long, help: "Look only at the windows of this Safari profile")
-    var profile: String?
+    @Option(name: .customLong("profile"), help: "Look only at the windows of this Safari profile (default: the one that `safari-browser config` shows)")
+    var profileFlag: String?
+
+    /// The flag, else the preferred profile (#554).
+    var profile: String? {
+        get { profileFlag ?? PreferredProfile.current?.name }
+        set { profileFlag = newValue }
+    }
 
     func validate() throws {
         if let windowID, windowID <= 0 {
@@ -28,7 +34,8 @@ struct DialogScopeOptions: ParsableArguments {
         }
         if let window, window <= 0 { throw ValidationError("--window must be a positive number") }
         if windowID != nil, window != nil { throw ValidationError("--window-id and --window exclude each other") }
-        if let profile, profile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if profileFlag == nil { try PreferredProfile.requireUsable() }
+        if let profile = profileFlag, profile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || profile.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
             throw ValidationError("--profile needs the name of a profile, without control characters")
         }

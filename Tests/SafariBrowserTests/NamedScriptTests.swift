@@ -61,6 +61,8 @@ final class NamedScriptTests: XCTestCase {
         private(set) var steps: [[String]] = [], osascript: [(arguments: [String], input: String)] = [], notes: [String] = []
         /// Whether the process of each step keeps away from the daemon.
         private(set) var avoided: [Bool] = []
+        /// The profile that the process of each step is handed (#554).
+        private(set) var profiles: [String] = []
         /// How long each script for `osascript` may take, as its caller said.
         private(set) var limits: [TimeInterval?] = []
         var answer: ([String]) -> String = { _ in "" }
@@ -72,7 +74,7 @@ final class NamedScriptTests: XCTestCase {
         func run(_ name: String, _ options: [String], in library: ScriptLibrary, environment: [String: String] = [:]) async throws -> (output: String, stopped: Bool) {
             let processes = ScriptProcesses(
                 step: { [self] _, arguments, note in
-                    steps.append(arguments); avoided.append(CommandDispatch.avoidsDaemon)
+                    steps.append(arguments); avoided.append(CommandDispatch.avoidsDaemon); profiles.append(PreferredProfile.variables[PreferredProfile.key] ?? "?")
                     if !stderr.isEmpty { note(stderr) }
                     if fails(arguments) { throw SafariBrowserError.appleScriptFailed("it failed") }
                     return answer(arguments).trimmingCharacters(in: .newlines)   // as `CommandDispatch.runSubprocess` does
@@ -100,6 +102,27 @@ final class NamedScriptTests: XCTestCase {
     }
 
     private func message(_ error: any Error) -> String { (error as? LocalizedError)?.errorDescription ?? "\(error)" }
+
+    // spectra-scenario: preferred-profile / A script keeps to one profile / the steps that name a tab
+    func testAStepKeepsToThePreferredProfile() async throws {
+        try write("two", ##"[{"cmd": "click", "args": ["#a", "--url", "b"]}, {"cmd": "click", "args": ["#c", "--url", "d", "--profile", "Home"]}]"##, to: project)
+        let machine = Machine()
+        _ = try await PreferredProfile.$setting.withValue(.named(.init(name: "Work", source: .environment))) { try await machine.run("two", [], in: library()) }
+        XCTAssertEqual(machine.steps, [["click", "#a", "--url", "b"], ["click", "#c", "--url", "d", "--profile", "Home"]])
+        XCTAssertEqual(machine.profiles, ["Work", "Work"])
+        let given = Machine()
+        _ = try await PreferredProfile.$setting.withValue(.named(.init(name: "Work", source: .environment))) { try await given.run("two", ["--profile", "Home"], in: library()) }
+        XCTAssertEqual(given.profiles, ["Home", "Home"], "the profile of the run")
+        // A step with a secret runs in this process, and keeps to it as well.
+        try write("key", ##"{"params": {"p": {"secret": true}}, "steps": [{"cmd": "fill", "args": ["#a", "$p", "--window", "1"]}]}"##, to: project)
+        for (options, window) in [([], "window id 5822"), (["--profile", "Home"], "window id 4711")] {
+            let machine = Machine()
+            _ = try await PreferredProfile.$setting.withValue(.named(.init(name: "Work", source: .environment))) {
+                try await machine.run("key", ["--arg-env", "p=KEY"] + options, in: library(), environment: ["KEY": "hunter22"])
+            }
+            XCTAssertTrue(machine.osascript.contains { $0.input.contains(window) }, "\(options) \(machine.osascript.map(\.input))")
+        }
+    }
 
     // MARK: Where scripts are
 
