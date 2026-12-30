@@ -29,6 +29,27 @@ final class NativeUploadWebKitTests: XCTestCase {
             XCTAssertEqual(result["trusted"] as? Bool, true)
         }
     }
+
+    /// WebKit says so when a dialog closes without a new file, also when the file is the one that the field holds.
+    // spectra-scenario: file-upload / The file dialog is cancelled
+    func testAClosedDialogWithoutANewFileIsSaid() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(".upload-cancel-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("owned.txt")
+        try Data("owned fixture".utf8).write(to: file)
+        let chosen = try NativeUploadFile(path: file.path)
+        for holdsIt in [false, true] {
+            let probe = UploadWebKitMetadataProbe(file: file, size: chosen.size, milliseconds: chosen.modificationTimeMilliseconds, holdsIt: holdsIt, cancels: !holdsIt)
+            let text = try await probe.run()
+            let result = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            XCTAssertEqual(result["verdict"] as? String, "CANCELLED", "the field holds it: \(holdsIt): \(text)")
+            XCTAssertEqual(result["trusted"] as? Bool, true)
+        }
+    }
+
+    // spectra-scenario: file-upload / Application consumes the selected file immediately
+    // spectra-scenario: file-upload / Input event precedes change
     func testPageConsumptionAfterTrustedDelivery() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(".upload-consumption-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -73,6 +94,7 @@ final class NativeUploadWebKitTests: XCTestCase {
     /// DOM event has no immutable FileList payload. An earlier page listener can
     /// replace the real list before our observer. Native AX path authorization is
     /// independent; the receipt only binds metadata visible to this observer.
+    // spectra-scenario: file-upload / Earlier capture listener replaces the genuine FileList
     func testReceiptObservesFileListAfterEarlierCaptureListener() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(".upload-prior-capture-" + UUID().uuidString)
@@ -115,12 +137,16 @@ private final class UploadWebKitMetadataProbe: NSObject, WKUIDelegate, WKNavigat
     private let pageEvent: String
     private let afterInitialization: String
     private let beforeInitialization: String
+    /// The field got the file before the upload begins.
+    private let holdsIt: Bool
+    private let cancels: Bool
     private let nonce = UUID().uuidString
     let receiptToken = "SB_UPLOAD_RECEIPT:" + UUID().uuidString
     private var webView: WKWebView?
     private var continuation: CheckedContinuation<String, Error>?
 
-    init(file: URL, size: Int64, milliseconds: Int64, afterSelection: String = "", pageEvent: String = "change", afterInitialization: String = "", beforeInitialization: String = "") {
+    init(file: URL, size: Int64, milliseconds: Int64, afterSelection: String = "", pageEvent: String = "change", afterInitialization: String = "", beforeInitialization: String = "", holdsIt: Bool = false, cancels: Bool = false) {
+        self.holdsIt = holdsIt; self.cancels = cancels
         self.file = file; self.size = size; self.milliseconds = milliseconds
         self.afterSelection = afterSelection; self.pageEvent = pageEvent; self.afterInitialization = afterInitialization
         self.beforeInitialization = beforeInitialization
@@ -145,7 +171,9 @@ private final class UploadWebKitMetadataProbe: NSObject, WKUIDelegate, WKNavigat
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
         let initialize = NativeUploadScript.initializeJS(selector: "#fixture", nonce: nonce, fileName: file.lastPathComponent, fileSize: size, modificationTimeMilliseconds: milliseconds, receiptToken: receiptToken)
         let validate = NativeUploadScript.completionJS(selector: "#fixture", nonce: nonce)
+        let begins = holdsIt ? "const field=document.getElementById('fixture'); field.addEventListener('change', () => window.webkit.messageHandlers.result.postMessage('begin'), {once:true}); field.click();" : "upload();"
         let script = """
+        function upload() {
         \(beforeInitialization)
         document.getElementById('fixture').addEventListener('\(pageEvent)', event => { \(afterSelection) });
         if (\(initialize) !== 'OK') throw new Error('initialization failed');
@@ -157,7 +185,11 @@ private final class UploadWebKitMetadataProbe: NSObject, WKUIDelegate, WKNavigat
             priorCapture:window.fixturePriorCapture
           })), 0);
         }, true);
-        \(NativeUploadScript.openJS(selector: "#fixture", nonce: nonce))
+        document.addEventListener('cancel', event => window.webkit.messageHandlers.result.postMessage(JSON.stringify({
+          verdict:\(validate), trusted:event.isTrusted})), true);
+        \(NativeUploadScript.openJS(selector: "#fixture", nonce: nonce));
+        }
+        \(begins)
         """
         view.evaluateJavaScript(script) { [weak self] _, error in
             if let error { self?.finish(.failure(error)) }
@@ -167,12 +199,17 @@ private final class UploadWebKitMetadataProbe: NSObject, WKUIDelegate, WKNavigat
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping @MainActor ([URL]?) -> Void) {
-        completionHandler([file])
+        completionHandler(cancels ? nil : [file])
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let text = message.body as? String else {
             finish(.failure(NSError(domain: "NativeUploadWebKitTests", code: 2))); return
+        }
+        // From here and not from the page: a second dialog needs a user gesture, which a script of the app has.
+        if text == "begin" {
+            webView?.evaluateJavaScript("upload()") { [weak self] _, error in if let error { self?.finish(.failure(error)) } }
+            return
         }
         finish(.success(text))
     }

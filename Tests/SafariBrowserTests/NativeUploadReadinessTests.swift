@@ -23,10 +23,10 @@ final class NativeUploadReadinessTests: XCTestCase {
             fileSize: 5, modificationTimeMilliseconds: 123000, clipboardChangeCount: 42,
             timeout: 8, nonce: "owned-readiness", windowID: 1)
         let begin = try XCTUnwrap(source.range(of: "-- Paste can accept directly"))
-        let end = try XCTUnwrap(source.range(of: "    repeat\n        my verifyUploadCompletionTarget()",
-            options: .backwards, range: begin.upperBound..<source.endIndex))
+        let end = try XCTUnwrap(source.range(of: "-- Nothing is pressed from here on", range: begin.upperBound..<source.endIndex))
+        let refuse = try XCTUnwrap(source.range(of: "on refuseUploadResult(uploadResult)")), refuseEnd = try XCTUnwrap(source.range(of: "end refuseUploadResult"))
         var fragment = String(source[begin.lowerBound..<end.lowerBound])
-        let buttons = try XCTUnwrap(fragment.range(of: "set fileButtons to buttons of uploadPanel"))
+        let buttons = try XCTUnwrap(fragment.range(of: "set fileButtons to buttons of sheet 1 of front window"))
         let title = try XCTUnwrap(fragment.range(of: "set confirmationTitle to title of confirmationButton",
             range: buttons.lowerBound..<fragment.endIndex))
         fragment.replaceSubrange(buttons.lowerBound..<title.upperBound,
@@ -78,6 +78,7 @@ final class NativeUploadReadinessTests: XCTestCase {
             my checkUploadDeadline()
             my checkUploadClipboard()
         end verifyUploadPanel
+        \(source[refuse.lowerBound..<refuseEnd.upperBound])
         on readUploadCompletion()
             set receipts to receipts + 1
             if \(deliveredAt) > 0 and receipts >= \(deliveredAt) then return "\(receiptOutcome)"
@@ -120,6 +121,7 @@ final class NativeUploadReadinessTests: XCTestCase {
                       receipts: receipts, sleeps: sleeps, waitedMilliseconds: waited, receipt: fields[6])
     }
 
+    // spectra-scenario: file-upload / Immediate selected path or completed delivery
     func testImmediateReadinessAvoidsSettleWaitWithoutExtraSelectionRead() async throws {
         for _ in 0..<5 {
             let selected = try await runFixture(states: ["MATCH"])
@@ -135,6 +137,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: file-upload / Empty readable selection becomes ready
     func testPendingSelectionBecomesReadyWithoutRepeatingFileActions() async throws {
         let result = try await runFixture(states: ["PENDING", "MATCH", "MATCH"])
         XCTAssertEqual(result.status, "ok")
@@ -144,6 +147,8 @@ final class NativeUploadReadinessTests: XCTestCase {
         XCTAssertEqual(result.waitedMilliseconds, 100)
     }
 
+    // spectra-scenario: file-upload / Unknown evidence is not pending
+    // spectra-scenario: file-upload / Selection changes before confirmation
     func testUnknownAndChangedFinalSelectionRefuseWithoutWaiting() async throws {
         for states in [["UNAVAILABLE"], ["MATCH", "UNAVAILABLE"], ["MATCH", "PENDING"]] {
             let result = try await runFixture(states: states)
@@ -153,6 +158,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: file-upload / Owner changes during the final read
     func testFinalSelectionReadCannotAuthorizeChangedOwner() async throws {
         for change in ["tab changed", "URL changed", "input changed", "front window changed"] {
             let result = try await runFixture(states: ["MATCH"], ownerFailureAtRead: 2, ownerFailure: change)
@@ -162,6 +168,8 @@ final class NativeUploadReadinessTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: file-upload / Delivery arrives during the final read
+    // spectra-scenario: file-upload / Late delivery metadata is invalid
     func testLateDeliverySkipsConfirmationAndAllowsConsumedInput() async throws {
         for changed in ["input changed", "URL changed"] {
             let result = try await runFixture(states: ["MATCH"], deliveredAt: 2,
@@ -176,6 +184,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         XCTAssertEqual(invalid.confirmations, 0)
     }
 
+    // spectra-scenario: file-upload / Delivery outlives the selected-path observation
     func testLateReceiptDoesNotRequireSelectionToRemainObservable() async throws {
         for final in ["UNAVAILABLE", "PENDING"] {
             let result = try await runFixture(states: ["MATCH", final], deliveredAt: 2)
@@ -191,6 +200,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: file-upload / Deadline or ownership expires while pending
     func testPersistentPendingUsesOriginalRemainingDeadline() async throws {
         let result = try await runFixture(states: ["PENDING"])
         XCTAssertEqual(result.status, "deadline")
@@ -199,6 +209,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         XCTAssertEqual(result.waitedMilliseconds, 150)
     }
 
+    // spectra-scenario: file-upload / Paste already delivered the file
     func testReceiptAfterChooserDisappearsDoesNotConfirm() async throws {
         let result = try await runFixture(states: ["UNAVAILABLE"], deliveredAt: 2, panel: false)
         XCTAssertEqual(result.status, "ok")

@@ -681,11 +681,11 @@ safari-browser upload --js "input[type=file]" file.pdf --frame "iframe[src*=pick
 
 `upload --native` presses no key (#101). It puts the URL of the file into the clipboard, clicks the file field, chooses Paste in Safari's Edit menu, and presses Open or Upload when the dialog stays open. Until the file is chosen, do not use Safari and do not copy anything.
 
-- **The clipboard** gets back what was in it when the upload has ended, also when it failed or ran out of time. When something else was copied meanwhile, that stays, and stderr says so. Contents of more than 64 MiB, or that cannot be read, are not touched: the upload stops first. A command that is killed or ended with Ctrl-C leaves the file in the clipboard, and macOS has no way to exclude another program that writes at the same moment.
+- **The clipboard** gets back what was in it when the upload has ended, also when it failed or ran out of time. When something else was copied meanwhile, that stays, and stderr says so. Contents of more than 64 MiB, or that cannot be read, are not touched: the upload stops first. A command that is killed or ended with Ctrl-C stops the upload where it is and leaves the file in the clipboard, and macOS has no way to exclude another program that writes at the same moment.
 - **One at a time.** A second native upload of the same user stops at once, before it touches Safari.
 - **The window and the page** that were found at the start stay the target: a window that moved in the order of the windows is still the one, and a page that changed stops the upload before the file field is clicked.
 - **Before Open is pressed**, the command reads which file is selected in the dialog, in column, list and icon view. When it is another file, more than one, or cannot be read, nothing is pressed. While nothing is selected yet, it looks again until the time is over, and it never pastes or presses twice.
-- **Success** means that the page got a new `input` or `change` event with one file of that name, size and time, and that the dialog closed. A page may empty or replace the field afterwards. A dialog that was cancelled is no success, also when the field held the same file before. A script of the page that ran earlier can change what the field shows, so this is no proof of the bytes that the page received.
+- **Success** means that the page got a new `input` or `change` event with one file of that name, size and time. Before an error is reported, the page is asked once more, so a file that arrived is a success also when you went to another application meanwhile. A page may empty or replace the field afterwards. When the dialog is cancelled, or the field holds that file already, the command fails at once and says so. When the page went to another address as soon as it got the file, the command cannot tell: it fails and says to look at the page before another try. A script of the page that ran earlier can change what the field shows, so this is no proof of the bytes that the page received.
 - **One regular file**, not a folder: a field with `webkitdirectory` is refused. The path is followed as the file system follows it, symbolic links and a `..` behind one included.
 - **Language.** The menu and the buttons are known in English and Traditional Chinese. With Safari in another language the upload stops and says what it did not find.
 
@@ -1449,12 +1449,13 @@ Safari (`upload`) go to the front window, so the raise is part of the
 operation, not just identification. When the target is a background tab within that window,
 they also switch to that tab first (`set current tab of window id W`) —
 a passively interfering side effect transitively authorized by
-`--native` / `--allow-hid` in the non-interference spec. Before every
-action on the file dialog a native upload checks that the resolved window
-is still open and is Safari's front window, that it still shows the page
-the file dialog belongs to, that Safari is the frontmost application and
-that the clipboard is still its own; when any of these fails it stops and
-does nothing further.
+`--native` / `--allow-hid` in the non-interference spec. Before it
+opens the menu and before it presses Open, a native upload checks that the
+resolved window is still open and is Safari's front window, that it still
+shows the page the file dialog belongs to, that Safari is the frontmost
+application and that the clipboard is still its own; when any of these
+fails it presses nothing further. While the menu is open Safari answers
+nothing, so there the window in front is known by its title.
 
 `close` raises nothing and switches no tab: it closes the tab it
 resolved, in one step, and a background tab closes without changing the

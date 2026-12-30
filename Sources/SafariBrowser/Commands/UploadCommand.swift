@@ -135,6 +135,11 @@ struct UploadCommand: AsyncParsableCommand {
             throw ValidationError("--js puts the file in through JavaScript, and --native (or --allow-hid) uses Safari's file dialog: give one of them.")
         }
 
+        // What the worker of the file dialog would refuse, before the clipboard is touched.
+        guard !(native || allowHid) || (!selector.isEmpty && selector.utf8.count <= NativeUploadRequest.maximumSelectorBytes) else {
+            throw ValidationError("--native needs the CSS selector or the @eN ref of the file field, of at most \(NativeUploadRequest.maximumSelectorBytes) bytes")
+        }
+
         // #24: the JavaScript path ends at 10 MB. An explicit --js is refused
         // here, as a usage error; an upload without --js, --native and
         // --allow-hid takes the same path (#494) and is checked in run().
@@ -200,7 +205,6 @@ struct UploadCommand: AsyncParsableCommand {
             throw SafariBrowserError.fileNotFound(expandedPath.isEmpty ? filePath : expandedPath)
         }
         guard !native, !allowHid else {
-            try await BackgroundTabs.check(target, for: .changes)
             return try await runNativeWithResolver(expandedPath: expandedPath)
         }
         // With `--js` the size was checked before the run.
@@ -291,6 +295,10 @@ struct UploadCommand: AsyncParsableCommand {
             try await SafariBridge.getCurrentURL(target: jsTarget, stepChecks: stepChecks)
         }
 
+        // The worker sends its JavaScript by itself, so the refusal of every other command that runs some is made here: a
+        // dialog that is open already would keep the script waiting, with Safari in front, until the time is over (#360).
+        try BlockingDialogGate.shared.throwIfBlocked(.id(windowID))
+
         return NativeUploadPlan(
             window: window, windowID: windowID, jsTarget: jsTarget, stepChecks: stepChecks, missTarget: missTarget,
             profile: profile, tab: resolved.anchorTabIndex, constraint: constraint)
@@ -303,8 +311,8 @@ struct UploadCommand: AsyncParsableCommand {
         return true
     }
 
-    /// One native upload at a time: the turn is taken before a tab is switched, so a second upload stops
-    /// before it touches Safari, and it is kept until the clipboard has its contents back.
+    /// One native upload at a time: the turn is taken before anything is asked of Safari, so a second upload stops
+    /// there, and it is kept until the clipboard has its contents back.
     @MainActor
     private func runNativeWithResolver(expandedPath: String) async throws {
         let file = try NativeUploadFile(path: expandedPath)
@@ -318,7 +326,7 @@ struct UploadCommand: AsyncParsableCommand {
     static let dialogAfterTimeout = """
         The time ran out while the file dialog was being used: the file dialog of Safari may be open.
         Before another try, look at Safari and close the dialog (press Esc), or finish it by hand: press Cmd+Shift+G in it
-        and paste the file's full path (starting with /).
+        and paste the file's full path (starting with /). Look at the page as well: it may have the file already.
 
         """
 
@@ -369,8 +377,9 @@ struct UploadCommand: AsyncParsableCommand {
                 warn("ℹ️  The clipboard was changed during the upload; what is in it now was left alone.\n")
             }
         } catch {
-            guard let failure else { throw error }
-            throw SafariBrowserError.appleScriptFailed("\(failure.localizedDescription); and the clipboard could not be put back: \(error.localizedDescription)")
+            guard failure != nil else { throw error }
+            // The first error is the one that matters, and it keeps its kind.
+            warn("⚠️  The clipboard could not be put back: \(error.localizedDescription)\n")
         }
         guard let failure else { return }
         var ranOutOfTime = false
@@ -383,8 +392,8 @@ struct UploadCommand: AsyncParsableCommand {
         default: break
         }
         guard ranOutOfTime else { throw failure }
-        // What the dialog did is not known then, and the error stays the timeout (#518). The command line of
-        // the worker holds the request; only the name of the step is said. The field was clicked in there, and
+        // What the dialog did is not known then, and the error stays the timeout (#518). It names the step and not the
+        // program, which is this one. The field was clicked in there, and
         // that can have opened a dialog of the page as well: one that is seen gets a line of its own (#548).
         SafariBridge.nameDialogAfterNativeUpload(windowID: plan.windowID)
         warn(Self.dialogAfterTimeout)
@@ -399,11 +408,10 @@ struct UploadCommand: AsyncParsableCommand {
         let pasteboard: @Sendable @MainActor () -> NSPasteboard
 
         static func standard(inATest: Bool) -> FileDialog {
-            let prepare: @Sendable () async throws -> Void = { try await SafariBridge.ensureSystemEventsLive() }
             guard inATest else {
-                return FileDialog(prepare: prepare, run: { try await NativeUploadRunner.run($0) }, pasteboard: { .general })
+                return FileDialog(prepare: { try await SafariBridge.ensureSystemEventsLive() }, run: { try await NativeUploadRunner.run($0) }, pasteboard: { .general })
             }
-            return FileDialog(prepare: prepare, run: { _ in throw SafariBridge.FileDialogInATest() },
+            return FileDialog(prepare: {}, run: { _ in throw SafariBridge.FileDialogInATest() },
                               pasteboard: { NSPasteboard(name: .init("safari-browser-test-\(ProcessInfo.processInfo.processIdentifier)")) })
         }
     }

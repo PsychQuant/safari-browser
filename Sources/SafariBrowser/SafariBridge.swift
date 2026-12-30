@@ -6099,7 +6099,7 @@ enum SafariBridge {
     }
 
     /// The complete script `navigateFileDialog` runs. Pure, so the sharing
-    /// invariant with `UploadCommand` is testable without a Safari.
+    /// invariant with `PdfCommand` is testable without a Safari.
     static func fileDialogNavigationOuterScript(path: String) -> String {
         """
         tell application "Safari" to activate
@@ -6121,8 +6121,8 @@ enum SafariBridge {
     /// Saves and restores the user's clipboard content.
     /// Requires: a file dialog sheet to be already open on Safari's front window.
     ///
-    /// Compatibility entry point. PDF and upload embed the same navigation
-    /// fragment in their own combined scripts to retain a single invocation.
+    /// Compatibility entry point. PDF embeds the same navigation fragment in its own
+    /// combined script to retain a single invocation; upload has none of it since #101.
     ///
     /// `runner` exists so a test can observe the invocation this actually makes
     /// — how many, and with what. Asserting on `fileDialogNavigationOuterScript`

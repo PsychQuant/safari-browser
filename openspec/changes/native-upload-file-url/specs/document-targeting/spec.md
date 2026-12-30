@@ -646,3 +646,32 @@ When a command without a targeting flag and without `--profile` asks Safari for 
 - **GIVEN** a page of another profile in front, and windows 2 and 3 as the windows of the profile `Work`
 - **WHEN** user runs `upload --native "input" file --profile Work`
 - **THEN** the file field is clicked in window 2 and nowhere else, and window 2 is raised for the file dialog
+
+### Requirement: Backward compatibility with existing scripts
+
+The system SHALL NOT change behavior for invocations that omit all target flags, beyond switching the default read-only query from `current tab of front window` to `document 1`. In single-window Safari usage, `document 1` MUST be equivalent to `current tab of front window`, so existing scripts that assume the legacy target SHALL continue to work without modification. There are two exceptions; and `open` refuses `--new-tab` together with `--new-window`, with any number of windows (navigation). With several windows open, such an invocation is refused, and with any number it fails when Safari does not say which windows it has (see "Several windows need a target", #287). The other is a command that changes a page and runs after `open` or `tab new` put a page behind the one in front: it names no tab and fails, because it would act on the page of the person (non-interference, "What the person is looking at stays", #494). A command that only reads still runs there, but it reads the page in front and not the one that was opened, and says so on stderr. A person who sets a preferred profile asks for another change (capability `preferred-profile`, #554): a command without `--profile` then acts as if it had been given that one. When invocations supply `--url`, `--window`, `--tab`, or `--document`, the commands that act on a window SHALL use the native path resolver to map the target to a window. Those that use a dialog of Safari (`pdf`, and `upload` with `--native` or `--allow-hid`) SHALL then switch the tab when needed, raise that resolved window and use its dialog (`pdf` with keys, `upload` without, #101); `close` and `screenshot` SHALL act on it where it is.
+
+#### Scenario: Single-window default targeting matches legacy
+
+- **WHEN** Safari has exactly one window with one tab
+- **AND** user runs `safari-browser get url` without any target flag
+- **THEN** the returned URL MUST equal the URL of `current tab of front window`
+
+#### Scenario: Commands with a dialog keep the front window when no flag is given
+
+- **WHEN** user runs `safari-browser upload --native <input> <file>` without any target flag and one window is open
+- **THEN** the file dialog is opened in the window that is in front when the command starts
+- **AND** SHALL NOT be redirected to a non-focused document
+
+#### Scenario: Commands with a dialog resolve the target when a flag is given
+
+- **WHEN** user runs `safari-browser upload --native <input> <file> --url plaud` and Safari has a plaud window that is not the front window
+- **THEN** the system SHALL resolve the plaud window
+- **AND** SHALL raise that window (switching tab if the plaud document is in a background tab of that window)
+- **AND** SHALL open the file dialog in that window, which is in front now
+
+##### Example: close sends no keys
+
+- **GIVEN** window 101 in front, and window 202 behind it
+- **WHEN** `close` names the second tab of window 101 or the current tab of window 202
+- **THEN** that tab is closed, and no script activates Safari, raises a window or changes a current tab

@@ -32,6 +32,7 @@ final class NativeUploadStateIntegrityTests: XCTestCase {
         XCTAssertEqual(context.evaluateScript("input.files.length")?.toInt32(), 0, file: file, line: line)
     }
 
+    // spectra-scenario: file-upload / Forged state followed by cancellation
     func testDirectSnapshotMutationCannotForgeDeliveryAfterCancel() throws {
         let context = try context()
         // No browser-owned dispatch occurs: this also represents a chooser that
@@ -80,6 +81,7 @@ final class NativeUploadStateIntegrityTests: XCTestCase {
         XCTAssertNil(context.exception)
     }
 
+    // spectra-scenario: file-upload / Correct delivery receipt
     func testFixtureBrowserOwnedDeliveryStillRecognized() throws {
         let context = try context()
         context.evaluateScript("input.files=matchingMetadata;listener({target:input,isTrusted:true});input.files=[];")
@@ -103,6 +105,27 @@ final class NativeUploadStateIntegrityTests: XCTestCase {
         XCTAssertEqual(context.evaluateScript("typeof window[stateKeys[0]].listener")?.toString(), "undefined")
     }
 
+    /// A function of the page that the script calls cannot read the script that called it: the receipt stands in there.
+    func testAPageFunctionCannotReadItsCaller() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript(NativeUploadDOMFixture.source)
+        context.evaluateScript("var seen='';document.querySelector=function look(){try{seen+=String(look.caller);}catch(e){}return input;};")
+        XCTAssertEqual(context.evaluateScript(NativeUploadScript.initializeJS(selector: "#upload", nonce: "integrity-fixture", fileName: "café.txt", fileSize: 17, modificationTimeMilliseconds: 123456, receiptToken: NativeUploadDOMFixture.receipt))?.toString(), "OK")
+        XCTAssertFalse(context.evaluateScript("seen")?.toString().contains(NativeUploadDOMFixture.receipt) ?? true)
+    }
+
+    /// The first word of the page is not the last: a file that comes after a cancelled dialog counts.
+    func testCancelIsForThisFieldAndNoFileIsLostByIt() throws {
+        let context = try context()
+        context.evaluateScript("registered.cancel({target:input,isTrusted:false});registered.cancel({target:document,isTrusted:true});")
+        XCTAssertEqual(completion(context), "PENDING")
+        context.evaluateScript("registered.cancel({target:input,isTrusted:true});")
+        XCTAssertEqual(completion(context), "CANCELLED")
+        context.evaluateScript("input.files=matchingMetadata;registered.change({target:input,isTrusted:true});")
+        XCTAssertEqual(completion(context), NativeUploadDOMFixture.receipt)
+    }
+
+    // spectra-scenario: file-upload / Wrong file or exposed method inspection
     func testMismatchedObservedMetadataNeverReleasesReceiptEvenAfterOverwrite() throws {
         let context = try context()
         context.evaluateScript("input.files=[{name:'wrong.txt',size:17,lastModified:123456}];listener({target:input,isTrusted:true});")

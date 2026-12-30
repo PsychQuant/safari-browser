@@ -2,10 +2,11 @@ import Foundation
 
 /// The parent holds its clipboard lease throughout this single bounded child.
 enum NativeUploadRunner {
-    static func run(_ request: NativeUploadRequest,
+    /// `program` is this program; a test names another one.
+    static func run(_ request: NativeUploadRequest, program: String? = nil,
                     warnWriter: (@Sendable (String) -> Void)? = nil) async throws {
         try await PerformanceTrace.spanAsync(.fileDialog) {
-            let executable = try MCPWorkerContext.executableURL().path
+            let executable = try program ?? MCPWorkerContext.executableURL().path
             let arguments = ["__native-upload", try request.encodedArgument(), try MCPWorkerContext.currentImageIdentifier()]
             let writer = FileDialogDiagnostics.writer(warnWriter)
             do {

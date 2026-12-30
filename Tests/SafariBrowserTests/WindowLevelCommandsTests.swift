@@ -69,16 +69,22 @@ final class WindowLevelCommandsTests: XCTestCase {
         var inHandler = false
         var inSystemEvents = false
         var comparedInHandler = false
-        for raw in script.components(separatedBy: "\n") {
-            let text = raw.trimmingCharacters(in: .whitespaces)
-            if text.hasPrefix("on verify") { inHandler = true; comparedInHandler = false; continue }
+        let lines = script.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        for (index, text) in lines.enumerated() {
+            // The file dialog of an upload is looked at only right after its window was compared.
+            if text == "my verifyUploadAXPanel()" {
+                XCTAssertTrue(["my verifyUploadState()", "my verifyUploadAXOwner()"].contains(lines[index - 1]), "the file dialog is looked at before its window is compared", file: file, line: line)
+            }
+            if text.hasPrefix("on verify") { inHandler = true; comparedInHandler = text == "on verifyUploadAXPanel()"; continue }
+            // What an error says of the dialog: nothing is done with this window.
+            if text == "tell application \"Safari\" to set frontID to id of front window", lines[index + 1] == "if frontID is not uploadWindowID then return \"unknown\"" { continue }
             if text.hasPrefix("end verify") { inHandler = false; continue }
             if text.hasPrefix("tell application \"System Events\"") && !inHandler { inSystemEvents = true }
             guard text.contains("front window") else { continue }
             if inHandler {
                 // `upload` compares the window that its script holds, by its id and as the element of System Events.
                 if ["if id of front window is not expectedID then error", "if id of front window is not uploadWindowID then error",
-                    "if front window is not uploadAXWindow then error"].contains(where: text.contains) { comparedInHandler = true }
+                    "if name of front window is not uploadAXWindowName then error"].contains(where: text.contains) { comparedInHandler = true }
                 XCTAssertTrue(comparedInHandler, "the front window is used before its id is compared: \(text)", file: file, line: line)
             } else {
                 XCTAssertTrue(inSystemEvents, "Safari's front window is named outside an owner check: \(text)", file: file, line: line)

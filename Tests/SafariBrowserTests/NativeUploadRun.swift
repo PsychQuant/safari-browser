@@ -41,10 +41,17 @@ final class NativeUploadRun: @unchecked Sendable {
             defer { if file == nil { try? FileManager.default.removeItem(at: given.deletingLastPathComponent()) } }
             let turn = try FileURLClipboard.reserve(board ?? NSPasteboard(name: Self.board))
             defer { turn.release() }
-            try await command.runNativeUpload(
-                plan, file: NativeUploadFile(path: given.path), turn: turn, ensureLive: prepare,
-                runRequest: { run.requests.append($0); try await worker($0) },
-                warn: { text in run.warnings.append(text); MainActor.assumeIsolated { warned(text) } })
+            // After a timeout the windows are looked at. A test that says nothing of them gets none, and not the real ones (#544).
+            let context = DaemonRequestContext.current ?? DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            let windows = WindowDialogObservation.provider ?? { .unavailable(reason: "test") }
+            try await DaemonRequestContext.$current.withValue(context) {
+                try await WindowDialogObservation.$provider.withValue(windows) {
+                    try await command.runNativeUpload(
+                        plan, file: NativeUploadFile(path: given.path), turn: turn, ensureLive: prepare,
+                        runRequest: { run.requests.append($0); try await worker($0) },
+                        warn: { text in run.warnings.append(text); MainActor.assumeIsolated { warned(text) } })
+                }
+            }
         } catch {
             run.error = error
         }

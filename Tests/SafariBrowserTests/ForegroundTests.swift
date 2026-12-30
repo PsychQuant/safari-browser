@@ -271,7 +271,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     }
 
     // spectra-scenario: navigation / Close tab / one behind the current tab
-    // spectra-scenario: document-targeting / Keystroke operations resolve target when flag given / close sends no keys
+    // spectra-scenario: document-targeting / Commands with a dialog resolve the target when a flag is given / close sends no keys
     func testATabBehindTheCurrentOneIsClosedWhereItIs() async throws {
         for (args, place) in [(["--url", "own.example/2"], "set _t to tab 2 of window id 101"), (["--url", "work.example/1"], "set _t to tab 1 of window id 202"), (["--window", "2"], "close current tab of window id 202")] {
             let fake = Fake(), ran = await run([["close"] + args], on: fake)[0]

@@ -61,6 +61,7 @@ final class NativeUploadSelectionProbeTests: XCTestCase {
         NativeUploadSelectionProbe.inspect(provider: p, windowID: 42, expectedPath: path,
             deadline: .now() + 1, maxNodes: maxNodes, maxDepth: maxDepth)
     }
+    // spectra-scenario: file-upload / Selected file in a supported view
     func testMeasuredViewsSelectExactHiddenUnicodeFile() {
         for mode in ["ColumnView", "ListView", "IconView"] { XCTAssertEqual(verdict(fixture(mode)), "MATCH", mode) }
     }
@@ -74,6 +75,7 @@ final class NativeUploadSelectionProbeTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: file-upload / Incomplete or conflicting selection evidence
     func testUnavailableEvidenceCannotBecomePending() {
         for mode in ["ColumnView", "ListView", "IconView"] {
             let missingLeaf = fixture(mode)

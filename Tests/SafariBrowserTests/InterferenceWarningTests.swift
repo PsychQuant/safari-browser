@@ -69,6 +69,7 @@ final class InterferenceWarningTests: XCTestCase {
     }
 
     // spectra-scenario: file-upload / Native upload restores clipboard / after a failure
+    // spectra-scenario: file-upload / Worker completes or fails
     func testAFailurePutsTheClipboardBackAndIsNotTriedAgain() async throws {
         struct Failure: Error {}
         let (file, board) = try fixture()
@@ -128,6 +129,9 @@ final class InterferenceWarningTests: XCTestCase {
         let run = try await NativeUploadRun.of(timeout: 3, file: file, board: board, worker: { _ in
             throw SafariBrowserError.processTimedOut(command: "osascript -e error SB_UPLOAD_INPUT_NOT_FOUND", seconds: 3)
         })
+        // The script ends before the watchdog, so that it can clean up.
+        let left = try XCTUnwrap(run.requests.first?.deadlineUptime) - ProcessInfo.processInfo.systemUptime
+        XCTAssertLessThanOrEqual(left, 3 - 0.75)
         guard case SafariBrowserError.processTimedOut("native file upload", 3)? = run.error else { return XCTFail(String(describing: run.error)) }
         XCTAssertEqual(board.string(forType: .string), "previous clipboard")
     }
@@ -146,6 +150,38 @@ final class InterferenceWarningTests: XCTestCase {
             default: XCTFail("\(message): \(String(describing: run.error))")
             }
         }
+    }
+
+    /// The clipboard cannot be written any more: that is said, and the error of the upload keeps its kind.
+    // spectra-scenario: file-upload / Native upload restores clipboard / it cannot be put back
+    func testTheErrorOfTheUploadStaysWhenTheClipboardCannotBePutBack() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        var operations = try FileURLClipboard.Operations(pasteboard: board)
+        operations.writeItems = { _ in false }
+        let command = try UploadCommand.parse(["--native", "#file", file.path])
+        for (failure, isKept) in [(SafariBrowserError.processTimedOut(command: "worker", seconds: 60), { (error: any Error) in if case SafariBrowserError.processTimedOut = error { true } else { false } }),
+                                  (.appleScriptFailed("Error: execution error: SB_UPLOAD_INPUT_NOT_FOUND (-2700)"), { if case SafariBrowserError.elementNotFound = $0 { true } else { false } })] {
+            var said: [String] = []
+            // The run before this one left nothing to put back.
+            board.clearContents(); board.setString("previous clipboard", forType: .string)
+            do {
+                try await command.runNativeUpload(NativeUploadRun.plan(), file: NativeUploadFile(path: file.path), turn: .init(operations: operations),
+                                                  ensureLive: {}, runRequest: { _ in throw failure }, warn: { said.append($0) })
+                XCTFail("the upload fails")
+            } catch {
+                XCTAssertTrue(isKept(error), "\(error)")
+            }
+            XCTAssertEqual(said.filter { $0.contains("The clipboard could not be put back") }.count, 1, "\(said)")
+        }
+    }
+
+    /// A selector that the worker would refuse is a usage error, before the clipboard is touched.
+    func testASelectorThatTheWorkerRefusesIsAUsageError() {
+        for selector in ["", String(repeating: "x", count: NativeUploadRequest.maximumSelectorBytes + 1)] {
+            XCTAssertThrowsError(try UploadCommand.parse(["--native", selector, "/tmp/f"]))
+        }
+        XCTAssertNoThrow(try UploadCommand.parse(["--native", String(repeating: "x", count: NativeUploadRequest.maximumSelectorBytes), "/tmp/f"]))
     }
 
     /// The turn is taken before anything else: the second of two uploads leaves the clipboard of the first alone.
@@ -167,7 +203,9 @@ final class InterferenceWarningTests: XCTestCase {
         defer { held.release() }
         let name = board.name
         let stopped: Bool = await UploadCommand.$fileDialog.withValue(.init(prepare: {}, run: { _ in XCTFail("no worker") }, pasteboard: { NSPasteboard(name: name) })) {
-            await asked.run(UploadCommand.self, ["--native", "#file", file.path]) is FileURLClipboard.ClipboardError
+            await WindowChoice.$isRequired.withValue(true) {
+                await asked.run(UploadCommand.self, ["--native", "#file", file.path]) is FileURLClipboard.ClipboardError
+            }
         }
         XCTAssertTrue(stopped)
         XCTAssertEqual(asked.scripts, [])

@@ -356,8 +356,8 @@ establish whether tracking ended.
 The clipboard lease snapshots all readable items/types up to 64 MiB, refuses an
 incomplete snapshot, and restores only while its changeCount is still owned.
 Observed newer content is preserved and reported. Cooperating native uploads
-are serialized with a per-process registry and a per-user advisory lock, so
-one upload does not snapshot another's temporary file URL as original content.
+exclude each other with a per-process registry and a per-user advisory lock (the
+second one is refused, it does not wait), so one upload does not snapshot another's temporary file URL as original content.
 The operating system offers no cross-process compare-and-swap: arbitrary
 clipboard writers can still race the final check/write, and forced termination
 cannot guarantee restoration.
@@ -365,10 +365,28 @@ cannot guarantee restoration.
 The script captures its native window ID, tab index, page nonce and original
 file input. It rejects ownership/focus changes, unrelated or nested sheets,
 ambiguous or disabled buttons, and expired deadlines without a keyboard
-fallback or replay. Completion requires sheet closure, a trusted change on the
-same input, and matching selected-file metadata. Cancelling a chooser with an
-already matching old File is not a new successful upload; reselecting the same
-file without a fresh change event is an explicit unverified outcome.
+fallback or replay. Completion requires a trusted change on the same input and
+matching selected-file metadata, and nothing else: the sheet, the focus and the
+clipboard only decide what may still be pressed and what an error says. The page
+is asked once more before an error after Paste is reported. Cancelling a chooser,
+and choosing the file that the input holds already, both send a trusted `cancel`
+event (tested with a real WebKit view), which ends the wait.
+
+While the Edit menu tracks, Safari does not answer an AppleEvent, so the window in
+front is compared by its title there, which was read just before. A page that
+changes its title in that moment stops the upload; the menu is closed all the same.
+A page that goes to another document as soon as it gets the file takes the receipt
+with it: the outcome is unknown, and the error says so.
+
+Known and not solved: `clearContents` drops the option of a password manager that
+keeps a copied secret on this Mac (`currentHostOnly`), so what is put back may be
+offered to other devices by Universal Clipboard. `pdf` does not take the lock of
+the uploads.
+
+The fixed waits that #171 is about, and what took their place: the 0.1 s after
+Paste is gone (the page and the panel are read at once); the wait for the panel
+and for the front looks every 0.05 to 0.1 s; a panel with nothing selected is
+looked at again after at most 0.1 s; all of them end with the one time limit.
 
 **CLI acceptance remains in progress:** commit `a3f0383` completed four owned
 CLI uploads: column view, an 11 MiB file with an input-clearing handler, list

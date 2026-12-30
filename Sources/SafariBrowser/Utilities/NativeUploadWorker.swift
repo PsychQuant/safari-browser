@@ -19,6 +19,7 @@ struct NativeUploadRequest: Codable, Sendable, Equatable {
     var targetConstraint: NativeUploadTargetConstraint? = nil
 
     static let maximumBytes = 128 * 1024
+    static let maximumSelectorBytes = 65_536
 
     func encodedArgument() throws -> String {
         let data = try JSONEncoder().encode(self)
@@ -61,7 +62,7 @@ enum NativeUploadWorkerValidation {
         }
         let safeInteger: Int64 = 9_007_199_254_740_991
         guard request.version == 1,
-              !request.selector.isEmpty, request.selector.utf8.count <= 65_536,
+              !request.selector.isEmpty, request.selector.utf8.count <= NativeUploadRequest.maximumSelectorBytes,
               !request.selector.contains("\0"),
               request.path.hasPrefix("/"), request.path != "/", request.path.utf8.count <= 4096,
               !request.path.contains("\0"), URL(fileURLWithPath: request.path).standardizedFileURL.path == request.path,
@@ -73,8 +74,12 @@ enum NativeUploadWorkerValidation {
               request.timeout.isFinite, (0.001...86_400).contains(request.timeout),
               UUID(uuidString: request.nonce) != nil,
               now.isFinite, now >= 0, request.deadlineUptime.isFinite,
-              request.deadlineUptime > now, request.deadlineUptime - now <= request.timeout else {
-            throw ValidationError("Invalid or expired native upload transaction")
+              request.deadlineUptime - now <= request.timeout else {
+            throw ValidationError("Invalid native upload transaction")
+        }
+        // The start of this process can take all of a short time. For the caller that is the timeout.
+        guard request.deadlineUptime > now else {
+            throw NativeUploadWorkerRuntimeError(message: "execution error: Native upload deadline expired (\(NativeUploadScript.deadlineOver))")
         }
     }
 }
@@ -166,21 +171,23 @@ struct NativeUploadWorkerCommand: AsyncParsableCommand {
     mutating func run() async throws {
         let request = try NativeUploadRequest.decode(encodedRequest)
         let currentImage = try MCPWorkerContext.currentImageIdentifier()
-        let executable = try MCPWorkerContext.executableURL().resolvingSymlinksInPath().path
+        let executable = Self.real(try MCPWorkerContext.executableURL().path)
         let parentPID = getppid()
         guard parentPID > 1 else { throw ValidationError("Native upload worker has no owning parent") }
         var path = [CChar](repeating: 0, count: 4096)
         let length = proc_pidpath(parentPID, &path, UInt32(path.count))
         let parentExecutable: String? = length > 0
-            ? String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : nil
+            ? Self.real(String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)) : nil
+        // Ctrl-C ends the parent and not this process, which has a group of its own. Without the parent nobody waits for
+        // the upload any more, and the person stopped it: this process ends wherever it is.
+        let parentWatch = Self.whenItEnds(parentPID) { _exit(1) }
+        defer { parentWatch.cancel() }
         guard getppid() == parentPID else { throw ValidationError("Native upload worker parent changed") }
         try NativeUploadWorkerValidation.validate(request, expectedImage: expectedImageIdentifier,
             currentImage: currentImage, parentExecutable: parentExecutable, executable: executable,
             now: ProcessInfo.processInfo.systemUptime)
         try await MainActor.run {
-            guard getppid() == parentPID, ProcessInfo.processInfo.systemUptime < request.deadlineUptime else {
-                throw ValidationError("Native upload worker expired or lost its parent")
-            }
+            guard getppid() == parentPID else { throw ValidationError("Native upload worker lost its parent") }
             try NativeUploadWorkerContext.$request.withValue(request) {
                 // Fixed builder only: no external source, no worker clipboard lease.
                 guard let script = NSAppleScript(source: request.makeScript()) else {
@@ -191,6 +198,21 @@ struct NativeUploadWorkerCommand: AsyncParsableCommand {
                 if let details { throw Self.runtimeError(details) }
             }
         }
+    }
+
+    /// The path as the kernel gives it for a process: `resolvingSymlinksInPath` leaves out `/private`.
+    static func real(_ path: String) -> String {
+        guard let real = realpath(path, nil) else { return path }
+        defer { free(real) }
+        return String(cString: real)
+    }
+
+    /// Runs `handler` on a thread of its own when the process ends; the main thread is in the script all the time.
+    static func whenItEnds(_ pid: pid_t, _ handler: @escaping @Sendable () -> Void) -> any DispatchSourceProcess {
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global(qos: .userInitiated))
+        source.setEventHandler(handler: handler)
+        source.resume()
+        return source
     }
 
     static func runtimeError(_ details: NSDictionary) -> any Error {

@@ -23,6 +23,7 @@ final class NativeUploadWorkerTests: XCTestCase {
         XCTAssertThrowsError(try validate(request(), expected: "", current: ""))
     }
 
+    // spectra-scenario: file-upload / Invalid internal request
     func testRequestBoundsRejectInvalidTransaction() throws {
         let invalid: [(inout NativeUploadRequest) -> Void] = [
             { $0.version = 2 }, { $0.selector = "" }, { $0.selector = String(repeating: "x", count: 65_537) },
@@ -39,6 +40,37 @@ final class NativeUploadWorkerTests: XCTestCase {
             XCTAssertThrowsError(try validate(value), "Should reject \(value)")
         }
         XCTAssertThrowsError(try validate(request(), now: .nan))
+        // A start that took all of the time is the timeout, which the command knows by its number.
+        XCTAssertThrowsError(try validate(request(), now: 107)) {
+            XCTAssertEqual(SafariBridge.appleScriptErrorCode(in: "Error: " + $0.localizedDescription), NativeUploadScript.deadlineOver)
+        }
+    }
+
+    /// Ctrl-C ends the command, and not its worker: the worker looks for that itself.
+    // spectra-scenario: file-upload / The command ends before its worker
+    func testTheWorkerNoticesThatItsParentEnded() throws {
+        let parent = Process()
+        parent.executableURL = URL(fileURLWithPath: "/bin/cat")
+        parent.standardInput = Pipe(); parent.standardOutput = FileHandle.nullDevice
+        try parent.run()
+        let ended = expectation(description: "the parent ended")
+        let watch = NativeUploadWorkerCommand.whenItEnds(parent.processIdentifier) { ended.fulfill() }
+        defer { watch.cancel() }
+        parent.terminate()
+        wait(for: [ended], timeout: 60)
+        let source = try String(contentsOfFile: "Sources/SafariBrowser/Utilities/NativeUploadWorker.swift", encoding: .utf8)
+        XCTAssertTrue(source.contains("Self.whenItEnds(parentPID) { _exit(1) }"))
+    }
+
+    /// `/tmp` is a link: the path of a process has `/private` in front.
+    func testThePathOfTheProgramIsTheOneOfTheKernel() throws {
+        let file = try NativeUploadRun.file(named: "program")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let link = URL(fileURLWithPath: "/tmp/safari-browser-link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        defer { try? FileManager.default.removeItem(at: link) }
+        XCTAssertEqual(NativeUploadWorkerCommand.real(link.path), NativeUploadWorkerCommand.real(file.path))
+        XCTAssertTrue(NativeUploadWorkerCommand.real("/tmp").hasPrefix("/private/"))
     }
 
     func testBoundedFixedSchemaRoundTrip() throws {

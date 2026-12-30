@@ -61,6 +61,19 @@ final class UploadGuidanceTests: XCTestCase {
         }
     }
 
+    /// The same dialog had a line before the worker began. It is said again: it can be the one that was asked for.
+    // spectra-scenario: blocking-dialog-probe / A dialog is named
+    func testTheDialogIsNamedAgainAfterTheTimeout() async throws {
+        let seen = BlockingDialogState.present(.init(message: "Which kind of file?", buttons: ["OK"]))
+        let context = DaemonRequestContext(probe: { _ in seen }, environment: [:])
+        let command = try UploadCommand.parse(["--native", "#f", "/a"])
+        await DaemonRequestContext.$current.withValue(context) { @MainActor in
+            _ = BlockingDialogGate.shared.check(.id(101))
+            _ = await NativeUploadRun.of(command, NativeUploadRun.plan(windowID: 101), worker: { _ in throw SafariBrowserError.processTimedOut(command: "worker", seconds: 60) })
+        }
+        XCTAssertEqual(context.diagnostics.filter { $0.contains("Which kind of file?") }.count, 2, "\(context.diagnostics)")
+    }
+
     /// Before the worker is started there is no dialog: nothing else speaks of one.
     func testOnlyTheTimeoutOfTheWorkerSpeaksOfADialogThatIsOpen() throws {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
