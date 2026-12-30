@@ -184,13 +184,18 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         fake.scripts.joined(separator: "\n").components(separatedBy: "make new ").count - 1
     }
 
+    /// The id of a window in front is read, however the script names the window.
+    private static func readsAnID(_ script: String) -> Bool {
+        script.range(of: #"\bid of (the )?(first |front )?window\b(?! id)"#, options: .regularExpression) != nil
+    }
+
     /// The order in which `--replace-tab` without a target works: the id, the tab, then Safari to the front (#360).
     // spectra-scenario: document-targeting / open --replace-tab reads the id of the front window once / the front window has id 101
     func testReplaceTabNavigatesBeforeSafariIsActivated() async throws {
         let fake = Fake()
         let quiet = Fake()
         try await openUnderDialog(["https://n.example/", "--replace-tab"], state: .clear, on: quiet)
-        XCTAssertEqual(quiet.scripts.filter { $0.contains("id of window 1") }.count, 1, "\(quiet.scripts)")
+        XCTAssertEqual(quiet.scripts.filter(Self.readsAnID).count, 1, "\(quiet.scripts)")
         let loads = navigations(quiet)
         XCTAssertEqual(loads.count, 1, "\(quiet.scripts)")
         XCTAssertTrue(loads.allSatisfy { $0.contains("window id 101") && !$0.contains("window 1") }, "\(loads)")
@@ -202,7 +207,7 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
         let script = fake.scripts[went]
         XCTAssertLessThan(try XCTUnwrap(script.range(of: "window.location.href")).lowerBound, try XCTUnwrap(script.range(of: "activate")).lowerBound, script)
         XCTAssertFalse(fake.scripts[..<went].contains { $0.contains("activate") })
-        XCTAssertEqual(fake.scripts.filter { $0.contains("id of window 1") }.count, 1, "\(fake.scripts)")
+        XCTAssertEqual(fake.scripts.filter(Self.readsAnID).count, 1, "\(fake.scripts)")
         XCTAssertTrue(script.contains("window id 101"), script)
         XCTAssertFalse(script.contains("window 1"), script)
     }
@@ -282,9 +287,20 @@ final class OpenNewTabWindowTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(newTabScripts(fake).count, isMade ? 1 : 0, what)
             XCTAssertEqual(fake.scripts.filter { $0.makesCurrent(tab: 2, ofWindow: 202) }.count, isMade ? 0 : 1, what)
             if !isMade { XCTAssertFalse(fake.scripts.contains { $0.contains("activate") || $0.contains("set index") }, "\(fake.scripts)") }
-            XCTAssertTrue(printed.contains(isMade ? "opening a new tab in the current Space" : "found the page in window 2, in a different macOS Space"), "\(what): \(printed)")
+            XCTAssertTrue(printed.contains(isMade ? "opening a new tab in the front window.\n" : "found the page in window 2, in a different macOS Space"), "\(what): \(printed)")
             XCTAssertEqual(printed.contains("note: open could not tell in which macOS Space window 1 is"), front == nil, "\(what): \(printed)")
         }
+        // With a profile the tab goes to the front window of that profile, and the note says so.
+        var ofTheProfile = ""
+        try await SafariBridge.$shownSpaces.withValue({ [7, 8] }) {
+            try await SafariBridge.$windowSpaces.withValue({ _, id in id == 202 ? [9] : [7] }) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ try Fake().respond($0) }) {
+                    _ = try? await SafariBridge.focusExistingTab(Self.behind, action: .crossSpaceNewTab, url: "https://work.example/2", profile: "Work",
+                                                                newTabWindow: { .front }, warnWriter: { ofTheProfile += $0 })
+                }
+            }
+        }
+        XCTAssertTrue(ofTheProfile.contains("opening a new tab in the front window of the profile.\n"), ofTheProfile)
         // In the front window nothing is raised over another one, so nothing is said.
         let front = try await said { try await SafariBridge.$windowSpaces.withValue({ _, _ in nil }) { try await open(["https://own.example/2", "--foreground"], on: Fake()) } }
         XCTAssertFalse(front.contains("could not tell"), front)

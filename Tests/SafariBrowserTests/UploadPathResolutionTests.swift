@@ -115,14 +115,17 @@ final class UploadPathResolutionTests: XCTestCase {
             XCTAssertTrue(UploadCommand.message(for: error).contains("capped at 10 MB"), "\(error)")
             XCTAssertTrue(UploadCommand.message(for: error).contains("--native"), "the error names the way for a larger file")
         }
+        // spectra-scenario: file-upload / A relative path / a file that is not there
         // And a name that is not in that folder is not found, whatever the process's own folder holds.
-        let missing = try UploadCommand.parse(["input[type=file]", "absent-\(UUID().uuidString).bin"])
+        let absent = "absent-\(UUID().uuidString).bin"
+        let missing = try UploadCommand.parse(["input[type=file]", absent])
         do {
             try await UploadCommand.$workingDirectoryOverride.withValue(dir.path) {
                 try await missing.run()
             }
             XCTFail("expected File not found")
-        } catch SafariBrowserError.fileNotFound {
+        } catch SafariBrowserError.fileNotFound(let path) {
+            XCTAssertEqual(path, dir.path + "/" + absent, "the error names the place where it looked")
         } catch {
             XCTFail("expected File not found, got \(error)")
         }

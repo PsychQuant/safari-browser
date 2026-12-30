@@ -188,11 +188,8 @@ struct UploadCommand: AsyncParsableCommand {
                 memory-heavy and does not mimic human upload behavior. Previous attempts with large \
                 files crashed Safari even on machines with 128 GB RAM (see #24).
 
-                For larger files use --native (which now accepts --url / --tab / --document via the \
-                native-path resolver, #26):
-                  safari-browser upload --native --url PATTERN -- \(Self.shellQuoted(selector) ?? "SELECTOR") \(Self.shellQuoted(filePath) ?? "FILE")
-
-                --native needs the Accessibility permission. It brings Safari to the front and takes the keyboard
+                For a larger file run the same command again with --native\(js ? " in the place of --js" : ""), which takes the same \
+                targeting flags. --native needs the Accessibility permission. It brings Safari to the front and takes the keyboard
                 for about a second, so an agent should ask the person first.
                 """)
         }
@@ -200,20 +197,13 @@ struct UploadCommand: AsyncParsableCommand {
         return "⚠️  File is \(String(format: "%.1f", Double(size) / 1_048_576)) MB — an upload through JavaScript is slow above 5 MB.\n"
     }
 
-    /// One word for the shell, for a command that someone copies: nothing in single quotes has a meaning there (#552).
-    /// nil for a text with a line break or another control character, which a line that is printed cannot show. What stands
-    /// there instead is a plain word: a shell reads `<file>` as a redirection.
-    static func shellQuoted(_ text: String) -> String? {
-        guard !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
-        return text.singleQuotedForShell
-    }
-
     /// #494: the file goes in through JavaScript, whatever permissions there are. The file dialog brings Safari to the
     /// front and takes the keyboard, so it opens only for `--native` or `--allow-hid`.
     func run() async throws {
         let expandedPath = resolvedPath
         guard FileManager.default.fileExists(atPath: expandedPath) else {
-            throw SafariBrowserError.fileNotFound(filePath)
+            // The path that was looked at: a relative one counts from the folder of this process. Empty when that is not known.
+            throw SafariBrowserError.fileNotFound(expandedPath.isEmpty ? filePath : expandedPath)
         }
         guard !native, !allowHid else {
             try await BackgroundTabs.check(target, for: .changes)

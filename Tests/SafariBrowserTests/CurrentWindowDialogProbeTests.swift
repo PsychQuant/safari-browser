@@ -88,7 +88,7 @@ final class CurrentWindowDialogProbeTests: XCTestCase {
         }
         // A busy machine makes one wait long, or lets the budget pass before the read begins. A probe that waits for the
         // read is late every time, so one try of ten has to be back before it, with the worker still at it (#559). The
-        // read ends after half a second. The second look is a quick one: if it waited for its turn, the worker would be done.
+        // read ends after a quarter of a second. The second look is a quick one: if it waited for its turn, the worker would be done.
         var waits: [TimeInterval] = [], held = false
         repeat {
             let busy = BoundedAXWorker(), start = ProcessInfo.processInfo.systemUptime

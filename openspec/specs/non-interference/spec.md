@@ -217,7 +217,7 @@ When a command that was given `--foreground` (such as `open <url> --foreground`)
 | 1. Already focused | Target is the current tab of the front window | One AppleScript: check that the tab still shows the requested URL, then bring Safari to the front; another app can cover it | Asked for by `--foreground` |
 | 2. Same window | Target is a background tab within the front window | One AppleScript: the same check, then `set current tab of window id <id>`, then bring Safari to the front | Asked for by `--foreground` |
 | 3. Same Space | Target is in a different window sharing the caller's current macOS Space | One AppleScript that names the window by its id: the same check, switch its current tab if needed, raise the window and activate Safari | Passively interfering; stderr warning SHALL be emitted |
-| 4. Cross-Space | Target is in a window on a different macOS Space | Do NOT raise across Space; fall back to opening a new tab in the current Space | Non-interfering (the cross-Space target is left undisturbed) |
+| 4. Cross-Space | Target is in a window on a different macOS Space | Do NOT raise across Space; fall back to opening a new tab in the front window (of the profile, with `--profile`), as `human-emulation` says | Non-interfering (the cross-Space target is left undisturbed) |
 
 Which Space a window is in, and what follows when that is not known, SHALL be as the requirement "Spatial interaction gradient" of `human-emulation` says (#473).
 

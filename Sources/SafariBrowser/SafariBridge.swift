@@ -914,8 +914,8 @@ enum SafariBridge {
     /// |---|---|---|
     /// | `noop` | Target is the front tab of the front window | non-interfering |
     /// | `sameWindowTabSwitch` | Target is a background tab of the front window | passively interfering (no warning) |
-    /// | `sameSpaceRaise` | Target is in a different window on the current Space | passively interfering (stderr warning) |
-    /// | `crossSpaceNewTab` | Target is on a different macOS Space | non-interfering (new tab in current Space) |
+    /// | `sameSpaceRaise` | Target is in a different window on the current Space, or its Space is not known | passively interfering (stderr warning) |
+    /// | `crossSpaceNewTab` | Target is on a different macOS Space | non-interfering (new tab in the front window) |
     ///
     /// | `crossSpaceTabSwitch` | The same, and the window the new tab would go to is not in this Space either | passively interfering (stderr note, not raised) |
     ///
@@ -1067,7 +1067,7 @@ enum SafariBridge {
             }
             warnWriter?("note: open --focus-existing found the page in window \(match.window), in a different macOS Space — its tab is the current one there, and the window was not raised.\n")
         case .crossSpaceNewTab:
-            warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in \(profile == nil ? "the current Space" : "the front window of the profile").\n")
+            warnWriter?("note: open --focus-existing found a match in a different macOS Space — leaving that tab undisturbed and opening a new tab in the front window\(profile == nil ? "" : " of the profile").\n")
             return try await openURLInNewTab(url, window: newTabWindow(), foreground: true)
         }
         return match.windowID.map { .init(window: $0, tab: match.tabInWindow) }
@@ -6186,6 +6186,12 @@ extension String {
     /// In the single quotes of the shell, where nothing has a meaning. `.literal`, as below: a `'` with a combining mark
     /// behind it is one character for Swift, and would be passed over and end the quotes (#552).
     var singleQuotedForShell: String { "'" + escapedForSingleQuotes + "'" }
+
+    /// The same for a command that someone copies out of a message (#552). nil for a text with a line break or another
+    /// control character, which a line that is printed cannot show.
+    var copiedIntoAShell: String? {
+        unicodeScalars.contains { $0.properties.generalCategory == .control } ? nil : singleQuotedForShell
+    }
     var escapedForSingleQuotes: String { replacingOccurrences(of: "'", with: "'\\''", options: .literal) }
 
     var escapedForAppleScript: String {

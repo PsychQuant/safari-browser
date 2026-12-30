@@ -15,7 +15,9 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
             case throwsWhenSet = "Object.defineProperty(window, 'MARK', {set: function () { throw new Error('no'); }});"
         }
         private var document: JSContext
-        private let follows: Follows, failing: Int?, readTakes: TimeInterval, mark: Mark
+        /// How many reads fail before one is answered; nil: all from now on.
+        var failing: Int?
+        private let follows: Follows, readTakes: TimeInterval, mark: Mark
         /// The names of the marks, in the order of the navigations.
         private(set) var marks: [String] = []
         private(set) var sent: [String] = []
@@ -379,6 +381,16 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         let printed = try await open("https://conf.example/news", tab)
         XCTAssertTrue(printed.hasPrefix("Warning: after 5 s"), printed)
         XCTAssertEqual(tab.clock, 5.75, accuracy: 0.001, "five times a pause of 0.25 s and a read of 0.9 s")
+    }
+
+    /// What the earlier reads saw does not decide when the last one is not answered; and these are the numbers of the command.
+    func testALastReadWithoutAnAnswerLeavesItOpen() async throws {
+        let tab = Tab("https://conf.example/p.pdf")
+        let printed = try await open("https://conf.example/news", tab, pause: { $0.advance($1); if $0.clock >= 4.9 { $0.failing = nil } })
+        XCTAssertGreaterThan(tab.reads, 2)
+        XCTAssertTrue(printed.contains("could not be checked") && !printed.contains("Warning: after 5 s"), printed)
+        XCTAssertEqual(SafariBridge.PDFReadBack().budget, 5)
+        XCTAssertEqual(SafariBridge.PDFReadBack().interval, 0.25)
     }
 
     /// The 5 seconds end between two reads: one more is made, and the page that came up is seen.

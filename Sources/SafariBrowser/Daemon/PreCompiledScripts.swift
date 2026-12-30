@@ -67,9 +67,11 @@ enum PreCompiledScripts {
 
         final class Count: @unchecked Sendable {
             private let lock = NSLock()
-            private var number = 0
+            private var number = 0, most = 0
             var value: Int { lock.withLock { number } }
-            fileprivate func set(_ new: Int) { lock.withLock { number = new } }
+            /// The highest that it has been.
+            var highest: Int { lock.withLock { most } }
+            fileprivate func set(_ new: Int) { lock.withLock { number = new; most = max(most, new) } }
         }
 
         private var useClock: UInt64 = 0
@@ -125,8 +127,9 @@ enum PreCompiledScripts {
             cache[Array(source.utf8)] != nil
         }
 
-        private func evictIfOverCapacity() {
-            while cache.count > capacity,
+        /// Before the insertion, so that the count is never above the capacity.
+        private func makeRoomForOne() {
+            while cache.count >= capacity,
                   let oldest = cache.min(by: { $0.value.lastUse < $1.value.lastUse })?.key {
                 cache.removeValue(forKey: oldest)
             }
@@ -150,8 +153,8 @@ enum PreCompiledScripts {
                 if !script.compileAndReturnError(&errorInfo) {
                     throw Error.compilationFailed(errorInfo.map(Self.describe) ?? "compilation failed")
                 }
+                makeRoomForOne()
                 cache[key] = Entry(script: script, lastUse: useClock)
-                evictIfOverCapacity()
                 return script
             }
         }

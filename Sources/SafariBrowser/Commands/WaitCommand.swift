@@ -444,7 +444,9 @@ struct WaitCommand: AsyncParsableCommand {
         let ref: String?, target = watched.place
         switch target {
         case .resolvedTab(let window, let tab, _, _), .anchoredCurrentTab(let window, let tab, _): ref = "tab \(tab) of window id \(window)"
-        default: ref = try? await SafariBridge.resolveToAppleScript(target)
+        // By position, which is how these polls look at the page. Nothing is looked up: that has a limit of its own.
+        case .frontWindow, .windowIndex, .windowID: ref = SafariBridge.resolveDocumentReference(target)
+        default: ref = nil
         }
         guard let ref else { return .unknown }
         // An address that is compared with nothing is left out: a daemon logs what a script answers.

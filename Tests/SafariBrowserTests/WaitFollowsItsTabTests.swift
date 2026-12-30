@@ -27,11 +27,17 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
         var state = "visible"
         /// Every condition runs into the time limit of its script.
         var hangs = false
+        /// The windows have ids, and Safari does not say which of their tabs is the current one.
+        var currentTabIsUnreadable = false
         /// Whether the condition is one that Safari can run.
         var parses = true
         private var _askedForVisibility: [String] = []
         /// The URL of each tab that was asked, by itself, whether it is hidden.
         var askedForVisibility: [String] { lock.withLock { _askedForVisibility } }
+        private var lookups = 0
+        private var _lookupsBeforeTheQuestion: [Int] = []
+        /// For each such question: how many windows were looked up by their number after the poll before it.
+        var lookupsBeforeTheQuestion: [Int] { lock.withLock { _lookupsBeforeTheQuestion } }
         private var _diagnosed = 0
         /// How often a script that ran out of time was followed by the question about its tab.
         var diagnosed: Int { lock.withLock { _diagnosed } }
@@ -67,16 +73,18 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             if script.contains("(_id as text)") {  // the id and the current tab, or the number of tabs: no page is read
                 let named = number("id of window [0-9]+", in: script).map { $0 <= _windows.count ? _windows[$0 - 1] : nil }
                     ?? number("set _id to [0-9]+", in: script).flatMap { id in _windows.first { $0.id == id } }
-                guard let named, let id = named.id else { throw gone }
+                guard !currentTabIsUnreadable, let named, let id = named.id else { throw gone }
                 return "\(id)\u{1D}\(script.contains("count of tabs") ? named.urls.count : 1)"
             }
             if let n = number("to get id of window [0-9]+", in: script) {  // no page is read here either
+                lookups += 1
                 guard n <= _windows.count, let id = _windows[n - 1].id else { throw gone }
                 return String(id)
             }
             let window: Window?, tab: Int?
             if let id = number("window id [0-9]+", in: script) {
-                window = _windows.first { $0.id == id }; tab = number("tab [0-9]+ of", in: script)
+                window = _windows.first { $0.id == id }
+                tab = number("tab [0-9]+ of", in: script) ?? (script.contains("document of window id") ? 1 : nil)
             } else {
                 let n = number("(of|document of) window [0-9]+", in: script) ?? 1
                 window = n <= _windows.count ? _windows[n - 1] : nil; tab = number("tab [0-9]+ of window [0-9]+", in: script) == nil ? 1
@@ -85,7 +93,8 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
             guard let window, let tab, tab >= 1, tab <= window.urls.count else { throw gone }
             let url = window.urls[tab - 1]
             _pages.append(url)
-            if script.hasSuffix("return _v") { _askedForVisibility.append(url); return "" }
+            defer { lookups = 0 }
+            if script.hasSuffix("return _v") { _askedForVisibility.append(url); _lookupsBeforeTheQuestion.append(lookups); return "" }
             if let found = script.range(of: "does not contain \"[^\"]*\"", options: .regularExpression),
                !url.contains(String(script[found].split(separator: "\"")[1])) {
                 throw SafariBrowserError.appleScriptFailed("execution error: SB_TARGET_CHANGED (9001)")
@@ -262,6 +271,34 @@ final class WaitFollowsItsTabTests: XCTestCase, @unchecked Sendable {
                 let error = try await run(condition + target + ["--profile", "P", "--timeout", "1000"], in: world)
                 assertRefused(error, world, naming: name + " in the profile \"P\"", "\(condition) \(target)")
             }
+        }
+    }
+
+    /// The window has an id, so it stays the same one; which of its tabs is the current one is seen afresh at each poll.
+    func testAWindowOfAProfileIsWatchedByItsIDWhenItsCurrentTabCannotBeRead() async throws {
+        for target in [["--window", "1"], []] {
+            for condition in [["--js", "window.ready"], ["--for-url", "w2.example/done"]] {
+                let world = World([(101, "工作", ["https://w1.example/"]), (102, "P", ["https://w2.example/"])])
+                world.currentTabIsUnreadable = true; world.holdsIn = "w2.example/done"
+                // The page moves on, and the windows change places: neither loses the window.
+                world.after[1] = { $0[1].urls = ["https://w2.example/done"]; $0.swapAt(0, 1) }
+                let error = try await run(condition + target + ["--profile", "P", "--timeout", "2000"], in: world)
+                XCTAssertNil(error, "\(condition) \(target)")
+                XCTAssertEqual(world.pages, ["https://w2.example/", "https://w2.example/done"], "\(condition) \(target)")
+            }
+        }
+    }
+
+    /// The question for the visibility at the end goes to the same place as the polls: to look the window
+    /// up first has a limit of its own, which would come on top of the 2 s of the question.
+    func testTheQuestionAtTheEndLooksNothingUp() async throws {
+        for (target, page) in [([], "https://w1.example/"), (["--window", "2"], "https://w2.example/")] {
+            let world = World([(nil, "工作", ["https://w1.example/"]), (nil, "P", ["https://w2.example/"])])
+            let error = try await run(["--for-url", "/never", "--timeout", "1000"] + target, in: world)
+            assertTimeout(error, "\(target)")
+            XCTAssertEqual(world.askedForVisibility, [page], "\(target)")
+            XCTAssertEqual(world.enumerations, 0, "\(target)")
+            XCTAssertEqual(world.lookupsBeforeTheQuestion, [0], "\(target)")
         }
     }
 

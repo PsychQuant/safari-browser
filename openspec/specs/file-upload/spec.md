@@ -18,6 +18,8 @@ The native file dialog path SHALL:
 
 When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout. When the check that follows the click sees a dialog in that window, a line of its own SHALL name it (`blocking-dialog-probe`). It can be one that the page opened in the click, an alert for example, or the file dialog itself, and that check cannot tell them apart. So the error SHALL NOT say that a dialog blocks the tab, as it does for other commands (#548). In every case stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand: Cmd+Shift+G in the dialog, and the full path of the file (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
 
+A relative path SHALL be read from the working directory of the command, whichever way the file goes, and `~` at its start as the home folder: the file dialog itself would read it from the folder that it shows. `.` is dropped and `..` stays as it is written, because a folder before it can be a symbolic link. `File not found` SHALL name the whole path that was looked at, or the path as it was given when the working directory is not known (#395).
+
 The `--js` flag names the default and SHALL be kept for scripts that give it. `--allow-hid` SHALL mean the same as `--native`. In the rest of this specification a `--js` upload is one through JavaScript, also when the flag was not given; only `--frame` asks for the flag itself.
 
 A `--js` upload SHALL send only a regular file, also when it is reached through a symbolic link, with and without `--frame`. A pipe, a device or a folder, and a file that cannot be read, SHALL be refused with an error that says which it is and exit status 1, as for a file that does not exist (one above the 10 MB limit is refused for its size first, as a usage error), without waiting for a pipe that nobody writes to, and nothing SHALL be sent to the page. The path in such an error SHALL be written as the requirement "Upload into a file field inside a frame of the page" says for the lines of `--frame`, with and without `--frame`: a control character as `\u{…}`, and a `\u{` of the path itself with its backslashes doubled.
@@ -25,6 +27,17 @@ A `--js` upload SHALL send only a regular file, also when it is reached through 
 When using the `--js` path without `--frame`, the system SHALL check `window.location.href` every 10 chunks (not every chunk) to detect page navigation, comparing only the portion before the `#` fragment. On navigation detection, the system SHALL try to remove the chunk buffer before aborting. The error SHALL show the old and new URLs redacted as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, and SHALL say so when the two look the same once redacted. With `--frame` the address is not compared: the field and its document, which the buffer holds, take the place of the check ("Upload into a file field inside a frame of the page"), and the error shows no URL.
 
 Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, a slot as the js-execution requirement on result slots describes it, so that uploads on one page at the same time do not read, empty or remove each other's chunks. When the page does not answer that the buffer was made, the command SHALL fail before it sends a chunk. Before the file is put in the field, the system SHALL check for each chunk that it reached the page; when one is missing, the command SHALL fail with that reason, also when the field is missing, and leave the field as it was. A chunk that is sent twice SHALL NOT stand in for one that is missing. When the upload succeeds, the chunks SHALL be dropped and the buffer removed; a page that made the buffer permanent keeps an empty one. When the upload fails, the system SHALL try to remove it, except after a timeout, that of a request to a daemon included, and except when the upload failed because Safari has no tab in front any more. The removal, and nothing else of the upload, is owed to the page (requirement "A request whose client is gone is cancelled" of `persistent-daemon`): a daemon in which it waits for longer than the command does runs it all the same. This holds with `--frame` too. For a target that names a tab (a URL flag, `--document`, `--tab` or `--tab-in-window`), the attempt goes to the place in which the last script of the upload that answered ran, whatever address that place shows now, and the target SHALL NOT be looked up again for it, because that lookup can wait in a daemon for longer than the command does, and the removal would then not be sent. Two cases are looked up again: when no script of the upload has answered and the target was not a fixed tab from the start (a URL flag with `--first-match`, any target with `--profile`, and `--window` or `--window-id` with `--tab-in-window` are, when the id of the window could be read), and when the window of the tab had no id that could be read. That lookup belongs to the removal, which could not reach the page without it. When the tab is gone, the windows that are listed for the error message are not owed to the page either. For a target that names only a window, the attempt goes to the tab that is the current one of that window by then, as every script of such an upload does; with `--profile` alone that is the window that was found at the start. Without a target and without `--profile`, the id of the front window is read first, and that read belongs to the removal; what is asked for the error message, when nothing is in front by then, does not. When another page is at that place, also because the tab was moved, the buffer stays where it is, and nothing else is removed: its name is its own. A buffer that stays, also because the process was killed, is reclaimed as any other slot is. That reclaim also removes the buffer of an upload that stood still for more than 600000 milliseconds of page time. When the buffer is gone at the last step, the command SHALL fail, say that the data is not in the page and what may have happened, and leave the field as it was.
+
+#### Scenario: A relative path
+
+- **WHEN** the path of the file does not begin with `/` or `~`
+- **THEN** the file in the working directory of the command is uploaded, through JavaScript and through the file dialog
+
+##### Example: a file that is not there
+
+- **GIVEN** a working directory without a file `absent.bin`
+- **WHEN** user runs `safari-browser upload "input[type=file]" absent.bin`
+- **THEN** the command fails with `File not found` and the whole path of `absent.bin` in that directory
 
 #### Scenario: A file that --js does not send
 
@@ -256,29 +269,23 @@ In the dialog script for window id 5822, every `keystroke` line and the click th
 ---
 ### Requirement: Upload command preserves 10 MB JS hard cap under targeting flags
 
-The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (established by #24) regardless of targeting flags. An upload without `--native` and `--allow-hid` takes that path, so the cap holds for it too; the error SHALL name `--native`, and say that it needs Accessibility and brings Safari to the front (#494). The command that the error suggests SHALL have the selector and the file as it was given, each as one word in single quotes and behind `--`, so that it means the same when it is copied into sh, bash or zsh, whatever the file is called; one with a control character in it, such as a line break, SHALL be left out for the word `SELECTOR` or `FILE`, and the pattern of the tab is the word `PATTERN`; a shell reads a name in `<` and `>` as a redirection (#552).
+The system SHALL enforce the existing 10 MB hard cap on `--js` execution path (established by #24) regardless of targeting flags. An upload without `--native` and `--allow-hid` takes that path, so the cap holds for it too; the error SHALL name `--native`, and say that it needs Accessibility and brings Safari to the front (#494). It SHALL say to run the same command again with `--native`, in the place of `--js` when that was given, and that `--native` takes the same targeting flags; it SHALL NOT hold a command line made of the selector and the file, which would leave out the flags that name the tab (#474).
 
 #### Scenario: A large file without --native is refused
 
 - **WHEN** user runs `safari-browser upload "input" "/tmp/131MB.mp3" --url plaud` without `--native` and `--allow-hid`
 - **THEN** the command fails before anything is sent to Safari, and the error names `--native`
 
-#### Scenario: A command that an error suggests
+#### Scenario: A file above the limit names the way out
 
-- **WHEN** the error of a file above 10 MB suggests `safari-browser upload --native …`
-- **THEN** a shell that reads the line gets exactly the selector and the file that were given, and runs nothing of them
+- **WHEN** a file above 10 MB is refused, with or without `--js`, and `--frame` was not given
+- **THEN** the error says to run the same command again with `--native`, and, when `--js` was given, that it takes the place of `--js`; the error has no command line of its own to copy
 
-##### Example: a name with quotes and a command in it
+##### Example: the same command with --native
 
-- **GIVEN** the selector `input[name="f"]` and a file that is called `$(printf x)`, followed by a backtick, a `"`, a `'` and a backslash
-- **WHEN** the line is given to `/bin/sh`
-- **THEN** its words are `upload`, `--native`, `--url`, the pattern, `--`, the selector and the name of the file, as they were given; for a name with a line break the line has `FILE`, and for a selector with one `SELECTOR`
-
-##### Example: names that a reader of whole characters gets wrong
-
-- **GIVEN** a file that is called `x'` with a combining accent behind the quote, followed by `;echo INJECTED;'`, and one that is called `-big.bin`
-- **WHEN** the line is given to `/bin/sh`, and its words to the command
-- **THEN** nothing is run but the command, and it gets the two names as they are
+- **GIVEN** a file of 11 MB, a selector with quotes, and a tab named with `--window-id 7 --tab-in-window 2`
+- **WHEN** the upload is refused
+- **THEN** the error names `--native` and that it takes the same targeting flags, and holds neither the selector nor `upload --native`
 
 ---
 ### Requirement: Upload into a file field inside a frame of the page

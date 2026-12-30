@@ -264,7 +264,9 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 if text.contains("does not start with") { return !url.hasPrefix(wanted) }
                 throw Failure(message: "a URL check this fake does not know: \(text)")
             }
-            return false
+            if text.hasSuffix(" is missing value") { return false } // this Safari gives every window an id and a name
+            // AppleScript would do one or the other; a fake that passes over the condition hides what it is for (#395).
+            throw Failure(message: "a condition this fake does not know: \(text)")
         }
 
         func close(window index: Int, tab: Int) {

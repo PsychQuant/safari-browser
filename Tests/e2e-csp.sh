@@ -91,14 +91,14 @@ fi
 # Pins the doJavaScriptLarge invariant (#76 verify round): a legitimately
 # empty result must NOT be misread as a parse failure (no "undefined",
 # no spurious syntax error, exit 0).
-RESULT=$($SB js --large "''" "${LOCK[@]}" 2>&1); RC=$?
+RESULT=$($SB js --large "''" "${LOCK[@]}"); RC=$?
 if [ "$RC" -eq 0 ] && [ -z "$RESULT" ]; then
     pass "js --large legitimately-empty expression result"
 else
     fail "js --large legitimately-empty expression result" "rc=$RC got: $RESULT"
 fi
 
-RESULT=$($SB js --large "return '';" "${LOCK[@]}" 2>&1); RC=$?
+RESULT=$($SB js --large "return '';" "${LOCK[@]}"); RC=$?
 if [ "$RC" -eq 0 ] && [ -z "$RESULT" ]; then
     pass "js --large legitimately-empty statement result"
 else

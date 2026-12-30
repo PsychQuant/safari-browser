@@ -522,6 +522,12 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             .replacingOccurrences(of: "do JavaScript \"document.visibilityState\" in tab (item 2 of _p) of _w", with: "\"hidden\"")
             .replacingOccurrences(of: "URL of tab (item 2 of _p) of _w", with: "\"https://a.example/\" & (item 2 of _p)")
         XCTAssertEqual(try run(documents, state: "", reply: ""), "71:hidden\u{1D}https://a.example/2\u{1E}72:hidden\u{1D}https://a.example/1\u{1E}")
+        // Only the listed tab is asked, and only while it is the current one: of window 72 that is another tab by now.
+        let moved = PageVisibility.script([(71, 2), (72, 1)]).replacingOccurrences(of: "tell application \"Safari\"", with: "tell me")
+            .replacingOccurrences(of: "window id (item 1 of _p)", with: "0").replacingOccurrences(of: "(index of current tab of _w)", with: "2")
+            .replacingOccurrences(of: "do JavaScript \"document.visibilityState\" in tab (item 2 of _p) of _w", with: "\"hidden\"")
+            .replacingOccurrences(of: "URL of tab (item 2 of _p) of _w", with: "\"https://a.example/\" & (item 2 of _p)")
+        XCTAssertEqual(try run(moved, state: "", reply: ""), "71:hidden\u{1D}https://a.example/2\u{1E}")
     }
 
     func testEveryDispatchScriptCompiles() {
@@ -684,16 +690,37 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
     private let said = Said()
     private final class Said: @unchecked Sendable { var text = "" }
     private let available = GUISession { [kCGSessionOnConsoleKey as String: true, kCGSessionLoginDoneKey as String: true] }
+    /// What Safari answers when it is asked for the ids of all windows, just before the press.
+    private var idsBeforeThePress = "ids:"
 
     /// The command itself, in a session that can be used and on this test's clock.
     private func open(_ url: String = "https://b.example/") async throws {
         let surroundings = ProfileWindow.Surroundings(session: available, now: { [clock] in clock.now }, sleep: { [clock] in clock.now += $0 })
         let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
         defer { said.text = err.stop() }
-        try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
-            try await ProfileWindow.$surroundings.withValue(surroundings) {
-                try await OpenCommand.parse([url, "--new-window", "--profile", "Work", "--allow-hid"]).run()
+        let answers = DaemonRequestContext.appleScriptRunner, ids = idsBeforeThePress
+        try await DaemonRequestContext.$appleScriptRunner.withValue({ $0 == WindowChoice.idsScript ? ids : try await answers?($0) ?? "" }) {
+            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await ProfileWindow.$surroundings.withValue(surroundings) {
+                    try await OpenCommand.parse([url, "--new-window", "--profile", "Work", "--allow-hid"]).run()
+                }
             }
+        }
+    }
+
+    /// A window that opened while the windows were listed is in no listing before the press, and is not the new one.
+    // spectra-scenario: page-visibility / A window opens while the others are listed / the menu opens none
+    func testAWindowThatOpenedDuringTheListingIsNotTakenForTheNewOne() async {
+        idsBeforeThePress = "ids:101,102,250,"
+        let (scripts, error) = await open("PRESSED", opens: [(id: 250, profile: "Work")])
+        XCTAssertEqual(error as? ProfileWindow.Failure, .notSeen(.init(profile: "Work", before: [101, 250])))
+        XCTAssertTrue(error?.localizedDescription.contains("not among those that were open before the press: 101, 250.") == true, "\(String(describing: error))")
+        XCTAssertFalse(scripts.contains { $0.contains("https://b.example/") }, "\(scripts)")
+        for answer in ["ids:101,missing value,", ""] {
+            idsBeforeThePress = answer
+            let (sent, unread) = await open("PRESSED", opens: [])
+            XCTAssertEqual(unread as? ProfileWindow.Failure, .unread, answer)
+            XCTAssertFalse(sent.contains { $0.contains("System Events") }, "\(sent)")
         }
     }
 
@@ -1130,6 +1157,7 @@ final class ProfileWindowTests: XCTestCase, @unchecked Sendable {
         do {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                 XCTAssertFalse(script.contains("System Events"))
+                if script == WindowChoice.idsScript { return "ids:" }
                 screen.locked = true
                 return FakeEnumeration.sourceForm([FakeEnumeration.Window]())
             }) {

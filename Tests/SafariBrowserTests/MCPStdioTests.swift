@@ -214,9 +214,22 @@ final class MCPStdioTests: XCTestCase, @unchecked Sendable {
             try await wait { ended.all.count >= count || writer.reservedBytes > full }
             XCTAssertEqual(ended.all, Array(repeating: .writeQueueFull, count: count), "a frame of \(frame.count) bytes at a full queue")
         }
+        // A frame that went out makes room for another one.
+        var out = 0, buffer = [UInt8](repeating: 0, count: 65_536)
+        while out < size + 1 {
+            let count = Darwin.read(pipe.readFD, &buffer, min(buffer.count, size + 1 - out))
+            guard count > 0 else { return XCTFail("the pipe gave \(count), errno \(errno)") }
+            out += count
+        }
+        try await wait { ended.all.count >= 3 }
+        XCTAssertEqual(ended.all, [.writeQueueFull, .writeQueueFull, nil], "the first frame went out")
+        XCTAssertEqual(writer.queuedBytes, size + 1)
+        start(payload)
+        try await wait { writer.queuedBytes >= full }
+        XCTAssertEqual(writer.queuedBytes, full)
         await writer.close()
-        try await wait { ended.all.count >= 4 }
-        XCTAssertEqual(ended.all, [.writeQueueFull, .writeQueueFull, .closed, .closed], "closing ends the two blocked frames")
+        try await wait { ended.all.count >= 5 }
+        XCTAssertEqual(ended.all, [.writeQueueFull, .writeQueueFull, nil, .closed, .closed], "closing ends the two blocked frames")
         XCTAssertEqual(writer.reservedBytes, 0, "a write that ended gives its place back")
         _ = pipe
     }

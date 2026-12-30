@@ -48,7 +48,7 @@ struct SetupCommand: AsyncParsableCommand {
         // che-ical-mcp surfaces this because the grant attaches to a specific
         // file, and users routinely authorize the wrong copy — a stale ~/bin
         // build instead of the one they just made, or vice versa.
-        print("Binary being authorized:")
+        print("This program:")
         print("  \(binaryPath)")
         print("")
 

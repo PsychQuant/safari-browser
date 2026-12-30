@@ -622,8 +622,9 @@ enum SafariBrowserError: LocalizedError {
 
                 A zero-size crop produces an empty PNG, so the command
                 fails closed rather than silently emitting broken output.
-                Verify the element is visible:
-                  `safari-browser js "getComputedStyle(document.querySelector('\(selector)')).display"`
+                Verify the element is visible. Add the flags that named the
+                tab; the command looks at the first match:
+                  \(Self.jsCommand("getComputedStyle(\(selector.resolveRefJS)).display"))
                 """
         case .elementOutsideViewport(let selector, let rect, let viewport):
             return """
@@ -634,8 +635,9 @@ enum SafariBrowserError: LocalizedError {
                 `--element` captures pixels from the window's visible
                 region; an off-screen element cannot be rendered into
                 the captured PNG. Options:
-                  - Scroll the element into view first, then re-run
-                    (`safari-browser js "document.querySelector('\(selector)').scrollIntoView()"`)
+                  - Scroll the element into view first, then re-run. Add the
+                    flags that named the tab; this scrolls to the first match:
+                    \(Self.jsCommand("\(selector.resolveRefJS).scrollIntoView()"))
                   - Use `--full` to resize the window to the scrollable
                     page dimensions — if the element fits inside the
                     post-resize viewport it can be cropped in one shot
@@ -674,14 +676,10 @@ enum SafariBrowserError: LocalizedError {
                 element.
                 """
         case .downloadFailed(let url, let statusCode, let reason):
-            let statusText: String
-            if let code = statusCode {
-                statusText = "HTTP \(code)"
-            } else {
-                statusText = "network error"
-            }
+            // Without a status the reason is all that is known: the connection failed, or Safari did not answer.
+            guard let statusCode else { return "Download failed for \(url)\nReason: \(reason)\(url.shownInFullBy)" }
             return """
-                Download failed for \(url): \(statusText)
+                Download failed for \(url): HTTP \(statusCode)
                 Reason: \(reason)\(url.shownInFullBy)
                 Common fixes:
                   - If HTTP 403 / 401, the server may gate on authentication
@@ -689,8 +687,6 @@ enum SafariBrowserError: LocalizedError {
                     session and cookies for the page
                   - If HTTP 404, the element's currentSrc may be stale;
                     reload the page and retry
-                  - If network error, check connectivity or the server's
-                    availability; for intermittent failures, retry
                 """
         case .downloadSizeCapExceeded(let url, let capBytes, let actualBytes):
             let capMB = Double(capBytes) / 1_048_576.0
@@ -712,6 +708,9 @@ enum SafariBrowserError: LocalizedError {
                 """
         case .unsupportedURLScheme(let url, let raw):
             let scheme = TerminalText.visible(raw) // the page writes its address (#581)
+            guard !scheme.isEmpty else {
+                return "The address has no scheme, so nothing was downloaded: \(url)\(url.shownInFullBy)"
+            }
             return """
                 URL scheme "\(scheme):" is not supported: \(url)\(url.shownInFullBy)
                 `save-image` supports:
@@ -849,6 +848,11 @@ enum SafariBrowserError: LocalizedError {
 }
 
 extension SafariBrowserError {
+    /// A command that someone copies out of a message; without the code when that has what a line cannot show (#552).
+    private static func jsCommand(_ code: String) -> String {
+        "safari-browser js \(code.copiedIntoAShell ?? "CODE")"
+    }
+
     /// #362: how every `documentNotFound` note about a failed enumeration begins.
     static let enumerationFailurePrefix = "(the open tabs could not be listed"
 
