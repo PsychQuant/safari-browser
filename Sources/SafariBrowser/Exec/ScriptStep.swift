@@ -15,6 +15,8 @@ struct ScriptStep: Equatable {
     /// #493: what has to be true before the step runs, and after it ran.
     var before: StepCheck?
     var after: StepCheck?
+    /// #493: the native dialog that the step may answer.
+    var dialog: StepDialog?
 
     enum OnErrorMode: String, Equatable {
         case abort
@@ -54,6 +56,7 @@ extension ScriptStep {
         if pacing == .cauchy { dict["pacing"] = CommandPacing.Mode.cauchy.rawValue }
         if let before { dict["before"] = before.dictionary(isAfter: false) }
         if let after { dict["after"] = after.dictionary(isAfter: true) }
+        if let dialog { dict["dialog"] = dialog.dictionary }
         return dict
     }
 }
@@ -66,7 +69,7 @@ extension ScriptStep: Decodable {
         case ifExpression = "if"
         case onError
         case pacing
-        case before, after
+        case before, after, dialog
     }
 
     init(from decoder: Decoder) throws {
@@ -105,6 +108,7 @@ extension ScriptStep: Decodable {
         self.ifExpression = raw["if"]?.stringValue
         self.before = try raw["before"].map { try StepCheck($0, key: "before") }
         self.after = try raw["after"].map { try StepCheck($0, key: "after") }
+        self.dialog = try raw["dialog"].map { try StepDialog($0, of: cmdValue) }
 
         if let given = raw["pacing"] {
             guard let mode = given.stringValue.flatMap(CommandPacing.Mode.init(rawValue:)) else {

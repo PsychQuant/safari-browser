@@ -95,7 +95,7 @@ struct NamedScript {
             func texts(_ check: StepCheck?) -> [String] { check.map { [$0.js, $0.equals] } ?? [] }
             // `after` is asked when the step has captured its value.
             let own = known.union(step.varName.map { [$0] } ?? [])
-            for (text, known) in (step.args + texts(step.before)).map({ ($0, known) }) + texts(step.after).map({ ($0, own) }) {
+            for (text, known) in (step.args + texts(step.before) + (step.dialog?.texts ?? [])).map({ ($0, known) }) + texts(step.after).map({ ($0, own) }) {
                 try refuseCode(of: [text], index)
                 let names = VariableStore.references(in: text)
                 if let unknown = names.first(where: { !known.contains($0) }) {
@@ -168,6 +168,11 @@ struct NamedScript {
             }
             if hasSecret, let why = SecretStepDispatcher.obstacle(cmd: step.cmd, args: step.args) {
                 throw refused(index, why + secrets.whose([step.cmd] + step.args, in: "The words of the step"))
+            }
+            if let dialog = step.dialog {
+                var texts: [String?] = []
+                for text in dialog.texts { texts.append(try await known(text, index, { try await store.substitute(text) })) }
+                if let problem = StepDialog.problem(from: texts[0], message: texts[1], button: texts[2]) { throw refused(index, "'dialog' \(problem)") }
             }
             for check in [step.before, step.after].compactMap({ $0 }) {
                 let asked = try await known(check.js, index) { try await store.substitute(inCode: check.js) }

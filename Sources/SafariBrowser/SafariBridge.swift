@@ -5096,11 +5096,19 @@ enum SafariBridge {
         /// A field added later belongs in `==` unless, like `path`, it is
         /// diagnostic only; a `Hashable` conformance must hash the same fields.
         let path: [String]
+        /// The texts that `message` is joined from, in their order (#493): for a dialog of a page, the heading that Safari
+        /// writes and then what the page says. Empty when the finder does not record it. Not part of equality, because
+        /// `message` is made of them; who decides by them looks at them again before the press.
+        let parts: [String]
+        /// Whether there is a field to write in, as a `prompt` has (#493). Not part of equality, as `parts`.
+        let hasField: Bool
 
-        init(message: String, buttons: [String], path: [String] = []) {
+        init(message: String, buttons: [String], path: [String] = [], parts: [String] = [], hasField: Bool = false) {
             self.message = message
             self.buttons = buttons
             self.path = path
+            self.parts = parts
+            self.hasField = hasField
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {

@@ -13,8 +13,8 @@ struct ScriptInterpreter {
     /// #493: takes the secrets of a run out of a text. A message that quotes a value cuts and escapes it, and after that
     /// nobody finds the secret in it.
     let redact: @Sendable (String) -> String
-    /// The errors of a check. They end a run whatever `onError` says.
-    static let checkCodes: Set = ["checkFailed", "readBackFailed"]
+    /// The errors of a check and of a dialog. They end a run whatever `onError` says.
+    static let checkCodes: Set = ["checkFailed", "readBackFailed", "dialogNotPressed", "dialogNotOver"]
 
     init(
         maxSteps: Int = ScriptInterpreter.defaultMaxSteps,
@@ -108,11 +108,16 @@ struct ScriptInterpreter {
                     results.append(.error(step: index, code: "checkFailed", message: "the step was not run: \(fault)"))
                     break
                 }
-                let value = try await paced.dispatcher.dispatch(
-                    cmd: step.cmd,
-                    args: substitutedArgs,
-                    sharedTargetArgs: sharedTargetArgs
-                )
+                let value: String
+                if let dialog = step.dialog {
+                    value = try await paced.dispatch(step, args: substitutedArgs, answering: dialog, sharedTargetArgs: sharedTargetArgs, store: store)
+                } else {
+                    value = try await paced.dispatcher.dispatch(
+                        cmd: step.cmd,
+                        args: substitutedArgs,
+                        sharedTargetArgs: sharedTargetArgs
+                    )
+                }
                 if let varName = step.varName {
                     await store.bind(name: varName, value: value)
                 }
@@ -126,6 +131,9 @@ struct ScriptInterpreter {
                 // Not a step error: it must not be recorded as `internalError` and, under
                 // `onError: continue`, followed by the next step.
                 throw CancellationError()
+            } catch let fault as StepDialogFault {
+                results.append(.error(step: index, code: fault.code, message: fault.message))
+                break
             } catch {
                 let end = try await failed(error, args: substitutedArgs)
                 results.append(end.result)
