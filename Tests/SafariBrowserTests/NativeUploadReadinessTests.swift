@@ -145,7 +145,7 @@ final class NativeUploadReadinessTests: XCTestCase {
     }
 
     func testUnknownAndChangedFinalSelectionRefuseWithoutWaiting() async throws {
-        for states in [["UNAVAILABLE"], ["MATCH", "UNAVAILABLE"]] {
+        for states in [["UNAVAILABLE"], ["MATCH", "UNAVAILABLE"], ["MATCH", "PENDING"]] {
             let result = try await runFixture(states: states)
             XCTAssertNotEqual(result.status, "ok")
             XCTAssertEqual(result.confirmations, 0)
@@ -174,6 +174,21 @@ final class NativeUploadReadinessTests: XCTestCase {
         let invalid = try await runFixture(states: ["MATCH"], deliveredAt: 2, receiptOutcome: "MISMATCH_SIZE")
         XCTAssertTrue(invalid.status.contains("MISMATCH_SIZE"))
         XCTAssertEqual(invalid.confirmations, 0)
+    }
+
+    func testLateReceiptDoesNotRequireSelectionToRemainObservable() async throws {
+        for final in ["UNAVAILABLE", "PENDING"] {
+            let result = try await runFixture(states: ["MATCH", final], deliveredAt: 2)
+            XCTAssertEqual(result.status, "ok")
+            XCTAssertEqual(result.receipt, "OK")
+            XCTAssertEqual(result.confirmations, 0)
+            XCTAssertEqual(result.selections, 2)
+        }
+        for failure in ["OWNER_CHANGED", "DEADLINE", "CLIPBOARD_CHANGED", "UNRECOGNIZED"] {
+            let result = try await runFixture(states: ["MATCH", failure], deliveredAt: 2)
+            XCTAssertNotEqual(result.status, "ok", "a guard failure cannot become successful delivery")
+            XCTAssertEqual(result.confirmations, 0)
+        }
     }
 
     func testPersistentPendingUsesOriginalRemainingDeadline() async throws {

@@ -148,7 +148,7 @@ Native upload SHALL retain the original URL matcher and every explicitly supplie
 
 ### Requirement: Native upload waits only on proven pending selection
 
-The native selection reader SHALL distinguish MATCH, PENDING and UNAVAILABLE. PENDING SHALL require a supported native file view whose required bounded structure and selection-collection reads all succeed, at least one successful bounded selected-rows or selected-children collection read, and zero entries across those collections, followed by the existing owner and deadline checks. Missing or unreadable required attributes, selected groups without valid leaf evidence, different files, ambiguous selections, unsupported structure and exceeded bounds SHALL remain UNAVAILABLE and SHALL stop the transaction without confirmation. An explicitly empty readable selection SHALL NOT be treated as evidence of a selected file.
+The native selection reader SHALL distinguish MATCH, PENDING and UNAVAILABLE. PENDING SHALL require a supported native file view whose required bounded structure and selection-collection reads all succeed, at least one successful bounded selected-rows or selected-children collection read, and zero entries across those collections, followed by the existing owner and deadline checks. Missing or unreadable required attributes, selected groups without valid leaf evidence, different files, ambiguous selections, unsupported structure and exceeded bounds SHALL remain UNAVAILABLE and SHALL stop the transaction without confirmation while delivery remains unverified. An explicitly empty readable selection SHALL NOT be treated as evidence of a selected file.
 
 After Paste, the command SHALL inspect its completion receipt or selected path immediately without an unconditional settle delay. It SHALL wait only for a proven PENDING selection or for its existing PENDING completion receipt after the chooser disappears. Each observation SHALL preserve the original ownership, clipboard and monotonic deadline guards. Each wait SHALL request at most 100 ms and at most the original remaining time. The command SHALL NOT reset the deadline or repeat Paste, menu cancellation or confirmation while waiting. The immediate MATCH path SHALL reuse its first selected-path read and SHALL retain the second read before confirmation. Observed delivery SHALL enter the existing read-only completion phase.
 
@@ -162,7 +162,7 @@ After Paste, the command SHALL inspect its completion receipt or selected path i
 - **THEN** the command SHALL perform bounded read-only rechecks using the original deadline and SHALL NOT repeat Paste
 
 #### Scenario: Unknown evidence is not pending
-- **WHEN** a selection read fails, exceeds a bound, encounters a selected group without a valid leaf, or observes a different or ambiguous file
+- **WHEN** a selection read fails, exceeds a bound, encounters a selected group without a valid leaf, or observes a different or ambiguous file and no valid completion receipt has been observed
 - **THEN** the command SHALL fail without further waiting or confirmation rather than converting UNAVAILABLE to PENDING
 
 #### Scenario: Deadline or ownership expires while pending
@@ -176,7 +176,7 @@ After Paste, the command SHALL inspect its completion receipt or selected path i
 
 ### Requirement: Native upload rechecks delivery after final selection evidence
 
-After the final native selected-path read, the command SHALL recheck completion ownership and read the transaction receipt before authorizing confirmation. A verified receipt SHALL enter read-only completion without another confirmation or confirmation announcement, including when the delivered input has been consumed or its same-document URL changed. A pending receipt SHALL require full post-read ownership validation before confirmation. Any other receipt status or failed guard SHALL stop without a file action. This requirement SHALL NOT imply an atomic OS transaction.
+After the final native selected-path read, the command SHALL recheck completion ownership and read the transaction receipt before authorizing confirmation. A verified receipt SHALL enter read-only completion without another confirmation or confirmation announcement, including when the delivered input has been consumed, its same-document URL changed, or the former selected-path observation is no longer available. Explicit request-owner, deadline, clipboard or unknown protocol failures SHALL remain failures even if a receipt is available. A pending receipt SHALL require full post-read ownership validation before confirmation. Any other receipt status or failed guard SHALL stop without a file action. This requirement SHALL NOT imply an atomic OS transaction.
 
 #### Scenario: Owner changes during the final read
 - **WHEN** tab, page, input or front-window ownership changes during the second selected-path read and delivery remains pending
@@ -189,3 +189,8 @@ After the final native selected-path read, the command SHALL recheck completion 
 #### Scenario: Late delivery metadata is invalid
 - **WHEN** the post-read receipt reports a metadata mismatch
 - **THEN** the command SHALL fail without confirmation
+
+#### Scenario: Delivery outlives the selected-path observation
+- **WHEN** the final native read reports PENDING or UNAVAILABLE but completion ownership is intact and the fresh private receipt verifies delivery
+- **THEN** the command SHALL enter read-only completion without confirmation
+- **AND** a pending receipt instead SHALL fail without restarting selection waits

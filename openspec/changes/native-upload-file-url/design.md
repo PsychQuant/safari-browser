@@ -147,3 +147,5 @@ Factory 對原始 positional target 也能攜帶明確 profile；resolvedTab 的
 原程式把兩次完整 verifyUploadPanel 都放在最後一次 readUploadSelection 之前，讀取途中 owner 改變沒有完整重驗。保留讀取前一次 guard；讀取後先用 verifyUploadCompletionTarget 確認視窗／分頁／前景與 lease／deadline，再重讀本次 receipt。OK 只走既有只讀完成，容許交付後 input 被消耗或同文件 URL 改變；非 OK/PENDING 立即失敗。只有 PENDING 才作讀取後的完整 verifyUploadPanel，再檢查截止／剪貼簿、確認公告 Bool 與 AXPress。最後原生 selection 的讀取次數仍為2；新增的 completion query 是正確性成本，不能把移除100 ms直接當成端到端加速。
 
 Adapter 在第二次 native read 中改變 tab、URL、input、front window 必須零確認；同期間已交付並消耗 input／改同文件 URL 時，不可再確認，也不可誤要求交付前 input 仍在。晚到錯誤 metadata 應失敗。它仍不保證最後 guard 與 OS 動作原子化，亦不把 confirmation counter 當成真實檔案交付。
+
+R3 補充：最後一次原生選取觀察可在已交付後變成 PENDING／UNAVAILABLE。先保存其結果並檢查 completion ownership；明確 OWNER_CHANGED／DEADLINE／CLIPBOARD_CHANGED 或未知協定狀態仍立即失敗。對正常 MATCH／PENDING／UNAVAILABLE 再讀 receipt；有效已交付只轉只讀完成，不借它授權任何確認。receipt 仍 pending 時，最後選取非 MATCH 立即失敗，不重啟等待。這不改 readiness 階段的未知立即拒絕，也不把未知變成 pending。

@@ -468,14 +468,16 @@ enum NativeUploadScript {
                     if not (enabled of confirmationButton) then error "The named upload confirmation button is disabled; no confirmation was sent"
                     set confirmationTitle to title of confirmationButton
                     my verifyUploadPanel()
-                    if my readUploadSelection() is not "MATCH" then error "Native file selection changed before confirmation; no confirmation was sent"
+                    set finalSelection to my readUploadSelection()
                     -- Delivery can arrive while the native read is in flight.
                     -- Keep window/tab ownership, but allow a delivered input to
                     -- be consumed before deciding whether another action is due.
                     my verifyUploadCompletionTarget()
+                    if finalSelection is not "MATCH" and finalSelection is not "PENDING" and finalSelection is not "UNAVAILABLE" then error "Native upload selection guard refused; no confirmation was sent"
                     set selectionResult to my readUploadCompletion()
                     if selectionResult is not "OK" and selectionResult is not "PENDING" then error "Native upload selected file verification failed: " & selectionResult
                     if selectionResult is "PENDING" then
+                        if finalSelection is not "MATCH" then error "Native file selection changed before confirmation; no confirmation was sent"
                         -- Full owner validation belongs AFTER the final native
                         -- read, not twice before it. A receipt never authorizes
                         -- another press; only still-pending, still-owned input does.
