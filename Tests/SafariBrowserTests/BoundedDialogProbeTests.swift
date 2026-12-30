@@ -89,6 +89,7 @@ final class BoundedDialogProbeTests: XCTestCase {
         func buttonTitle(_ node: Int, timeout: Float) throws -> String? {
             try calls.touch(.buttonTitle, timeout: timeout); return nodes[node]!.title
         }
+        func cancelButton(_ node: Int, timeout: Float) throws -> Int? { nil }
     }
 
     private static let dialogTree: [Int: Node] = [

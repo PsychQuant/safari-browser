@@ -28,17 +28,24 @@ struct WindowDialogStatus: Sendable {
     }
 }
 
-/// Only Sendable values cross the bounded worker boundary; AX nodes stay there.
+/// Only Sendable values cross the bounded worker boundary; AX nodes stay there, but for what
+/// `BlockingDialog.Identity` holds, which nobody can take out of it.
 /// The legacy verdict is preserved even when partial candidate details cannot
 /// safely be associated with listing rows.
 struct WindowDialogObservation: Sendable {
     @TaskLocal static var provider: (@Sendable () -> WindowDialogObservation)?
     let scanResult: SafariBridge.DialogScan
     /// Stable identity of the complete unique candidate, including a global
-    /// observation. Carries no AX nodes across the worker boundary.
+    /// observation. Carries no AX node.
     let singleDialogWindowID: Int?
     /// #489: the windows in which a dialog was seen, also by a look that was not complete.
     let windowIDsWithDialog: [Int]
+    /// #359: the dialogs that were seen and the window of each, also by a look that was not complete. Only for saying what
+    /// was seen: nothing may be pressed by it.
+    let seenDialogs: [SeenDialog]
+    struct SeenDialog: Sendable, Equatable { let windowID: Int, dialog: SafariBridge.BlockingDialog; var isWindow = false }
+    /// The windows of which something could not be read, as far as their ids are known (#386).
+    let unreadWindowIDs: [Int]
     /// Whether windows were looked at but not all of them could be read.
     var isIncomplete: Bool { reason == "incomplete" }
     /// Whether every window could be read, and this one is not among them: Accessibility does not list it (#553).
@@ -55,6 +62,8 @@ struct WindowDialogObservation: Sendable {
             ? snapshot.candidates[0].windowID : nil
         observedWindowIDs = snapshot.observedWindowIDs
         windowIDsWithDialog = Set(snapshot.candidates.map(\.windowID)).sorted()
+        seenDialogs = snapshot.candidates.map { .init(windowID: $0.windowID, dialog: $0.dialog, isWindow: $0.isWindow) }
+        unreadWindowIDs = snapshot.unreadWindowIDs.sorted()
         reason = snapshot.accessibilityDenied ? "denied" : (snapshot.isComplete ? nil : "incomplete")
         var dialogs: [Int: [SafariBridge.BlockingDialog]] = [:]
         if reason == nil {
@@ -71,6 +80,8 @@ struct WindowDialogObservation: Sendable {
         singleDialogWindowID = nil
         observedWindowIDs = []
         windowIDsWithDialog = []
+        seenDialogs = []
+        unreadWindowIDs = []
         dialogsByWindowID = [:]
     }
 

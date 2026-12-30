@@ -5,6 +5,10 @@ struct CapturedDialog<Node> {
     let element: Node
     let dialog: SafariBridge.BlockingDialog
     let buttons: [(element: Node, title: String)]
+    /// The button that the dialog names as the one that cancels it (#339).
+    var cancel: Node?
+    /// Whether it is a listed window itself. After an incomplete look that can be a page window (#333).
+    var isWindow = false
 }
 struct DialogTreeSnapshot<Node> {
     var candidates: [CapturedDialog<Node>] = []
@@ -13,6 +17,8 @@ struct DialogTreeSnapshot<Node> {
     var accessibilityDenied = false
     /// The windows that report a dialog subrole and were seen to be browser windows.
     var browserWindowIDs: Set<Int> = []
+    /// The windows of which something could not be read (#386). A window whose id could not be read is not here.
+    var unreadWindowIDs: Set<Int> = []
 }
 /// What a scan goes by to tell nodes apart, asked once for each node: a window is judged first and walked after it, and
 /// a second answer could differ from the one it was judged by (#333). A failure is kept as well.
@@ -54,6 +60,8 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     /// Whether a window that does not answer leaves time for the ones behind it. Then no read can use all that is left,
     /// and the windows that were not read whole in their share are looked at once more with the time that is left.
     var sharesTimeBetweenWindows = false
+    /// A look that shares the time says what was seen, and no press goes by it: it leaves out a window that is not in
+    /// `targetWindowIDs`, and a scan that does not share it validates the ids of all of them first.
     func scan(provider: P, deadline: DispatchTime, roots: [P.Node]? = nil, targetWindowIDs: Set<Int>? = nil) -> DialogTreeSnapshot<P.Node> {
         var snapshot = DialogTreeSnapshot<P.Node>()
         do {
@@ -61,7 +69,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             let limit = max(0, maxWindows)
             // A scope narrows tree traversal, never identity validation. Do not
             // silently select the first matching ID from a truncated inventory.
-            if let targetWindowIDs {
+            if let targetWindowIDs, !sharesTimeBetweenWindows {
                 guard !targetWindowIDs.isEmpty, targetWindowIDs.allSatisfy({ $0 > 0 }), windows.count <= limit else {
                     snapshot.isComplete = false
                     return snapshot
@@ -97,7 +105,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             }
             if windows.count > limit { snapshot.isComplete = false }
             if sharesTimeBetweenWindows {
-                scanInShares(Array(windows.prefix(limit)), provider: provider, deadline: deadline, snapshot: &snapshot)
+                scanInShares(Array(windows.prefix(limit)), only: targetWindowIDs, provider: provider, deadline: deadline, snapshot: &snapshot)
                 return snapshot
             }
             var identifiers = Set<Int>()
@@ -126,7 +134,9 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
 
     /// #489: twenty windows leave 36 ms for each, and a window can need more. So this goes over them twice. The first
     /// time each has the same share, also the last one, and what the others left is for the second time.
-    private func scanInShares(_ windows: [P.Node], provider: P, deadline: DispatchTime, snapshot: inout DialogTreeSnapshot<P.Node>) {
+    private func scanInShares(
+        _ windows: [P.Node], only: Set<Int>?, provider: P, deadline: DispatchTime, snapshot: inout DialogTreeSnapshot<P.Node>
+    ) {
         var found: [P.Node: DialogTreeSnapshot<P.Node>] = [:]
         var browsers = Set<P.Node>()
         var todo = windows
@@ -139,6 +149,10 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     let end = DispatchTime.now() + (second ? left / Double(todo.count - index) : min(share, left))
                     let id = try provider.windowID(window, timeout: remaining(end))
                     guard id > 0 else { throw DialogProbeReadError.unavailable }
+                    if let only, !only.contains(id) {
+                        found[window] = seen
+                        continue
+                    }
                     seen.observedWindowIDs.insert(id)
                     // A failed read is kept, so each time over has reads of its own.
                     var visited = Set<P.Node>()
@@ -161,11 +175,13 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             guard let seen = found[window] else { continue }
             if !seen.isComplete || !snapshot.observedWindowIDs.isDisjoint(with: seen.observedWindowIDs) { snapshot.isComplete = false }
             snapshot.observedWindowIDs.formUnion(seen.observedWindowIDs)
+            snapshot.unreadWindowIDs.formUnion(seen.unreadWindowIDs)
             // One that two windows list counts once, and then it is not known which of them has it.
             for candidate in seen.candidates {
                 if elements.insert(candidate.element).inserted { snapshot.candidates.append(candidate) } else { snapshot.isComplete = false }
             }
         }
+        if let only, !only.isSubset(of: snapshot.observedWindowIDs) { snapshot.isComplete = false }
         if DispatchTime.now().uptimeNanoseconds >= deadline.uptimeNanoseconds { snapshot.isComplete = false }
     }
 
@@ -207,6 +223,12 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         _ window: P.Node, id: Int, reads: ReadOnce<P>, deadline: DispatchTime,
         snapshot: inout DialogTreeSnapshot<P.Node>, visited: inout Set<P.Node>
     ) {
+        let before = snapshot.isComplete
+        snapshot.isComplete = true
+        defer {
+            if !snapshot.isComplete { snapshot.unreadWindowIDs.insert(id) }
+            snapshot.isComplete = snapshot.isComplete && before
+        }
         var pending: [(P.Node, Int)] = [(window, 0)]
         var inspected = 0
         while !pending.isEmpty && inspected < max(0, maxNodes) {
@@ -327,9 +349,26 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             } catch { complete = false }
         }
         if !pending.isEmpty { complete = false }
+        // One that cannot be read is as good as none: `--cancel` then has nothing to press, and `--button` does not need it.
+        // So a read that does not answer may not use up the time of the rest.
+        func brief() throws -> Float { min(try remaining(deadline) / 4, 0.1) }
+        // That it could not be read is not the same as that there is none, for what is said of an empty sheet.
+        var cancel: P.Node?, cancelIsKnown = true
+        if !browser {
+            do {
+                if let button = try reads.provider.cancelButton(element, timeout: brief()),
+                    try reads.provider.role(button, timeout: brief()) == "AXButton" { cancel = button }
+            } catch { cancelIsKnown = false }
+        }
+        let cancelTitle = cancel.flatMap { try? reads.provider.buttonTitle($0, timeout: brief()) } ?? ""
+        // #358: a sheet of which Safari has only the frame. When the time ran out it is not known whether it can be cancelled.
+        let isEmpty = inspected == 1 && messages.isEmpty && buttons.isEmpty && cancel == nil && cancelIsKnown
         let dialog = SafariBridge.BlockingDialog(
             message: messages.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
-            buttons: buttons.map(\.title), parts: messages, hasField: hasField)
-        return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons), nested, complete, browser)
+            buttons: buttons.map(\.title), parts: messages, hasField: hasField,
+            cancel: cancel.map { node in .init(title: cancelTitle, isListed: buttons.contains { $0.element == node }) },
+            isEmptySheet: isEmpty && (try? reads.role(element, timeout: remaining(deadline))) == "AXSheet",
+            identity: .init(element))
+        return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons, cancel: cancel, isWindow: isWindow), nested, complete, browser)
     }
 }

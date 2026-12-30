@@ -67,7 +67,7 @@ struct DialogScopeOptions: ParsableArguments {
                     throw SafariBrowserError.dialogScopeNotFound(window + (named.map { " " + $0 } ?? ""))
                 }
             }
-            guard let id, id > 0 else { throw SafariBrowserError.dialogInspectionIncomplete }
+            guard let id, id > 0 else { throw SafariBrowserError.dialogInspectionIncomplete() }
             scope = .window(id)
         } else if let profile {
             let ids = try await SafariBridge.listAllWindows().filter { $0.profile == profile }.map { $0.windowID ?? 0 } // 0: the scan refuses a window without an id

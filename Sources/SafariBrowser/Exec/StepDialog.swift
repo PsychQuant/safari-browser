@@ -291,7 +291,7 @@ struct StepDialogAnswer {
         let outcome = SafariBridge.pressDialogButton(expectedWindowID: window, windowIDs: [window]) { current in
             pressed = current
             if case .failure(let error)? = end.value { failure = error }
-            return failure != nil || (try? DaemonRequestContext.checkStillWanted()) == nil || !Self.isSame(current, seen) ? nil : dialog.button(on: current)
+            return failure != nil || (try? DaemonRequestContext.checkStillWanted()) == nil || !Self.isSame(current, seen) ? nil : dialog.button(on: current).map { .at($0) }
         }
         let read = pressed.map { ": \(describe($0))" } ?? ""
         switch outcome {

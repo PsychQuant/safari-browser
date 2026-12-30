@@ -5176,13 +5176,38 @@ enum SafariBridge {
         let parts: [String]
         /// Whether there is a field to write in, as a `prompt` has (#493). Not part of equality, as `parts`.
         let hasField: Bool
+        /// The button that the dialog names as the one that cancels it (#339). Its title is empty when it has none, and
+        /// `isListed` says whether it is one of `buttons`. Not part of equality: a press of a named button does not go by
+        /// it, and one of this button compares it as well.
+        struct Cancel: Sendable, Equatable { let title: String, isListed: Bool }
+        let cancel: Cancel?
+        /// Whether it is a sheet in which nothing can be read (#358): macOS draws the panel that saves a file, and Safari
+        /// has only its frame. Not part of equality.
+        let isEmptySheet: Bool
+        /// Tells it from another dialog of the same words, within this process; nil when the finder does not record it.
+        /// Without a text and without buttons two dialogs are equal, so a press of `cancel` goes by this too. Not part of
+        /// equality, because a dialog that Safari puts up anew with the same words may be pressed by name.
+        let identity: Identity?
+        /// The element itself. A hash would not do: two elements can share one, and it is this that keeps `--cancel` from
+        /// another panel. Whoever has this can compare it, which asks Safari nothing, and cannot get at the element: the
+        /// elements themselves stay with the worker that read them.
+        struct Identity: @unchecked Sendable, Equatable {
+            private let element: AnyHashable
+            init(_ element: AnyHashable) { self.element = element }
+        }
 
-        init(message: String, buttons: [String], path: [String] = [], parts: [String] = [], hasField: Bool = false) {
+        init(
+            message: String, buttons: [String], path: [String] = [], parts: [String] = [], hasField: Bool = false,
+            cancel: Cancel? = nil, isEmptySheet: Bool = false, identity: Identity? = nil
+        ) {
             self.message = message
             self.buttons = buttons
             self.path = path
             self.parts = parts
             self.hasField = hasField
+            self.cancel = cancel
+            self.isEmptySheet = isEmptySheet
+            self.identity = identity
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
@@ -5236,6 +5261,12 @@ enum SafariBridge {
         case sessionUnavailable
     }
 
+    /// What a decision presses: one of the buttons by its place, or the one that the dialog names as cancelling it.
+    enum DialogButton: Sendable, Equatable, ExpressibleByIntegerLiteral {
+        case at(Int), cancel
+        init(integerLiteral value: Int) { self = .at(value) }
+    }
+
     enum DialogPressOutcome: Sendable, Equatable {
         case inspectionIncomplete
         case pressed
@@ -5259,12 +5290,16 @@ enum SafariBridge {
 
     /// Strict scan for the `dialog` command: refuses to collapse several
     /// dialogs into one, and reports missing permission as missing permission.
-    static func observeBlockingDialogs(windowIDs: Set<Int>? = nil, session: GUISession = .live) -> WindowDialogObservation {
+    /// With `sharingTime` it is a look at what is there, after a scan that was not complete (#359); nothing may be pressed by it.
+    static func observeBlockingDialogs(
+        windowIDs: Set<Int>? = nil, sharingTime: Bool = false, session: GUISession = .live
+    ) -> WindowDialogObservation {
         switch session.state {
         case .locked: return .unavailable(reason: "locked")
         case .unavailable: return .unavailable(reason: "unavailable")
         case .available: break
         }
+        if sharingTime { return GlobalDialogProbe.shared.lookForDialogs(windowIDs: windowIDs) }
         return GlobalDialogProbe.shared.observe(windowIDs: windowIDs)
     }
 
@@ -5287,8 +5322,8 @@ enum SafariBridge {
         expectedWindowID: Int? = nil,
         windowIDs: Set<Int>? = nil,
         session: GUISession = .live,
-        press: (((BlockingDialog) -> Int?) -> DialogPressOutcome)? = nil,
-        deciding decide: (BlockingDialog) -> Int?
+        press: (((BlockingDialog) -> DialogButton?) -> DialogPressOutcome)? = nil,
+        deciding decide: (BlockingDialog) -> DialogButton?
     ) -> DialogPressOutcome {
         switch session.state {
         case .locked: return .sessionLocked

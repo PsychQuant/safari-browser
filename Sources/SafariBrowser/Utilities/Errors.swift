@@ -99,7 +99,10 @@ enum SafariBrowserError: LocalizedError {
     /// #387: `--window-id`, `--window` or `--profile` of `dialog` selects no window. It lists none: the ones that are open
     /// can be of another profile, and the hints of `documentNotFound` name options that `dialog` does not have.
     case dialogScopeNotFound(String)
-    case dialogInspectionIncomplete
+    /// The windows of which something could not be read, as far as they are known (#386).
+    case dialogInspectionIncomplete(unread: [Int] = [])
+    /// #339: `--cancel`, and the dialog names no button that cancels it.
+    case dialogCancelNotFound(available: [String], isEmptySheet: Bool)
     /// More than one window is showing a dialog. Fail-closed per the repo's
     /// multi-match rule: silently taking the first is the silent-wrong-target
     /// failure that rule exists to forbid, and here it would press a button on
@@ -397,8 +400,10 @@ enum SafariBrowserError: LocalizedError {
 
         // MARK: Dialog (#103)
 
-        case .dialogInspectionIncomplete:
+        case .dialogInspectionIncomplete(let unread):
             return "Dialog inspection could not inspect its scope completely or establish a unique stable window identity within its budget. "
+                + (unread.isEmpty ? "" : "Not read whole: Safari window id " + unread.prefix(8).map(String.init).joined(separator: ", ")
+                    + (unread.count > 8 ? " and \(unread.count - 8) more" : "") + ". ")
                 + "No button was authorized by this inspection. When all windows or those of a profile were looked at, use `safari-browser dialog list --window-id <stable-id>` "
                 + "with the intended blocking_dialog.window_id from `safari-browser documents --json` (not a window index; null is not a usable ID), and with the same `--profile` in both commands if one was given. "
                 + "If targeted inspection also fails, stop retrying and inspect Safari manually. "
@@ -427,6 +432,11 @@ enum SafariBrowserError: LocalizedError {
                 Present: \(BlockingDialogWarning.buttonsText(available))
                 Titles are localized — copy one from `safari-browser dialog list`, with the same `--window-id`, `--window` or `--profile` if one was given.
                 """
+
+        case .dialogCancelNotFound(let available, let isEmptySheet):
+            return "no button that cancels this dialog could be read, so nothing was pressed. "
+                + (isEmptySheet ? DialogListCommand.emptySheetNote
+                    : "Its buttons: \(BlockingDialogWarning.buttonsText(available)). Name one with `--button`, or answer the dialog in Safari.")
 
         case .dialogButtonAmbiguous(let titled, let count):
             return """

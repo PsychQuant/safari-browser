@@ -264,6 +264,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { false }
         func text(_ node: Int, timeout: Float) throws -> String? { nil }
         func buttonTitle(_ node: Int, timeout: Float) throws -> String? { nil }
+        func cancelButton(_ node: Int, timeout: Float) throws -> Int? { nil }
     }
 
     /// The gate as the program makes it, with only the windows and the session of a test. A window that does not answer
@@ -369,6 +370,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { false }
         func text(_ node: Int, timeout: Float) throws -> String? { nil }
         func buttonTitle(_ node: Int, timeout: Float) throws -> String? { nil }
+        func cancelButton(_ node: Int, timeout: Float) throws -> Int? { nil }
     }
 
     /// Its toolbar or its tab bar shows that it is a browser window, in whichever look it was read; only a sheet inside it is
@@ -400,6 +402,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             func valueIsSettable(_ node: Int, timeout: Float) throws -> Bool? { false }
             func text(_ node: Int, timeout: Float) throws -> String? { nil }
             func buttonTitle(_ node: Int, timeout: Float) throws -> String? { nil }
+            func cancelButton(_ node: Int, timeout: Float) throws -> Int? { nil }
         }
         var seen = GlobalDialogProbe(worker: BoundedAXWorker()) { Both() }.lookForDialogs()
         for _ in 0..<20 where seen.isIncomplete { seen = GlobalDialogProbe(worker: BoundedAXWorker()) { Both() }.lookForDialogs() }   // a busy machine

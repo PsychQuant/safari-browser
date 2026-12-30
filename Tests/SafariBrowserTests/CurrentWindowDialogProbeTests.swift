@@ -31,6 +31,7 @@ final class CurrentWindowDialogProbeTests: XCTestCase {
         func valueIsSettable(_ n: Int, timeout: Float) throws -> Bool? { try base.valueIsSettable(n, timeout: timeout) }
         func text(_ n: Int, timeout: Float) throws -> String? { try base.text(n, timeout: timeout) }
         func buttonTitle(_ n: Int, timeout: Float) throws -> String? { try base.buttonTitle(n, timeout: timeout) }
+        func cancelButton(_ n: Int, timeout: Float) throws -> Int? { try base.cancelButton(n, timeout: timeout) }
     }
     static var available: GUISession { .init { [:] } }
     func observe(_ provider: Provider, budget: Double = 0.8) -> WindowDialogStatus {
