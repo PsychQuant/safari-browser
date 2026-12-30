@@ -111,7 +111,9 @@ enum BackgroundTabs {
         _ target: TargetOptions, for use: PageUse,
         warn: (String) -> Void = { TargetOptions.stderrWarnWriter($0) }
     ) async throws {
-        guard use != .stepsDecide, !target.hasExplicitTarget, !entries().isEmpty else { return }
+        guard use != .stepsDecide, !target.hasExplicitTarget else { return }
+        try await WindowChoice.check(target) // with several windows it is stopped whatever was opened (#287)
+        guard !entries().isEmpty else { return }
         let last: Entry, inFront: (window: Int, tab: Int)?
         if let profile = target.resolveProfile(), !profile.isEmpty {
             // `--profile` names whose windows, not which tab: the command would act on the front one of that person.

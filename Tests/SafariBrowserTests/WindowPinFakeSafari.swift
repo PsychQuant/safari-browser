@@ -115,9 +115,10 @@ final class PinFakeSafari: @unchecked Sendable {
                 throw enumerationError
             }
             return FakeEnumeration.sourceForm(windows.map {
-                .titledTabs(id: withoutIDs ? nil : $0.id, profile: $0.profile, urls: $0.tabs)
+                .titledTabs(id: withoutIDs || $0.id < 0 ? nil : $0.id, profile: $0.profile, urls: $0.tabs)
             })
         }
+        if script == WindowChoice.idsScript { return "ids:" + windows.map { "\($0.id)," }.joined() }
         if script.contains("set _id to "), let anchorError {
             let fails = lock.withLock { () -> Bool in
                 anchorFailures += 1
@@ -150,12 +151,16 @@ final class PinFakeSafari: @unchecked Sendable {
                tab > window.tabs.count {
                 throw SafariBrowserError.appleScriptFailed("execution error: Can’t get tab \(tab). Invalid index. (-1719)")
             }
+            // `tabListsScript`: the addresses and the titles.
+            if script.contains("return {urls, names}") { return Self.tabLists(window) }
             if script.contains("URL of") { return window.tabs.first ?? "" }
             // The page of a tab that `--mark-tab` marked says that it is that page, before what the step answers.
             if script.contains("return 'HERE' + ") { return "HERE" + answer }
             if script.contains("return 'RESTORED'") { return "RESTORED" }
             return answer
         }
+        if let range = script.range(of: #"tabs of window [0-9]+"#, options: .regularExpression), script.contains("return {urls, names}"),
+           let n = Int(script[range].dropFirst("tabs of window ".count)), windows.indices.contains(n - 1) { return Self.tabLists(windows[n - 1]) }
         // A window named by its position: `document of window N`, `tab M of window N`.
         if let match = Self.positional.firstMatch(in: script, range: NSRange(script.startIndex..., in: script)),
            let range = Range(match.range(at: 1), in: script), let n = Int(script[range]), n > windows.count {
@@ -198,5 +203,9 @@ final class PinFakeSafari: @unchecked Sendable {
     }
 
     static func isIndexAnchor(_ script: String) -> Bool { script.contains("set _id to id of window ") }
+    private static func tabLists(_ window: Window) -> String {
+        "{{" + window.tabs.map { "\"\($0)\"" }.joined(separator: ", ") + "}, {" + window.tabs.map { _ in "\"\"" }.joined(separator: ", ") + "}}"
+    }
+
     static func isEnumeration(_ script: String) -> Bool { script.contains("set windowCount to count of windows") }
 }

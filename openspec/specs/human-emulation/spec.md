@@ -49,7 +49,7 @@ In practice, this means target resolution SHALL be implemented against the `tabs
 ---
 ### Requirement: Fail-closed on user-visible ambiguity
 
-When a target selector resolves to more than one Safari tab in a way that a human would also find ambiguous (e.g., two tabs with URLs both containing the same substring), the command SHALL fail-closed with a `ambiguousWindowMatch` error that lists all matching tabs, rather than silently choosing one.
+When a target selector resolves to more than one Safari tab in a way that a human would also find ambiguous (e.g., two tabs with URLs both containing the same substring), the command SHALL fail-closed with a `ambiguousWindowMatch` error that lists all matching tabs, rather than silently choosing one. A command that names no target while several windows are open is ambiguous in the same way, and is refused (document-targeting, "Several windows need a target", #287).
 
 Silent first-match behavior MAY be exposed as an opt-in through a `--first-match` flag. When `--first-match` is used, the command SHALL still emit a stderr warning enumerating all matches and indicating which one was selected, so that debugging remains possible.
 

@@ -16,6 +16,7 @@ set -u
 # Binary under test: override with SAFARI_BROWSER_BIN=.build/debug/safari-browser
 # to exercise current source (the default ~/bin build can be weeks-stale).
 SB="${SAFARI_BROWSER_BIN:-$HOME/bin/safari-browser}"
+export SAFARI_BROWSER_PROFILE= # the window of the test is in whichever profile Safari picks (#554)
 FIXTURE="$(cd "$(dirname "$0")/.." && pwd)/Tests/Fixtures/test-page.html"
 FIXTURE_URL="file://${FIXTURE}"
 
@@ -50,7 +51,7 @@ if [[ ! -x "$SB" ]]; then
 fi
 
 # Setup
-"$SB" open "$FIXTURE_URL" --foreground > /dev/null 2>&1
+"$SB" open "$FIXTURE_URL" --new-window --allow-unscoped-window --foreground > /dev/null 2>&1
 sleep 1
 
 # Capture the original title before any marker work.

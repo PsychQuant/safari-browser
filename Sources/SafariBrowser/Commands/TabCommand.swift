@@ -45,14 +45,15 @@ struct TabSwitchCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-        var window = try await targetWindow()
-        if tabArg.lowercased() == "new" {
-            OpenedTab.report(try await SafariBridge.openNewTab(in: window, foreground: foreground), foreground: foreground)
-            return
-        }
-
-        guard let index = Int(tabArg) else {
+        let number = Int(tabArg)
+        guard number != nil || tabArg.lowercased() == "new" else {
             throw ValidationError("Expected a tab number or 'new', got '\(tabArg)'")
+        }
+        let only = try await WindowChoice.check(documentTarget, for: .window)
+        var window = try await targetWindow()
+        guard let index = number else {
+            OpenedTab.report(try await SafariBridge.openNewTab(in: only.map { .id($0) } ?? window, foreground: foreground), foreground: foreground)
+            return
         }
 
         // #367: with no flag, the front window is addressed by the id read for it now, so a front window that
@@ -60,8 +61,10 @@ struct TabSwitchCommand: AsyncParsableCommand {
         // come to the front is switched). Without an id (no window open, or no answer in 1 second) it stays
         // `front window`, as before.
         var frontID: Int?
-        if window == .front, let id = await SafariBridge.frontWindowID() {
-            frontID = id
+        if window == .front {
+            frontID = if let only { only } else { await SafariBridge.frontWindowID() }
+        }
+        if let id = frontID {
             window = .id(id)
         }
 
@@ -130,6 +133,7 @@ struct TabFocusCommand: AsyncParsableCommand {
     @OptionGroup var target: TargetOptions
 
     func run() async throws {
+        try await WindowChoice.check(target)
         let resolved = try await SafariBridge.resolveNativeTarget(
             from: target.resolve(),
             firstMatch: target.firstMatch,

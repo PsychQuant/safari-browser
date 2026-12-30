@@ -19,8 +19,8 @@ struct OpenCommand: AsyncParsableCommand {
     @Flag(
         name: .long,
         help: ArgumentHelp(
-            "With --new-window and --profile: open the window anyway, in whichever profile Safari picks.",
-            discussion: "Safari's new-window command has no profile selector, so `open --new-window --profile P` fails without opening anything unless this flag or --allow-hid is given (#383, #321). --allow-hid brings the window to the front, so an agent should ask the person first. To open the page in an existing window of profile P, use `open <url> --new-tab --profile P`."
+            "With --new-window: open the window in whichever profile Safari picks.",
+            discussion: "Safari's new-window command has no profile selector, so `open --new-window --profile P` fails without opening anything unless this flag or --allow-hid is given (#383, #321). Without a profile it fails when several windows are open, unless this flag is given (#287). --allow-hid brings the window to the front, so an agent should ask the person first. To open the page in an existing window of profile P, use `open <url> --new-tab --profile P`."
         )
     )
     var allowUnscopedWindow = false
@@ -66,6 +66,7 @@ struct OpenCommand: AsyncParsableCommand {
                 )
             }
         }
+        if newTab && newWindow { throw ValidationError("--new-tab conflicts with --new-window. Pick one behavior.") }
         // --new-window creates a brand-new window — no targeting makes sense.
         if newWindow {
             if target.hasExplicitTarget || target.tabInWindow != nil {
@@ -86,8 +87,8 @@ struct OpenCommand: AsyncParsableCommand {
                     + "To open a new window in whichever profile Safari picks, add --allow-unscoped-window."
             )
         }
-        if allowUnscopedWindow && !(newWindow && target.resolveProfile() != nil) {
-            throw ValidationError("--allow-unscoped-window only applies to --new-window with --profile.")
+        if allowUnscopedWindow && !newWindow {
+            throw ValidationError("--allow-unscoped-window only applies to --new-window.")
         }
         if allowHid && !(newWindow && target.resolveProfile() != nil) {
             throw ValidationError("--allow-hid only applies to --new-window with --profile.")
@@ -112,6 +113,8 @@ struct OpenCommand: AsyncParsableCommand {
             return OpenedTab.report(.init(window: window, tab: 1), foreground: true)
         }
         if newWindow {
+            // #287: a new window is in the profile that Safari picks, and with several open it can be another person's.
+            if !allowUnscopedWindow { try await WindowChoice.check(target, for: .newWindow) }
             // #51: Safari's new-window API has no profile selector, so
             // --profile can't be honored here. #383: `validate()` refuses it
             // unless --allow-unscoped-window was given; then say so.
@@ -123,6 +126,9 @@ struct OpenCommand: AsyncParsableCommand {
             report(try await SafariBridge.openURLInNewWindow(url, foreground: foreground))
             return
         }
+        // #287: also when a tab with this very address is open: it can be another person's.
+        // `--replace-tab` asks where it looks up its window, below.
+        if !replaceTab { try await WindowChoice.check(target, for: .newPage) }
         if newTab {
             // #51: open the new tab in the requested profile's window. #351 / #352: by its id, never by a position
             // read after Safari is activated.
@@ -229,7 +235,7 @@ enum OpenedTab {
     static func report(_ place: SafariBridge.TabPlace?, foreground: Bool, isNew: Bool = true) {
         guard let place else {
             guard !foreground else { return BackgroundTabs.shown(in: nil) }
-            TargetOptions.stderrWarnWriter("note: Safari did not say which tab it is; find it with `safari-browser documents`. A later command that names no tab is not stopped because of this page, and acts on the tab in front.\n")
+            TargetOptions.stderrWarnWriter("note: Safari did not say which tab it is; find it with `safari-browser documents`. A later command that names no tab is not stopped because of this page.\n")
             return
         }
         print(place.flags)
@@ -240,7 +246,7 @@ enum OpenedTab {
                 : "note: opened in the background. Give the flags above to the next command. --foreground shows the page; an agent should ask the person first.\n")
         }
         if !BackgroundTabs.add(place) {
-            TargetOptions.stderrWarnWriter("note: this could not be noted, so a later command that names no tab is not stopped and acts on the tab in front. Give it the flags above.\n")
+            TargetOptions.stderrWarnWriter("note: this could not be noted, so a later command that names no tab is not stopped because of this page. Give it the flags above.\n")
         }
     }
 }

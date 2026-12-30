@@ -329,6 +329,7 @@ final class ExecMoreStepsInProcessTests: XCTestCase, @unchecked Sendable {
 
     /// An ambiguous `--url` fails closed for these steps as for any command; a step's own `--first-match`
     /// (with a target flag) takes the first match, and the JavaScript goes to that tab.
+    // spectra-scenario: human-emulation / Ambiguous URL substring fails closed
     func testAnAmbiguousURLFailsClosedAndFirstMatchTakesTheFirstTab() async throws {
         let ambiguous = Fake()
         do {

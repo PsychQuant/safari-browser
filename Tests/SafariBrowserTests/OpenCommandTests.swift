@@ -93,12 +93,12 @@ final class OpenCommandTests: XCTestCase {
         let cmd = try OpenCommand.parse(["https://example.com", "--new-window"])
         XCTAssertTrue(cmd.newWindow)
         XCTAssertFalse(cmd.allowUnscopedWindow)
+        XCTAssertTrue(try OpenCommand.parse(["https://example.com", "--new-window", "--allow-unscoped-window"]).allowUnscopedWindow)
     }
 
-    /// The opt-in only means something for a new window under --profile; elsewhere it is a usage error, not a no-op.
-    func testAllowUnscopedWindowWithoutNewWindowAndProfileIsRejected() {
+    /// The opt-in only means something for a new window; elsewhere it is a usage error, not a no-op.
+    func testAllowUnscopedWindowWithoutNewWindowIsRejected() {
         for args in [["--allow-unscoped-window"],
-                     ["--new-window", "--allow-unscoped-window"],
                      ["--new-tab", "--profile", "Work", "--allow-unscoped-window"]] {
             XCTAssertThrowsError(try OpenCommand.parse(["https://example.com"] + args), "\(args)") { error in
                 XCTAssertTrue(OpenCommand.message(for: error).contains("--allow-unscoped-window"), "\(args)")
