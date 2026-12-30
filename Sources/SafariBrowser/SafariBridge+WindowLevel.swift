@@ -293,6 +293,9 @@ extension SafariBridge {
     /// without, the window's current tab. It answers where the closed tab was (`TabPlace`), read before it closes.
     ///
     /// No statement makes a tab current: closing a background tab leaves the visible tab alone (#348).
+    ///
+    /// Safari takes the close of a window that has a dialog and carries it out when the dialog is answered (#595). So it is
+    /// asked for a second whether the window has fewer tabs, and `,open` is added to the answer when it has not.
     static func closeTabScript(windowReference ref: String, tab: Int?, guardClause: String?) -> String {
         var lines = [
             "tell application \"Safari\"",
@@ -310,8 +313,18 @@ extension SafariBridge {
         }
         lines += [
             "set _place to (id of \(ref) as text) & \",\" & \(tab.map(String.init) ?? "(index of current tab of \(ref))")",
+            "set _own to id of \(ref)",
+            "set _before to count of tabs of \(ref)",
             tab == nil ? "close current tab of \(ref)" : "close _t",
+            "repeat 20 times",
+            "try",
+            "if (count of tabs of window id _own) < _before then return _place",
+            "on error",
             "return _place",
+            "end try",
+            "delay 0.05",
+            "end repeat",
+            "return _place & \",open\"",
             "end tell",
         ]
         return lines.joined(separator: "\n")
@@ -331,7 +344,10 @@ extension SafariBridge {
             tab: resolved.anchorTabIndex,
             guardClause: tabGuardClause(for: resolved, named: named, firstMatch: firstMatch))
         return try await translatingWindowLevelMarkers(target: target, profile: profile) {
-            TabPlace(answer: try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true))
+            let answer = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard answer.hasSuffix(",open") else { return TabPlace(answer: answer) }
+            throw TabStaysOpen(place: TabPlace(answer: String(answer.dropLast(",open".count))))
         }
     }
 

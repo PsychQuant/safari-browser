@@ -274,7 +274,13 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 } else {
                     let room = max(0, maxNodes - inspected - pending.count)
                     if children.count > room { snapshot.isComplete = false }
-                    pending.append(contentsOf: children.prefix(room).reversed().map { ($0, depth + 1) })
+                    var next = Array(children.prefix(room))
+                    // A page that waits for the answer to a sheet may not answer itself, and would take all the time (#386).
+                    if depth == 0 {
+                        let sheets = Set(next.filter { (try? reads.role($0, timeout: remaining(deadline))) == "AXSheet" })
+                        next = next.filter(sheets.contains) + next.filter { !sheets.contains($0) }
+                    }
+                    pending.append(contentsOf: next.reversed().map { ($0, depth + 1) })
                 }
             } catch { snapshot.isComplete = false }
         }
@@ -305,7 +311,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 // of what may be its toolbar goes into the candidate. A toolbar or a tab bar can still turn up among the
                 // children that were not judged: beyond `maxNodes`, or after the time for judging had ended.
                 let role = try reads.role(node, timeout: remaining(deadline))
-                if role == "AXWebArea" { continue }
+                if role == "AXWebArea" || (depth > 0 && DialogCandidate.isList(role)) { continue }
                 if isWindow, depth == 1, DialogCandidate.isChromeRole(role) {
                     (complete, browser) = (false, true)
                     continue
@@ -358,6 +364,12 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             do {
                 if let button = try reads.provider.cancelButton(element, timeout: brief()),
                     try reads.provider.role(button, timeout: brief()) == "AXButton" { cancel = button }
+                if cancel == nil, !buttons.isEmpty, DialogCandidate.marksCancelButton(panel: try reads.provider.identifier(element, timeout: brief())) {
+                    let marked = try buttons.filter {
+                        try reads.provider.identifier($0.element, timeout: brief()) == DialogCandidate.cancelButtonIdentifier
+                    }
+                    if marked.count == 1 { cancel = marked[0].element }
+                }
             } catch { cancelIsKnown = false }
         }
         let cancelTitle = cancel.flatMap { try? reads.provider.buttonTitle($0, timeout: brief()) } ?? ""

@@ -127,6 +127,33 @@ final class WindowLevelCloseTests: XCTestCase {
         XCTAssertEqual(fake.actions, [])
     }
 
+    // spectra-scenario: document-targeting / A dialog keeps the tab / what close says
+    func testCloseFailsWhenSafariKeepsTheTab() async throws {
+        for (args, tab) in [(["--window-id", "5822"], 1), (["--window-id", "5822", "--tab-in-window", "2"], 2), (["--url", "work.example/a2"], 2)] {
+            let fake = Fake()
+            fake.keepsTabs = true
+            let error = await fake.run(CloseCommand.self, args)
+            XCTAssertEqual((error as? TabStaysOpen)?.place, .init(window: 5822, tab: tab), "\(args): \(String(describing: error))")
+            let text = (error as? LocalizedError)?.errorDescription ?? ""
+            XCTAssertTrue(text.contains("has not closed tab \(tab) of window id 5822") && text.contains("safari-browser dialog list --window-id 5822"), text)
+            XCTAssertEqual(fake.scripts.filter { $0.contains("return _place & ") }.count, 1, "it is not closed a second time")
+        }
+    }
+
+    // spectra-scenario: document-targeting / A dialog keeps the tab / how long it is waited for
+    func testTheCloseScriptAsksWhetherTheTabIsGone() throws {
+        for (reference, tab) in [("window id 5822", nil), ("window id 5822", 2), ("window 2", nil), ("front window", 1)] as [(String, Int?)] {
+            let script = SafariBridge.closeTabScript(windowReference: reference, tab: tab, guardClause: nil)
+            let own = try XCTUnwrap(script.range(of: "set _own to id of \(reference)")), before = try XCTUnwrap(script.range(of: "set _before to count of tabs of \(reference)"))
+            let close = try XCTUnwrap(script.range(of: tab == nil ? "close current tab of" : "close _t")), asks = try XCTUnwrap(script.range(of: "repeat 20 times"))
+            XCTAssertTrue(own.lowerBound < close.lowerBound && before.lowerBound < close.lowerBound && close.lowerBound < asks.lowerBound, script)
+            // By its id: when the window has closed, another one is at its position.
+            XCTAssertFalse(script[asks.lowerBound...].contains(reference), script)
+            var problem: NSDictionary?
+            XCTAssertTrue(NSAppleScript(source: script)?.compileAndReturnError(&problem) == true, "\(String(describing: problem))")
+        }
+    }
+
     /// The zero-tab check stays in front of the close in the form that names a tab too (#93).
     func testTheTabFormKeepsBothChecksInFrontOfTheClose() throws {
         let script = SafariBridge.closeTabScript(

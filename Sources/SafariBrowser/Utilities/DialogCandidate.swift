@@ -16,6 +16,16 @@ enum DialogCandidate {
         role == "AXSheet" || role == "AXDialog" || subrole == "AXDialog" || subrole == "AXSystemDialog"
     }
 
+    /// The lists of a panel that macOS draws, a closed list: the folders of the side bar and the files (#386). They are not
+    /// part of what a dialog says, their buttons are not its buttons, they are too many to read in time, and the names in
+    /// them are the person's. So they are not entered, as the page is not.
+    static func isList(_ role: String) -> Bool { ["AXOutline", "AXTable", "AXBrowser", "AXList", "AXGrid"].contains(role) }
+
+    /// A panel that chooses or saves a file does not name the button that cancels it. It marks that button with this
+    /// identifier, whatever the language is (macOS 27.4).
+    static func marksCancelButton(panel: String?) -> Bool { panel == "open-panel" || panel == "save-panel" }
+    static let cancelButtonIdentifier = "CancelButton"
+
     /// Window chrome the entry probe does not enter: the toolbar, the tab bar and a
     /// tab button. On Safari 27.2 JavaScript dialogs appear inside the tab
     /// content (window → split group → tab group → dialog, the depth-3 case) and

@@ -21,6 +21,8 @@ protocol DialogProbeProvider: Sendable {
     /// The button that a dialog itself names as the one that cancels it, nil when it names none. The print panel gives
     /// it while its own buttons cannot be read (#339).
     func cancelButton(_ node: Node, timeout: Float) throws -> Node?
+    /// `AXIdentifier`, which is the same in every language.
+    func identifier(_ node: Node, timeout: Float) throws -> String?
 }
 
 enum DialogProbeReadError: Error { case unavailable, accessibilityDenied }
@@ -168,7 +170,7 @@ final class BoundedDialogProbe: @unchecked Sendable {
             next += 1
             // A confirmed dialog remains present if optional details fail.
             if let role = try? provider.role(node, timeout: budget.remaining()) {
-                if role == "AXWebArea" { continue }
+                if role == "AXWebArea" || DialogCandidate.isList(role) { continue }
                 // Chrome below the match is not part of the dialog (#328). A tab
                 // bar or tab whose subrole cannot be read is left out too: its
                 // titles would otherwise be reported as the dialog's text. One
@@ -282,6 +284,10 @@ struct AXDialogProbeProvider: CurrentWindowDialogProvider {
 
     func buttonTitle(_ node: AXUIElement, timeout: Float) throws -> String? {
         try string(node, attribute: kAXTitleAttribute as CFString, timeout: timeout)
+    }
+
+    func identifier(_ node: AXUIElement, timeout: Float) throws -> String? {
+        try string(node, attribute: kAXIdentifierAttribute as CFString, timeout: timeout)
     }
 
     func cancelButton(_ node: AXUIElement, timeout: Float) throws -> AXUIElement? {
