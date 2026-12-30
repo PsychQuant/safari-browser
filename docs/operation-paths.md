@@ -368,7 +368,7 @@ ambiguous or disabled buttons, and expired deadlines without a keyboard
 fallback or replay. Completion requires a trusted change on the same input and
 matching selected-file metadata, and nothing else: the sheet, the focus and the
 clipboard only decide what may still be pressed and what an error says. The page
-is asked once more before an error after Paste is reported. Cancelling a chooser,
+is asked for about a second more before an error after the click is reported. Cancelling a chooser,
 and choosing the file that the input holds already, both send a trusted `cancel`
 event (tested with a real WebKit view), which ends the wait.
 

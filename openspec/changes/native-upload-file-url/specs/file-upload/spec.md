@@ -7,17 +7,17 @@ The system SHALL put the file into the page through JavaScript (DataTransfer) by
 The native file dialog path SHALL choose the file by its URL and press no key (#101):
 
 1. The file SHALL be one regular file. Its path is followed as the file system follows it, symbolic links and a `..` behind one included, before anything in Safari is touched. A file that is not there, or that is something else, SHALL be refused then
-2. What is in the clipboard, all items and types, SHALL be read first. When a part cannot be read, or it is more than 64 MiB, the command SHALL fail and leave the clipboard as it is. Then the URL of the file is put there. When it cannot be put back at the end, the command SHALL fail; when the upload has failed already, its error SHALL stay the error and stderr SHALL say this
+2. What is in the clipboard, all items and types, SHALL be read first. When a part cannot be read, or it is more than 64 MiB, the command SHALL fail and leave the clipboard as it is. Then the URL of the file is put there. When it cannot be put back at the end, stderr SHALL say so, and the upload SHALL be reported as what it is: its error stays the error, and a file that arrived is a success
 3. One worker process SHALL click the file field, choose "Paste" in the "Edit" menu of Safari (編輯 and 貼上 in Traditional Chinese; in another language the command fails), and, when the dialog stays open with the file selected, press its one button that is named Open, Upload, 打開, 開啟 or 上傳. When there is none, more than one, or it is disabled, the command SHALL fail, and SHALL NOT send a Return in its place. It SHALL wait for what it can see, and not for a fixed time
-4. The clipboard SHALL get back what was in it when the worker has ended, whether that worked, failed or ran out of time. When something else was put there meanwhile, that SHALL be left alone, and stderr SHALL say so. What was put back SHALL NOT be written a second time. When the command itself is killed, or the person ends it with Ctrl-C, the worker SHALL end at once as well, so that no file is chosen that the person did not wait for; the clipboard keeps the file, a menu or a dialog that was open stays open, and nothing more is said. Another program can write to the clipboard between the last look and the write, and macOS has no way to exclude that
+4. The clipboard SHALL get back what was in it when the worker has ended, whether that worked, failed or ran out of time. When something else was put there meanwhile, that SHALL be left alone, and stderr SHALL say so. What was put back SHALL NOT be written a second time. When the command itself is killed, or the person ends it with Ctrl-C, the worker SHALL end at once as well, so that no file is chosen that the person did not wait for; the clipboard keeps the file, a menu or a dialog that was open stays open, and nothing more is said. A step of `exec` is a command of its own: when `exec` is ended, the upload that it started goes on. Another program can write to the clipboard between the last look and the write, and macOS has no way to exclude that
 5. When a dialog is open in the window already, the command SHALL fail before the clipboard is changed and before Safari comes to the front, with the error that names it, as every command that runs JavaScript does (`blocking-dialog-probe`)
 6. One native upload SHALL run at a time for each user. A second one SHALL fail at once, before it asks Safari for anything and before the clipboard is read
 
-When the worker runs into the time limit (`--timeout`), or stops because it sees that the time is over, what the dialog did is not known. The error SHALL be the timeout, with the number of seconds that was given. When the check that follows sees a dialog in that window, a line of its own SHALL name it (`blocking-dialog-probe`). It can be one that the page opened in the click, an alert for example, or the file dialog itself, and that check cannot tell them apart. So the error SHALL NOT say that a dialog blocks the tab, as it does for other commands (#548). In every case stderr SHALL say that the time ran out while the file dialog was being used, that it may be open, to close it with Esc before another try, and how to finish by hand: Cmd+Shift+G in the dialog, and the full path of the file (#518). A step before the worker that runs out of time SHALL NOT say anything of a dialog. It SHALL also say to look at the page before another try, because the page can have the file by then.
+When the worker runs into the time limit (`--timeout`), or stops because it sees that the time is over, what the dialog did is not known. The error SHALL be the timeout, with the number of seconds that was given. When the check that follows sees a dialog in that window, a line of its own SHALL name it (`blocking-dialog-probe`). It can be one that the page opened in the click, an alert for example, or the file dialog itself, and that check cannot tell them apart. So the error SHALL NOT say that a dialog blocks the tab, as it does for other commands (#548). In every case stderr SHALL say that the time ran out while the file dialog was being used, that it may be open, to close it with Esc before another try, and how to finish by hand: Cmd+Shift+G in the dialog, and the full path of the file (#518). A step before the worker that runs out of time SHALL NOT say anything of a dialog. What is said when the worker ran out of time SHALL also be to look at the page before another try, because the page can have the file by then.
 
-The page SHALL decide whether the upload worked. Before the command reports an error that came after "Paste" was pressed, the time limit of the script included, the script SHALL ask the page once more, in the tab by its place, for no more than about a second; when the page got the file, the command SHALL succeed. So a dialog that closed by itself, another application in front, something new in the clipboard or another tab that the page opened SHALL NOT make a failure of a file that arrived. After the button of the dialog was pressed the script presses nothing more, and SHALL NOT look any more at which application is in front or at the clipboard.
+The page SHALL decide whether the upload worked. Before the command reports an error that came after the click, the time limit of the script included, the script SHALL go on asking the page for about a second, in the tab by its place, also while a dialog is still seen, because it can be closing; when the page got the file, the command SHALL succeed. So a dialog that closed by itself, another application in front, something new in the clipboard or another tab that the page opened SHALL NOT make a failure of a file that arrived. After the button of the dialog was pressed the script presses nothing more, and SHALL NOT look any more at which application is in front or at the clipboard.
 
-An error that came after the click, other than the timeout, SHALL say what was seen last: that the dialog may still be open, when one is seen in that window or that cannot be told, and not when none is seen; and that the page may have the file already, when "Paste" was pressed, no dialog is seen and the page did not say what it got.
+An error that came after the click, other than the timeout, SHALL say what was seen last: that the dialog may still be open, when one is seen in that window or that cannot be told, and not when none is seen; and that the page may have the file already, when "Paste" was pressed and the page is another one now or does not answer, or no dialog is seen and the page did not say what it got.
 
 A relative path SHALL be read from the working directory of the command, whichever way the file goes, and `~` at its start as the home folder: the file dialog itself would read it from the folder that it shows. `.` is dropped and `..` stays as it is written, because a folder before it can be a symbolic link. `File not found` SHALL name the whole path that was looked at, or the path as it was given when the working directory is not known (#395).
 
@@ -139,6 +139,7 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **GIVEN** text in the clipboard, and a clipboard that takes nothing at the end
 - **WHEN** the worker fails, with a timeout or because there is no such field
 - **THEN** the error is that timeout, or `Element not found`, and one line on stderr says that the clipboard could not be put back
+- **AND** when the worker succeeds, the command succeeds, with the same line
 
 ##### Example: the person copied something meanwhile
 
@@ -159,7 +160,8 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 | no file yet | yes | the dialog may still be open |
 | no file yet | no | the page may have the file already |
 | no file yet | that cannot be told | both |
-| it is another page now | no | the page may have the file already |
+| it is another page now, or it does not answer | no | the page may have the file already |
+| it is another page now, or it does not answer | yes, it is closing for example | both |
 | it got another file | no | nothing |
 
 #### Scenario: A dialog is open before a native upload
@@ -179,7 +181,7 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 
 #### Scenario: The file dialog is cancelled
 
-- **WHEN** the person cancels the file dialog, or the file that is chosen in it is the one that the field holds
+- **WHEN** the person cancels the file dialog, at any moment after it was opened, or the file that is chosen in it is the one that the field holds
 - **THEN** the command fails at once and names these two reasons, and does not wait for the time to be over
 
 #### Scenario: Two native uploads at once
@@ -445,7 +447,7 @@ The internal worker SHALL accept a versioned bounded structured upload request, 
 #### Scenario: Invalid internal request
 
 - **WHEN** direct invocation, image mismatch, expired deadline or invalid request bounds are detected
-- **THEN** the worker SHALL reject the request before clipboard mutation or Safari interaction
+- **THEN** the worker SHALL reject the request before it changes the clipboard or asks Safari for anything
 - **AND** an expired deadline SHALL be reported as the timeout of the command, because the start of the worker took all of the time
 
 #### Scenario: Worker completes or fails

@@ -244,10 +244,11 @@ enum NativeUploadScript {
             return "unknown"
         end uploadSheetState
 
-        -- Before an error is reported after Paste: the page can have the file by now, and then the upload worked.
+        -- Before an error after the click is reported: the page can have the file by now, and then the upload worked.
+        -- A dialog that is still seen can be closing, so it does not end this. Safari may not answer: each question is short.
         on lastLookAtUpload()
-            if uploadMenuTracking then return "UNKNOWN"
             set lastLook to "UNKNOWN"
+            set lookEnd to ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) + 1
             repeat 10 times
                 set lastLook to "UNKNOWN"
                 try
@@ -257,7 +258,7 @@ enum NativeUploadScript {
                     set lastLook to my acceptedReceipt(rawReceipt)
                 end try
                 if lastLook is not "PENDING" then return lastLook
-                if my uploadSheetState() is "open" then return lastLook
+                if ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) >= lookEnd then return lastLook
                 delay 0.1
             end repeat
             return lastLook
@@ -449,6 +450,9 @@ enum NativeUploadScript {
 
             repeat
                 my verifyUploadState()
+                -- The person can have cancelled it, or chosen the file, before it was seen here.
+                set selectionResult to my readUploadCompletion()
+                if selectionResult is not "PENDING" then my refuseUploadResult(selectionResult)
                 tell application "System Events" to tell process "Safari"
                     if exists sheet 1 of front window then
                         if (count sheets of front window) is not 1 then error "Multiple native upload sheets appeared"
@@ -570,13 +574,16 @@ enum NativeUploadScript {
         on error uploadError number uploadErrorNumber
             my cancelOwnedUploadMenu()
             set lastLook to "UNKNOWN"
-            if uploadPasted then set lastLook to my lastLookAtUpload()
+            if uploadOpened then set lastLook to my lastLookAtUpload()
             if lastLook is "OK" then my waitForUploadSheetToClose()
             my cleanupUploadPage()
             if lastLook is "OK" then return "OK"
+            -- What the check that failed saw was the dialog going away.
+            if lastLook is "CANCELLED" then my refuseUploadResult(lastLook)
             if uploadOpened and uploadErrorNumber is not \(deadlineOver) then
                 set sheetState to my uploadSheetState()
-                if uploadPasted and sheetState is not "open" and lastLook is in {"PENDING", "OWNER_CHANGED", "INVALID_RECEIPT", "UNKNOWN"} then set uploadError to uploadError & "\(pageMayHaveTheFile)"
+                -- A page that is gone says nothing any more, also while its dialog is still closing.
+                if uploadPasted and (lastLook is in {"OWNER_CHANGED", "INVALID_RECEIPT", "UNKNOWN"} or (lastLook is "PENDING" and sheetState is not "open")) then set uploadError to uploadError & "\(pageMayHaveTheFile)"
                 if sheetState is not "none" then set uploadError to uploadError & "\(dialogMayBeOpen)"
             end if
             error uploadError number uploadErrorNumber

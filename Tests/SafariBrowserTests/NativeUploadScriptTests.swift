@@ -132,7 +132,8 @@ final class NativeUploadScriptTests: XCTestCase {
         last = last.replacingOccurrences(of: nested, with: "set nestedSheet to nestedSheets")
         let read = try XCTUnwrap(try handler("lastLookAtUpload").split(separator: "\n").first { $0.contains("do JavaScript") })
         let handlers = try [handler("acceptedReceipt"), handler("refuseUploadResult"), handler("waitForUploadSheetToClose"),
-                            handler("lastLookAtUpload").replacingOccurrences(of: String(read), with: "set rawReceipt to my nextAnswer()")].joined(separator: "\n")
+                            handler("lastLookAtUpload").replacingOccurrences(of: String(read), with: "set rawReceipt to my nextAnswer()")
+                                .replacingOccurrences(of: "((current application's NSProcessInfo's processInfo()'s systemUptime()) as real)", with: "0")].joined(separator: "\n")
         XCTAssertFalse((last + handlers).contains("tell application"), last + handlers)
         let receipt = try XCTUnwrap(handlers.range(of: #"SB_UPLOAD_RECEIPT:[0-9A-F-]{36}"#, options: .regularExpression)).lowerBound
         let token = String(handlers[receipt...].prefix { $0 != "\"" })
@@ -203,7 +204,8 @@ final class NativeUploadScriptTests: XCTestCase {
                                        ("Can\u{2019}t get sheet 1", -1719), ("Native file selection is unavailable", -2700), ("over", NativeUploadScript.deadlineOver)]
         for (stop, number) in stops {
             for (answers, sheets) in [(["RECEIPT"], ["none"]), (["RECEIPT"], ["open", "open", "none"]), (["RECEIPT"], ["open"]), (["RECEIPT"], ["unknown"]),
-                                      (["PENDING", "PENDING", "RECEIPT"], ["none"])] {
+                                      (["PENDING", "PENDING", "RECEIPT"], ["none"]), (["PENDING", "PENDING", "RECEIPT"], ["open", "open", "none"]),
+                                      (Array(repeating: "PENDING", count: 9) + ["RECEIPT"], ["open"])] {
                 let end = try await ending(answers: answers, sheets: sheets, error: stop, number: number)
                 XCTAssertEqual(end.outcome, "done", "\(stop ?? "nothing"): \(answers) \(sheets)")
                 XCTAssertTrue(end.cleaned)
@@ -225,6 +227,38 @@ final class NativeUploadScriptTests: XCTestCase {
         XCTAssertEqual(end.outcome, "The file dialog closed and the page got no new file: it was cancelled, or the field holds this file already|-2700")
         // One more look before the error is reported.
         XCTAssertEqual(end.reads, 3)
+        // The check that failed is the one that saw the dialog going away, before Paste or after it, also at the end of the time.
+        for (pasted, number) in [(true, -2700), (false, -2700), (true, NativeUploadScript.deadlineOver)] {
+            let seen = try await ending(answers: ["CANCELLED"], sheets: ["none"], error: "The unique owned file dialog is unavailable", number: number, pasted: pasted)
+            XCTAssertEqual(seen.outcome, end.outcome)
+        }
+        // Chosen by hand before Paste: the page has the file.
+        let byHand = try await ending(answers: ["RECEIPT"], sheets: ["none"], error: "The unique owned file dialog is unavailable", pasted: false)
+        XCTAssertEqual(byHand.outcome, "done")
+    }
+
+    /// The last questions are short, go to the tab by its place, and the page is cleaned up because it was prepared.
+    func testTheLastLookIsShort() throws {
+        let source = script()
+        for (name, asks) in [("lastLookAtUpload", "in tab uploadTabIndex of window id uploadWindowID"), ("uploadSheetState", "count of sheets of front window"), ("cleanupUploadPage", "in tab uploadTabIndex of window id uploadWindowID")] {
+            let begin = try XCTUnwrap(source.range(of: "on \(name)()")), end = try XCTUnwrap(source.range(of: "end \(name)", range: begin.lowerBound..<source.endIndex))
+            let body = String(source[begin.lowerBound..<end.lowerBound])
+            let limit = try XCTUnwrap(body.range(of: "with timeout of 1 second\n")), ask = try XCTUnwrap(body.range(of: asks)), over = try XCTUnwrap(body.range(of: "end timeout"))
+            XCTAssertTrue(limit.lowerBound < ask.lowerBound && ask.lowerBound < over.lowerBound, body)
+        }
+        let prepared = try XCTUnwrap(source.range(of: "set uploadInitialized to true")), clicked = try XCTUnwrap(source.range(of: "set uploadOpened to true"))
+        XCTAssertLessThan(prepared.lowerBound, clicked.lowerBound)
+        // The tab by its place: a page can open another one when it gets the file.
+        XCTAssertTrue(source.contains("on readUploadCompletion()\n    tell application \"Safari\" to set rawReceipt to do JavaScript"))
+        XCTAssertFalse(source.contains("rawReceipt to do JavaScript \"\(NativeUploadScript.completionJS(selector: "#upload", nonce: "fixture").escapedForAppleScript)\" in current tab"))
+        XCTAssertEqual(source.components(separatedBy: "\" in tab uploadTabIndex of window id uploadWindowID").count - 1, 3)
+        // The menu that is open is closed first, whatever failed.
+        XCTAssertTrue(source.contains("on error uploadError number uploadErrorNumber\n    my cancelOwnedUploadMenu()\n"))
+        // Safari does not answer while its menu is open.
+        XCTAssertTrue(source.contains("on cleanupUploadPage()\n    if uploadMenuTracking then return"))
+        // While it waits for the dialog, too.
+        let wait = try XCTUnwrap(source.range(of: "if selectionResult is not \"PENDING\" then my refuseUploadResult(selectionResult)\n        tell application \"System Events\" to tell process \"Safari\"\n            if exists sheet 1 of front window then\n                if (count sheets"))
+        XCTAssertLessThan(clicked.lowerBound, wait.lowerBound)
     }
 
     /// What an error says of the dialog and of the page is what was seen last.
@@ -233,18 +267,19 @@ final class NativeUploadScriptTests: XCTestCase {
     func testAnErrorSaysWhatWasSeenLast() async throws {
         let dialog = NativeUploadScript.dialogMayBeOpen, page = NativeUploadScript.pageMayHaveTheFile
         for (answers, sheets, says) in [(["PENDING"], ["open"], dialog), (["PENDING"], ["none"], page), (["PENDING"], ["unknown"], page + dialog),
-                                        (["GONE"], ["none"], page), (["OWNER_CHANGED"], ["none"], page), (["MISMATCH_NAME"], ["none"], ""),
-                                        (["CANCELLED"], ["none"], ""), (["a text of the page"], ["none"], page)] {
+                                        (["GONE"], ["none"], page), (["OWNER_CHANGED"], ["none"], page), (["OWNER_CHANGED"], ["open"], page + dialog), (["GONE"], ["open"], page + dialog), (["PENDING", "OWNER_CHANGED"], ["open"], page + dialog),
+                                        (["MISMATCH_NAME"], ["none"], ""),
+                                        (["a text of the page"], ["none"], page)] {
             let end = try await ending(answers: answers, sheets: sheets, error: "stopped")
             XCTAssertEqual(end.outcome, "stopped\(says)|-2700", "\(answers) \(sheets)")
-            // A dialog that is open can stay so: the error does not wait for it.
-            if sheets == ["open"] { XCTAssertEqual(end.reads, 1) }
         }
-        // Before Paste the page is not asked, and before the click there is no dialog.
-        let before = try await ending(answers: ["RECEIPT"], sheets: ["open"], error: "stopped", pasted: false)
-        XCTAssertEqual(before.outcome, "stopped\(dialog)|-2700"); XCTAssertEqual(before.reads, 0)
+        // Before Paste the page is not said to have the file, and before the click there is no dialog and no question.
+        let before = try await ending(answers: ["PENDING"], sheets: ["open"], error: "stopped", pasted: false)
+        XCTAssertEqual(before.outcome, "stopped\(dialog)|-2700")
+        let gone = try await ending(answers: ["PENDING"], sheets: ["none"], error: "stopped", pasted: false)
+        XCTAssertEqual(gone.outcome, "stopped|-2700")
         let early = try await ending(answers: ["RECEIPT"], sheets: ["open"], error: "stopped", pasted: false, opened: false)
-        XCTAssertEqual(early.outcome, "stopped|-2700")
+        XCTAssertEqual(early.outcome, "stopped|-2700"); XCTAssertEqual(early.reads, 0)
         // A new document in the place of the page, after the last press.
         let changed = try await ending(answers: ["OWNER_CHANGED"], sheets: ["none"])
         XCTAssertEqual(changed.outcome, "The page or its file field changed while the file dialog was open\(page)|-2700")

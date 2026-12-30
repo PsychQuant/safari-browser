@@ -174,6 +174,12 @@ final class InterferenceWarningTests: XCTestCase {
             }
             XCTAssertEqual(said.filter { $0.contains("The clipboard could not be put back") }.count, 1, "\(said)")
         }
+        // The page has the file: that is no failure, or it would be uploaded again.
+        board.clearContents(); board.setString("previous clipboard", forType: .string)
+        var said: [String] = []
+        try await command.runNativeUpload(NativeUploadRun.plan(), file: NativeUploadFile(path: file.path), turn: .init(operations: operations),
+                                          ensureLive: {}, runRequest: { _ in }, warn: { said.append($0) })
+        XCTAssertEqual(said.filter { $0.contains("The clipboard could not be put back") }.count, 1, "\(said)")
     }
 
     /// A selector that the worker would refuse is a usage error, before the clipboard is touched.

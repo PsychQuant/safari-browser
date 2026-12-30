@@ -32,6 +32,7 @@ final class NativeUploadWebKitTests: XCTestCase {
 
     /// WebKit says so when a dialog closes without a new file, also when the file is the one that the field holds.
     // spectra-scenario: file-upload / The file dialog is cancelled
+    // spectra-scenario: file-upload / Cancel with an already matching file
     func testAClosedDialogWithoutANewFileIsSaid() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(".upload-cancel-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

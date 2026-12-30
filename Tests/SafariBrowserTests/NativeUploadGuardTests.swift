@@ -126,6 +126,38 @@ final class NativeUploadGuardTests: XCTestCase {
         }
     }
 
+    /// The wait for the file dialog: it ends with one dialog, and with everything that says that none will come.
+    // spectra-scenario: file-upload / The file dialog is cancelled
+    func testTheWaitForTheFileDialog() async throws {
+        let body = try part(from: "my verifyUploadState()\n        -- The person can have cancelled it", to: "        delay 0.1\n    end repeat")
+            .replacingOccurrences(of: "(count sheets of front window)", with: "sheetCount").replacingOccurrences(of: "delay 0.1", with: "error \"waits\"")
+        for (answers, page, expected) in [
+            ([:], "PENDING", "passed"), (["sheetCount": "0"], "PENDING", "waits"), (["sheetCount": "2"], "PENDING", "Multiple native upload sheets"),
+            (["ownerAnswer": "\"OWNER_CHANGED\""], "PENDING", "document or input changed"), (["isFrontmost": "false"], "PENDING", "lost focus"),
+            (["sheetCount": "0"], "CANCELLED", "refused CANCELLED"), ([:], "OK", "refused OK"),
+        ] as [([String: String], String, String)] {
+            let outcome = try await run("repeat\n" + body, answers, helpers: """
+            property selectionResult : "PENDING"
+            on readUploadCompletion()
+                return "\(page)"
+            end readUploadCompletion
+            on refuseUploadResult(uploadResult)
+                error "refused " & uploadResult
+            end refuseUploadResult
+            """, result: "0")
+            XCTAssertTrue(outcome.contains(expected), "\(answers) \(page): \(outcome)")
+        }
+    }
+
+    /// What is not seen is not said to be closed.
+    func testWhatIsSeenOfTheDialog() async throws {
+        for (answers, expected) in [([:], "open"), (["sheetCount": "0"], "none"), (["frontID": "902"], "unknown")] as [([String: String], String)] {
+            let text = try handler("uploadSheetState").replacingOccurrences(of: "count of sheets of front window", with: "sheetCount")
+            let outcome = try await run("return 0", answers, helpers: text, result: "my uploadSheetState()")
+            XCTAssertEqual(outcome, "passed|\(expected)", "\(answers)")
+        }
+    }
+
     /// `whose` is for the elements of an application; here the same names pick from a list.
     private func picking(_ text: String) throws -> String {
         let query = try NSRegularExpression(pattern: #"set (\w+) to (menu bar items of menu bar 1|menu items of menu 1 of editItem) whose name is "([^"]+)" or name is "([^"]+)""#)
@@ -209,11 +241,13 @@ final class NativeUploadGuardTests: XCTestCase {
     func testADialogThatIsOpenAlreadyStopsTheUpload() async throws {
         let file = try NativeUploadRun.file(); defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         for target in [[], ["--window-id", "4711"], ["--url", "home.example/1"]] {
-            let fake = WindowLevelFakeSafari()
+            let fake = WindowLevelFakeSafari(), count = await MainActor.run { NSPasteboard(name: NativeUploadRun.board).changeCount }
             fake.dialogs = { _ in .present(.init(message: "Leave the page?", buttons: ["OK"])) }
             let error = await UploadCommand.$fileDialog.withValue(NativeUploadRun.dialog { _ in XCTFail("no worker") }) {
                 await fake.run(UploadCommand.self, ["--native", "#file", file.path] + target)
             }
+            let after = await MainActor.run { NSPasteboard(name: NativeUploadRun.board).changeCount }
+            XCTAssertEqual(after, count)
             guard case SafariBrowserError.javaScriptDialogBlocking("Leave the page?", ["OK"])? = error else { XCTFail("\(target): \(String(describing: error))"); continue }
         }
     }

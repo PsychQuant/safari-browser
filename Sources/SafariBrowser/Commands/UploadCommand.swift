@@ -377,8 +377,7 @@ struct UploadCommand: AsyncParsableCommand {
                 warn("ℹ️  The clipboard was changed during the upload; what is in it now was left alone.\n")
             }
         } catch {
-            guard failure != nil else { throw error }
-            // The first error is the one that matters, and it keeps its kind.
+            // What became of the upload is what matters: an error keeps its kind, and a file that arrived is no failure.
             warn("⚠️  The clipboard could not be put back: \(error.localizedDescription)\n")
         }
         guard let failure else { return }
