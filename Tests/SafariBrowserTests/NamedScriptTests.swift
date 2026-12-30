@@ -211,8 +211,14 @@ final class NamedScriptTests: XCTestCase {
         try write("form", Self.form + "\n", to: project)
         let command = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script", "show", "form"]) as? ScriptCommand.Show)
         let printed = try await output { try command.show(in: library()) }
-        XCTAssertEqual(printed.stdout, Self.form.trimmingCharacters(in: .newlines) + "\n")
+        XCTAssertEqual(printed.stdout, Self.form + "\n")
         XCTAssertEqual(printed.stderr, "project: \(try library().find("form").file.path)\n")
+        // The bytes as they are, whatever the encoding, with the line ends that the file has.
+        let bytes = Data([0xFF, 0xFE]) + (#"[{"cmd": "js", "args": ["ü"]}]"# + "\n\n").data(using: .utf16LittleEndian)!
+        try bytes.write(to: project.appendingPathComponent("wide.json"))
+        let wide = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script", "show", "wide"]) as? ScriptCommand.Show)
+        var written = Data(); _ = try await output { try wide.show(in: library()) { written += $0 } }
+        XCTAssertEqual(written, bytes)
     }
 
     /// What a command really writes, and where. None of those asked here sends anything to Safari.
@@ -232,7 +238,7 @@ final class NamedScriptTests: XCTestCase {
     // spectra-scenario: script-library / Running a script / what is written where
     func testTheCommandsWriteToTheRightPlace() async throws {
         try write("none", "[]", to: root.appendingPathComponent("named"))
-        for (words, stdout, stderr) in [(["run", "none"], "[]\n", ""), (["show", "none"], "[]\n", "directory: "), (["list"], "none\tdirectory\t\t\n", ""), (["list", "--json"], nil, "")] as [([String], String?, String)] {
+        for (words, stdout, stderr) in [(["run", "none"], "[]\n", ""), (["show", "none"], "[]", "directory: "), (["list"], "none\tdirectory\t\t\n", ""), (["list", "--json"], nil, "")] as [([String], String?, String)] {
             let command = try XCTUnwrap(try SafariBrowser.parseAsRoot(["script"] + words + ["--dir", root.appendingPathComponent("named").path]) as? any AsyncParsableCommand)
             let written = try await output { var command = command; try await command.run() }
             if let stdout { XCTAssertEqual(written.stdout, stdout, "\(words)") } else { XCTAssertNoThrow(try JSONSerialization.jsonObject(with: Data(written.stdout.utf8)), written.stdout) }
@@ -638,12 +644,33 @@ final class NamedScriptTests: XCTestCase {
     // spectra-scenario: script-library / Secrets / a secret with line breaks
     func testASecretWithLineBreaksIsFoundAsAStepOrAPageGivesItBack() async throws {
         try write("read", ##"{"params": {"pw": {"secret": true}}, "steps": [{"cmd": "fill", "args": ["#p", "$pw"]}, {"cmd": "js", "args": ["1"]}, {"cmd": "js", "args": ["$pw"]}]}"##, to: project)
-        for (secret, given) in [("hunter2\n", "hunter2\n"), ("hunter2\r", "hunter2\r"), ("hunter2\r\n", "hunter2"), (" hunter2 \n", "hunter2"), ("hun\r\nter2", "hun\nter2"), ("hun\r\nter2", "hunter2"), ("hun\nter2\n", "hunter2")] {
+        for (secret, given) in [("hunter2\n", "hunter2\n"), ("hunter2\r", "hunter2\r"), ("hunter2\r\n", "hunter2"), (" hunter2 \n", "hunter2"), ("hun\r\nter2", "hun\nter2"), ("hun\r\nter2", "hunter2"), ("hun\nter2\n", "hunter2"),
+                                // As the text of a dialog has it, on one line and with one space for several (#570).
+                                ("hun  ter2", "hun ter2"), ("hun \n\n ter2 ", "hun ter2")] {
             let machine = Machine()
             machine.answer = { $0.prefix(2) == ["js", "1"] ? "[" + given : "" }
             let run = try await machine.run("read", ["--arg-env", "pw=PASSWORD", "--window-id", "4711"], in: library(), environment: ["PASSWORD": secret])
             let results = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(run.output.utf8)) as? [[String: Any]])
             XCTAssertEqual(results.dropFirst().map { $0["value"] as? String }, ["[(secret)", "(secret)"], "\(secret.debugDescription): \(run.output)")
+        }
+        // `find` quotes what it searched for, for a shell.
+        for (secret, searched) in [("it's  not 'here'\n", "it's  not 'here'"), (#"a\b'c"#, #"a\\b'c"#), ("\u{0301}it's", "\u{0301}it's"), ("caf\u{E9}'s", "caf\u{E9}'s"), ("cafe\u{301}'s", "cafe\u{301}'s")] {
+            let said = ScriptSecrets(["caf\u{E9}'s", "cafe\u{301}'s", secret]).redacted("find text \(searched.singleQuotedForShell): no element has it")
+            XCTAssertEqual(Array(said.unicodeScalars), Array("find text '(secret)': no element has it".unicodeScalars), "\(secret.debugDescription): \(said)")
+        }
+    }
+
+    /// A page can answer with the JSON of a text that has JSON in it (#570).
+    // spectra-scenario: script-library / Secrets / JSON inside of JSON
+    func testASecretInsideOfJSONInsideOfJSONIsTakenOut() throws {
+        for secret in [#"p"a/ss$w"#, "two\nlines", #"back\slash"#, "ümlaut\t"] {
+            let secrets = ScriptSecrets([secret])
+            for options in [JSONSerialization.WritingOptions.fragmentsAllowed, [.fragmentsAllowed, .withoutEscapingSlashes]] {
+                func json(_ value: Any) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: value, options: options), as: UTF8.self) }
+                let once = try json(["p": secret]), twice = try json(["inner": once])
+                XCTAssertEqual(secrets.redacted(once), #"{"p":"(secret)"}"#, secret.debugDescription)
+                XCTAssertEqual(secrets.redacted(twice), #"{"inner":"{\"p\":\"(secret)\"}"}"#, secret.debugDescription)
+            }
         }
     }
 
@@ -729,6 +756,7 @@ final class NamedScriptTests: XCTestCase {
     }
 
     // spectra-scenario: script-library / Secrets / a step with a secret does what the command does
+    // spectra-scenario: script-library / Secrets / a value that a step has in its own words
     func testAStepWithASecretDoesWhatItsCommandDoes() async throws {
         let environment = ["PASSWORD": "hunter2"], given = ["--arg-env", "pw=PASSWORD"]
         /// The tabs that a script with the secret is sent to.
@@ -779,6 +807,35 @@ final class NamedScriptTests: XCTestCase {
         let run = try await captured.run("captured", given + ["--window-id", "4711"], in: library(), environment: environment)
         XCTAssertTrue(run.stopped && run.output.contains("secretInAnArgument") && run.output.contains("leave --first-match out"), run.output)
         XCTAssertTrue(captured.steps.isEmpty, "\(captured.steps)")
+        // The value is in the words of the step itself: the error says whose it is, and not the value (#570).
+        try write("words", #"{"params": {"pw": {"secret": true}, "other": {"secret": true}}, "steps": [{"cmd": "wait", "args": ["1000"]}]}"#, to: project)
+        let own = Machine()
+        do {
+            _ = try await own.run("words", ["--arg-env", "pw=PASSWORD", "--arg-env", "other=OTHER", "--window-id", "4711"], in: library(), environment: ["PASSWORD": "1000", "OTHER": "2000"])
+            XCTFail("the process of the step would show the value")
+        } catch {
+            XCTAssertTrue(message(error).hasSuffix("The words of the step contain the value of `pw`"), message(error)); XCTAssertFalse(message(error).contains("1000"), message(error))
+        }
+        XCTAssertTrue(own.steps.isEmpty, "\(own.steps)")
+        XCTAssertTrue(run.output.contains("The words of the step, with the captured values put in, contain the value of `pw`"), run.output)
+        // Nor does the name of the parameter when only the run shows it.
+        try write("captured", ##"{"params": {"hunter2pw": {"secret": true}}, "steps": [{"cmd": "js", "args": ["return $hunter2pw"], "var": "u"}, {"cmd": "fill", "args": ["#p", "$u", "--first-match"]}]}"##, to: project)
+        let named = try await Machine().run("captured", ["--arg-env", "hunter2pw=PASSWORD", "--window-id", "4711"], in: library(), environment: environment)
+        XCTAssertTrue(named.output.contains("contain the value of `(secret)pw`"), named.output); XCTAssertFalse(named.output.contains("hunter2"), named.output)
+        // Neither the command that is quoted nor the name of the parameter shows it, and a text that is not quite the secret is none.
+        for (name, secret, step) in [("pw", "1000", #"{"cmd": "wait 1000"}"#), ("pin1000", "1000", #"{"cmd": "wait", "args": ["1000"]}"#), ("cauchy", "cauchy", #"{"cmd": "wait", "args": ["1000", "--jitter", "cauchy"]}"#)] {
+            try write("shown", #"{"params": {"\#(name)": {"secret": true}}, "steps": [\#(step)]}"#, to: project)
+            let machine = Machine()
+            do {
+                _ = try await machine.run("shown", ["--arg-env", "\(name)=PASSWORD", "--window-id", "4711"], in: library(), environment: ["PASSWORD": secret])
+                XCTFail("\(step): the process of the step would show the value")
+            } catch { XCTAssertTrue(message(error).contains("(secret)"), message(error)); XCTAssertFalse(message(error).contains(secret), message(error)) }
+            XCTAssertTrue(machine.steps.isEmpty, "\(machine.steps)")
+        }
+        try write("near", #"{"params": {"pw": {"secret": true}}, "steps": [{"cmd": "wait", "args": ["--js", "'hun ter2'"]}]}"#, to: project)
+        let near = Machine()
+        _ = try await near.run("near", ["--arg-env", "pw=PASSWORD", "--window-id", "4711"], in: library(), environment: ["PASSWORD": "hun  ter2"])
+        XCTAssertEqual(near.steps.count, 1, "one space is not two: \(near.steps)")
         // Behind `--` a password can begin with a minus sign.
         for step in [##"{"cmd": "fill", "args": ["--", "#p", "$pw"]}"##, ##"{"cmd": "fill --", "args": ["#p", "$pw"]}"##] {
             try write("minus", #"{"params": {"pw": {"secret": true}}, "steps": [\#(step)]}"#, to: project)

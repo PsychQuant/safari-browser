@@ -1470,6 +1470,17 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.bu
 assert_refused "29b a DIST_DIR that a clean build takes away is refused" "$RC"
 assert_has "29b the refusal says why" "DIST_DIR is inside .build" "$C/stderr"
 nothing_built "29b (.build)" "$C"
+# The folders are compared and not their names: .BUILD is .build where the file system takes both for the same (#570).
+C="$(new_case dist-in-build-case)"
+if [ -e "$C/SHIMS" ]; then
+  mkdir -p "$C/.build"
+  run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" DIST_DIR=.BUILD/out
+  assert_refused "29b a DIST_DIR inside .build is refused in other letters" "$RC"
+  assert_has "29b the refusal says why (letters of .build)" "DIST_DIR is inside .build" "$C/stderr"
+  nothing_built "29b (.BUILD)" "$C"
+else
+  skip "29b DIST_DIR=.BUILD/out (the file system tells them apart)"
+fi
 
 # ... also under another spelling, on a file system that takes both for the same
 C="$(new_case dist-in-checkout-case)"

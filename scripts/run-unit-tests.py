@@ -168,32 +168,47 @@ class Look(threading.Thread):
         self.sample = None   # the program that reads one of them
         self.over = False    # nothing more is to be started
         self.late = False    # the limit has passed before it was done
+        self.interrupted = False
         self.error = None
+        self.ended = threading.Event()  # a `join` that was interrupted can take the thread for ended in some versions of Python
 
     def take(self):
-        """Evidence only: it takes a limited time, and whether it works decides nothing."""
+        """Evidence only: it takes a limited time, and whether it works decides nothing. Ctrl-C ends it, and the run is
+        then ended as without it."""
         try:
             try:
                 self.folder = tempfile.mkdtemp()  # here, so that it is known when somebody interrupts this
             except OSError as error:
                 self.error = f'{type(error).__name__}: {error}'
             self.start()
-            self.join(LOOK_LIMIT)
-            self.late = self.is_alive()
+            self.late = not self.wait(LOOK_LIMIT)
         except RuntimeError as error:  # no thread could be started
             self.error = f'{type(error).__name__}: {error}'
-        finally:  # also when somebody presses Ctrl-C meanwhile
-            self.over = True
-            if self.sample is not None and self.sample.poll() is None:
-                self.sample.kill()
-            if self.folder is not None:
-                shutil.rmtree(self.folder, ignore_errors=True)
+        except KeyboardInterrupt:
+            self.interrupted = True
+        finally:
+            self.clean()
+
+    def clean(self):
+        """Ends the program that reads and deletes its folder. It can be interrupted, and called again."""
+        self.over = True
+        if self.sample is not None and self.sample.poll() is None:
+            self.sample.kill()
+        if self.interrupted and self.ident is not None:  # not before the thread had begun
+            self.wait(GRACE)  # it has nothing to wait for any more
+        if self.folder is not None:
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+    def wait(self, limit):
+        return self.ended.wait(limit)
 
     def run(self):
         try:
             self.read()
         except Exception as error:
             self.error = f'{type(error).__name__}: {error}'
+        finally:
+            self.ended.set()
 
     def left(self):
         return max(self.until - time.monotonic(), .01)
@@ -252,11 +267,13 @@ class Look(threading.Thread):
         if self.stacks is not None:
             said += f'The call stacks of the test process and of those below it are in {self.stacks}.\n'
         if self.unread:
-            unknown = f'not in {LOOK_LIMIT} s' if self.late else 'not read'
+            unknown = f'not in {LOOK_LIMIT} s' if self.late else 'interrupted' if self.interrupted else 'not read'
             missing.append('no call stack of ' + ', '.join(f'{pid} ({why or unknown})' for pid, why in list(self.unread.items())))
         if self.error is not None:
             missing.append(self.error)
-        elif self.late:
+        if self.interrupted:
+            missing.append('interrupted')
+        elif self.late and self.error is None:
             missing.append(f'not in {LOOK_LIMIT} s')
         if missing:
             said += f'What its processes were doing could not all be read: {"; ".join(missing)}.\n'
@@ -474,13 +491,12 @@ def end_run(child, why, lines, rest, passer, output=None, events=None):
     alive = child.poll() is None
     # Nobody can see how a run without a reader goes on, so that one is ended at once.
     look = Look(child.pid) if alive and passer.failure is None else None
-    try:
-        if look:
+    if look:
+        try:
             look.take()
-    except KeyboardInterrupt:
-        end_processes(child, look.begun)
-        say(f"FAIL: {why}; it was interrupted before the rest could be said. {not_ended([*lines, rest], events)}\n{keep(''.join(lines) + rest)}")
-        raise
+        except KeyboardInterrupt:  # a second one, or while it cleaned up
+            look.interrupted = True
+            look.clean()
     # First the processes, then the words: writing can fail or block.
     left = '' if end_processes(child, (look.begun or None) if look else {}) else ' The processes could not be listed, so some of them may still run.'
     doing = look.words() if look else ''
@@ -498,6 +514,8 @@ def end_run(child, why, lines, rest, passer, output=None, events=None):
     passer.lines.put(None)
     passer.join(timeout=GRACE)  # so that the words come after the lines, if somebody reads them
     say(f"FAIL: {why}.{left} {not_ended([*lines, rest], events)}\n{doing}{keep(''.join(lines) + rest)}\nThe last lines:\n{last.rstrip()}")
+    if look and look.interrupted:
+        return 130  # who pressed Ctrl-C does not wait for a reader; the whole output is in the file
     passer.join()  # nothing of the run is left by now; whoever reads late still gets all of it
     if passer.failure is not None:
         say(NOT_PASSED_ON.format(passer.failure))

@@ -332,6 +332,21 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         } catch { return (sent.all, error) }
     }
 
+    /// Where there is a tab, the two get to the dialog: what drives it is run once, as it is written (#570).
+    func testTheTwoCommandsRunTheScriptOfTheFileDialog() async throws {
+        for command in ["pdf", "upload"] {
+            let safari = ExecSharedTargetTests.Fake()
+            let ran = try await dialogCommand(command, ["--url", "w1.example/1"]) { script in
+                let reply = try safari.respond(script)
+                return script.contains("do JavaScript") ? "OK" : script.contains("index of window id") ? "1" : reply
+            }
+            XCTAssertNil(ran.thrown, "\(command): \(String(describing: ran.thrown))")
+            let dialog = ran.sent.filter { $0.contains("System Events") && $0.contains("keystroke") }
+            XCTAssertEqual(dialog.count, 1, "\(command): \(ran.sent.map { $0.prefix(80) })")
+            XCTAssertTrue(dialog.first?.contains("no-tab-") == true, "the path of the file is in it: \(command)")
+        }
+    }
+
     /// The same with a marker when the window in front has no tab: nothing is marked, and it is asked once what is there.
     // spectra-scenario: document-targeting / No tab in front / a click with a marker
     func testAClickWithAMarkerAsksOnceWhatIsInFront() async throws {

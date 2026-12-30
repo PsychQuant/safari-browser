@@ -62,6 +62,7 @@ Scripts with a name: where they are kept, how one is saved, listed, shown and ru
 
 - **WHEN** `script show form` runs, and the project has `form`
 - **THEN** stdout has the file, and stderr one line with `project` and the path
+- **AND** stdout has the bytes of the file as they are, also of one in UTF-16 (#570)
 
 #### Scenario: Listing scripts
 
@@ -194,6 +195,20 @@ A value that comes from `--arg-env` SHALL be a secret, and a parameter with `sec
 | --------------------- | -------------- | ------------- |
 | `hunter2` and a line feed, a carriage return or both | `hunter2` | `(secret)` |
 | `hun`, both line breaks, `ter2` | the text with one line feed, as a text area has it, or none, as an input has it | `(secret)` |
+| `hun`, two spaces or a line feed, `ter2` | the text on one line with one space, as the text of a dialog has it | `(secret)` |
+
+##### Example: JSON inside of JSON
+
+- **GIVEN** a secret with a quote, a slash, a backslash, a line feed or a tab
+- **WHEN** a page answers with the JSON of it, or with the JSON of a text that has that JSON in it, with `/` as it is or as `\/`
+- **THEN** the output has `(secret)` in its place both times
+
+##### Example: a value that a step has in its own words
+
+- **GIVEN** a script with the secret parameter `pw`, whose value is `1000`, and a step `wait 1000`
+- **WHEN** the script runs
+- **THEN** the step is refused, because its process would show the value, and the error says that the words of the step contain the value of `pw`, without the value
+- **AND** when the parameter is called `pin1000`, or the step is `wait 1000` in `cmd` alone, the error has `(secret)` in the place of the value
 
 ##### Example: a step with a secret does what the command does
 

@@ -4,6 +4,7 @@ import contextlib
 import faulthandler
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -248,7 +249,7 @@ class UnitRunnerTests(unittest.TestCase):
                 self.assertEqual(kept.read_text(),written)
                 self.assertEqual(kept.stat().st_mode&0o777,0o600)
 
-    def look(self, limit=600, sample=None, name='xctest', late='', most=None, runner=None):
+    def look(self, limit=600, sample=None, name='xctest', late='', most=None, runner=None, status=1):
         """What the runner says about a `swift` that waits for a test process, which waits for a process of its own. When
         a file `late` is there, `swift` writes that its test has ended, and takes the file away."""
         runner=runner or self.runner(); runner.LOOK_LIMIT=limit; runner.SAMPLE=sample or runner.SAMPLE; self.kept=self.temporary()
@@ -267,7 +268,7 @@ class UnitRunnerTests(unittest.TestCase):
             with unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, \
                  unittest.mock.patch.object(runner.tempfile,'tempdir',self.kept):
                 self.said=said
-                self.assertEqual(runner.run(child,1,passer),1)
+                self.assertEqual(runner.run(child,1,passer),status)
             self.assertEqual(child.wait(timeout=60),-signal.SIGKILL)
             for pid in tree[1:]: self.assert_gone(pid)
             self.assertIn('FAIL: no output for 1 s',said.getvalue())
@@ -354,14 +355,70 @@ class UnitRunnerTests(unittest.TestCase):
         self.assertIn('FAIL: no output for 1 s. The processes could not be listed, so some of them may still run.',said.getvalue())
 
     # spectra-scenario: unit-tests / A test never returns / Ctrl-C while the call stacks are read
-    def test_a_run_that_is_interrupted_meanwhile_leaves_nothing(self):
-        sample=self.stand_in(f'echo $$ >> "$0.pids"; kill -INT {os.getpid()}; exec sleep 300\n')
-        with self.assertRaises(KeyboardInterrupt): self.look(sample=sample)
-        said=self.said.getvalue(); self.assertIn('FAIL: no output for 1 s; the run is ended; it was interrupted',said)
-        self.assertIn('not ended: -[T.A testSlow].',said); self.assertEqual(self.output_kept(said).read_text(),"Test Case '-[T.A testSlow]' started.\n")
-        self.assertEqual(os.listdir(self.kept),[self.output_kept(said).name],'and nothing else is left behind')
-        started=Path(sample+'.pids').read_text().split(); self.assertEqual(len(started),1,'no other one is started after that')
-        for pid in [int(started[0]),*self.tree[1:]]: self.assert_gone(pid)
+    def test_a_run_that_is_interrupted_meanwhile_is_ended_as_any_other(self):
+        """Ctrl-C while the second stack is read. The test ends before that, and writes something."""
+        before=signal.signal(signal.SIGINT,signal.default_int_handler); self.addCleanup(signal.signal,signal.SIGINT,before)  # a job in the background ignores it
+        for swift_ends_too in (False,True):  # a terminal sends it to every process of the group
+            with self.subTest(swift_ends_too=swift_ends_too):
+                late=Path(self.temporary())/'late'; ends='kill -9 $(/bin/ps -o ppid= -p $1)' if swift_ends_too else ':'
+                sample=self.stand_in(f'echo $$ >> "$0.pids"\ncase "$(/bin/ps -o comm= -p $1)" in *xctest) {ends} ;; esac\n'
+                                     f'if [ ! -e "$0.one" ]; then touch "$0.one"; echo "stack of $1" > "$5"; exit; fi\n'
+                                     f'touch {late}; while [ -e {late} ] && [ -z "{1 if swift_ends_too else ""}" ]; do sleep .05; done\nsleep .3; kill -INT {os.getpid()}; exec sleep 300\n')
+                tree,said=self.look(sample=sample,late=str(late),status=130)
+                self.assertRegex(said,rf'could not all be read: no call stack of {tree[2]} \(interrupted\); interrupted\.')
+                self.assertEqual(self.stacks(said),f'stack of {tree[1]}\n\n')
+                self.assertIn('not ended: -[T.A testSlow].' if swift_ends_too else 'No test was running.',said)
+                self.assertEqual(self.output_kept(said).read_text().endswith('LATE'),not swift_ends_too)
+                self.assertEqual(len(os.listdir(self.kept)),2,'the output and the stacks, and no folder')
+                started=Path(sample+'.pids').read_text().split(); self.assertEqual(len(started),2)
+                for pid in started: self.assert_gone(int(pid))
+
+    # spectra-scenario: unit-tests / A test never returns / Ctrl-C, and the processes cannot be listed
+    def test_an_interrupted_run_says_what_may_still_run(self):
+        runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(child.kill)
+        passer=runner.Passer(os.open(os.devnull,os.O_WRONLY)); passer.start()
+        with unittest.mock.patch.object(runner,'processes',side_effect=ValueError('the list of processes is not complete')), \
+             unittest.mock.patch.object(runner.Look,'wait',side_effect=[KeyboardInterrupt,None]), \
+             unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',self.temporary()):
+            self.assertEqual(runner.end_run(child,'no output for 1 s',['one\n'],'',passer),130)
+        os.close(passer.descriptor)
+        self.assertIn('The processes could not be listed, so some of them may still run.',said.getvalue())
+
+    # spectra-scenario: unit-tests / A test never returns / Ctrl-C, and nobody reads the output
+    def test_an_interrupted_run_does_not_wait_for_a_reader(self):
+        """The reader keeps the pipe open and does not read. Ctrl-C comes before the thread of the look has begun."""
+        runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(child.kill)
+        reads,writes=os.pipe(); self.addCleanup(os.close,writes)
+        os.set_blocking(writes,False)
+        for size in (65536,1):  # to the last byte
+            with self.assertRaises(BlockingIOError):
+                while True: os.write(writes,b'x'*size)
+        os.set_blocking(writes,True)
+        passer=runner.Passer(writes); passer.lines.put('one\n'); passer.start(); self.addCleanup(passer.join); self.addCleanup(os.close,reads)
+        with unittest.mock.patch.object(runner.Look,'start',side_effect=KeyboardInterrupt), \
+             unittest.mock.patch.object(runner,'GRACE',.2), \
+             unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',self.temporary()):
+            status=[]; ends=threading.Thread(target=lambda: status.append(runner.end_run(child,'no output for 1 s',['one\n'],'',passer)),daemon=True)
+            ends.start(); ends.join(60)
+            self.assertEqual(status,[130]); self.assertTrue(passer.is_alive(),'the output is still not read')
+        self.assertIn('The whole output is in ',said.getvalue())
+
+    # spectra-scenario: unit-tests / A test never returns / Ctrl-C while the call stacks are cleaned up
+    def test_an_interrupt_while_it_cleans_up_ends_the_run_too(self):
+        """Ctrl-C comes before the program that reads a call stack is ended, or before the folder is deleted."""
+        for place in ('poll','rmtree'):
+            with self.subTest(place=place):
+                runner=self.runner(); child=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(child.kill)
+                sampler=subprocess.Popen(['/bin/sleep','300']); self.addCleanup(sampler.kill); folder=self.temporary(); delete=shutil.rmtree
+                passer=runner.Passer(os.open(os.devnull,os.O_WRONLY)); passer.start(); self.addCleanup(os.close,passer.descriptor)
+                def read(look): look.sample=sampler
+                once=lambda real: unittest.mock.Mock(side_effect=itertools.chain([KeyboardInterrupt],itertools.repeat(unittest.mock.DEFAULT)),wraps=real)
+                patch=unittest.mock.patch.object(*((sampler,'poll',once(sampler.poll)) if place=='poll' else (runner.shutil,'rmtree',once(delete))))
+                with unittest.mock.patch.object(runner.Look,'read',read), patch, \
+                     unittest.mock.patch.object(runner.sys,'stderr',io.StringIO()) as said, unittest.mock.patch.object(runner.tempfile,'tempdir',folder):
+                    self.assertEqual(runner.end_run(child,'no output for 1 s',['one\n'],'',passer),130)
+                self.assertEqual(child.wait(timeout=60),-signal.SIGKILL); self.assertEqual(sampler.wait(timeout=60),-signal.SIGKILL)
+                self.assertIn('The whole output is in ',said.getvalue()); self.assertEqual([p for p in Path(folder).iterdir() if p.is_dir()],[],'no folder is left')
 
     # spectra-scenario: unit-tests / A test never returns / one of the call stacks cannot be read
     def test_the_call_stacks_that_could_be_read_are_kept(self):

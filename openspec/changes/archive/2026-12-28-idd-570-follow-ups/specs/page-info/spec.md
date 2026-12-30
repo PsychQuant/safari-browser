@@ -1,0 +1,72 @@
+## MODIFIED Requirements
+
+### Requirement: An empty value is told from no answer
+
+A command that prints a value from the page SHALL tell a value that is empty from a page that gave no answer (#569), but for `get url`, `get title` and `get source`, which ask Safari and run no code in the page. For an empty value it prints what it prints for one, and ends with exit status 0. When the page gave no answer, the command SHALL fail with an error which says so, and print nothing. Safari answers nothing for a value that is too large for one answer as well. So an empty answer SHALL be asked about once more, by the length of the value (not for `get count`, `get box` and `is`, whose value is never empty: there it is the error at once), and a value that is not empty SHALL then be read in parts. What the page throws when the value is read SHALL be the error of the command, as `JavaScript error: ` and what the page said, whether the selector is not valid or something else went wrong. When the value is read in parts, nothing is left of what the page said, and the error SHALL say that the page threw one; when the page says nothing to that question either, the error SHALL say that it gave no answer. When a URL flag named the tab and Safari gave an id for its window, the later questions go to the tab at that place of that window, if its address still matches: another tab with the same address that has come to stand there is not told from it. Otherwise they go to the tab that is at that place by then: the current one of the window that an id names, the one with that number, or the one in front. `get value`, `get attr`, `storage local get`, `storage session get` and `cookies get` SHALL print what the value begins with as it is, also when a daemon reads it. A daemon cuts off the whitespace at the end of a value that it reads in one answer, and at both ends of one that `get text` or `get html` reads so; a value that is read in parts keeps it.
+
+This holds for these commands, a closed list: `get text`, `get html`, `get value`, `get attr`, `get count`, `get box`, `is` with each of its subcommands, `storage local get`, `storage session get`, `cookies get`, `console` and `errors`. `get text` is one of them with and without a selector. `snapshot` SHALL fail too when the page says nothing or throws.
+
+#### Scenario: An empty value is told from no answer
+
+- **WHEN** a command of the list reads a value and the page answers nothing
+- **THEN** the value is printed when there is one, and the command fails when the page says nothing at all
+
+##### Example: what is printed
+
+| The page | `get value "#x"` prints | Exit status |
+| -------- | ----------------------- | ----------- |
+| the value is `abc` | `abc` | 0 |
+| the value is empty | an empty line | 0 |
+| runs no script yet | nothing, and the error says that the page gave no answer | not 0 |
+
+The same holds for each command of the list. For an empty value `get text` with a selector, `console` and `errors` print nothing, and `cookies get --json` prints `{}`.
+
+##### Example: what the page throws
+
+- **GIVEN** a cookie whose value is `100%`, which cannot be decoded
+- **WHEN** `cookies get k` or `cookies get --json` reads it
+- **THEN** the error is `JavaScript error: URIError` and what the page says, and nothing is printed
+- **AND** `snapshot -s 'a['`, and `get text` on a page without a body, fail with an error that begins with `JavaScript error: `, and print nothing
+
+##### Example: a snapshot
+
+- **WHEN** `snapshot` or `snapshot --page` runs on a tab that runs no script yet
+- **THEN** the error says that the page gave no answer, and nothing is printed
+
+##### Example: what a value begins with
+
+- **GIVEN** a value that begins with two spaces, with a line end, with `=`, with `!`, or with an accent that has no letter in front of it
+- **WHEN** `get value`, `get attr`, `storage local get` or `cookies get` reads it, with or without a daemon
+- **THEN** the value is printed as it is
+
+##### Example: what a daemon cuts off
+
+- **GIVEN** a value `abc` with two spaces in front and two behind
+- **WHEN** a daemon reads it
+- **THEN** `get value` and `storage local get` print the two spaces in front and not those behind, and `get text "#x"` and `get html "#x"` print `abc`
+- **AND** without a daemon each of them prints the value as it is
+
+##### Example: a large value of another profile
+
+- **GIVEN** a value of 300001 characters, and `--profile` with the name of a profile whose window is not in front
+- **WHEN** `get value`, `storage local get`, `cookies get` or `console` reads it
+- **THEN** every question goes to the window of that profile
+
+##### Example: a large value
+
+- **GIVEN** a value of 300002 characters, more than Safari gives in one answer
+- **WHEN** `get value`, `get attr`, `get text`, `get html`, `storage local get`, `cookies get` or `console` reads it
+- **THEN** all of it is printed
+
+##### Example: an array
+
+- **GIVEN** a custom element whose value is the array `['!a', 'b']`, or one with a second item of 300,001 characters
+- **WHEN** `get value` reads it
+- **THEN** its items are printed with a comma and a space between them, the first as `!a, b`, the second one read in parts and whole
+- **AND** a value that is a number is printed also on a page that has put something else in the place of `Array.isArray`
+
+##### Example: the page stops answering while a large value is read
+
+- **GIVEN** a value that is read in parts, and a page that threw when it was read and says nothing when it is asked how far the read came
+- **WHEN** the command ends
+- **THEN** the error says that the page gave no answer, not that it threw one

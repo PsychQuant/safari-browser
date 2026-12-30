@@ -145,9 +145,12 @@ final class DaemonLogFileTests: XCTestCase {
             let folder = URL(fileURLWithPath: "/tmp/sb564-\(UUID().uuidString.prefix(8))"), log = URL(fileURLWithPath: DaemonClient.logPath(dir: folder.path, name: "l"))
             defer { try? FileManager.default.removeItem(at: folder) }
             try FileManager.default.createDirectory(at: URL(fileURLWithPath: DaemonClient.pidPath(dir: folder.path, name: "l")), withIntermediateDirectories: true)
+            // The folder hands an access list down. No daemon takes it off here: `daemon start` does it by itself (#570).
+            _ = try run("/bin/chmod", ["+a", "everyone allow read,file_inherit", folder.path])
             if isThere {
                 try Data("old\n".utf8).write(to: log)
                 try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: log.path)
+                XCTAssertTrue(try run("/bin/ls", ["-le", log.path]).contains("allow read"), "the folder hands it down")
             }
             let process = Process()
             process.executableURL = program
@@ -158,6 +161,7 @@ final class DaemonLogFileTests: XCTestCase {
             XCTAssertNotEqual(process.terminationStatus, 0, "no daemon")
             XCTAssertEqual(try mode(of: log), 0o600, "a log is there: \(isThere)")
             XCTAssertEqual(try String(contentsOf: log, encoding: .utf8).hasPrefix("old\n"), isThere)
+            XCTAssertFalse(try run("/bin/ls", ["-le", log.path]).contains("allow"), "a log is there: \(isThere)")
         }
     }
 

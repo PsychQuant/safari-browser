@@ -324,7 +324,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         let fake = FakeSafari(), page = FakePage(), left = Once()
         page.maxAnswerUnits = 262_144 + 200 // one chunk and what is said about it
         page.setDocument(innerText: Self.long)
-        _ = page.evaluate("document.querySelector = function() { return { textContent: document.body.innerText, innerHTML: document.body.innerText }; }")
+        _ = page.evaluate("document.querySelector = function() { return { textContent: document.body.innerText, innerHTML: document.body.innerText, value: document.body.innerText }; }")
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
         var stdout = ""
         let stderr = try await capturedStderr {
@@ -360,6 +360,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         for (label, leaves, run) in [("get text", any, { try await GetText.parse(target).run() }), ("get text, later", parts, { try await GetText.parse(target).run() }),
                                      ("get text SEL", any, { try await GetText.parse(["#big"] + target).run() }),
                                      ("get html", any, { try await GetHTML.parse(["#big"] + target).run() }),
+                                     ("get value", any, { try await GetValue.parse(["#big"] + target).run() }),
                                      ("js --large", parts, { try await JSCommand.parse(["--large", "document.body.innerText"] + target).run() })]
             as [(String, @Sendable (String) -> Bool, () async throws -> Void)] {
             let got = try await readInParts(run, leaves: leaves)
@@ -905,7 +906,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                 for stale in [false, true] {
                     let first = pageWithAnElement(), second = pageWithAnElement(found: stale)
                     let got = try await inTwoPages(args, leaves: step, first, second)
-                    guard case SafariBrowserError.elementNotFound? = got.error else { XCTFail("\(args) \(step): \(String(describing: got.error))"); continue }
+                    guard case SafariBrowserError.foundNothing? = got.error else { XCTFail("\(args) \(step): \(String(describing: got.error))"); continue }
                     XCTAssertEqual([done(first), done(second)], ["0", "0"], "\(args) \(step)")
                     assertNamedOnce(got, "\(args) \(step)")
                 }
@@ -924,7 +925,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             let gone = pageWithAnElement()
             _ = gone.evaluate("var asked = 0; Object.defineProperty(el, 'isConnected', { get: function() { return ++asked < \(steps - 1); } })")
             let failed = try await inTwoPages(args, leaves: 0, gone, FakePage())
-            guard case SafariBrowserError.elementNotFound? = failed.error else { XCTFail("\(args): \(String(describing: failed.error))"); continue }
+            guard case SafariBrowserError.foundNothing? = failed.error else { XCTFail("\(args): \(String(describing: failed.error))"); continue }
             XCTAssertEqual(done(gone), "0")
         }
     }
@@ -962,7 +963,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             let one = page(args[0]), got = try await inTwoPages(["find"] + args + ["click"], leaves: 0, one, FakePage())
             XCTAssertEqual(one.evaluate("hit"), hit.map { "clicked " + $0 } ?? "", "\(args)")
             guard hit == nil else { XCTAssertNil(got.error, "\(args)"); continue }
-            guard case SafariBrowserError.elementNotFound? = got.error else { XCTFail("\(args): \(String(describing: got.error))"); continue }
+            guard case SafariBrowserError.foundNothing? = got.error else { XCTFail("\(args): \(String(describing: got.error))"); continue }
         }
     }
 
@@ -974,8 +975,36 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             _ = page.evaluate("document.querySelectorAll = function() { throw new Error('no'); }")
             let got = try await inTwoPages(["find", locator, "x", "click"], leaves: 0, page, FakePage())
             guard case SafariBrowserError.appleScriptFailed(let text)? = got.error else { XCTFail("\(locator): \(String(describing: got.error))"); continue }
-            XCTAssertTrue(text.contains("gave no answer to the search for \(locator)=x") && text.contains("nothing was done"), text)
+            XCTAssertTrue(text.contains("JavaScript error: Error: no"), text)
             XCTAssertEqual(page.evaluate("clicks"), "0", locator)
+        }
+    }
+
+    /// A page that says nothing at a step of `find`, as one that begins to load does, is an error at each of them.
+    // spectra-scenario: find-elements / The page does not answer the search / a page that says nothing at a later step
+    func testAPageThatSaysNothingAtAStepOfFindIsAnError() async throws {
+        for (args, steps) in [(["click"], 3), (["fill", "hello"], 2)] {
+            for step in 1...steps {
+                let page = pageWithAnElement(); var asked = 0
+                page.forced = { _ in asked += 1; return asked >= step ? "" : nil }
+                let got = try await inTwoPages(["find", "role", "x"] + args, leaves: 0, page, FakePage())
+                guard case SafariBrowserError.appleScriptFailed(let text)? = got.error else { XCTFail("\(args) \(step): \(String(describing: got.error))"); continue }
+                XCTAssertTrue(text.contains("the page gave no answer"), text); XCTAssertEqual(text.contains("not known whether this was done"), step == steps, text)
+            }
+        }
+    }
+
+    /// The error names what was looked for, and no selector that nobody used. An empty text would be in the first element.
+    // spectra-scenario: find-elements / No match found / what the error says
+    func testFindSaysWhatItLookedFor() async throws {
+        for locator in ["text", "role", "label", "placeholder"] {
+            for (value, why) in [("it's not here", "no element has it on this page"), ("", "an empty \(locator)")] {
+                let page = pageWithAnElement(), got = try await inTwoPages(["find", locator, value, "click"], leaves: 0, page, FakePage())
+                let text = got.error?.localizedDescription ?? "no error"
+                XCTAssertTrue(text.hasPrefix("find \(locator) \(value.singleQuotedForShell): \(why)"), text)
+                XCTAssertFalse(text.contains("querySelectorAll"), text); XCTAssertEqual(page.evaluate("clicks"), "0", locator)
+                if value.isEmpty { XCTAssertTrue(page.sent.isEmpty, locator) }
+            }
         }
     }
 

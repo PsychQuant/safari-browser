@@ -74,7 +74,7 @@ struct ScriptCommand: AsyncParsableCommand {
             try ExecCommand.checkPacing(of: script.steps, environment: environment)
             let given = try script.values(arguments: arg, fromEnvironment: argEnv, environment: environment)
             try await script.check(given)
-            let secrets = ScriptSecrets(given.secrets)
+            let secrets = ScriptSecrets(given)
             let target = ExecCommand.usesExecLevelTarget(script.steps, marked: false) ? try await self.target.pinWindowAtStart(for: .stepsDecide) : self.target
             let results = try await URLText.$secretsOut.withValue(secrets.redactedInAddress) {
                 try await ScriptInterpreter(
@@ -111,11 +111,12 @@ struct ScriptCommand: AsyncParsableCommand {
 
         func run() async throws { try show(in: folder.library) }
 
-        /// The file goes to stdout, so that it can be saved from there, and where it is to stderr.
-        func show(in library: ScriptLibrary) throws {
+        /// The bytes of the file go to stdout as they are, so that it can be saved from there: a script can be in UTF-16
+        /// (#570). Where it is goes to stderr.
+        func show(in library: ScriptLibrary, output: (Data) -> Void = { FileHandle.standardOutput.write($0) }) throws {
             let entry = try library.find(name), file = try Data(contentsOf: entry.file)
             FileHandle.standardError.write(Data("\(entry.location.rawValue): \(entry.file.path)\n".utf8))
-            print(String(decoding: file, as: UTF8.self).trimmingCharacters(in: .newlines))
+            output(file)
         }
     }
 
