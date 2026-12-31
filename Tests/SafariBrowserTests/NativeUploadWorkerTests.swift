@@ -188,22 +188,51 @@ extension NativeUploadWorkerTests {
         XCTAssertEqual(writes, 3)
     }
 
+    /// The names of the bridge are looked up by AppleScript while it runs. Without a request, or after its time, nothing is
+    /// asked of Safari.
     @MainActor
-    func testConfirmationBridgeReturnsFalseForAbsentOrExpiredContext() throws {
-        let script = try XCTUnwrap(NSAppleScript(source: """
-        use framework "Foundation"
-        return (current application's SBNativeUploadBridge's logConfirmation:"Open") as boolean
-        """))
-        var error: NSDictionary?
-        let absent = script.executeAndReturnError(&error)
-        XCTAssertNil(error, "A refused confirmation must return false, not a missing value")
-        XCTAssertFalse(absent.booleanValue)
-        var expired = request(); expired.deadlineUptime = 0
-        let result = NativeUploadWorkerContext.$request.withValue(expired) {
-            script.executeAndReturnError(&error)
+    func testTheBridgeAnswersNothingWithoutARequestOrTime() throws {
+        for (call, answer, isTimed) in [("lookAt:\"front\"", "UNKNOWN", true), ("pressButton:\"Open\" readAt:1.5", "REFUSED", true), ("lookAfterwardsAt:\"anything\"", "UNKNOWN", false)] {
+            let script = try XCTUnwrap(NSAppleScript(source: "use framework \"Foundation\"\nreturn (current application's SBNativeUploadBridge's \(call)) as text"))
+            var error: NSDictionary?, expired = request(); expired.deadlineUptime = 0
+            XCTAssertEqual(script.executeAndReturnError(&error).stringValue, answer, call); XCTAssertNil(error)
+            guard isTimed else { continue }
+            let late = NativeUploadWorkerContext.$request.withValue(expired) { script.executeAndReturnError(&error).stringValue }
+            XCTAssertEqual(late, answer, call); XCTAssertNil(error)
         }
-        XCTAssertNil(error)
-        XCTAssertFalse(result.booleanValue)
+    }
+
+    /// What is told after the last action has a time of its own, also when that of the upload is over.
+    func testWhatIsToldAfterwardsHasATimeOfItsOwn() {
+        var late = request(); late.deadlineUptime = 1
+        let answer = NativeUploadWorkerContext.lookAfterwards("sheets", request: late, now: 500) { "\($0) \($1) \($2)" }
+        XCTAssertEqual(answer, "sheets \(late.windowID) 500.8")
+    }
+
+    /// Right before the press the time and the clipboard are looked at once more, and the press is announced.
+    func testThePressAsksOnceMore() {
+        var writes: [String] = []
+        func press(now: Double = 100, count: Int = 42, readAt: Double = 99) -> String {
+            NativeUploadWorkerContext.press("上傳", readAt: readAt, request: request(), now: { now }, clipboardCount: { count }, write: { writes.append($0) }) { title, window, deadline, isAllowed in
+                XCTAssertEqual(title, "上傳"); XCTAssertEqual(window, self.request().windowID); XCTAssertEqual(deadline, self.request().deadlineUptime)
+                return isAllowed() ? "PRESSED" : "REFUSED"
+            }
+        }
+        XCTAssertEqual(press(count: 43), "REFUSED"); XCTAssertEqual(press(now: 107, readAt: 106), "REFUSED"); XCTAssertEqual(press(readAt: 97.9), "OLD"); XCTAssertEqual(writes, [])
+        XCTAssertEqual(press(readAt: 98), "PRESSED"); XCTAssertEqual(writes, ["confirming file dialog: pressing named button \"上傳\"\n"])
+    }
+
+    /// The age is that at the press: finding the button takes time, and so can the line on stderr before it (#169).
+    func testTheAgeIsJudgedRightBeforeThePress() {
+        for (finding, writing, answer, lines) in [(0.5, 0.5, "PRESSED", 1), (1.5, 0, "OLD", 0), (0.5, 1, "OLD", 1)] as [(Double, Double, String, Int)] {
+            var clock = 100.0, writes = 0
+            let said = NativeUploadWorkerContext.press("上傳", readAt: 99, request: request(), now: { clock }, clipboardCount: { 42 },
+                                                       write: { _ in writes += 1; clock += writing }) { _, _, _, isAllowed in
+                clock += finding
+                return isAllowed() ? "PRESSED" : "REFUSED"
+            }
+            XCTAssertEqual(said, answer, "\(finding) \(writing)"); XCTAssertEqual(writes, lines, "\(finding) \(writing)")
+        }
     }
 
     /// It comes in pieces through a pipe, and one that is too long is not read to its end.

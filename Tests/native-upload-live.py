@@ -15,6 +15,7 @@ below --directory. The file dialog lists the folders above the file as well, so 
 folder with very many entries, such as the temporary one, can use up the time.
 """
 import argparse
+import contextlib
 import hashlib
 import http.server
 import importlib.util
@@ -82,7 +83,13 @@ end tell
  set ownedWindows to windows whose name contains "{marker}"
  if (count ownedWindows) is not 1 then error "owned AX window ambiguous"
  set ownedWindow to item 1 of ownedWindows
- if front window is not ownedWindow then error "owned AX window is not front"
+ -- Safari shows a small panel without a title in front now and then; it is no window with a page.
+ -- While its file dialog comes up, another window can stand in front of it for a moment in this list.
+ repeat 5 times
+  if (first window whose subrole is "AXStandardWindow") is ownedWindow then exit repeat
+  delay 0.1
+ end repeat
+ if (first window whose subrole is "AXStandardWindow") is not ownedWindow then error "owned AX window is not front"
 end tell'''
 
 
@@ -154,7 +161,11 @@ with timeout of 15 seconds
   tell application "System Events" to tell process "Safari" to set remainingAX to count (windows whose name contains "{marker}")
   tell application "Safari"
    set remainingWindow to exists window id {window_id}
-   if remainingWindow then set remainingWindow to ((count tabs of window id {window_id}) is not 0 or visible of window id {window_id})
+   try
+    if remainingWindow then set remainingWindow to ((count tabs of window id {window_id}) is not 0 or visible of window id {window_id})
+   on error number -1728
+    set remainingWindow to false -- it went away between the two questions
+   end try
   end tell
   if not remainingWindow and remainingAX is 0 then return "closed" & linefeed & pageResult
   delay 0.1
@@ -320,6 +331,8 @@ class Harness:
             try:
                 self.observer_result = self.runner.native(observer_script(self.window_id, self.url, self.marker, case == 'cancel'), 35)
             except Exception:
+                # Beside the report, as for the cleanup: without it nobody knows what was not as expected.
+                (self.directory / 'observer-stderr.txt').write_bytes(getattr(getattr(self.runner, 'local', None), 'stderr', b''))
                 self.observer_result = 'unknown'
         self.observer_thread = threading.Thread(target=operation, daemon=True)
         self.observer_thread.start()
@@ -339,6 +352,9 @@ class Harness:
                 return 'retained', None
             return 'closed', json.loads(raw)
         except Exception:
+            # Beside the report: which check kept the window open.
+            with contextlib.suppress(OSError):
+                (self.directory / 'cleanup-stderr.txt').write_bytes(getattr(getattr(self.runner, 'local', None), 'stderr', b''))
             return 'retained', None
 
     def exercise(self, case):
