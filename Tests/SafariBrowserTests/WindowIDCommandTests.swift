@@ -148,12 +148,12 @@ final class WindowIDCommandTests: XCTestCase, @unchecked Sendable {
     func testTheTitleIsAskedOfATab() async throws {
         for (args, reference) in [(["--window-id", "101"], "current tab of window id 101"), (["--window-id", "101", "--profile", "個人"], "current tab of window id 101"),
                                   (["--window-id", "101", "--tab-in-window", "2"], "tab 2 of window id 101"), (["--url", "own.example/3"], "tab 3 of window id 101"),
-                                  (["--window", "2"], "current tab of window"), (["--profile", "Work"], "current tab of window id 202")] {
+                                  (["--window", "2"], "current tab of window 2"), ([], "current tab of window 1"), (["--profile", "Work"], "current tab of window id 202")] {
             let fake = TwoProfileFake()
             try await run(GetTitle.self, args, on: fake)
             let reads = fake.scripts.filter { $0.contains("get name of") && !$0.contains("windowCount") }
             XCTAssertEqual(reads.count, 1, "\(args): \(transcript(fake))")
-            XCTAssertTrue(reads.allSatisfy { $0.contains("get name of \(reference)") && !$0.contains("document") }, "\(args): \(transcript(fake))")
+            XCTAssertTrue(reads.allSatisfy { $0.contains("get name of \(reference)\n") && !$0.contains("document") }, "\(args): \(transcript(fake))")
         }
         XCTAssertEqual(SafariBridge.titleReference("document of front window"), "current tab of front window")
         XCTAssertEqual(SafariBridge.titleReference("document of window 2"), "current tab of window 2")

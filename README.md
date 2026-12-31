@@ -1322,7 +1322,7 @@ in front, whichever it is: `--window 1` (with a preferred profile, the first win
 
 With one window, commands without a flag use `document 1`, its current tab. After `open` that is not the
 page that was opened, so for 30 minutes a command that would change the page in front, `js` among them, stops and says so, unless that page is the one that was opened last (#494). Read-only
-queries (`get url`, `get title`, `get source`, etc.) say on stderr which tab they read, and use document-scoped access, so
+queries (`get url`, `get title`, `get source`, etc.) say on stderr which tab they read, and use document-scoped access (`get title` asks the tab, because Safari puts the profile in front of the name of a window's document), so
 with a target they still return even when the front window has a modal file dialog sheet open (the
 classic `#21` hang).
 

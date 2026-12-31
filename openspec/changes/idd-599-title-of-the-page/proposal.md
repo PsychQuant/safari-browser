@@ -16,8 +16,8 @@ The title was read from the document because, when #21 was reported, a file pane
 
 ## Impact
 
-- Affected specs: `document-targeting`
+- Affected specs: `document-targeting`, `page-info`
 - Affected code:
-  - Modified: Sources/SafariBrowser/SafariBridge.swift, Tests/SafariBrowserTests/WindowIDCommandTests.swift, CHANGELOG.md
+  - Modified: Sources/SafariBrowser/SafariBridge.swift, Tests/SafariBrowserTests/WindowIDCommandTests.swift, README.md, CLAUDE.md, CHANGELOG.md
 
 Refs #599
