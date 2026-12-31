@@ -9,7 +9,7 @@ import XCTest
 /// another one, so a check that is left out lets something be clicked or pressed.
 final class NativeUploadGuardTests: XCTestCase {
     private static let handlers = ["checkUploadDeadline", "checkUploadClipboard", "verifyUploadNativeTarget", "verifyUploadOwner", "verifyUploadState",
-                                   "verifyUploadCompletionTarget", "verifyUploadAXOwner", "verifyUploadAXPanel", "verifyUploadPanel", "verifyUploadMenuState",
+                                   "verifyUploadCompletionTarget", "verifyUploadAXOwner", "verifyUploadAXPanel", "verifyUploadPanel", "verifyUploadMenuState", "verifyFreshUploadMenuState",
                                    "lookAt", "waitForUploadFront", "verifyUploadFrontmost", "uploadSheetCount"]
     private let source = NativeUploadScript.make(selector: "#file", path: "/tmp/owned.txt", fileSize: 5, modificationTimeMilliseconds: 1000,
         clipboardChangeCount: 42, timeout: 8, nonce: "guards", windowID: 901, deadlineUptime: 100)
@@ -44,7 +44,7 @@ final class NativeUploadGuardTests: XCTestCase {
             XCTAssertFalse(text.contains(left), "\(left) is not replaced: \(text)")
         }
         var state = ["windowIsThere": "true", "currentTab": "2", "currentURL": "\"https://a.example/Up\"", "frontID": "901", "isFirst": "true", "ownerAnswer": "\"OK\"",
-                     "isFrontmost": "true", "sheetCount": "1", "nested": "false", "unreadable": "\"\"", "silentLooks": "1000", "lateLook": "0", "frontAtLook": "0", "uptime": "1", "clipboardCount": "42", "answer": "\"OK\""]
+                     "isFrontmost": "true", "sheetCount": "1", "nested": "false", "unreadable": "\"\"", "silentLooks": "1000", "lateLook": "0", "frontAtLook": "0", "slowTimes": "0", "uptime": "1", "clipboardCount": "42", "answer": "\"OK\""]
         for (name, value) in answers { XCTAssertNotNil(state[name], name); state[name] = value }
         let isolated = """
         property uploadWindowID : 901
@@ -56,7 +56,8 @@ final class NativeUploadGuardTests: XCTestCase {
         property uploadInitialized : false
         property uploadMenuTracking : false
         property uploadEditItem : missing value
-        property uploadFrontLimit : 10
+        \(source.components(separatedBy: "\n").filter { $0.contains("property uploadFrontLimit :") || $0.contains("property uploadFreshLimit :") }.joined(separator: "\n"))
+        property slowSheets : 0
         property frontLooks : 0
         property prepared : 0
         property asked : 0
@@ -74,7 +75,11 @@ final class NativeUploadGuardTests: XCTestCase {
                 if asked is lateLook then set uptime to 100
                 if unreadable is not "" then return "UNKNOWN"
             end if
-            if question is "sheets" then return sheetCount as text
+            if question is "sheets" then
+                set slowSheets to slowSheets + 1
+                if slowSheets <= slowTimes then set uptime to uptime + 1.5
+                return sheetCount as text
+            end if
             set answer to missing value
             if question is "front" then
                 set answer to isFrontmost
@@ -138,6 +143,18 @@ final class NativeUploadGuardTests: XCTestCase {
             XCTAssertTrue(outcome.hasSuffix(expected), outcome)
             XCTAssertEqual(outcome.contains("did not come to the front, so nothing was clicked"), answers["frontAtLook"] == "99", outcome)
         }
+    }
+
+    /// Nothing is pasted on what was seen more than a second before.
+    // spectra-scenario: file-upload / Safari stops for a moment in the last check
+    func testWhatWasSeenBeforePasteIsNotOld() async throws {
+        for (slow, expected) in [("0", "passed|1"), ("1", "passed|2"), ("4", "passed|5"), ("5", "nothing was pasted|5")] {
+            let outcome = try await run("my verifyFreshUploadMenuState()", ["slowTimes": slow], result: "slowSheets")
+            XCTAssertTrue(outcome.hasSuffix(expected), "\(slow): \(outcome)")
+        }
+        let paste = try part(from: "set pasteItem to item 1 of pasteItems", to: "perform action \"AXPress\" of pasteItem")
+        XCTAssertTrue(paste.contains("my verifyFreshUploadMenuState()"), paste)
+        for line in ["property uploadFrontLimit : 10\n", "property uploadUnclearLimit : 3\n", "property uploadFreshLimit : 1\n"] { XCTAssertTrue(source.contains(line), line) }
     }
 
     /// Safari can be busy for a moment: it is asked again. What stays unread stops the script, and the time that is over is said as that.
@@ -286,7 +303,7 @@ final class NativeUploadGuardTests: XCTestCase {
     /// Which button it is, is read by `NativeUploadPanelReader`. Without one that can be pressed the script stops.
     // spectra-scenario: file-upload / The button of the file dialog / no button
     func testWithoutAButtonTheScriptStops() async throws {
-        let body = try part(from: "set confirmationTitle to my lookAt(\"button\")", to: "\n        my verifyUploadPanel()", included: false)
+        let body = try part(from: "set confirmationTitle to my lookAt(\"button\")", to: "\n        -- Safari can stop for a moment", included: false)
         for (seen, expected) in [("上傳", "passed|"), ("NONE", "A unique named Open/Upload button is unavailable"), ("DISABLED", "The named upload confirmation button is disabled")] {
             let outcome = try await run(body.replacingOccurrences(of: "my lookAt(\"button\")", with: "\"\(seen)\""), result: "\"\"")
             XCTAssertTrue(outcome.hasPrefix(expected), outcome)

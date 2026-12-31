@@ -1,3 +1,4 @@
+import ApplicationServices
 import XCTest
 @testable import SafariBrowser
 
@@ -100,6 +101,9 @@ final class NativeUploadPanelReaderTests: XCTestCase {
         XCTAssertTrue(press() == ("PRESSED", [15], 1))
         // It is certain that it was not taken: that is said, and it is not made again.
         XCTAssertTrue(press("上傳", { $0.isTaken = false }) == ("REFUSED", [15], 1))
+        for (status, taken) in [(.success, true), (.cannotComplete, true), (.invalidUIElement, false), (.actionUnsupported, false), (.failure, false)] as [(AXError, Bool)] {
+            XCTAssertEqual(NativeUploadPanelReader.canBeTaken(status), taken, "\(status.rawValue)")
+        }
         // Too late, before anybody is asked.
         XCTAssertTrue(press("上傳", { $0.fails = ["prepare"] }) == ("REFUSED", [], 0))
         XCTAssertTrue(press("上傳", allow: false) == ("REFUSED", [], 1))

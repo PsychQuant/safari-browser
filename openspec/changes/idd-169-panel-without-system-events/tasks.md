@@ -4,6 +4,7 @@
 - [x] 1.2 "Upload command accepts full TargetOptions on all execution paths" holds with the window known by its id while the menu is open. Checked by `testEveryCheckStopsTheScriptByItself`.
 
 - [x] 1.3 "Native upload waits only on proven pending selection" holds with a short time for a selection that is unclear, and an upload whose Safari stays behind says so. Checked by `testAnUnclearSelectionIsReadAgainForAShortTime` and `testSafariThatDoesNotComeToTheFrontIsNotWaitedForToTheEnd`.
+- [x] 1.4 "Native upload proves the selected path before confirmation" holds for what was read at most one second before. Checked by `testWhatWasReadBeforeThePressIsNotOld` and `testWhatWasSeenBeforePasteIsNotOld`.
 
 ## 2. Whole
 

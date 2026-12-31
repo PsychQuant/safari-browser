@@ -203,6 +203,7 @@ enum NativeUploadScript {
         property uploadResultKnown : false
         property uploadFrontLimit : 10
         property uploadUnclearLimit : 3
+        property uploadFreshLimit : 1
 
         on checkUploadDeadline()
             if ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) >= uploadEndTime then error "Native upload deadline expired" number \(deadlineOver)
@@ -373,6 +374,16 @@ enum NativeUploadScript {
             my verifyUploadAXPanel()
         end verifyUploadPanel
 
+        -- Right before Paste: the first of these answers is not older than one second then.
+        on verifyFreshUploadMenuState()
+            repeat 5 times
+                set uploadCheckStart to ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real)
+                my verifyUploadMenuState()
+                if (((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) - uploadCheckStart) <= uploadFreshLimit then return
+            end repeat
+            error "Safari answered too slowly to be sure of its window; nothing was pasted"
+        end verifyFreshUploadMenuState
+
         -- Safari AppleEvents can block while its Edit menu tracks. Within that
         -- interval, use only the window in front, its sheet, clock and clipboard.
         on verifyUploadMenuState()
@@ -503,7 +514,7 @@ enum NativeUploadScript {
                 if (count pasteItems) is not 1 then error "A unique Paste menu item is unavailable for native upload"
                 set pasteItem to item 1 of pasteItems
                 if not (enabled of pasteItem) then error "Paste is disabled for native upload"
-                my verifyUploadMenuState()
+                my verifyFreshUploadMenuState()
                 set uploadPasted to true
                 perform action "AXPress" of pasteItem
             end tell
@@ -549,16 +560,20 @@ enum NativeUploadScript {
                 set confirmationTitle to my lookAt("button")
                 if confirmationTitle is "NONE" then error "A unique named Open/Upload button is unavailable; no file confirmation was sent"
                 if confirmationTitle is "DISABLED" then error "The named upload confirmation button is disabled; no confirmation was sent"
-                my verifyUploadPanel()
-                set finalSelection to my readUploadSelection()
-                -- Delivery can arrive while the native read is in flight.
-                -- Keep window/tab ownership, but allow a delivered input to
-                -- be consumed before deciding whether another action is due.
-                my verifyUploadCompletionTarget()
-                if finalSelection is not "MATCH" and finalSelection is not "PENDING" and finalSelection is not "UNAVAILABLE" then error "Native upload selection guard refused; no confirmation was sent"
-                set selectionResult to my readUploadCompletion()
-                if selectionResult is not "OK" and selectionResult is not "PENDING" then my refuseUploadResult(selectionResult)
-                if selectionResult is "PENDING" then
+                -- Safari can stop for a moment in the middle of this, and the person can choose another file or go to another
+                -- application in that time. So what is read here counts for one second, and is read again when it is older.
+                repeat with lastRound from 1 to 5
+                    set lastRoundStart to ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real)
+                    my verifyUploadPanel()
+                    set finalSelection to my readUploadSelection()
+                    -- Delivery can arrive while the native read is in flight.
+                    -- Keep window/tab ownership, but allow a delivered input to
+                    -- be consumed before deciding whether another action is due.
+                    my verifyUploadCompletionTarget()
+                    if finalSelection is not "MATCH" and finalSelection is not "PENDING" and finalSelection is not "UNAVAILABLE" then error "Native upload selection guard refused; no confirmation was sent"
+                    set selectionResult to my readUploadCompletion()
+                    if selectionResult is not "OK" and selectionResult is not "PENDING" then my refuseUploadResult(selectionResult)
+                    if selectionResult is "OK" then exit repeat
                     if finalSelection is not "MATCH" then error "Native file selection changed before confirmation; no confirmation was sent"
                     -- Full owner validation belongs AFTER the final native
                     -- read, not twice before it. A receipt never authorizes
@@ -566,6 +581,10 @@ enum NativeUploadScript {
                     my verifyUploadPanel()
                     my checkUploadDeadline()
                     my checkUploadClipboard()
+                    if (((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) - lastRoundStart) <= uploadFreshLimit then exit repeat
+                    if lastRound is 5 then error "Safari answered too slowly to be sure of the selected file; no confirmation was sent"
+                end repeat
+                if selectionResult is "PENDING" then
                     -- The button is found again by this name, and the clock and the clipboard are looked at, right before the press.
                     if ((current application's SBNativeUploadBridge's pressButton:confirmationTitle) as text) is not "PRESSED" then error "Native upload confirmation guard refused; no confirmation was sent"
                 end if

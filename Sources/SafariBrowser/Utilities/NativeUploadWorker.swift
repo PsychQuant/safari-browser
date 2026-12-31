@@ -121,6 +121,10 @@ enum NativeUploadWorkerContext {
         return now() < request.deadlineUptime && clipboardCount() == request.clipboardChangeCount
     }
 
+    static func lookAfterwards(_ question: String, request: NativeUploadRequest, now: Double, answer: (String, Int, Double) -> String) -> String {
+        answer(question, request.windowID, now + NativeUploadPanelReader.limit)
+    }
+
     /// The press asks `authorizeConfirmation` after it has found the button, right before it presses.
     static func press(_ title: String, request: NativeUploadRequest, now: @escaping () -> Double, clipboardCount: @escaping () -> Int,
                       write: @escaping (String) throws -> Void,
@@ -168,8 +172,8 @@ final class SBNativeUploadBridge: NSObject {
     static func lookAfterwardsAt(_ question: String) -> NSString {
         MainActor.preconditionIsolated()
         guard let request = NativeUploadWorkerContext.request else { return NativeUploadPanelReader.unknown as NSString }
-        return NativeUploadPanelReader.answer(question, windowID: request.windowID,
-            deadlineUptime: ProcessInfo.processInfo.systemUptime + NativeUploadPanelReader.limit) as NSString
+        return NativeUploadWorkerContext.lookAfterwards(question, request: request, now: ProcessInfo.processInfo.systemUptime,
+            answer: NativeUploadPanelReader.answer) as NSString
     }
 
     @objc(targetMatchesWindow:urlString:)

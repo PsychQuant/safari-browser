@@ -223,3 +223,33 @@ After Paste, the command SHALL inspect its completion receipt or selected path i
 
 - **WHEN** an earlier MATCH is followed by a nonmatching second selected-path read or a failed final ownership guard
 - **THEN** the command SHALL refuse confirmation
+
+### Requirement: Native upload proves the selected path before confirmation
+
+The native upload flow SHALL obtain bounded read-only native AX evidence for the exact requested regular-file path before dispatching its named initial confirmation. It SHALL bind the Safari CGWindowID, unique open-panel, explicit selected leaf and resolved file URL. It SHALL support the measured column, list and icon views, enforce time/node/depth/array limits, and reject missing, ambiguous, mismatched or unknown evidence without confirmation or HID fallback. Every authorization read, including the last selected-path read before confirmation, SHALL be followed by full window, tab, page, input, foreground, panel, clipboard and deadline checks unless a verified delivery receipt has moved the transaction into read-only completion. The last selected-path read and the checks around it SHALL NOT be older than one second when the button is pressed, and the same holds for the checks before Paste; when Safari took longer to answer, they SHALL be made again, five times in all, and after that the flow SHALL stop. Observed delivery SHALL enter a read-only completion phase without another confirmation.
+
+#### Scenario: Selected file in a supported view
+
+- **WHEN** a single explicitly selected leaf in ColumnView, ListView or IconView has a file-reference URL resolving to the requested hidden Unicode file
+- **THEN** the flow SHALL permit at most one named confirmation after rechecking owner, deadline and clipboard
+
+#### Scenario: Incomplete or conflicting selection evidence
+
+- **WHEN** the AX traversal exceeds a bound, observes an unsupported view, multiple selections or a different file, for 3 seconds after Paste or in the last read before the press, or the window or the clipboard changed
+- **THEN** the flow SHALL fail without dispatching confirmation
+
+#### Scenario: Safari stops for a moment in the last check
+
+- **WHEN** Safari answers one of the last questions before Paste or before the press only after more than a second
+- **THEN** all of them SHALL be asked again before anything is pasted or pressed
+
+##### Example: another file in that time
+
+- **GIVEN** the selected file was read, and Safari stops for 1.5 seconds after that
+- **WHEN** the person has chosen another file by then
+- **THEN** the second read finds it, and nothing is pressed
+
+#### Scenario: Paste already delivered the file
+
+- **WHEN** the trusted input/change snapshot records delivery before the named confirmation
+- **THEN** the flow SHALL perform only read-only completion checks and SHALL NOT confirm again

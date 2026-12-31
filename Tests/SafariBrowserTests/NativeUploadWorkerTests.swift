@@ -202,6 +202,13 @@ extension NativeUploadWorkerTests {
         }
     }
 
+    /// What is told after the last action has a time of its own, also when that of the upload is over.
+    func testWhatIsToldAfterwardsHasATimeOfItsOwn() {
+        var late = request(); late.deadlineUptime = 1
+        let answer = NativeUploadWorkerContext.lookAfterwards("sheets", request: late, now: 500) { "\($0) \($1) \($2)" }
+        XCTAssertEqual(answer, "sheets \(late.windowID) 500.8")
+    }
+
     /// Right before the press the time and the clipboard are looked at once more, and the press is announced.
     func testThePressAsksOnceMore() {
         var writes: [String] = []

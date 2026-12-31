@@ -18,7 +18,7 @@ final class NativeUploadReadinessTests: XCTestCase {
     private func runFixture(states: [String], deliveredAt: Int = 0,
                             panel: Bool = true, timeout: Double = 0.15,
                             faultAfterWait: String = "", ownerFailureAtRead: Int = 0,
-                            ownerFailure: String = "owner changed", receiptOutcome: String = "OK", pressRefused: Bool = false) async throws -> Result {
+                            ownerFailure: String = "owner changed", receiptOutcome: String = "OK", slowPanels: ClosedRange<Int> = 0...0, pressRefused: Bool = false) async throws -> Result {
         let source = NativeUploadScript.make(selector: "#owned", path: "/tmp/owned.txt",
             fileSize: 5, modificationTimeMilliseconds: 123000, clipboardChangeCount: 42,
             timeout: 8, nonce: "owned-readiness", windowID: 1)
@@ -46,6 +46,8 @@ final class NativeUploadReadinessTests: XCTestCase {
         property mockTime : 0.0
         property uploadEndTime : \(timeout)
         property uploadUnclearLimit : 0.25
+        property uploadFreshLimit : 1
+        property panelLooks : 0
         property fixturePanel : \(panel ? "true" : "false")
         property nativeStates : {\(literals)}
         property selections : 0
@@ -68,6 +70,8 @@ final class NativeUploadReadinessTests: XCTestCase {
         end verifyUploadCompletionTarget
         on verifyUploadPanel()
             if not ownerIsValid then error "\(ownerFailure)"
+            set panelLooks to panelLooks + 1
+            if panelLooks >= \(slowPanels.lowerBound) and panelLooks <= \(slowPanels.upperBound) then set mockTime to mockTime + 1.5
             my checkUploadDeadline()
             my checkUploadClipboard()
         end verifyUploadPanel
@@ -134,6 +138,18 @@ final class NativeUploadReadinessTests: XCTestCase {
             XCTAssertEqual(delivered.selections, 0)
             XCTAssertEqual(delivered.sleeps, 0)
         }
+    }
+
+    /// Safari can stop for a moment in the last check, and the person can choose another file in that time. So what was read
+    /// is read again when it is older than a second. The looks at the panel: two while it waits for the file, then two in each round.
+    // spectra-scenario: file-upload / Safari stops for a moment in the last check
+    func testWhatWasReadBeforeThePressIsNotOld() async throws {
+        let again = try await runFixture(states: ["MATCH"], timeout: 60, slowPanels: 4...4)
+        XCTAssertEqual(again.status, "ok"); XCTAssertEqual(again.confirmations, 1); XCTAssertEqual(again.selections, 3)
+        let other = try await runFixture(states: ["MATCH", "MATCH", "UNAVAILABLE"], timeout: 60, slowPanels: 4...4)
+        XCTAssertTrue(other.status.contains("selection changed before confirmation"), other.status); XCTAssertEqual(other.confirmations, 0)
+        let slow = try await runFixture(states: ["MATCH"], timeout: 60, slowPanels: 3...99)
+        XCTAssertTrue(slow.status.contains("answered too slowly"), slow.status); XCTAssertEqual(slow.confirmations, 0); XCTAssertEqual(slow.selections, 6)
     }
 
     /// The reader looks for the button, the time and the clipboard again right before the press, and can say no (#169).

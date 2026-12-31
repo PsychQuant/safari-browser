@@ -30,7 +30,7 @@ final class NativeUploadScriptTests: XCTestCase {
         XCTAssertTrue(source.contains("Unexpected sheet before native upload"))
         XCTAssertTrue(source.contains("Nested sheet appeared"))
         XCTAssertEqual(source.components(separatedBy: "SBNativeUploadBridge's pressButton:confirmationTitle").count - 1, 1)
-        XCTAssertTrue(source.contains("my verifyUploadMenuState()\n        set uploadPasted to true\n        perform action \"AXPress\" of pasteItem"))
+        XCTAssertTrue(source.contains("my verifyFreshUploadMenuState()\n        set uploadPasted to true\n        perform action \"AXPress\" of pasteItem"))
     }
 
     private func context() throws -> JSContext {
@@ -553,6 +553,11 @@ final class NativeUploadScriptTests: XCTestCase {
             ("PENDING", "MATCH", 0, 0, 2, false)
         ] {
             let isolated = """
+            use framework "Foundation"
+            use scripting additions
+            property uploadEndTime : \(ProcessInfo.processInfo.systemUptime + 60)
+            property uploadUnclearLimit : 0
+            property uploadFreshLimit : 1
             property observedDelivery : "\(delivery)"
             property dispatchCount : 0
             property reads : 0
@@ -578,16 +583,22 @@ final class NativeUploadScriptTests: XCTestCase {
                 set dispatchCount to dispatchCount + 1
                 return "PRESSED"
             end recordConfirmation
+            set outcome to "passed"
             try
                 \(fragment)
+            on error message
+                set outcome to message
             end try
-            return (dispatchCount as text) & ":" & reads
+            return (dispatchCount as text) & ":" & reads & ":" & outcome
             """
             let outcome = try await SafariBridge.runShell("/usr/bin/osascript", ["-e", isolated], timeout: 3)
             print("native evidence adapter: \(delivery)/\(evidence)/\(clipboardChangesAtRead) -> \(outcome)")
             let fields = outcome.split(separator: ":")
             XCTAssertEqual(fields.first, Substring(String(expectedDispatch)), "\(delivery)/\(evidence)/\(clipboardChangesAtRead): \(outcome)")
-            XCTAssertGreaterThanOrEqual(Int(fields.last ?? "") ?? -1, minimumReads)
+            XCTAssertGreaterThanOrEqual(Int(fields.dropFirst().first ?? "") ?? -1, minimumReads)
+            // Stopped by a check of the script, and not by something that this test left out.
+            XCTAssertEqual(fields.last == "passed", delivery == "OK" || expectedDispatch == 1, outcome)
+            XCTAssertFalse(outcome.contains("not defined") || outcome.contains("定義"), outcome)
         }
     }
 

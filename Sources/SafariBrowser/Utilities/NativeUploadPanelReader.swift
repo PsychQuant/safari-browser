@@ -101,6 +101,9 @@ extension NativeUploadPanelReader {
     /// Each question has this long at most, and never longer than the upload.
     static let limit: TimeInterval = 0.8
 
+    /// `cannotComplete` is also said of a press that was taken.
+    static func canBeTaken(_ status: AXError) -> Bool { status == .success || status == .cannotComplete }
+
     /// Read on the thread of the script, and not on the bounded worker: a press that starts there after the wait for it
     /// ended would come after the script was told that nothing was pressed. Each read has the time that is left as its limit.
     static func answer(_ question: String, windowID: Int, deadlineUptime: Double) -> String {
@@ -132,7 +135,6 @@ extension NativeSelectionAXProvider: NativeUploadPanelProvider {
     }
     func prepareToPress(_ node: AXUIElement) throws { try prepare(node) }
     func press(_ node: AXUIElement) -> Bool {
-        let status = AXUIElementPerformAction(node, kAXPressAction as CFString)
-        return status == .success || status == .cannotComplete // the second one is also said of a press that was taken
+        NativeUploadPanelReader.canBeTaken(AXUIElementPerformAction(node, kAXPressAction as CFString))
     }
 }
