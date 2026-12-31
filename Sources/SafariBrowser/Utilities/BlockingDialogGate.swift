@@ -236,7 +236,7 @@ final class BlockingDialogGate: @unchecked Sendable {
         hasOwnProbe = probe != nil
         if let probe { self.probe = { key, _ in probe(key) } }
         else { self.probe = { key, budget in SafariBridge.detectBlockingDialog(windowKey: key, budget: budget) } }
-        self.stderr = stderr ?? { FileHandle.standardError.write(Data($0.utf8)) }
+        self.stderr = stderr ?? { StandardError.say($0) }
         self.environment = environment ?? ProcessInfo.processInfo.environment
         self.now = now ?? { ProcessInfo.processInfo.systemUptime }
         self.ttl = ttl

@@ -82,7 +82,9 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
     }
 
     var diagnostics: [String] { context.diagnostics }
-    private lazy var context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+    /// What a look at a window for a dialog finds. Set before the first script.
+    var dialogs: @Sendable (BlockingDialogGate.WindowKey) -> BlockingDialogState = { _ in .clear }
+    private lazy var context = DaemonRequestContext(probe: dialogs, environment: [:])
 
     func drive<T>(_ body: () async throws -> T) async throws -> T {
         let context = lock.withLock { self.context }

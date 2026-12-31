@@ -36,11 +36,9 @@ final class WindowLevelCommandsTests: XCTestCase {
         let fake = Fake()
         let command = try UploadCommand.parse(["--native", "input[type=file]", uploadPath] + flags)
         let plan = try await fake.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
-        var dialog: [String] = []
-        try await fake.drive {
-            try await command.runNativeUpload(
-                plan, ensureLive: {}, runDialogScript: { script, _ in dialog.append(script) }, warn: { _ in })
-        }
+        let run = try await fake.drive { @MainActor in await NativeUploadRun.of(command, plan) }
+        if let error = run.error { throw error }
+        let dialog = run.requests.map { $0.makeScript() }
         return Trace(later: fake.scripts(afterFirst: Fake.isAnchor) + dialog, fake: fake)
     }
 
@@ -71,14 +69,22 @@ final class WindowLevelCommandsTests: XCTestCase {
         var inHandler = false
         var inSystemEvents = false
         var comparedInHandler = false
-        for raw in script.components(separatedBy: "\n") {
-            let text = raw.trimmingCharacters(in: .whitespaces)
-            if text.hasPrefix("on verify") { inHandler = true; comparedInHandler = false; continue }
+        let lines = script.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        for (index, text) in lines.enumerated() {
+            // The file dialog of an upload is looked at only right after its window was compared.
+            if text == "my verifyUploadAXPanel()" {
+                XCTAssertTrue(["my verifyUploadState()", "my verifyUploadAXOwner()"].contains(lines[index - 1]), "the file dialog is looked at before its window is compared", file: file, line: line)
+            }
+            if text.hasPrefix("on verify") { inHandler = true; comparedInHandler = text == "on verifyUploadAXPanel()"; continue }
+            // What an error says of the dialog: nothing is done with this window.
+            if text == "tell application \"Safari\" to set frontID to id of front window", lines[index + 1] == "if frontID is not uploadWindowID then return \"unknown\"" { continue }
             if text.hasPrefix("end verify") { inHandler = false; continue }
             if text.hasPrefix("tell application \"System Events\"") && !inHandler { inSystemEvents = true }
             guard text.contains("front window") else { continue }
             if inHandler {
-                if text.contains("if id of front window is not expectedID then error") { comparedInHandler = true }
+                // `upload` compares the window that its script holds, by its id and as the element of System Events.
+                if ["if id of front window is not expectedID then error", "if id of front window is not uploadWindowID then error",
+                    "if name of front window is not uploadAXWindowName then error"].contains(where: text.contains) { comparedInHandler = true }
                 XCTAssertTrue(comparedInHandler, "the front window is used before its id is compared: \(text)", file: file, line: line)
             } else {
                 XCTAssertTrue(inSystemEvents, "Safari's front window is named outside an owner check: \(text)", file: file, line: line)
@@ -167,13 +173,11 @@ final class WindowLevelCommandsTests: XCTestCase {
         let exportScript = try XCTUnwrap(pdf.later.last)
         XCTAssertTrue(exportScript.contains("set index of window id 5822 to 1"), exportScript)
         XCTAssertTrue(exportScript.contains("set pdfWindowID to 5822"), exportScript)
-        // upload: the read that checks the target, the click, and the dialog script, each by the id.
+        // upload: the read that checks the target, and the script of the worker, each by the id.
         XCTAssertTrue(upload.later.contains { $0.contains("get URL of document of window id 5822") }, upload.fake.transcript)
-        XCTAssertTrue(upload.later.contains { $0.contains("do JavaScript") && $0.contains("document of window id 5822") },
-                      upload.fake.transcript)
         let dialogScript = try XCTUnwrap(upload.later.last)
-        XCTAssertTrue(dialogScript.contains("set index of window id 5822 to 1"), dialogScript)
-        XCTAssertTrue(dialogScript.contains("my verifyUploadOwner(5822, uploadPageURL)"), dialogScript)
+        XCTAssertTrue(dialogScript.contains("set uploadWindowID to 5822\n"), dialogScript)
+        XCTAssertTrue(dialogScript.contains("set index of window id uploadWindowID to 1"), dialogScript)
         // screenshot: the bounds and the title are read from the id, and so is the page.
         XCTAssertTrue(screenshot.later.contains {
             $0.contains("set b to bounds of window id 5822") && $0.contains("set n to name of window id 5822")
@@ -311,22 +315,15 @@ final class WindowLevelCommandsTests: XCTestCase {
             assertProfileMiss(error, "read")
         }
 
-        // Gone when the file input is to be clicked.
-        let atClick = Fake()
-        let plan = try await atClick.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
-        atClick.after(script: atClick.scripts.count + 1) { $0.removeAll { $0.id == 5822 } }
-        _ = try await atClick.drive { try await SafariBridge.runAppleScript("tell application \"Safari\"\nend tell") }
-        var dialogs: [String] = []
-        do {
-            try await atClick.drive {
-                try await command.runNativeUpload(
-                    plan, ensureLive: {}, runDialogScript: { script, _ in dialogs.append(script) }, warn: { _ in })
-            }
-            XCTFail("the window is gone when the file input is to be clicked")
-        } catch {
-            assertProfileMiss(error, "click")
-            XCTAssertEqual(dialogs, [], "no dialog script runs")
+        // Gone when the worker makes its first checks.
+        let atWorker = Fake()
+        let plan = try await atWorker.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
+        atWorker.after(script: atWorker.scripts.count + 1) { $0.removeAll { $0.id == 5822 } }
+        _ = try await atWorker.drive { try await SafariBridge.runAppleScript("tell application \"Safari\"\nend tell") }
+        let run = try await atWorker.drive { @MainActor in
+            await NativeUploadRun.of(command, plan, worker: { _ in throw SafariBrowserError.appleScriptFailed("execution error: SB_WINDOW_GONE (9002)") })
         }
+        assertProfileMiss(try XCTUnwrap(run.error), "worker")
     }
 
     /// The same pin on the other three commands under `--profile`: one enumeration each.

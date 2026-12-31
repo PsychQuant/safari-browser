@@ -33,6 +33,6 @@ enum FileDialogDiagnostics {
         if let context = DaemonRequestContext.current {
             return { context.emit($0) }
         }
-        return { FileHandle.standardError.write(Data($0.utf8)) }
+        return { StandardError.say($0) }
     }
 }

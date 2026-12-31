@@ -37,7 +37,7 @@ enum NativePanel: String {
 
 /// The button that cancels a panel could not be read. Any other is refused, so there is nothing to press.
 struct PanelCancelUnknown: LocalizedError, Equatable {
-    static let note = "The button that cancels this panel could not be read, and safari-browser presses no other in it. The person at the Mac has to answer it."
+    static let note = "The button that cancels this panel could not be read, and `dialog dismiss` presses no other in it. The person at the Mac has to answer it."
     var errorDescription: String? { "Nothing was pressed. " + Self.note }
 }
 
@@ -49,7 +49,7 @@ struct PanelButtonRefused: LocalizedError, Equatable {
 
     var errorDescription: String? {
         """
-        Nothing was pressed. This is a panel that macOS draws for Safari, and safari-browser does not see \(NativePanel.notShown). \
+        Nothing was pressed. This is a panel that macOS draws for Safari, and `dialog dismiss` does not see \(NativePanel.notShown). \
         So it presses only the button that cancels it\(cancel.map { ", " + TerminalText.quotedDialogField($0) } ?? ", which could not be read").
         The person at the Mac has to press \(TerminalText.quotedDialogField(title)).
         """

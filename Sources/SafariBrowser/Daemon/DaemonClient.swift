@@ -313,7 +313,7 @@ enum DaemonClient {
             for diagnostic in diagnostics {
                 let text = diagnostic.hasSuffix("\n") ? diagnostic : diagnostic + "\n"
                 if let diagnosticsWriter { diagnosticsWriter(text) }
-                else { FileHandle.standardError.write(Data(text.utf8)) }
+                else { StandardError.say(text) }
             }
             if let remoteError { throw remoteError }
             return result!

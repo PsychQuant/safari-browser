@@ -240,6 +240,7 @@ final class WindowIndexResolverTests: XCTestCase {
 
     // MARK: - .urlContains (multi-match → ambiguousWindowMatch, fail-closed)
 
+    // spectra-scenario: document-targeting / Multiple windows match URL substring
     func testPickUrlContainsMultipleMatchesThrowsAmbiguous() {
         let windows = [
             makeWindow(index: 1, tabs: [(url: "https://web.plaud.ai/file/a", isCurrent: true)]),

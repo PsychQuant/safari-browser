@@ -197,11 +197,10 @@ extension SafariBridge {
     /// missing window or tab themselves.
     ///
     /// `stage` says what the command had already done when the wrapped step runs; the target-changed error
-    /// repeats it, so its text never claims that nothing was done after a tab was switched or a file dialog
-    /// was opened.
+    /// repeats it, so its text never claims that nothing was done after a tab was switched.
     ///
     /// `translateNotFound` also turns a bare "object not found" (-1719 / -1728) into that miss. It is for the
-    /// one Safari script that reaches here untranslated: a read or a click on `.anchoredCurrentTab`, whose
+    /// one Safari script that reaches here untranslated: a read on `.anchoredCurrentTab`, whose
     /// errors `runTargetedAppleScript` passes through as they are. It must stay off for the file-dialog
     /// scripts, where System Events answers -1728 for a button or a sheet that is not there. With it, a miss
     /// the wrapped call already translated without the profile (a read on `window id W`, which takes no
@@ -212,6 +211,7 @@ extension SafariBridge {
         profile: String?,
         translateNotFound: Bool = false,
         stage: SafariBrowserError.TargetChangeStage = .beforeAnyAction,
+        isolation: isolated (any Actor)? = #isolation,
         _ body: () async throws -> T
     ) async throws -> T {
         do {
@@ -256,7 +256,7 @@ extension SafariBridge {
     // MARK: - A step in a named tab
 
     /// What a window-level command adds to a step that runs in a named tab of `window id W` after the
-    /// resolution: `screenshot`'s page steps, and the read and the click of a native `upload`.
+    /// resolution: `screenshot`'s page steps, and the read of a native `upload`.
     ///
     /// By position and current-tab alone, a tab cannot be told from the neighbour that took its position when
     /// it closed (Safari gives tabs no stable id). A tab found by its URL has one more piece of evidence, which
@@ -405,10 +405,10 @@ extension SafariBridge {
         }
     }
 
-    /// The document a native upload reads and clicks in once the target is resolved and brought forward.
+    /// The document a native upload reads once the target is resolved and brought forward.
     ///
-    /// For a named tab of a window with an id it is `.anchoredCurrentTab`: the read and the click check, in
-    /// their own script, that the tab is still that window's current tab, and stop when it is not. They do not
+    /// For a named tab of a window with an id it is `.anchoredCurrentTab`: the read checks, in
+    /// its own script, that the tab is still that window's current tab, and stops when it is not. It does not
     /// resolve the target again, as a `.resolvedTab` with a matcher would (#79): a file dialog opened from
     /// whichever tab a second resolution found is not what the user asked for. Any other target is
     /// `actedTarget`.

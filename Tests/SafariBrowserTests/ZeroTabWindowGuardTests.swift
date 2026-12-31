@@ -259,7 +259,7 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         let first = SafariBridge.ResolvedWindowTarget(windowIndex: 1, tabIndexInWindow: nil, windowID: 7)
         guard case .frontWindow = SafariBridge.clickTarget(for: first, named: .frontWindow, profile: nil) else { return XCTFail("the front window") }
         guard case .windowIndex(1) = SafariBridge.clickTarget(for: first, named: .windowIndex(1), profile: nil) else { return XCTFail("window 1") }
-        // Window 1 has a page, window 99 is not there: it stops before it says that it takes the keyboard.
+        // Window 1 has a page, window 99 is not there: it stops before it says that it uses the clipboard.
         let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO); err.start()
         let ran = try? await dialogCommand("upload", ["--window", "99"]) { script in
             if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://w.example/"])]) }
@@ -268,21 +268,20 @@ final class ZeroTabWindowGuardTests: XCTestCase {
         }
         let said = err.stop(), (sent, thrown) = try XCTUnwrap(ran)
         guard case SafariBrowserError.documentNotFound? = thrown as? SafariBrowserError else { return XCTFail(String(describing: thrown)) }
-        XCTAssertFalse(said.contains(UploadCommand.keyboardControlWarning), said)
+        XCTAssertFalse(said.contains(UploadCommand.nativeInterferenceWarning), said)
         XCTAssertFalse(sent.contains { $0.contains("System Events") || $0.contains("do JavaScript") }, "\(sent)")
-        // The page goes away between the look and the click, and the question about it has no answer.
-        for (target, lists) in [([], false), (["--window", "1"], true)] {
-            let (sent, thrown) = try await dialogCommand("upload", target) { script in
+        // The window goes away between the look and the worker. The error is about that window, and lists no page of another.
+        for (target, names) in [([], "window id 7"), (["--window", "1"], "window 1 (window id 7 at command start)")] {
+            let (sent, thrown) = try await dialogCommand("upload", target, dialog: { throw SafariBrowserError.appleScriptFailed("execution error: SB_WINDOW_GONE (9002)") }) { script in
                 if script == SafariBridge.frontTabCountScript { throw SafariBrowserError.processTimedOut(command: "osascript", seconds: 2) }
-                if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: ["https://w.example/"])]) }
-                if script.contains("do JavaScript") { throw SafariBrowserError.appleScriptFailed("execution error: x (-1728)") }
-                return script.contains("get id of window") ? "7" : "https://w.example/"
+                if script == SafariBridge.listAllWindowsScript { return FakeEnumeration.sourceForm([.titledTabs(id: 8, profile: "Work", urls: ["https://w.example/"])]) }
+                return script.contains("get id of window") ? "7" : script.contains("set _id to") ? "7\u{1D}1" : script.contains("get index of window id") ? "1" : "https://w.example/"
             }
-            let clicks = sent.indices.filter { sent[$0].contains(".click()") }
-            XCTAssertEqual(clicks.count, 1, "\(target): \(sent)")
-            XCTAssertEqual(thrown?.localizedDescription.contains("(-1728)"), !lists, "\(target): \(String(describing: thrown))")
-            // What comes after the click can list the windows only for a target that was named.
-            XCTAssertEqual(sent[(clicks.first ?? 0)...].contains(SafariBridge.listAllWindowsScript), lists, "\(target)")
+            let dialogs = sent.indices.filter { sent[$0].contains("System Events") }
+            XCTAssertEqual(dialogs.count, 1, "\(target): \(sent)")
+            guard case SafariBrowserError.documentNotFound(let pattern, let listed)? = thrown as? SafariBrowserError else { XCTFail("\(target): \(String(describing: thrown))"); continue }
+            XCTAssertEqual(pattern, names, "\(target)")
+            XCTAssertFalse(listed.contains { $0.contains("w.example") }, "\(target): \(listed)")
         }
     }
 
@@ -312,7 +311,7 @@ final class ZeroTabWindowGuardTests: XCTestCase {
 
     /// Runs one of the two that drive a dialog. Neither gets to the dialog: every answer for a page is an error. If one
     /// did, its script would be in `sent` and nothing would happen on the Mac (#544).
-    private func dialogCommand(_ command: String, _ target: [String], answer: @escaping @Sendable (String) throws -> String) async throws -> (sent: [String], thrown: Error?) {
+    private func dialogCommand(_ command: String, _ target: [String], dialog: @escaping @Sendable () throws -> Void = {}, answer: @escaping @Sendable (String) throws -> String) async throws -> (sent: [String], thrown: Error?) {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("no-tab-\(UUID().uuidString).txt")
         try Data("x".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -323,7 +322,11 @@ final class ZeroTabWindowGuardTests: XCTestCase {
                     try await SafariBridge.$systemEventsAnswer.withValue({}) {
                         try await SafariBridge.$fileDialogStandIn.withValue({ script in sent.add(script); return "" }) {
                             if command == "pdf" { try await PdfCommand.parse(["--allow-hid", "x.pdf"] + target).exportNative(to: file.path, deadline: .init(timeout: 5)) }
-                            else { try await UploadCommand.parse(["--native", "input", file.path] + target).run() }
+                            else {
+                                try await UploadCommand.$fileDialog.withValue(NativeUploadRun.dialog { sent.add($0.makeScript()); try dialog() }) {
+                                    try await UploadCommand.parse(["--native", "input", file.path] + target).run()
+                                }
+                            }
                         }
                     }
                 }
@@ -341,7 +344,8 @@ final class ZeroTabWindowGuardTests: XCTestCase {
                 return script.contains("do JavaScript") ? "OK" : script.contains("index of window id") ? "1" : reply
             }
             XCTAssertNil(ran.thrown, "\(command): \(String(describing: ran.thrown))")
-            let dialog = ran.sent.filter { $0.contains("System Events") && $0.contains("keystroke") }
+            // `pdf` types the path, `upload` does not.
+            let dialog = ran.sent.filter { $0.contains("System Events") && $0.contains("keystroke") == (command == "pdf") }
             XCTAssertEqual(dialog.count, 1, "\(command): \(ran.sent.map { $0.prefix(80) })")
             XCTAssertTrue(dialog.first?.contains("no-tab-") == true, "the path of the file is in it: \(command)")
         }

@@ -1,9 +1,8 @@
 import XCTest
 @testable import SafariBrowser
 
-/// #395 item 2 — the native upload pastes the file path into the file dialog's
-/// Go to Folder panel, which resolves a relative path against the folder the
-/// dialog shows. `resolvedFilePath` makes the path absolute against the working
+/// #395 item 2 — the native upload gave the path to the file dialog as it was, and the
+/// dialog read a relative one against the folder that it showed. `resolvedFilePath` makes the path absolute against the working
 /// directory first, so the existence check and the dialog start from the same folder.
 final class UploadPathResolutionTests: XCTestCase {
 
@@ -131,10 +130,8 @@ final class UploadPathResolutionTests: XCTestCase {
         }
     }
 
-    func testTheStaleDialogAdviceAsksForTheFullPath() {
-        let text = UploadCommand.staleDialogGuidance(forErrorText: "Go to Folder panel did not appear")
-        XCTAssertNotNil(text)
-        XCTAssertTrue(text?.contains("full path (starting with /)") ?? false, text ?? "")
+    func testTheAdviceAfterATimeoutAsksForTheFullPath() {
+        XCTAssertTrue(UploadCommand.dialogAfterTimeout.contains("full path (starting with /)"), UploadCommand.dialogAfterTimeout)
     }
 
     func testHelpSaysRelativePathsUseTheWorkingDirectory() {

@@ -317,90 +317,32 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         let plan: UploadCommand.NativeUploadPlan
         let notices: [String]
         let warnings: [String]
-        let dialogScript: String
+        let request: NativeUploadRequest
+        var script: String { request.makeScript() }
+    }
+
+    private func planned(_ flags: [String], fake: Fake, notice: (String) -> Void = { _ in }) async throws -> (UploadCommand, UploadCommand.NativeUploadPlan) {
+        let command = try UploadCommand.parse(["--native", "input[type=file]", uploadPath] + flags)
+        return (command, try await fake.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: notice) })
     }
 
     /// Plans a native upload against `fake`, then runs it with `UploadCommand.runNativeUpload`, the function
-    /// the command itself calls: only the System Events probe, the dialog script's runner and stderr are
-    /// replaced, so which document is clicked and how a failed check is reported are the product's.
+    /// the command itself calls: only the System Events probe, the worker, the clipboard and stderr are
+    /// replaced, so what the worker is asked for and how a failed check is reported are the product's.
     private func upload(_ flags: [String], fake: Fake) async throws -> Upload {
-        let command = try UploadCommand.parse(["--native", "input[type=file]", uploadPath] + flags)
         var notices: [String] = []
-        let plan = try await fake.drive {
-            try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { notices.append($0) })
-        }
-        var warnings: [String] = []
-        var scripts: [String] = []
-        try await fake.drive {
-            try await command.runNativeUpload(
-                plan,
-                ensureLive: {},
-                runDialogScript: { script, _ in scripts.append(script) },
-                warn: { warnings.append($0) })
-        }
-        XCTAssertEqual(scripts.count, 1, "one combined dialog script (#15)")
-        return Upload(plan: plan, notices: notices, warnings: warnings, dialogScript: scripts.first ?? "")
-    }
-
-    /// The Safari block a dialog script by window id opens with (everything it asks Safari before it
-    /// activates Safari and System Events is involved).
-    private func openingBlock(ofDialog script: String) throws -> String {
-        let handlerEnd = try XCTUnwrap(script.range(of: "end verifyUploadOwner"))
-        let start = try XCTUnwrap(script.range(of: "tell application \"Safari\"", range: handlerEnd.upperBound..<script.endIndex))
-        let end = try XCTUnwrap(script.range(of: "end tell", range: start.upperBound..<script.endIndex))
-        let block = String(script[start.lowerBound..<end.upperBound])
-        XCTAssertFalse(block.contains("System Events") || block.contains("keystroke") || block.contains("activate"), block)
-        return block
-    }
-
-    /// Runs that block against `fake` and returns the error it ended with, if any.
-    private func runOpeningBlock(ofDialog script: String, on fake: Fake) async throws -> Error? {
-        let block = try openingBlock(ofDialog: script)
-        do {
-            _ = try await fake.drive { try await SafariBridge.runAppleScript(block) }
-            return nil
-        } catch {
-            return error
-        }
-    }
-
-    private func errorNumber(_ error: Error?) -> Int? {
-        guard case SafariBrowserError.appleScriptFailed(let message)? = error else { return nil }
-        return SafariBridge.appleScriptErrorCode(in: message)
-    }
-
-    /// The dialog script sent before #353 for `window`, written out again here so a change to it shows.
-    private func dialogScriptBefore353(window index: Int) -> String {
-        """
-            tell application "Safari" to set index of window \(index) to 1
-            tell application "Safari" to activate
-            tell application "System Events"
-                tell process "Safari"
-                    -- Verify Safari is frontmost before sending any keystrokes
-                    if not frontmost then
-                        error "Safari lost focus after activate — aborting to avoid sending keystrokes to wrong application"
-                    end if
-
-                    -- Wait for file dialog sheet to appear
-                    set maxWait to 10
-                    set waited to 0
-                    repeat until exists sheet 1 of front window
-                        delay 0.3
-                        set waited to waited + 0.3
-                        if waited >= maxWait then
-                            error "File dialog did not appear within " & maxWait & " seconds"
-                        end if
-                    end repeat
-
-            \(SafariBridge.fileDialogNavigationScript(path: uploadPath))
-                end tell
-            end tell
-            """
+        let (command, plan) = try await planned(flags, fake: fake, notice: { notices.append($0) })
+        let before = fake.scripts.count
+        let run = try await fake.drive { @MainActor in await NativeUploadRun.of(command, plan) }
+        if let error = run.error { throw error }
+        XCTAssertEqual(fake.scripts.count, before, "after the plan everything is one transaction of the worker (#15)")
+        XCTAssertEqual(run.requests.count, 1)
+        return Upload(plan: plan, notices: notices, warnings: run.warnings, request: try XCTUnwrap(run.requests.first))
     }
 
     // spec-example: file-upload / native upload by window id
     func testNativeUploadByWindowID() async throws {
-        // --window 2: the read, the click and the dialog script all name window id 5822.
+        // --window 2: the read and the script of the worker name window id 5822.
         let pinned = Fake()
         let byNumber = try await upload(["--window", "2"], fake: pinned)
         XCTAssertEqual(byNumber.plan.window, .id(5822))
@@ -408,40 +350,58 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         let afterPin = pinned.scripts(afterFirst: Fake.isAnchor)
         XCTAssertFalse(afterPin.contains(where: Fake.namesAPosition), pinned.transcript)
         XCTAssertTrue(afterPin.contains { $0.contains("get URL of document of window id 5822") }, pinned.transcript)
-        XCTAssertTrue(afterPin.contains { $0.contains("do JavaScript") && $0.contains("document of window id 5822") }, pinned.transcript)
-        XCTAssertTrue(byNumber.dialogScript.contains("set index of window id 5822 to 1"), byNumber.dialogScript)
-        XCTAssertTrue(byNumber.dialogScript.contains("if not (exists window id 5822) then error \"SB_WINDOW_GONE\" number 9002"))
-        XCTAssertFalse(Fake.namesAPosition(byNumber.dialogScript), byNumber.dialogScript)
+        XCTAssertEqual(byNumber.request.windowID, 5822)
+        XCTAssertNil(byNumber.request.tabIndex)
+        XCTAssertNil(byNumber.request.targetConstraint)
+        assertOrder(["set uploadWindowID to 5822", "if not (exists window id 5822) then error \"SB_WINDOW_GONE\" number 9002",
+                     "set index of window id uploadWindowID to 1", "activate"], in: byNumber.script)
+        XCTAssertFalse(Fake.namesAPosition(byNumber.script), byNumber.script)
         XCTAssertEqual(pinned.actions, [], "a window target switches no tab")
         XCTAssertFalse(pinned.scripts.contains { $0.contains("set _t to") }, "and no script checks one:\n\(pinned.transcript)")
+        XCTAssertNil(byNumber.plan.stepChecks, "a window target names no tab")
 
-        // A background tab found by its URL: one script checks it and makes it current; then the read and the
-        // click go to that tab of window id 5822, each only while it is still the current tab.
+        // A background tab found by its URL: one script checks it and makes it current; then the read goes to that tab of
+        // window id 5822, only while it is still the current tab, and the worker checks it once more.
         let background = Fake()
         let byURL = try await upload(["--url", "work.example/a2"], fake: background)
         XCTAssertEqual(background.actions, [.madeCurrent(windowID: 5822, tab: 2)])
         XCTAssertEqual(byURL.plan.jsTarget, .anchoredCurrentTab(windowID: 5822, tabInWindow: 2, profile: nil))
-        XCTAssertEqual(SafariBridge.resolveDocumentReference(byURL.plan.jsTarget), "tab 2 of window id 5822")
         let later = background.scripts(afterFirst: Fake.isEnumeration)
         XCTAssertFalse(later.contains(where: Fake.namesAPosition), background.transcript)
         XCTAssertEqual(later.filter { $0.contains("set _t to tab 2 of window id 5822") && $0.contains("SB_TARGET_CHANGED") }.count, 1,
                        "one script checks the tab:\n\(background.transcript)")
         let read = try XCTUnwrap(later.first { $0.contains("get URL of tab 2 of _w") }, background.transcript)
-        let click = try XCTUnwrap(later.first { $0.contains("do JavaScript") }, background.transcript)
-        for script in [read, click] {
-            // The three checks of a step in a named tab, in this order: there, current, URL check.
-            assertOrder([
-                "set _w to window id 5822",
-                "if (count of tabs of _w) < 2 then error \"SB_TAB_GONE\" number 9003",
-                "(index of current tab of _w) is not 2",
-                "set _t to tab 2 of _w",
-                "(URL of _t) does not contain \"work.example/a2\"",
-            ], in: script)
-        }
+        // The three checks of a step in a named tab, in this order: there, current, URL check.
+        assertOrder([
+            "set _w to window id 5822",
+            "if (count of tabs of _w) < 2 then error \"SB_TAB_GONE\" number 9003",
+            "(index of current tab of _w) is not 2",
+            "set _t to tab 2 of _w",
+            "(URL of _t) does not contain \"work.example/a2\"",
+        ], in: read)
+        XCTAssertFalse(later.contains { $0.contains("do JavaScript") }, "the field is touched by the worker alone")
         XCTAssertEqual(byURL.plan.stepChecks, SafariBridge.AnchoredStepChecks(urlGuard: SafariBridge.tabGuardClause(
             named: .urlMatch(.contains("work.example/a2")), matchedURL: "https://work.example/a2", firstMatch: false)))
-        XCTAssertNil(byNumber.plan.stepChecks, "a window target names no tab")
-        XCTAssertTrue(byURL.dialogScript.contains("set index of window id 5822 to 1"))
+        XCTAssertEqual(byURL.request.windowID, 5822)
+        XCTAssertEqual(byURL.request.tabIndex, 2)
+        assertOrder([
+            "if not (exists window id 5822) then error \"SB_WINDOW_GONE\" number 9002",
+            "if (count of tabs of window id 5822) < 2 then error \"SB_TAB_GONE\" number 9003",
+            "if uploadTabIndex is not 2 then error \"SB_TARGET_CHANGED\" number 9001",
+            "set uploadPageURL to URL of current tab of window id uploadWindowID",
+            "my verifyUploadRequestedTarget()",
+            "set index of window id uploadWindowID to 1",
+        ], in: byURL.script)
+        XCTAssertFalse(byURL.script.contains("set current tab"), "the worker never switches a tab")
+        // A page that rewrote its own address and still satisfies --url goes on; with --first-match it is stopped, as
+        // a neighbour would be.
+        let constraint = try XCTUnwrap(byURL.request.targetConstraint)
+        XCTAssertTrue(constraint.matches("https://work.example/a2"))
+        XCTAssertTrue(constraint.matches("https://work.example/a2#next"))
+        XCTAssertFalse(constraint.matches("https://other.example/"))
+        let byFirst = try await upload(["--url", "work.example/a2", "--first-match"], fake: Fake())
+        XCTAssertEqual(byFirst.request.targetConstraint?.matches("https://work.example/a2"), true)
+        XCTAssertEqual(byFirst.request.targetConstraint?.matches("https://work.example/a2#next"), false)
 
         // The current tab found by its URL: checked by one script, and no tab is made current.
         let current = Fake()
@@ -450,91 +410,16 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         XCTAssertEqual(current.scripts.filter { $0.contains("set _t to tab 1 of window id 5822") && $0.contains("SB_TARGET_CHANGED") }.count, 1,
                        current.transcript)
         XCTAssertEqual(byCurrent.plan.jsTarget, .anchoredCurrentTab(windowID: 5822, tabInWindow: 1, profile: nil))
+        XCTAssertEqual(byCurrent.request.tabIndex, 1)
 
-        // The dialog script checks the named tab once more before it raises anything: still there, still
-        // passing the URL check, still the window's current tab. Then it reads the page's URL and raises.
-        assertOrder([
-            "if not (exists window id 5822) then error \"SB_WINDOW_GONE\" number 9002",
-            "if (count of tabs of window id 5822) < 2 then error \"SB_TAB_GONE\" number 9003",
-            "set _t to tab 2 of window id 5822",
-            "set uploadPageURL to URL of _t",
-            "if uploadPageURL does not contain \"work.example/a2\"",
-            "if (index of current tab of window id 5822) is not 2 then error \"SB_TARGET_CHANGED\" number 9001",
-            "set index of window id 5822 to 1",
-        ], in: try openingBlock(ofDialog: byURL.dialogScript))
-        // The page's URL is read once: the value the URL check is made on is the value the owner checks
-        // compare with, and no second read lies between them.
-        let byURLBlock = try openingBlock(ofDialog: byURL.dialogScript)
-        XCTAssertEqual(byURLBlock.components(separatedBy: "URL of ").count - 1, 1, byURLBlock)
-        XCTAssertTrue(byURL.dialogScript.contains("my verifyUploadOwner(5822, uploadPageURL)"))
-        XCTAssertFalse(try openingBlock(ofDialog: byURL.dialogScript).contains("set current tab"),
-                       "the dialog script never switches a tab")
-        let raised = try await runOpeningBlock(ofDialog: byURL.dialogScript, on: background)
-        XCTAssertNil(raised, "\(String(describing: raised))")
-        XCTAssertEqual(background.actions, [.madeCurrent(windowID: 5822, tab: 2), .raised(windowID: 5822)])
-        // …and it raises nothing when that tab changed since the click.
-        func dialogOutcome(_ change: (inout [Fake.Window]) -> Void) async throws -> (Int?, [Fake.Action]) {
-            var windows = Fake.threeWindows
-            windows[1].current = 2
-            change(&windows)
-            let fake = Fake(windows: windows)
-            let error = try await runOpeningBlock(ofDialog: byURL.dialogScript, on: fake)
-            return (errorNumber(error), fake.actions)
-        }
-        let byURLCommand = try UploadCommand.parse(["--native", "input[type=file]", uploadPath, "--url", "work.example/a2"])
-        let navigated = try await dialogOutcome { $0[1].tabs[1] = "https://other.example/" }
-        let notCurrent = try await dialogOutcome { $0[1].current = 1 }
-        let tabGone = try await dialogOutcome { $0[1].tabs.removeLast(); $0[1].current = 1 }
-        let windowGone = try await dialogOutcome { $0.removeAll { $0.id == 5822 } }
-        XCTAssertEqual([navigated.0, notCurrent.0, tabGone.0, windowGone.0], [9001, 9001, 9003, 9002])
-        // A page that rewrote its own address and still satisfies --url goes on; with --first-match it is stopped, as
-        // a neighbour would be, and nothing is raised.
-        let rewritten = try await dialogOutcome { $0[1].tabs[1] = "https://work.example/a2#next" }
-        XCTAssertNil(rewritten.0)
-        XCTAssertEqual(rewritten.1, [.raised(windowID: 5822)])
-        let byFirst = try await upload(["--url", "work.example/a2", "--first-match"], fake: Fake())
-        var rewrote = Fake.threeWindows
-        rewrote[1].current = 2
-        rewrote[1].tabs[1] = "https://work.example/a2#next"
-        let firstFake = Fake(windows: rewrote)
-        let firstOutcome = try await runOpeningBlock(ofDialog: byFirst.dialogScript, on: firstFake)
-        XCTAssertEqual(errorNumber(firstOutcome), 9001)
-        XCTAssertEqual(firstFake.actions, [])
-        // For 9003 and 9002 the miss is followed on stderr by the advice about a file dialog: the click came first.
-        for marker in ["execution error: SB_TAB_GONE (9003)", "execution error: SB_WINDOW_GONE (9002)"] {
-            let fake = Fake()
-            let plan = try await fake.drive { try await byURLCommand.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
-            var said: [String] = []
-            do {
-                try await fake.drive {
-                    try await byURLCommand.runNativeUpload(
-                        plan, ensureLive: {}, runDialogScript: { _, _ in throw SafariBrowserError.appleScriptFailed(marker) },
-                        warn: { said.append($0) })
-                }
-                XCTFail("the dialog script reported a miss")
-            } catch SafariBrowserError.documentNotFound {
-                XCTAssertEqual(said.last, UploadCommand.fileDialogMayBeOpenNote, marker)
-            }
-        }
-        for outcome in [navigated, notCurrent, tabGone, windowGone] {
-            XCTAssertEqual(outcome.1, [], "nothing is raised")
-        }
-        // A window target has no tab to check: the existence check, the URL read, the raise.
-        let windowBlock = try openingBlock(ofDialog: byNumber.dialogScript)
-        assertOrder(["if not (exists window id 5822)", "set uploadPageURL to URL of current tab of window id 5822",
-                     "set index of window id 5822 to 1"], in: windowBlock)
-        XCTAssertFalse(windowBlock.contains("set _t to") || windowBlock.contains("SB_TARGET_CHANGED"), windowBlock)
-
-        // Another tab becomes current after the check: the upload stops before the file input is clicked.
+        // Another tab becomes current after the check: the upload stops at the read.
         let switchedBack = Fake()
         switchedBack.after(script: 2) { $0[1].current = 1 }
-        let command = try UploadCommand.parse(["--native", "input[type=file]", uploadPath, "--url", "work.example/a2"])
         do {
-            _ = try await switchedBack.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
+            _ = try await upload(["--url", "work.example/a2"], fake: switchedBack)
             XCTFail("tab 2 is no longer current")
         } catch SafariBrowserError.targetChangedBeforeActing(_, let stage) {
             XCTAssertEqual(stage, .afterTabSwitch, "the command had made tab 2 current by then")
-            XCTAssertFalse(switchedBack.scripts.contains { $0.contains("do JavaScript") }, switchedBack.transcript)
         }
 
         // The tab navigates after the tab script checked it: the read's answer no longer satisfies --url, and
@@ -542,217 +427,77 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         let navigating = Fake()
         navigating.after(script: 2) { $0[1].tabs[1] = "https://other.example/" }
         do {
-            _ = try await navigating.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
+            _ = try await upload(["--url", "work.example/a2"], fake: navigating)
             XCTFail("tab 2 no longer shows a URL --url matches")
         } catch SafariBrowserError.targetChangedBeforeActing(let expected, let stage) {
             XCTAssertEqual(stage, .afterTabSwitch)
             XCTAssertTrue(expected.contains("window id 5822 tab 2"), expected)
             XCTAssertEqual(navigating.actions, [.madeCurrent(windowID: 5822, tab: 2)])
-            XCTAssertFalse(navigating.scripts.contains { $0.contains("do JavaScript") }, navigating.transcript)
         }
 
         // The tab is closed before the read, and one tab is left: document-not-found for the tab that was
         // named, not "no longer current".
         let closedTab = Fake()
         closedTab.after(script: 2) { $0[1].tabs.removeLast(); $0[1].current = 1 }
-        let byPosition = try UploadCommand.parse(["--native", "input[type=file]", uploadPath, "--window-id", "5822", "--tab-in-window", "2"])
         do {
-            _ = try await closedTab.drive { try await byPosition.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
+            _ = try await upload(["--window-id", "5822", "--tab-in-window", "2"], fake: closedTab)
             XCTFail("tab 2 is gone")
         } catch SafariBrowserError.documentNotFound(let pattern, _) {
             XCTAssertEqual(pattern, "window id 5822 tab 2")
-            XCTAssertFalse(closedTab.scripts.contains { $0.contains("do JavaScript") }, closedTab.transcript)
         }
 
-        // --url-regex: the read compares with the URL the resolution read, as the dialog script does. A URL
+        // --url-regex: the read compares with the URL the resolution read, as the worker does. A URL
         // the pattern still matches, but another one, stops the upload at the read.
-        let regex = try UploadCommand.parse(["--native", "input[type=file]", uploadPath, "--url-regex", "a2$"])
         let stillMatching = Fake()
         stillMatching.after(script: 2) { $0[1].tabs[1] = "https://work.example/x/a2" }
         do {
-            _ = try await stillMatching.drive { try await regex.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
+            _ = try await upload(["--url-regex", "a2$"], fake: stillMatching)
             XCTFail("tab 2 shows another URL than the one the resolution read")
         } catch SafariBrowserError.targetChangedBeforeActing(_, let stage) {
             XCTAssertEqual(stage, .afterTabSwitch)
-            XCTAssertFalse(stillMatching.scripts.contains { $0.contains("do JavaScript") }, stillMatching.transcript)
         }
+        let byRegex = try await upload(["--url-regex", "a2$"], fake: Fake())
+        XCTAssertEqual(byRegex.request.targetConstraint?.matches("https://work.example/x/a2"), false)
 
-        // The tab navigates between the read and the click: the click's own URL check stops the upload.
-        let beforeClickURL = Fake()
-        beforeClickURL.after(script: 3) { $0[1].tabs[1] = "https://other.example/" }
-        let urlPlan = try await beforeClickURL.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
-        var urlDialogs: [String] = []
-        do {
-            try await beforeClickURL.drive {
-                try await command.runNativeUpload(
-                    urlPlan, ensureLive: {}, runDialogScript: { script, _ in urlDialogs.append(script) }, warn: { _ in })
-            }
-            XCTFail("tab 2 shows another URL when the file input is to be clicked")
-        } catch SafariBrowserError.targetChangedBeforeActing(_, let stage) {
-            XCTAssertEqual(stage, .afterTabSwitch)
-            XCTAssertEqual(urlDialogs, [], "no dialog script runs")
-            XCTAssertEqual(beforeClickURL.scripts.filter { $0.contains("do JavaScript") }.count, 1, "the click's script was sent and stopped itself")
-        }
-
-        // Another tab becomes current between the read and the click: the click's own check stops the upload,
-        // after the keyboard warning and before any dialog script.
-        let beforeClick = Fake()
-        beforeClick.after(script: 3) { $0[1].current = 1 }
-        let plan = try await beforeClick.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
-        var warned: [String] = []
-        var dialogs: [String] = []
-        do {
-            try await beforeClick.drive {
-                try await command.runNativeUpload(
-                    plan, ensureLive: {}, runDialogScript: { script, _ in dialogs.append(script) }, warn: { warned.append($0) })
-            }
-            XCTFail("tab 2 is no longer current when the file input is to be clicked")
-        } catch SafariBrowserError.targetChangedBeforeActing(_, let stage) {
-            XCTAssertEqual(stage, .afterTabSwitch)
-            XCTAssertEqual(dialogs, [], "no dialog script runs")
-            XCTAssertEqual(warned, [UploadCommand.keyboardControlWarning])
-        }
-
-        // No targeting flag: `window 1`, and the dialog script is the text sent before.
+        // No targeting flag: the front window, by the id that it has when the command starts.
         let plain = try await upload([], fake: Fake())
-        XCTAssertEqual(plain.plan.window, .position(1))
         XCTAssertEqual(plain.plan.jsTarget, .frontWindow)
-        XCTAssertEqual(plain.dialogScript, dialogScriptBefore353(window: 1))
-
-        // --window 2 whose id cannot be read: `window 2` throughout, and the dialog script sent before.
-        let unreadFake = Fake()
-        unreadFake.anchorDoesNotAnswer = true
-        let unread = try await upload(["--window", "2"], fake: unreadFake)
-        XCTAssertEqual(unread.plan.window, .position(2))
-        XCTAssertEqual(unread.dialogScript, dialogScriptBefore353(window: 2))
+        XCTAssertEqual(plain.request.windowID, 4711)
+        XCTAssertNil(plain.request.tabIndex)
+        XCTAssertNil(plain.request.targetConstraint)
     }
 
-    /// What the dialog script reports once it runs is translated by `runNativeUpload`: a check that failed in
-    /// its first Safari block came after the click, and a System Events answer is left as it is.
-    func testWhatTheDialogScriptReportsIsTranslatedForTheStageItRanAt() async throws {
-        let command = try UploadCommand.parse(["--native", "input[type=file]", uploadPath, "--url", "work.example/a2"])
-        var warnings: [String] = []
-        func outcome(_ message: String) async throws -> Error? {
+    /// What the worker reports is translated by `runNativeUpload`: the checks with a marker are made before the file
+    /// dialog opens, and any other answer is left as it is.
+    // spectra-scenario: file-upload / The page changes before the file dialog opens / the error
+    func testWhatTheWorkerReportsIsTranslated() async throws {
+        func outcome(_ message: String) async throws -> NativeUploadRun {
             let fake = Fake()
-            let plan = try await fake.drive { try await command.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
-            warnings = []
-            do {
-                try await fake.drive {
-                    try await command.runNativeUpload(
-                        plan, ensureLive: {},
-                        runDialogScript: { _, _ in throw SafariBrowserError.appleScriptFailed(message) },
-                        warn: { warnings.append($0) })
-                }
-                return nil
-            } catch {
-                return error
+            let (command, plan) = try await planned(["--url", "work.example/a2"], fake: fake)
+            let run = try await fake.drive { @MainActor in
+                await NativeUploadRun.of(command, plan, worker: { _ in throw SafariBrowserError.appleScriptFailed(message) })
             }
+            XCTAssertEqual(run.warnings, [UploadCommand.nativeInterferenceWarning], message)
+            return run
         }
-        guard case SafariBrowserError.targetChangedBeforeActing(_, let stage)? =
-                try await outcome("88:140: execution error: SB_TARGET_CHANGED (9001)") else {
-            return XCTFail("a failed check in the dialog script is targetChangedBeforeActing")
+        guard case SafariBrowserError.targetChangedBeforeActing(let expected, let stage)? = try await outcome("Error: execution error: SB_TARGET_CHANGED (9001)").error else {
+            return XCTFail("a failed check of the worker is targetChangedBeforeActing")
         }
-        XCTAssertEqual(stage, .afterFileDialog)
-        XCTAssertEqual(warnings, [UploadCommand.keyboardControlWarning], "the target-changed error carries the advice itself")
+        XCTAssertEqual(stage, .afterTabSwitch, "no file dialog was opened")
+        XCTAssertTrue(expected.contains("window id 5822 tab 2"), expected)
         for gone in ["execution error: SB_WINDOW_GONE (9002)", "execution error: SB_TAB_GONE (9003)"] {
-            guard case SafariBrowserError.documentNotFound? = try await outcome(gone) else {
-                return XCTFail("\(gone) is documentNotFound")
-            }
-            // The miss says nothing of the click that came before it: the advice follows on stderr.
-            XCTAssertEqual(warnings, [UploadCommand.keyboardControlWarning, UploadCommand.fileDialogMayBeOpenNote], gone)
+            guard case SafariBrowserError.documentNotFound? = try await outcome(gone).error else { return XCTFail("\(gone) is documentNotFound") }
         }
-        XCTAssertTrue(UploadCommand.fileDialogMayBeOpenNote.contains("Dismiss it (Esc)"))
-        // System Events answers -1728 for a sheet or a button that is not there: not a missing window.
-        let systemEvents = "execution error: System Events got an error: Can’t get sheet 1 of window 1 of process \"Safari\". (-1728)"
-        guard case SafariBrowserError.appleScriptFailed(let passed)? = try await outcome(systemEvents) else {
-            return XCTFail("a System Events error passes through")
+        // System Events answers -1728 for a sheet or a button that is not there: not a missing window. The owner checks
+        // of the script (the window closed or lost the front while the dialog was used) say it themselves.
+        for passed in ["execution error: System Events got an error: Can’t get sheet 1 of window 1 of process \"Safari\". (-1728)",
+                       "execution error: Native upload target window changed (-2700)"] {
+            guard case SafariBrowserError.appleScriptFailed(passed)? = try await outcome(passed).error else { return XCTFail("\(passed) passes through") }
         }
-        XCTAssertEqual(passed, systemEvents)
-        // The owner check's own errors (the window closed or lost the front after the dialog appeared) too.
-        let owner = "execution error: Upload target window is no longer open; no further keystroke was sent. If a file dialog is still open, dismiss it (Esc) before retrying. (-2700)"
-        guard case SafariBrowserError.appleScriptFailed(let ownerPassed)? = try await outcome(owner) else {
-            return XCTFail("the owner check's error passes through")
-        }
-        XCTAssertEqual(ownerPassed, owner)
-    }
-
-    // spec-example: file-upload / front window check before every keystroke
-    func testFrontWindowCheckBeforeEveryKeystroke() throws {
-        let script = UploadCommand.nativeDialogScript(path: uploadPath, window: .id(5822))
-        let lines = script.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        let call = "my verifyUploadOwner(5822, uploadPageURL)"
-
-        // The check itself: the window still exists, it is Safari's front window, the front window still
-        // shows the page the dialog belongs to (case-sensitively), and Safari is the frontmost application.
-        let handlerStart = try XCTUnwrap(lines.firstIndex(of: "on verifyUploadOwner(expectedID, expectedURL)"))
-        let handlerEnd = try XCTUnwrap(lines.firstIndex(of: "end verifyUploadOwner"))
-        XCTAssertEqual(lines.filter { $0.hasPrefix("on verifyUploadOwner(") }.count, 1)
-        let handler = Array(lines[handlerStart...handlerEnd])
-        func line(_ prefix: String) throws -> Int {
-            try XCTUnwrap(handler.firstIndex { $0.hasPrefix(prefix) }, "the owner check lacks: \(prefix)\n\(handler.joined(separator: "\n"))")
-        }
-        let exists = try line("if not (exists window id expectedID) then error")
-        let front = try line("if id of front window is not expectedID then error")
-        let page = try line("if URL of current tab of front window is not expectedURL then error")
-        let frontmost = try line("if not frontmost then error")
-        XCTAssertTrue(exists < front && front < page && page < frontmost, handler.joined(separator: "\n"))
-        XCTAssertEqual(handler[page - 1], "considering case", "the URL is compared with regard to case")
-        XCTAssertEqual(handler[page + 1], "end considering")
-        XCTAssertTrue(handler[..<frontmost].contains("tell application \"System Events\" to tell process \"Safari\""),
-                      "frontmost is asked of the Safari process:\n\(handler.joined(separator: "\n"))")
-        for message in [exists, front, page, frontmost] {
-            XCTAssertTrue(handler[message].contains("no further keystroke was sent"), handler[message])
-            XCTAssertTrue(handler[message].contains("dismiss it (Esc)"), handler[message])
-        }
-        // The URL it compares with is read in the first Safari block, before the window is raised.
-        let read = try XCTUnwrap(lines.firstIndex(of: "set uploadPageURL to URL of current tab of window id 5822"))
-        let raise = try XCTUnwrap(lines.firstIndex(of: "set index of window id 5822 to 1"))
-        XCTAssertTrue(handlerEnd < read && read < raise)
-
-        XCTAssertEqual(lines.filter { $0 == call }.count, 7, "three keystrokes, two waits, the confirmation, and once after the dialog appeared")
-
-        // Every keystroke, and the confirming click, has a check after the previous one.
-        let acts = lines.indices.filter { lines[$0].hasPrefix("keystroke ") || lines[$0] == "click defaultBtn" }
-        XCTAssertEqual(acts.count, 4, "three keystrokes and the confirming click:\n\(script)")
-        var previous = -1
-        for act in acts {
-            XCTAssertTrue(lines[(previous + 1)..<act].contains(call), "no front-window check before line \(act): \(lines[act])")
-            previous = act
-        }
-        // The first check comes after the wait for the file dialog and before the first keystroke.
-        let dialogWait = try XCTUnwrap(lines.firstIndex(of: "repeat until exists sheet 1 of front window"))
-        let dialogWaitEnd = try XCTUnwrap(lines[dialogWait...].firstIndex(of: "end repeat"))
-        let firstCall = try XCTUnwrap(lines.firstIndex(of: call))
-        XCTAssertTrue(dialogWaitEnd < firstCall && firstCall < acts[0])
-        // One check inside each of the two waits (for the Go to Folder panel to open, and to close).
-        let waits = ["repeat until exists sheet 1 of sheet 1 of front window",
-                     "repeat until not (exists sheet 1 of sheet 1 of front window)"]
-        for wait in waits {
-            let start = try XCTUnwrap(lines.firstIndex(of: wait), "missing wait: \(wait)")
-            let end = try XCTUnwrap(lines[start...].firstIndex(of: "end repeat"))
-            XCTAssertEqual(lines[start...end].filter { $0 == call }.count, 1, "one check inside: \(wait)")
-        }
-        // The wait for the file dialog itself has none: the dialog is not there yet.
-        XCTAssertFalse(lines[dialogWait...dialogWaitEnd].contains(call))
-
-        // No targeting flag, and a window named by position: no such call, and the text sent before.
-        let positional = UploadCommand.nativeDialogScript(path: uploadPath, window: .position(1))
-        XCTAssertFalse(positional.contains("verifyUploadOwner"))
-        XCTAssertEqual(positional, dialogScriptBefore353(window: 1))
-        XCTAssertFalse(UploadCommand.nativeDialogScript(path: uploadPath, window: nil).contains("verifyUploadOwner"))
-    }
-
-    func testTheNavigationFragmentIsUnchangedWithoutAnOwnerCheck() {
-        // pdf passes its own two lines whatever `ownerGuard` says; upload without a window id passes none.
-        XCTAssertEqual(SafariBridge.fileDialogNavigationScript(path: uploadPath, ownerGuard: ""),
-                       SafariBridge.fileDialogNavigationScript(path: uploadPath))
-        XCTAssertEqual(SafariBridge.fileDialogNavigationScript(path: uploadPath, pdfSave: true, ownerGuard: "my verifyUploadOwner(1)"),
-                       SafariBridge.fileDialogNavigationScript(path: uploadPath, pdfSave: true))
-        XCTAssertFalse(SafariBridge.fileDialogNavigationScript(path: uploadPath).contains("verify"))
     }
 
     /// #531, #555: the window of the profile goes away before the page is read. Only pages of that profile are listed.
-    // spectra-scenario: document-targeting / The file dialog for a profile / its window closes
+    // spectra-scenario: document-targeting / The file dialog for a profile, when its window has closed
     func testAMissOfAnUploadListsThePagesOfItsProfile() async throws {
         for flags in [["--profile", "Work"], ["--profile", "Work", "--url", "work.example/a1"], ["--profile", "Work", "--window", "1"]] {
             let fake = Fake()
@@ -814,7 +559,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         _ = try await upload(["--window", "2"], fake: windowOnly)
         XCTAssertEqual(switches(windowOnly), [])
 
-        // The tab is switched away again after the check: the upload stops before the click.
+        // The tab is switched away again after the check: the upload stops before the worker.
         let switchedBack = Fake()
         switchedBack.after(script: 2) { $0[1].current = 1 }
         do {
@@ -824,7 +569,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             XCTAssertFalse(switchedBack.scripts.contains { $0.contains("do JavaScript") }, switchedBack.transcript)
         }
 
-        // The tab navigates after that AppleScript: the upload stops at the read, before the click.
+        // The tab navigates after that AppleScript: the upload stops at the read, before the worker.
         let navigating = Fake()
         navigating.after(script: 2) { $0[1].tabs[1] = "https://other.example/" }
         do {
@@ -835,26 +580,11 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             XCTAssertFalse(navigating.scripts.contains { $0.contains("do JavaScript") }, navigating.transcript)
         }
 
-        // upload: after the tab script, the read and the click each check the tab again in their own script.
-        // Tab 2 navigates between the read and the click: the click's script stops, and nothing is clicked.
-        let recheck = try UploadCommand.parse(["--native", "input[type=file]", uploadPath, "--url", "work.example/a2"])
-        let renavigated = Fake()
-        renavigated.after(script: 3) { $0[1].tabs[1] = "https://other.example/" }
-        let renavigatedPlan = try await renavigated.drive { try await recheck.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
-        renavigated.javaScriptResult = "CLICKED"
-        do {
-            try await renavigated.drive {
-                try await recheck.runNativeUpload(renavigatedPlan, ensureLive: {}, runDialogScript: { _, _ in XCTFail("no dialog script") }, warn: { _ in })
-            }
-            XCTFail("tab 2 navigated before the click")
-        } catch SafariBrowserError.targetChangedBeforeActing(_, let stage) {
-            XCTAssertEqual(stage, .afterTabSwitch)
-        }
         // Tab 2 is closed after the tab script, one tab is left: the read stops with a miss for tab 2.
         let tabClosing = Fake()
         tabClosing.after(script: 2) { $0[1].tabs.removeLast(); $0[1].current = 1 }
         do {
-            _ = try await tabClosing.drive { try await recheck.nativeUploadPlan(expandedPath: self.uploadPath, notice: { _ in }) }
+            _ = try await upload(["--url", "work.example/a2"], fake: tabClosing)
             XCTFail("tab 2 is gone")
         } catch SafariBrowserError.documentNotFound(let pattern, _) {
             XCTAssertTrue(pattern.hasPrefix("window id 5822 tab 2"), pattern)
@@ -912,7 +642,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
     }
 
     /// A tab that moved between the resolution and the switch: the upload stops before the tab is switched,
-    /// before the file dialog opens, and before any warning about the keyboard.
+    /// before the file dialog opens, and before any warning.
     func testATabThatMovedStopsANativeUploadBeforeAnythingIsTouched() async throws {
         let fake = Fake()
         fake.after(script: 1) { $0[1].tabs[1] = "https://other.example/" }
@@ -963,7 +693,8 @@ final class WindowLevelNativeDialogTests: XCTestCase {
 
             let resolved = SafariBridge.tabGuardClause(named: .urlMatch(.contains(flags[1])), matchedURL: "https://work.example/a1", firstMatch: stops)
             let uploading = Fake(), plan = try await upload(flags, fake: uploading).plan
-            XCTAssertEqual(plan.stepChecks?.urlGuard, resolved, "upload, the read and the click")
+            XCTAssertEqual(plan.stepChecks?.urlGuard, resolved, "upload, the read")
+            XCTAssertEqual(plan.constraint?.matches("https://work.example/a1#part"), !stops, "upload, the worker")
             let taking = Fake(), screenshot = try ScreenshotCommand.parse(["/tmp/out.png"] + flags)
             let capture = try await taking.drive { try await screenshot.resolveCaptureTarget() }
             XCTAssertEqual(capture?.pageChecks?.urlGuard, resolved, "screenshot")
@@ -975,8 +706,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         let background = Fake()
         let switching = try await upload(["--url", "work.example/a2"], fake: background)
         XCTAssertEqual(switching.notices, ["ℹ️  Target tab will be brought to the front of its window before upload.\n"])
-        XCTAssertEqual(switching.warnings, [UploadCommand.keyboardControlWarning], "the keyboard warning follows, once")
-        guard case .warnOnStderr? = switching.plan.effects.first else { return XCTFail("the plan starts with the keyboard warning") }
+        XCTAssertEqual(switching.warnings, [UploadCommand.nativeInterferenceWarning], "the warning follows, once")
         XCTAssertEqual(background.actions, [.madeCurrent(windowID: 5822, tab: 2)])
 
         let current = Fake()

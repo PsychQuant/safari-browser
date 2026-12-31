@@ -440,12 +440,7 @@ final class WindowLevelTargetTests: XCTestCase {
         XCTAssertTrue(switched.contains("The file input was not clicked"), switched)
         XCTAssertTrue(switched.contains("no longer its window's current tab"), switched)
 
-        let dialog = await text(.afterFileDialog)
-        XCTAssertFalse(dialog.contains("Nothing was done"), dialog)
-        XCTAssertFalse(dialog.contains("was not clicked"), "the click had happened:\n\(dialog)")
-        XCTAssertTrue(dialog.contains("after the file input was clicked"), dialog)
-        XCTAssertTrue(dialog.contains("dismiss it (Esc)"), dialog)
-        for message in [before, switched, dialog] {
+        for message in [before, switched] {
             XCTAssertTrue(message.contains("window id 5822 tab 2"), message)
             XCTAssertFalse(message.contains("re-resolve"), message)
         }
@@ -664,13 +659,11 @@ final class WindowLevelTargetTests: XCTestCase {
             let clause = SafariBridge.tabGuardClause(named: .urlMatch(.regex(regex)), matchedURL: url, firstMatch: false)
             scripts.append(("close, regex, \(name)", SafariBridge.closeTabScript(windowReference: "window id 5822", tab: 2, guardClause: clause)))
         }
-        for (name, clause) in clauses {
-            scripts.append(("upload dialog by id, tab, \(name)", UploadCommand.nativeDialogScript(
-                path: "/tmp/f.txt", window: .id(5822), tab: 2, guardClause: clause)))
+        for (tab, compares) in [(2, true), (2, false), (nil, false)] as [(Int?, Bool)] {
+            scripts.append(("upload, tab \(String(describing: tab)), compares \(compares)", NativeUploadScript.make(
+                selector: "#a\"b", path: "/tmp/f \"1\".txt", fileSize: 1, modificationTimeMilliseconds: 1, clipboardChangeCount: 1, timeout: 5,
+                nonce: "n", windowID: 5822, tabIndex: tab, targetCheckRequired: compares)))
         }
-        scripts.append(("upload dialog by id", UploadCommand.nativeDialogScript(path: "/tmp/f.txt", window: .id(5822))))
-        scripts.append(("upload dialog by position", UploadCommand.nativeDialogScript(path: "/tmp/f.txt", window: .position(2))))
-        scripts.append(("upload dialog, no window", UploadCommand.nativeDialogScript(path: "/tmp/f.txt", window: nil)))
 
         for (name, source) in scripts {
             let script = try XCTUnwrap(NSAppleScript(source: source), name)

@@ -1,9 +1,9 @@
 import XCTest
 @testable import SafariBrowser
 
-/// #105 — the Go-to-Folder navigation sequence existed twice: once in
-/// `SafariBridge.navigateFileDialog` (which `pdf` calls) and once inlined in
-/// `UploadCommand.uploadViaNativeDialog` (since #353: `runNativeUpload`).
+/// #105 — the Go-to-Folder navigation sequence existed twice: once in the
+/// bridge and once inlined in `UploadCommand`. Since #101 `upload` does not use it: `pdf`
+/// is the only command that types a path into a file dialog.
 ///
 /// The duplication was deliberate, not an oversight. #15 found that splitting
 /// the flow across two `osascript` invocations left a window where another app
@@ -16,7 +16,7 @@ import XCTest
 /// caller embeds in its own single invocation. One source of truth, atomicity
 /// preserved.
 ///
-/// These tests guard the property that actually regresses — that both callers
+/// These tests guard the property that actually regresses — that the callers
 /// keep using the generator instead of drifting back into private copies.
 final class FileDialogScriptSharingTests: XCTestCase {
 
@@ -89,42 +89,14 @@ final class FileDialogScriptSharingTests: XCTestCase {
 
     // MARK: - What the callers actually do
 
-    /// `navigateFileDialog` runs its script through an injected runner here, so
-    /// this observes the real invocation rather than a factory the function
-    /// might have stopped calling.
-    func testBridgeNavigationMakesExactlyOneOsascriptCallCarryingTheFragment() async throws {
-        var calls: [(String, [String])] = []
-        try await SafariBridge.navigateFileDialog(
-            path: path, runner: { cmd, args in calls.append((cmd, args)) })
-
-        XCTAssertEqual(calls.count, 1, "one invocation — a second opens a focus-stealing gap (#15)")
-        XCTAssertEqual(calls.first?.0, "/usr/bin/osascript")
-        XCTAssertEqual(calls.first?.1.first, "-e")
-        let script = calls.first?.1.last ?? ""
-        XCTAssertTrue(script.contains(SafariBridge.fileDialogNavigationScript(path: path)),
-                      "the script actually executed must contain the shared fragment")
-    }
-
-    /// Upload is reached through its effect plan, which #104's tests prove the
-    /// interpreter reads verbatim and runs one script per `.runCombinedScript`.
-    /// Asserting here that the plan carries exactly one script, and that the
-    /// script embeds the fragment, chains onto that: a private copy or a second
-    /// invocation would break one link or the other.
-    func testUploadPlanCarriesOneScriptContainingTheFragment() {
-        let plan = UploadCommand.nativeUploadEffects(
-            selector: "input[type=file]", path: path, window: nil)
-
-        let scripts: [String] = plan.compactMap {
-            if case .runCombinedScript(let s) = $0 { return s }
-            return nil
-        }
-        XCTAssertEqual(scripts.count, 1, "splitting the script reintroduces the #15 focus race")
-        XCTAssertTrue(scripts[0].contains(SafariBridge.fileDialogNavigationScript(path: path)),
-                      "upload must embed the shared fragment, not keep a private copy")
-        XCTAssertTrue(scripts[0].contains("tell application \"Safari\" to activate"),
-                      "the one script must do its own activate…")
-        XCTAssertTrue(scripts[0].contains("repeat until exists sheet 1 of front window"),
-                      "…and its own wait for the dialog, since it cannot rely on a second call")
+    /// #101: an upload does not type a path. Its worker chooses the file by its URL on the clipboard, so the fragment that
+    /// presses keys is no part of it, and `pdf` is the one command that uses it.
+    func testUploadDoesNotUseTheFragment() {
+        let script = NativeUploadScript.make(selector: "#file", path: path, fileSize: 1, modificationTimeMilliseconds: 1,
+                                             clipboardChangeCount: 1, timeout: 5, nonce: "fixture", windowID: 42)
+        XCTAssertFalse(script.contains(SafariBridge.fileDialogNavigationScript(path: path)))
+        XCTAssertFalse(script.contains("keystroke"))
+        XCTAssertFalse(script.contains(SafariBridge.fileDialogConfirmationScript()))
     }
 
     // MARK: - pdf, after #106
@@ -167,21 +139,6 @@ final class FileDialogScriptSharingTests: XCTestCase {
         XCTAssertFalse(s.contains("keystroke"))
     }
 
-    // Boundary of what the tests above can see: they reach `navigateFileDialog`
-    // and upload's effect plan. They do not reach `UploadCommand.runNativeUpload`
-    // (`uploadViaNativeDialog` until #353) — whether it builds the plan at all,
-    // and what it does with it, is untested here (stated the same way in
-    // `InterferenceWarningTests`); since #353 `WindowLevelNativeDialogTests` runs
-    // that function against a fake Safari, with the dialog script captured. And no
-    // output-string test can prove text *came from* the generator rather than
+    // Boundary of what the tests above can see: no output-string test can prove text *came from* the generator rather than
     // being a verbatim copy of it; that needs a source or architecture check.
-
-    func testUploadRaisesTheTargetWindowWhenOneIsGiven() {
-        let none = UploadCommand.nativeDialogScript(path: path, window: nil)
-        XCTAssertFalse(none.contains("set index of window"),
-                       "no targeting flag → no window raise")
-        let some = UploadCommand.nativeDialogScript(path: path, window: .position(3))
-        XCTAssertTrue(some.contains("set index of window 3 to 1"),
-                      "keystrokes only reach the front window, so an explicit target must be raised first")
-    }
 }

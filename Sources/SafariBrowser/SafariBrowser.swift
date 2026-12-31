@@ -67,6 +67,7 @@ struct SafariBrowser: AsyncParsableCommand {
             SelfUpdateCommand.self,
             MCPCommand.self,
             MCPWorkerCommand.self,
+            NativeUploadWorkerCommand.self,
             MCPSupervisorCommand.self,
             MCPPersistentWorkerCommand.self,
         ]

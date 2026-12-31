@@ -72,7 +72,7 @@ final class SafariBridgeTimeoutTests: XCTestCase {
     }
 
     /// #73: osascript keeps `.appleScriptFailed`. This is not stylistic —
-    /// `UploadCommand.staleDialogGuidance` and the e2e harnesses match on that
+    /// callers and the e2e harnesses match on that
     /// message, so recategorising it would break recovery paths that currently
     /// work. The split exists precisely so this case can stay put.
     func testRunShellKeepsAppleScriptCategoryForOsascript() async throws {

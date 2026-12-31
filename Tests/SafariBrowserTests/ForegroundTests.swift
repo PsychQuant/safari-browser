@@ -271,7 +271,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     }
 
     // spectra-scenario: navigation / Close tab / one behind the current tab
-    // spectra-scenario: document-targeting / Keystroke operations resolve target when flag given / close sends no keys
+    // spectra-scenario: document-targeting / Commands with a dialog resolve the target when a flag is given / close sends no keys
     func testATabBehindTheCurrentOneIsClosedWhereItIs() async throws {
         for (args, place) in [(["--url", "own.example/2"], "set _t to tab 2 of window id 101"), (["--url", "work.example/1"], "set _t to tab 1 of window id 202"), (["--window", "2"], "close current tab of window id 202")] {
             let fake = Fake(), ran = await run([["close"] + args], on: fake)[0]
@@ -308,9 +308,9 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             // showScript 3, openURL without a window 1, new tab 4, new window 2, tab N 1, the file dialog 1, and
             // `make new document` 3: without a window, and in
             // `--new-window`, which puts the first window back. Calls: focusExistingTab, which only `--foreground` runs, 2
-            // and 1 for a new tab; showScript for `open` and for `tab N`; and the functions themselves, 4, and the one that types a path into a file dialog, 1. A value that is
+            // and 1 for a new tab; showScript for `open` and for `tab N`; and the functions themselves, 4. A value that is
             // handed on counts too, because it can be `true`: 5 for a new tab or window
-            "SafariBridge.swift": 30,
+            "SafariBridge.swift": 28,
             // A tab that is shown only when it is not yet, for the page that is open already and for the native commands 1;
             // the page that is open already, whose window is raised only when the caller says so, 2
             "SafariBridge+WindowLevel.swift": 3,
@@ -321,12 +321,13 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             "SetupCommand.swift": 1, // `setup` opens the System Settings, which the person asked for
             "DaemonConnection.swift": 1, // a dispatch source, nothing of Safari
             "ProfileWindow.swift": 1, // `--new-window --profile --allow-hid`
-            "UploadCommand.swift": 6, // `--native`: the text of an error, and its script 2
+            "NativeUploadScript.swift": 2, // `--native`: the script of its worker
+            "NativeUploadWorker.swift": 1, // the one that makes that script
             "PdfCommand.swift": 4, // `--allow-hid`, and its script 2
         ]
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         var found: [String: Int] = [:]
-        let word = try NSRegularExpression(pattern: #"\bactivate(?![\w ]*[:?])\b|set index (?:of|to) |set current tab |set frontmost|make new document|AXRaise|(?:foreground|raise): (?!false\b|Bool\b)|usr/bin/open|NSWorkspace\.shared\.open|\b(?:showScript|focusExistingTab|switchToTab|performTabSwitchIfNeeded|ProfileWindow\.open|navigateFileDialog|nativeDialogScript|exportScript)\("#)
+        let word = try NSRegularExpression(pattern: #"\bactivate(?![\w ]*[:?])\b|set index (?:of|to) |set current tab |set frontmost|make new document|AXRaise|(?:foreground|raise): (?!false\b|Bool\b)|usr/bin/open|NSWorkspace\.shared\.open|\b(?:showScript|focusExistingTab|switchToTab|performTabSwitchIfNeeded|ProfileWindow\.open|NativeUploadScript\.make|exportScript)\("#)
         for case let url as URL in try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)) where url.pathExtension == "swift" {
             for line in try String(contentsOf: url, encoding: .utf8).split(separator: "\n") {
                 let code = line.trimmingCharacters(in: .whitespaces)
@@ -355,7 +356,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     }
 
     /// Every place in the source that presses a key. A new one has to be added here, with the flag that allows it. The
-    /// three are the one that types a path into a file dialog, for `pdf` and `upload`; without their flag neither runs it.
+    /// three are the one that types a path into a file dialog, for `pdf`; without its flag it does not run.
     // spectra-scenario: non-interference / New command classified before merge / the places that press keys
     func testNoOtherPlaceInTheSourcePressesKeys() async throws {
         let found = try Self.placesThatPressKeys()
@@ -763,21 +764,21 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     private func upload(_ args: [String], on fake: Fake) async -> (ran: Ran, dialogs: [String]) {
         final class Dialogs: @unchecked Sendable { var scripts: [String] = [] }
         let dialogs = Dialogs()
-        let ran = await UploadCommand.$fileDialog.withValue(.init(prepare: {}, run: { script, _ in
-            dialogs.scripts.append(script)
+        let ran = await UploadCommand.$fileDialog.withValue(NativeUploadRun.dialog { request in
+            dialogs.scripts.append(request.makeScript())
             UploadCommand.warnOnStderr("DIALOG")
-        })) { await run([["upload", "input", #filePath] + args], on: fake)[0] }
+        }) { await run([["upload", "input", #filePath] + args], on: fake)[0] }
         return (ran, dialogs.scripts)
     }
 
-    // spectra-scenario: non-interference / HID warning before keyboard control
+    // spectra-scenario: non-interference / Warning before file dialog clipboard use / each flag
     func testEachFlagForTheFileDialogOpensItAndWarnsBefore() async throws {
         for flag in ["--allow-hid", "--native"] {
             let (ran, dialogs) = await upload([flag, "--window-id", "202"], on: Fake())
             XCTAssertNil(ran.error, "\(flag): \(String(describing: ran.error))")
             XCTAssertEqual(dialogs.count, 1, flag)
-            XCTAssertTrue(dialogs.allSatisfy { $0.contains("keystroke") }, flag)
-            let warning = try XCTUnwrap(ran.err.range(of: UploadCommand.keyboardControlWarning), ran.err), dialog = try XCTUnwrap(ran.err.range(of: "DIALOG"))
+            XCTAssertTrue(dialogs.allSatisfy { $0.contains("AXPress") && !$0.contains("keystroke") }, flag)
+            let warning = try XCTUnwrap(ran.err.range(of: UploadCommand.nativeInterferenceWarning), ran.err), dialog = try XCTUnwrap(ran.err.range(of: "DIALOG"))
             XCTAssertTrue(warning.lowerBound < dialog.lowerBound, ran.err)
             XCTAssertEqual(ran.out, "", flag)
         }
@@ -786,29 +787,26 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     }
 
     /// `--profile` alone: the page in front is one of another profile. The field is clicked in the window of the profile that
-    /// was named, and that window is raised for the keys.
+    /// was named, and that window is raised for the dialog.
     // spectra-scenario: document-targeting / The file dialog for a profile / a page of another profile in front
     func testTheFileDialogOfAProfileIsForAWindowOfThatProfile() async throws {
         // Two windows of the profile: it is the first of them.
         let fake = Fake(windows: [(101, "個人", ["https://own.example/1"]), (202, "Work", ["https://work.example/1"]), (303, "Work", ["https://work.example/2"])])
         let (ran, dialogs) = await upload(["--native", "--profile", "Work"], on: fake)
         XCTAssertNil(ran.error, String(describing: ran.error))
-        let clicks = fake.scripts.filter { $0.contains(".click()") }, click = try XCTUnwrap(clicks.first, "\(fake.scripts)")
-        XCTAssertEqual(clicks.count, 1)
-        XCTAssertNotNil(click.range(of: #"window (id 202|2)\b"#, options: .regularExpression), click)
-        XCTAssertNil(click.range(of: #"front window|window (id 101|id 303|1|3)\b"#, options: .regularExpression), click)
+        XCTAssertFalse(fake.scripts.contains { $0.contains("do JavaScript") }, "\(fake.scripts)")
         XCTAssertEqual(dialogs.count, 1)
-        XCTAssertTrue(dialogs.allSatisfy { $0.contains("set index of window id 202 to 1") && $0.range(of: #"window (?!id )[0-9]"#, options: .regularExpression) == nil }, "\(dialogs)")
+        XCTAssertTrue(dialogs.allSatisfy { $0.contains("set uploadWindowID to 202\n") && $0.range(of: #"window (?!id )[0-9]"#, options: .regularExpression) == nil }, "\(dialogs)")
     }
 
-    /// `upload --native` for a page that is shown already: no switch, and then the window is raised for the keys.
+    /// `upload --native` for a page that is shown already: no switch, and then the window is raised for the dialog.
     // spectra-scenario: document-targeting / Target URL already in current tab
-    func testATabThatIsShownIsNotSwitchedBeforeTheKeys() async throws {
+    func testATabThatIsShownIsNotSwitchedBeforeTheDialog() async throws {
         let fake = Fake(), (ran, dialogs) = await upload(["--native", "--url", "own.example/1"], on: fake)
         XCTAssertNil(ran.error, String(describing: ran.error))
         XCTAssertTrue(forward(fake).allSatisfy { $0.contains("if (index of current tab of window id 101) is not 1 then set current tab") && !$0.contains("activate") }, "\(forward(fake))")
         let script = try XCTUnwrap(dialogs.first)
-        let raise = try XCTUnwrap(script.range(of: "set index of window id 101 to 1")), keys = try XCTUnwrap(script.range(of: "keystroke \""))
-        XCTAssertTrue(raise.lowerBound < keys.lowerBound)
+        let id = try XCTUnwrap(script.range(of: "set uploadWindowID to 101\n")), raise = try XCTUnwrap(script.range(of: "set index of window id uploadWindowID to 1", range: id.upperBound..<script.endIndex))
+        XCTAssertNotNil(script.range(of: "perform action \"AXPress\"", range: raise.upperBound..<script.endIndex))
     }
 }

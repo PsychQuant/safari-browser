@@ -192,14 +192,8 @@ enum SafariBrowserError: LocalizedError {
                     """
             case .afterTabSwitch:
                 return """
-                    Target tab changed before the upload read or clicked in it: expected \(expected), but that tab is no longer its window's current tab, or no longer passes the URL check.
-                    The command's tab script had already run, so that tab was made current if it was not. The file input was not clicked, no window was raised and no keystroke was sent.
-                    \(tail)
-                    """
-            case .afterFileDialog:
-                return """
-                    Target tab changed after the file input was clicked: expected \(expected), but when the file dialog was about to be driven that tab was no longer its window's current tab, or no longer passed the URL check.
-                    No window was raised and no keystroke was sent. The click may have opened a file dialog: dismiss it (Esc) before retrying.
+                    Target tab changed before the upload opened its file dialog: expected \(expected), but that tab is no longer its window's current tab, or no longer passes the URL check.
+                    The command's tab script had already run, so that tab was made current if it was not. The file input was not clicked and no window was raised.
                     \(tail)
                     """
             }
@@ -274,7 +268,7 @@ enum SafariBrowserError: LocalizedError {
             return "Invalid timeout value: \(value) (must be a finite number between 0.001 and 86400 seconds)"
         case .systemEventsNotResponding(let underlying):
             return """
-                System Events is not responding. Keyboard-simulating commands (e.g. `upload --native`, `pdf`) cannot proceed.
+                System Events is not responding. Commands that use a dialog of Safari (`upload --native`, `pdf`) cannot proceed.
                 Try restarting it manually: killall "System Events" (launchd will relaunch it on the next Apple Event)
                 Note: this will interrupt other active System Events automation (Keyboard Maestro, Alfred, Shortcuts, etc.).
                 Underlying: \(underlying)
@@ -320,12 +314,13 @@ enum SafariBrowserError: LocalizedError {
             let quoted = BlockingDialogWarning.messageText(message)
             let buttonLine = buttons.isEmpty
                 ? "Its buttons could not be read."
-                : "Dismiss it with: \(BlockingDialogWarning.buttonsText(buttons))"
+                : "Its buttons: \(BlockingDialogWarning.buttonsText(buttons))"
             return """
                 A dialog is open and blocking this tab: \(quoted)
                 \(buttonLine)
                 It is a JavaScript dialog of the page, or one of Safari itself: an `upload --native` that
-                ran out of time can have left its file dialog open (Esc closes that one).
+                ran out of time can have left its file dialog open. Cancel that one, with Esc or with
+                `safari-browser dialog dismiss --cancel`: which file is selected in it was not checked.
                 JavaScript in the tab cannot run until someone dismisses it, which is why
                 the failure looked like a timeout, an empty page, or a System Events fault.
                 The dialog may be on a Safari window in another Space — check every Space,
@@ -1250,10 +1245,8 @@ extension SafariBrowserError {
     enum TargetChangeStage: String, Sendable, Equatable {
         /// The first script that acts on the target: nothing was closed, switched, raised or typed.
         case beforeAnyAction
-        /// Native `upload`, at the read or the click: the tab may already have been made current.
+        /// Native `upload`, at the read or at the first checks of its worker: the tab may already have been made
+        /// current; no window was raised and no file dialog was opened.
         case afterTabSwitch
-        /// Native `upload`, in the dialog script's first Safari block: the file input was clicked, so a file
-        /// dialog may be open; nothing was raised and no keystroke was sent.
-        case afterFileDialog
     }
 }

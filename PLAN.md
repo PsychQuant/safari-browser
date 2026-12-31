@@ -132,10 +132,12 @@ safari-browser wait --js "<expr>"          # 等到 JS 表達式為 truthy
 | 新 tab | `make new tab with properties {URL:...}` | |
 | 關 tab | `close current tab` | |
 | 截圖 | `screencapture -l <windowID>` | 需先用 CGWindowListCopyWindowInfo 取得 window ID |
-| 上傳檔案 | System Events keystroke | Cmd+Shift+G 前往路徑 |
+| 上傳檔案 | JavaScript DataTransfer；`--native` 走檔案面板 | 面板用檔案 URL 與選單「貼上」，不送按鍵（#101）|
 | 前進/後退 | `do JavaScript "history.back()"` | 沒有原生指令，用 JS |
 
 ## System Events 檔案上傳流程
+
+> 這一段是最早的計畫。#101 之後 `upload --native` 不送按鍵，也不開「前往檔案夾」；現在的做法見 `docs/operation-paths.md` 4.1。
 
 ```applescript
 -- 前提：已用 JS 點擊了 <input type="file">

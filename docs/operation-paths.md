@@ -106,7 +106,8 @@ rule in §3 is correctly vacuous over them.
 | Cancel a native file or print dialog | `dialog dismiss --button`, or `--cancel` for the button that the dialog names as cancelling it (`AXCancelButton`, or the identifier `CancelButton` of a file or save panel; #339, #386) — same command | same | Accessibility | already non-HID |
 | Probe a resolved target window before a document/native operation (#133–#138) | Stable window ID → bounded native AX walk; 200 ms total per logical command, no queued work while busy; default screenshot uses its resolved capture ID | same | Accessibility — denied, failed or incomplete reads remain unknown; WebArea contents are outside native-dialog scope | already non-HID — read-only, no `AXPress` |
 | Open a native file dialog | `upload --native` opens it with `doJavaScript` `el.click()` | same | JS-from-Apple-Events for this step; `upload --native` as a whole needs Accessibility for the steps after it | already non-HID |
-| **Choose a file in that dialog** | `Cmd+Shift+G` → `Cmd+V` → `Return` | no AX interface for it — see §4.1 | Accessibility | **disproven** — see §4.1 |
+| **Choose an arbitrary file in that dialog** | file URL clipboard → AX Paste → named Upload when needed | same, without Go-to-Folder | Accessibility | **proven mechanism** on owned hidden/special paths; CLI completion verification remains under acceptance — see §4.1 |
+| Choose an AX-exposed descendant from a confirmed ancestor | historical alternative; current native upload uses file URL Paste | Location menu → list mode → AXSelected/AXDisclosing → named Upload | Accessibility | **proven for the owned visible-tree case** (2026-09-14); not a generic path-replacement licence — see §4.1 |
 | **Name the save destination for a PDF** | same keystrokes, via shared `SafariBridge.fileDialogNavigationScript` | AXValue of filename field → AXConfirm → named Save AXPress | Accessibility | **disproven** for this candidate (2026-09-13): slashes become colons and output remains in the old directory; other AX routes remain open — see §4.2 |
 | Open the PDF export sheet | Unique File/檔案 → Export as PDF…/輸出為PDF⋯ menu item click | same | Accessibility | already non-HID — English and Traditional Chinese labels supported; Traditional Chinese exercised end to end on 2026-09-13; other locales fail explicitly |
 | Confirm a native dialog sheet (Open / Save / "Replace?") | Unique enabled named Open/Upload/Save button, including supported Traditional Chinese labels; PDF destination replacement uses verified atomic publication with `--overwrite`, never a native Replace action | AX button press, including buttons in the sheet’s split group | Accessibility; PDF path entry still needs `--allow-hid` | **already non-HID** — owned Upload/Save/Replace exercised on 2026-09-13; initial confirmation Return fallback removed (#107). Path navigation is a separate row |
@@ -145,10 +146,11 @@ Rows marked `—` need none of the three.
 
 The one place the privilege axis and the HID axis genuinely diverge is `upload`,
 and since #494 a flag decides it, not the permission: `--native` (or
-`--allow-hid`) takes the keystroke path and needs Accessibility, and without
-either flag `upload` takes the fully non-HID JS DataTransfer route, whatever is
-granted. Until then a granted Accessibility was enough to take the keyboard. See
-§3's note on why the deletion rule does not fire there.
+`--allow-hid`) takes the file dialog and needs Accessibility, and without either
+flag `upload` takes the JS DataTransfer route, whatever is granted. Since #101
+neither of the two presses a key. Only the native one opens a file dialog, brings
+Safari to the front and uses the clipboard for a while; the JS route ends at
+10 MB. See §3's note on why the deletion rule does not fire there.
 
 ### How this was measured
 
@@ -195,14 +197,14 @@ replacement, removes a working capability and replaces it with nothing.
 
 `disproven` withholds the licence — it does not close the question. The status
 records that one attempt failed, which is not the same as establishing that no
-non-HID path exists. §4.1 is `disproven` and still names an untried route.
+non-HID path exists. §4.1 records the failed visible-tree replacement and the later file URL Paste route that covered hidden paths and an unrelated starting directory.
 
 The rule has now been applied to native file confirmation (#107). On
 2026-09-13 the owned Upload, Save, and Replace fixtures established named AX
 button presses, so the initial-confirmation Return fallback was removed. That
 row is now `already non-HID`; the remaining Go-to-Folder keystrokes belong to
-the separate path-selection and destination rows. No other deletion follows
-from this measurement.
+PDF destination row. Upload path selection now has its own file URL evidence
+in §4.1; that evidence is separate from the #107 confirmation measurement.
 
 Initial confirmation searches the file sheet's direct buttons and split-group
 buttons for one enabled `Open`, `Upload`, `Save`, `打開`, `開啟`, `上傳`, or `儲存`
@@ -215,7 +217,7 @@ production upload reproduced its Return fallback before this correction.
 The file-dialog runner relays captured stderr on success, failure, and timeout
 as a terminal-escaped trace, bounded to 4096 rendered scalars with explicit
 truncation. It arrives **after subprocess completion**, records attempted
-actions rather than their success, and is separate from the keyboard-control
+actions rather than their success, and is separate from the applicable interference
 warning emitted before GUI interaction. Previously, successful subprocess
 stderr was discarded despite the AppleScript `log` statements.
 
@@ -272,7 +274,7 @@ alone:
   the other: a flag names the native one (#494). Announced: the daemon's `[daemon fallback: <reason>]`. Initial file-dialog confirmation is recorded through the bounded trace after
   subprocess completion; lookup and click errors have no Return fallback. `screenshot` choosing between the AX and the
   legacy window resolver (§5) remains an example without that route diagnostic.
-  The pre-GUI keyboard warning and the later mechanism trace serve different purposes.
+  The pre-GUI interference warning and the later mechanism trace serve different purposes.
   Until the inventory exists
   this document should not claim the repo mostly keeps the discipline; it claims
   only that the discipline is the right one.
@@ -283,7 +285,8 @@ alone:
   flag is a real gate it offers "dangerous" or "unavailable", and when a third
   option exists, making the user pick between the first two is a design failure
   rather than a safety feature. On `pdf` it is a gate: the command fails without
-  it. On `upload` it, or `--native`, is the gate for the file dialog (#494).
+  it. On `upload` it, or `--native`, is the gate for the file dialog (#494), which
+  still takes the front and the clipboard, although no key is pressed (#101).
 
 ### The one live case: why `upload` keeps both paths
 
@@ -301,7 +304,7 @@ command name. The rule has nothing to delete here.
 
 This is also why neither replaces the other by itself. A file over the limit is
 refused before anything is sent to Safari, and the error names `--native` and says
-that it brings Safari to the front and takes the keyboard. Going there without
+that it brings Safari to the front and uses the clipboard. Going there without
 being asked would take both from the person who is using them (#494).
 
 ### Where the rule does not reach
@@ -322,57 +325,113 @@ of historical curiosities.
 
 ## 4. Exceptions and open questions
 
-### 4.1 Choosing a file — the accessibility interface for it does not exist
+### 4.1 Choosing a file — file URL Paste and named Upload
 
-`upload --native` uses `Cmd+Shift+G` → `Cmd+V` → `Return`
-(`SafariBridge.swift`, `UploadCommand.swift`). This is **not** an oversight that
-the rule can simply retire.
+The current native upload implementation uses a file URL pasteboard item,
+AXPress on the unique Edit/Paste item, and a named Upload/Open button when the
+owned chooser remains open. It no longer emits Cmd+Shift+G, Cmd+V, Return, or
+mouse events. The native route still needs Accessibility, foreground ownership
+and a temporary clipboard change; non-HID does not mean non-interfering.
 
-Measured attempt: with the file dialog open, its accessibility tree contains
-exactly one `AXTextField` (offering `AXShowMenu` and `AXConfirm`). Writing the
-full path into it **succeeded** (the value read back correctly), `AXConfirm`
-**succeeded**, and pressing the Upload button **succeeded** — yet the page saw
-`input.files.length === 0` and the sheet stayed open.
+The menu and the buttons are found by their names, in English and Traditional
+Chinese. With Safari in another language the command says that it did not find
+them and stops; it has no keyboard to fall back to.
 
-**Measured 2026-08-07, and the hypothesis held — but it was not the whole story.**
-The sheet has exactly one `AXTextField`, and its description is *"搜尋文字欄位"* —
-the search box. So the earlier attempt did write a path successfully, into the
-wrong field, which is why the value read back correctly while the page saw
-nothing.
+**Mechanism evidence, 2026-09-17:** on macOS 27.0 (26A428), Safari 27.0
+(22625.1.29.11.27), owned fixtures exercised a hidden file in a hidden folder,
+and selection from a chooser whose Location value was read back as Macintosh
+HD. The latter also passed with Chinese characters, spaces and an apostrophe in
+the path. Page file count, full filename and nonce content matched. The chooser
+and owned window were cleaned up and the previous clipboard restored. See the
+[file URL evidence](https://github.com/PsychQuant/safari-browser/issues/101#issuecomment-5704705980).
 
-The deeper finding is that the file browser cannot be driven at all. Its
-structure is legible:
+Paste alone is not a completion signal: several cases reached the target
+folder but still needed the named Upload action. During Edit menu tracking,
+Safari AppleEvents can block. The implementation uses AX-only owner checks in
+that interval and explicitly cancels its own Edit menu once before resuming
+page checks. `AXSelected` was false and the menu object still existed both
+before and after Paste in the measured environment; those properties do not
+establish whether tracking ended.
 
-```
-AXBrowser                    actions: AXShowMenu   (no AXPress)
-  AXScrollArea × 4           one per column
-    AXList
-      AXGroup × N            one per entry — the value is the filename
-```
+The clipboard lease snapshots all readable items/types up to 64 MiB, refuses an
+incomplete snapshot, and restores only while its changeCount is still owned.
+Observed newer content is preserved and reported. Cooperating native uploads
+exclude each other with a per-process registry and a per-user advisory lock (the
+second one is refused, it does not wait), so one upload does not snapshot another's temporary file URL as original content.
+The operating system offers no cross-process compare-and-swap: arbitrary
+clipboard writers can still race the final check/write, and forced termination
+cannot guarantee restoration.
 
-Entries are *readable*: the walk returns `CLAUDE.md`, `photo.jpg`, and so on. But
+The script captures its native window ID, tab index, page nonce and original
+file input. It rejects ownership/focus changes, unrelated or nested sheets,
+ambiguous or disabled buttons, and expired deadlines without a keyboard
+fallback or replay. Completion requires a trusted change on the same input and
+matching selected-file metadata, and nothing else: the sheet, the focus and the
+clipboard only decide what may still be pressed and what an error says. The page
+is asked for about a second more before an error after the click is reported. Cancelling a chooser,
+and choosing the file that the input holds already, both send a trusted `cancel`
+event (tested with a real WebKit view), which ends the wait.
 
-- an entry has **no actions at all** — no `AXPress`, nothing;
-- an entry has **no `AXSelected`** attribute;
-- its `AXCustomActions` reads as `missing value`;
-- the enclosing `AXList` does expose `AXSelectedChildren`, and it is **not
-  writable** — the attempt aborts.
+While the Edit menu tracks, Safari does not answer an AppleEvent, so the window in
+front is compared by its title there, which was read just before. A page that
+changes its title in that moment stops the upload; the menu is closed all the same.
+A page that goes to another document as soon as it gets the file takes the receipt
+with it: the outcome is unknown, and the error says so.
 
-Selection lives on the list rather than on the entries, and the list will not
-accept one. So there is no accessibility interface for *choosing* a file, and
-`#101`'s proposed route — drive the browser to select the target directly — is
-not blocked by the nested sheet at all. It is blocked one level earlier.
+Known and not solved: `clearContents` drops the option of a password manager that
+keeps a copied secret on this Mac (`currentHostOnly`), so what is put back may be
+offered to other devices by Universal Clipboard. `pdf` does not take the lock of
+the uploads.
 
-That makes this row's `disproven` stronger than the label's definition. The
-status means "one attempt failed"; what was measured is that the interface an
-attempt would need is absent. Still not "impossible forever" — macOS can widen
-what it exposes — but a re-measurement should look for a *new* API rather than a
-better way to use the current one.
+The fixed waits that #171 is about, and what took their place: the 0.1 s after
+Paste is gone (the page and the panel are read at once); the wait for the panel
+and for the front looks every 0.05 to 0.1 s; a panel with nothing selected is
+looked at again after at most 0.1 s; all of them end with the one time limit.
 
-Tracked in **#101**, which now carries the measurement.
+**CLI acceptance remains in progress:** commit `a3f0383` completed four owned
+CLI uploads: column view, an 11 MiB file with an input-clearing handler, list
+view with input replacement, and icon view with a same-document URL update.
+All four verified filename, size, SHA-256, trusted event, clipboard restoration
+and owned-window cleanup. Their child traces include two native selected-path
+checks followed by named confirmation. These results do not accept later
+completion-receipt changes or replace cancellation/deadline verification.
 
-Note also that `UploadCommand` embeds the shared navigation fragment rather than
-calling it (#105), so a replacement changes one generator and two embeddings.
+The current completion observer holds a private one-time receipt and captured
+native getters. Its later query does not contain the receipt; native code
+accepts only an exact match. Direct page-state mutation or a fake `OK` cannot
+manufacture it without the observer recording matching metadata on a trusted
+event. This is not immutable browser-delivery evidence: an earlier capture
+listener can replace the genuine FileList before this observer runs. Native
+selected-path authorization remains independent. Prepatched page intrinsics
+are also outside isolated-world protection. Normal disposal removes the state
+and listeners; a captured timer provides best-effort cleanup if the page
+replaces the exposed state.
+
+Real WebKit tests confirm signed millisecond and exact whole-second timestamp
+representations, page consumption after delivery, captured getters, and the
+earlier-listener observation boundary. Current-receipt GUI acceptance and a
+comparable query benchmark remain pending. No overall speedup is claimed.
+
+Historical candidates remain useful negative evidence:
+
+| Candidate | Scoped result |
+|---|---|
+| Write a full path into the search field and AXConfirm | Did not select the requested file |
+| Column AXList `AXSelectedChildren`, or file `AXOpen` | Advertised capabilities returned -25205 in tested calls |
+| Column filename `AXConfirm` / `AXPress` | Acknowledgements did not prove selection; an A/B case uploaded the baseline |
+| List-row `AXSelected` and folder `AXDisclosing` | Complete visible-tree traversal worked; tested hidden entries were not exposed |
+| `AXReplaceRangeWithText` or browser focus setter | Did not establish a direct path-entry route |
+| Plain-text clipboard Paste | Became enabled, but controlled cases did not establish complete upload |
+
+These failures never proved that every non-HID route was impossible. Native
+file URL clipboard objects differ from path text. The earlier visible-tree
+measurement also lost selection when switching back to column view before
+Upload; the current route does not switch view modes. See the
+[list selection evidence](https://github.com/PsychQuant/safari-browser/issues/101#issuecomment-5655838750)
+and [visible-tree limits](https://github.com/PsychQuant/safari-browser/issues/101#issuecomment-5661369453).
+
+The PDF destination problem in §4.2 remains separate: selecting an existing
+file URL does not demonstrate naming a new PDF destination without HID.
 
 ### 4.2 Naming a PDF's save destination — direct filename-path candidate disproven
 
@@ -497,7 +556,7 @@ three disciplines map directly onto this file:
 | P02 discipline | Here |
 |---|---|
 | **Name the representation** | §2 records, per operation, which path is taken — "clicked the button" is not a complete statement |
-| **Document transitions** | `upload` reports its native/JS route at entry; the 10 MB JS limit is not a runtime fallback for a larger native upload. Initial Open/Save confirmation now records the unique named button; lookup and click errors do not send Return. File-dialog subprocess traces are escaped and bounded, then relayed on success, failure, or timeout after the subprocess finishes. This timing is separate from the pre-GUI keyboard warning. These examples do not establish a complete inventory of every command's fallback; see §3. |
+| **Document transitions** | `upload` reports its native/JS route at entry; the 10 MB JS limit is not a runtime fallback for a larger native upload. Initial Open/Save confirmation now records the unique named button; lookup and click errors do not send Return. File-dialog subprocess traces are escaped and bounded, then relayed on success, failure, or timeout after the subprocess finishes. This timing is separate from the warning before the GUI is used. These examples do not establish a complete inventory of every command's fallback; see §3. |
 | **Debug along the chain** | locating *which path* failed is half the diagnosis — #67 is precisely a failure localised to one path |
 
 ### What this repo adds on top of P02
@@ -523,7 +582,7 @@ representation. Execution paths are an instance of P02, not an extension of it.
 ## See also
 
 - [`openspec/specs/non-interference/spec.md`](../openspec/specs/non-interference/spec.md) — the principle this document expands along the execution-path axis
-- **#101** — choosing a file in the open panel: measured, and the AX interface a non-HID route would need is absent (blocks retiring `upload`'s keystrokes)
+- **#101** — file URL Paste prototypes have delivered hidden and special paths from an unrelated chooser directory; the implementation removes upload keystrokes, while full production CLI acceptance remains pending
 - **#102** — naming the save destination for a PDF: the direct filename-path candidate failed; other routes and isolated Print testing remain open. Note the export *invocation* is already non-HID; only the save panel needs a route
 - **#103** — `dialog list` / `dialog dismiss`: proven non-HID, no opt-in command yet
 - **#67** — stuck native file dialog; the failure family that lives on the HID path

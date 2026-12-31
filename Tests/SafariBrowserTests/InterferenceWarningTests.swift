@@ -1,263 +1,297 @@
+import AppKit
 import XCTest
 @testable import SafariBrowser
 
-/// #104 — `upload --native` takes the keyboard. Whoever gave the flag may not be the person at
-/// the keyboard, so the `non-interference` spec asks for a warning on stderr *before* the
-/// interference begins. (Since #494 the dialog never opens without the flag; `ForegroundTests`
-/// checks that.)
+/// #104, #101 — a native upload uses the clipboard and brings Safari to the front. Whoever gave the flag may not be the
+/// person at the Mac, so the `non-interference` spec asks for a warning on stderr *before* either happens. (Since #494
+/// the dialog never opens without the flag; `ForegroundTests` checks that.)
 ///
-/// An earlier version of this file asserted only on the warning's wording and
-/// on a routing predicate. That was too weak to be worth much: deleting the
-/// stderr write, sending it to stdout, moving it after the first keystroke, or
-/// simply not calling the predicate would all have left every assertion green.
-/// The Codex review of the first cut said so, and it was right.
-///
-/// A second review round found the first fix still too weak: it described the
-/// sequence as data and tested the description, so an interpreter that ignored
-/// the plan would have passed. The side effects are now injected, and these
-/// tests run the real `runNativeUploadEffects` and watch what it does.
-///
-/// **The boundary of what these tests can see.** Two earlier attempts at this
-/// note enumerated the gaps and were incomplete both times — and a list that
-/// looks exhaustive but isn't is worse than no list, because it invites the
-/// reader to stop checking. So this states the boundary instead of itemising
-/// what falls outside it:
-///
-/// > These tests execute `nativeUploadEffects` and `runNativeUploadEffects`
-/// > directly. **Nothing about how `UploadCommand.run()`
-/// > and `uploadViaNativeDialog` use them is tested at all** — not whether they
-/// > call these functions, not what they pass, not what they bind the closures
-/// > to, not what they do with the results.
-///
-/// (Since #353 `uploadViaNativeDialog` is `runNativeUpload`, with its outside
-/// dependencies as parameters, and `WindowLevelNativeDialogTests` runs it against
-/// a fake Safari. `UploadCommand.run()` itself is still not run by any test.)
-///
-/// Concretely, that means the production path could still filter `.warnOnStderr`
-/// out of the plan before handing it over, bind `warn` to stdout, build the plan
-/// from the wrong selector — and everything here would
-/// stay green. Closing that needs `run()` itself executed with every dependency
-/// injected, which is a larger seam than this issue warranted.
-///
-/// What *is* closed is the part that rots quietly once written: these three
-/// functions' own behavior, including that the interpreter reads the plan it is
-/// given rather than performing a fixed sequence.
+/// The steps are run by `UploadCommand.runNativeUpload`, which the command itself calls, against a private pasteboard.
+/// Safari is only the closure that stands for the worker: what the worker does there is not seen here.
+@MainActor
 final class InterferenceWarningTests: XCTestCase {
-
-    /// Records what the real interpreter did, in order.
-    private final class Recorder: @unchecked Sendable {
-        private(set) var events: [String] = []
-        func log(_ e: String) { events.append(e) }
+    private func fixture() throws -> (URL, NSPasteboard) {
+        let file = try NativeUploadRun.file()
+        let board = NSPasteboard(name: .init("idd-upload-test-" + UUID().uuidString))
+        board.setString("previous clipboard", forType: .string)
+        return (file, board)
     }
 
-    private let selector = "input[type=file]"
-    private let path = "/tmp/example.mp3"
-
-    private func effects(window: SafariBridge.ActingWindow? = nil) -> [UploadCommand.NativeUploadEffect] {
-        UploadCommand.nativeUploadEffects(selector: selector, path: path, window: window)
+    private func clean(_ file: URL, _ board: NSPasteboard) {
+        board.releaseGlobally()
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
-    // MARK: - Order: warned before anything interferes
-
-    /// The spec's condition is "before the interference begins", and interference
-    /// begins when the file chooser opens — not when the first keystroke lands.
-    /// A warning emitted between the dialog and the keystrokes would satisfy a
-    /// naive reading and still surprise the user with a dialog they never asked for.
-    func testWarningIsTheVeryFirstEffect() {
-        guard case .warnOnStderr(let text)? = effects().first else {
-            return XCTFail("the first effect must be the stderr warning; got \(effects())")
-        }
-        XCTAssertEqual(text, UploadCommand.keyboardControlWarning,
-                       "the warning emitted must be the pinned constant, not an ad-hoc string")
+    // spectra-scenario: non-interference / Warning before file dialog clipboard use / the order
+    func testTheWarningComesBeforeTheClipboardAndTheOneWorker() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        var events: [String] = []
+        let run = try await NativeUploadRun.of("input[type=file]", file: file, board: board, warned: { _ in
+            events.append("warn")
+            XCTAssertEqual(board.string(forType: .string), "previous clipboard", "the clipboard is as it was")
+        }, worker: { request in
+            events.append("worker")
+            XCTAssertEqual(board.readObjects(forClasses: [NSURL.self]) as? [URL], [URL(fileURLWithPath: request.path)])
+            XCTAssertEqual(board.changeCount, request.clipboardChangeCount)
+        })
+        XCTAssertNil(run.error)
+        XCTAssertEqual(run.warnings, [UploadCommand.nativeInterferenceWarning])
+        XCTAssertEqual(events, ["warn", "worker"])
+        XCTAssertEqual(board.string(forType: .string), "previous clipboard")
+        let script = try XCTUnwrap(run.requests.first).makeScript()
+        XCTAssertTrue(script.contains("input[type=file]"))
     }
 
-    func testDialogOpensAfterTheWarningAndKeystrokesAfterThat() {
-        let e = effects()
-        guard e.count == 3 else { return XCTFail("expected warn → open dialog → run script; got \(e)") }
-        guard case .warnOnStderr = e[0] else { return XCTFail("effect 0 must warn") }
-        guard case .openDialogByClickingFileInput = e[1] else {
-            return XCTFail("effect 1 must open the chooser — interference #1")
-        }
-        guard case .runCombinedScript = e[2] else {
-            return XCTFail("effect 2 must run the keystroke script — interference #2")
-        }
+    // spectra-scenario: file-upload / Native upload sends no keystroke / the script
+    func testTheScriptOfTheWorkerPressesNoKey() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let run = try await NativeUploadRun.of(file: file, board: board)
+        XCTAssertEqual(run.requests.count, 1)
+        let script = try XCTUnwrap(run.requests.first).makeScript()
+        for key in ["keystroke", "key code", "key down", "Go to Folder"] { XCTAssertFalse(script.contains(key), key) }
+        XCTAssertTrue(script.contains("AXPress"))
     }
 
-    /// #15: the keystroke flow must stay a single invocation. Two would let
-    /// another app steal focus in the gap.
-    func testExactlyOneScriptIsRun() {
-        let scripts = effects().filter { if case .runCombinedScript = $0 { return true }; return false }
-        XCTAssertEqual(scripts.count, 1, "splitting the script reintroduces the #15 focus race")
-    }
-
-    func testDialogIsOpenedByClickingRatherThanByKeystroke() {
-        guard case .openDialogByClickingFileInput(let sel, let js)? = effects().dropFirst().first else {
-            return XCTFail("expected the chooser to be opened by a click")
-        }
-        XCTAssertEqual(sel, selector)
-        XCTAssertTrue(js.contains("el.click()"),
-                      "the chooser is opened via JS, which is non-HID — only the navigation needs keystrokes")
-        XCTAssertTrue(js.contains("NOT_FOUND"), "must be able to report a missing input")
-    }
-
-    // MARK: - Content: what the spec requires the warning to say
-
-    /// Requirement item 1: "What type of interference will occur".
-    func testWarningNamesTheInterferenceType() {
-        let w = UploadCommand.keyboardControlWarning
-        XCTAssertTrue(w.localizedCaseInsensitiveContains("keyboard"), "got: \(w)")
-        XCTAssertTrue(w.localizedCaseInsensitiveContains("file dialog"), "got: \(w)")
-    }
-
-    /// Requirement item 2: "That the user's input devices will be temporarily
-    /// unavailable". A warning that only says "controlling keyboard" leaves the
-    /// user guessing whether their own typing is safe.
-    func testWarningTellsTheUserNotToType() {
-        XCTAssertTrue(
-            UploadCommand.keyboardControlWarning.localizedCaseInsensitiveContains("do not type"),
-            "got: \(UploadCommand.keyboardControlWarning)")
-    }
-
-    func testWarningTerminatesItsLine() {
-        // Not a spec requirement — a practical one. Unterminated stderr writes
-        // run into whatever is printed next.
-        XCTAssertTrue(UploadCommand.keyboardControlWarning.hasSuffix("\n"))
-    }
-
-    // MARK: - The real interpreter, not a description of it
-
-    func testInterpreterWarnsBeforeItInterferes() async throws {
-        let r = Recorder(), err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
+    func testTheWarningIsOnStderr() {
+        let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
         err.start()
-        do {
-            defer { XCTAssertTrue(err.stop().contains(UploadCommand.keyboardControlWarning), "it is on stderr") }
-            try await UploadCommand.runNativeUploadEffects(
-                effects(),
-                jsTarget: .frontWindow,
-                warn: { UploadCommand.warnOnStderr($0); r.log("warn") },
-                runJS: { _, _ in r.log("open-chooser"); return "OK" },
-                runScript: { _ in r.log("keystrokes") })
-        }
-        XCTAssertEqual(r.events, ["warn", "open-chooser", "keystrokes"],
-                       "the warning must precede BOTH interfering effects, not just the keystrokes")
+        UploadCommand.warnOnStderr(UploadCommand.nativeInterferenceWarning)
+        XCTAssertEqual(err.stop(), UploadCommand.nativeInterferenceWarning)
     }
 
-    func testInterpreterPassesThePinnedWarningText() async throws {
-        let r = Recorder()
-        try await UploadCommand.runNativeUploadEffects(
-            effects(),
-            jsTarget: .frontWindow,
-            warn: { r.log($0) },
-            runJS: { _, _ in "OK" },
-            runScript: { _ in })
-        XCTAssertEqual(r.events.first, UploadCommand.keyboardControlWarning)
+    func testTheWarningNamesTheInterference() {
+        let warning = UploadCommand.nativeInterferenceWarning.lowercased()
+        for word in ["file dialog", "clipboard", "front", "do not"] { XCTAssertTrue(warning.contains(word), "\(word): \(warning)") }
+        XCTAssertFalse(warning.contains("controlling keyboard"))
+        XCTAssertTrue(warning.hasSuffix("\n"))
     }
 
-    func testInterpreterRunsExactlyOneScript() async throws {
-        let r = Recorder()
-        try await UploadCommand.runNativeUploadEffects(
-            effects(),
-            jsTarget: .frontWindow,
-            warn: { _ in },
-            runJS: { _, _ in "OK" },
-            runScript: { _ in r.log("script") })
-        XCTAssertEqual(r.events.count, 1, "two invocations reintroduce the #15 focus race")
+    // spectra-scenario: file-upload / Native upload restores clipboard / after a failure
+    // spectra-scenario: file-upload / Worker completes or fails
+    func testAFailurePutsTheClipboardBackAndIsNotTriedAgain() async throws {
+        struct Failure: Error {}
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let run = try await NativeUploadRun.of(file: file, board: board, worker: { _ in throw Failure() })
+        XCTAssertTrue(run.error is Failure, String(describing: run.error))
+        XCTAssertEqual(run.requests.count, 1)
+        XCTAssertEqual(board.string(forType: .string), "previous clipboard")
     }
 
-    /// A missing file input must stop the flow — not fall through to keystrokes
-    /// aimed at a dialog that never opened. The error has to be the specific
-    /// one, carrying the selector: "it threw something" would also be satisfied
-    /// by an implementation that throws unconditionally.
-    func testInterpreterStopsWithElementNotFoundWhenTheFileInputIsMissing() async throws {
-        let r = Recorder()
-        do {
-            try await UploadCommand.runNativeUploadEffects(
-                [.openDialogByClickingFileInput(selector: "#chooser", js: "js"),
-                 .runCombinedScript("script")],
-                jsTarget: .frontWindow,
-                warn: { _ in },
-                runJS: { _, _ in "NOT_FOUND" },
-                runScript: { _ in r.log("keystrokes") })
-            XCTFail("expected elementNotFound")
-        } catch let e as SafariBrowserError {
-            guard case .elementNotFound(let sel) = e else {
-                return XCTFail("expected .elementNotFound, got \(e)")
+    // spectra-scenario: file-upload / Native upload restores clipboard / the person copied something meanwhile
+    func testWhatWasCopiedDuringTheUploadIsLeftAlone() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let run = try await NativeUploadRun.of(file: file, board: board, worker: { _ in
+            board.clearContents()
+            board.setString("new copy", forType: .string)
+            throw CancellationError()
+        })
+        XCTAssertTrue(run.error is CancellationError, String(describing: run.error))
+        XCTAssertEqual(board.string(forType: .string), "new copy")
+        XCTAssertEqual(run.warnings.count, 2)
+        XCTAssertTrue(run.warnings.last?.contains("was left alone") == true, "\(run.warnings)")
+    }
+
+    /// The file is looked at first: nothing is said and nothing in Safari or on the clipboard is touched.
+    func testAFileThatIsNotThereStopsBeforeEverything() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let command = try UploadCommand.parse(["--native", "#file", file.path])
+        try FileManager.default.removeItem(at: file)
+        let run = await NativeUploadRun.of(command, NativeUploadRun.plan(), file: file, board: board)
+        guard case SafariBrowserError.fileNotFound(file.path)? = run.error else { return XCTFail(String(describing: run.error)) }
+        XCTAssertEqual(run.requests, [])
+        XCTAssertEqual(run.warnings, [])
+        XCTAssertEqual(board.string(forType: .string), "previous clipboard")
+    }
+
+    /// System Events does not answer: no warning, no change of the clipboard, no worker.
+    func testSystemEventsIsAskedBeforeTheWarning() async throws {
+        struct Down: Error {}
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let count = board.changeCount
+        let run = await NativeUploadRun.of(try UploadCommand.parse(["--native", "#file", file.path]), NativeUploadRun.plan(),
+                                           file: file, board: board, prepare: { throw Down() })
+        XCTAssertTrue(run.error is Down)
+        XCTAssertEqual(run.warnings, [])
+        XCTAssertEqual(run.requests, [])
+        XCTAssertEqual(board.changeCount, count)
+    }
+
+    /// The command line of the worker holds the request, and the page could have put the marker there.
+    func testATimeoutWhoseCommandHoldsTheMarkerStaysATimeout() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let run = try await NativeUploadRun.of(timeout: 3, file: file, board: board, worker: { _ in
+            throw SafariBrowserError.processTimedOut(command: "osascript -e error SB_UPLOAD_INPUT_NOT_FOUND", seconds: 3)
+        })
+        // The script ends before the watchdog, so that it can clean up.
+        let left = try XCTUnwrap(run.requests.first?.deadlineUptime) - ProcessInfo.processInfo.systemUptime
+        XCTAssertLessThanOrEqual(left, 3 - 1.5)
+        guard case SafariBrowserError.processTimedOut("native file upload", 3)? = run.error else { return XCTFail(String(describing: run.error)) }
+        XCTAssertEqual(board.string(forType: .string), "previous clipboard")
+    }
+
+    // spectra-scenario: file-upload / Native upload with an element that is not there / only the answer of the script
+    func testOnlyTheScriptsOwnAnswerIsAMissingField() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        for (message, missing) in [("Error: execution error: SB_UPLOAD_INPUT_NOT_FOUND (-2700)", true),
+                                   ("syntax error near SB_UPLOAD_INPUT_NOT_FOUND", false),
+                                   ("Error: execution error: SB_UPLOAD_INPUT_NOT_FOUND (-2700) and more", false)] {
+            let run = try await NativeUploadRun.of(file: file, board: board, worker: { _ in throw SafariBrowserError.appleScriptFailed(message) })
+            switch run.error {
+            case SafariBrowserError.elementNotFound("#file")?: XCTAssertTrue(missing, message)
+            case SafariBrowserError.appleScriptFailed(message)?: XCTAssertFalse(missing, message)
+            default: XCTFail("\(message): \(String(describing: run.error))")
             }
-            XCTAssertEqual(sel, "#chooser", "the error must name the selector from the plan")
-            XCTAssertTrue(r.events.isEmpty, "no keystrokes after the chooser failed to open")
         }
     }
 
-    /// An error from a runner must propagate rather than be swallowed and the
-    /// remaining effects skipped silently.
-    func testInterpreterPropagatesRunnerFailures() async throws {
-        struct Boom: Error {}
-        do {
-            try await UploadCommand.runNativeUploadEffects(
-                [.runCombinedScript("s"), .warnOnStderr("unreachable")],
-                jsTarget: .frontWindow,
-                warn: { _ in XCTFail("must not continue past a failed script") },
-                runJS: { _, _ in "OK" },
-                runScript: { _ in throw Boom() })
-            XCTFail("expected the runner's error to propagate")
-        } catch is Boom {
-            // expected
+    /// The clipboard cannot be written any more: that is said, and the error of the upload keeps its kind.
+    // spectra-scenario: file-upload / Native upload restores clipboard / it cannot be put back
+    func testTheErrorOfTheUploadStaysWhenTheClipboardCannotBePutBack() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        var operations = try FileURLClipboard.Operations(pasteboard: board)
+        operations.writeItems = { _ in false }
+        let command = try UploadCommand.parse(["--native", "#file", file.path])
+        for (failure, isKept) in [(SafariBrowserError.processTimedOut(command: "worker", seconds: 60), { (error: any Error) in if case SafariBrowserError.processTimedOut = error { true } else { false } }),
+                                  (.appleScriptFailed("Error: execution error: SB_UPLOAD_INPUT_NOT_FOUND (-2700)"), { if case SafariBrowserError.elementNotFound = $0 { true } else { false } })] {
+            var said: [String] = []
+            // The run before this one left nothing to put back.
+            board.clearContents(); board.setString("previous clipboard", forType: .string)
+            do {
+                try await command.runNativeUpload(NativeUploadRun.plan(), file: NativeUploadFile(path: file.path), turn: .init(operations: operations),
+                                                  ensureLive: {}, runRequest: { _ in throw failure }, warn: { said.append($0) })
+                XCTFail("the upload fails")
+            } catch {
+                XCTAssertTrue(isKept(error), "\(error)")
+            }
+            XCTAssertEqual(said.filter { $0.contains("The clipboard could not be put back") }.count, 1, "\(said)")
+        }
+        // The page has the file: that is no failure, or it would be uploaded again.
+        board.clearContents(); board.setString("previous clipboard", forType: .string)
+        var said: [String] = []
+        try await command.runNativeUpload(NativeUploadRun.plan(), file: NativeUploadFile(path: file.path), turn: .init(operations: operations),
+                                          ensureLive: {}, runRequest: { _ in }, warn: { said.append($0) })
+        XCTAssertEqual(said.filter { $0.contains("The clipboard could not be put back") }.count, 1, "\(said)")
+    }
+
+    /// Nobody reads stderr any more: a line is lost, and the clipboard still goes back.
+    // spectra-scenario: file-upload / Native upload restores clipboard / nobody reads stderr any more
+    func testAReaderOfStderrThatIsGoneDoesNotCostTheClipboard() async throws {
+        func ignored() -> Bool { var now = sigaction(); sigaction(SIGPIPE, nil, &now); return unsafeBitCast(now.__sigaction_u.__sa_handler, to: Int.self) == 1 }
+        let before = signal(SIGPIPE, SIG_DFL)
+        defer { signal(SIGPIPE, before) }
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let held = LockedFlag(), first = LockedFlag()
+        let run = try await NativeUploadRun.of(file: file, board: board, prepare: { first.set(ignored()) }, worker: { _ in held.set(ignored()) })
+        XCTAssertNil(run.error)
+        XCTAssertTrue(held.value, "the signal would end the command while the clipboard holds the file")
+        XCTAssertTrue(first.value, "the first lines come before the clipboard is taken")
+        XCTAssertFalse(ignored(), "and afterwards it is as before")
+        // The write itself fails without ending the process.
+        let pipe = Pipe()
+        XCTAssertEqual(fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1), 0)
+        try pipe.fileHandleForReading.close()
+        StandardError.say("a line\n", on: pipe.fileHandleForWriting)
+    }
+
+    /// A selector that the worker would refuse is a usage error, before the clipboard is touched.
+    func testASelectorThatTheWorkerRefusesIsAUsageError() {
+        for selector in ["", String(repeating: "x", count: NativeUploadRequest.maximumSelectorBytes + 1)] {
+            XCTAssertThrowsError(try UploadCommand.parse(["--native", selector, "/tmp/f"]))
+        }
+        XCTAssertNoThrow(try UploadCommand.parse(["--native", String(repeating: "x", count: NativeUploadRequest.maximumSelectorBytes), "/tmp/f"]))
+    }
+
+    /// The turn is taken before anything else: the second of two uploads leaves the clipboard of the first alone.
+    // spectra-scenario: file-upload / Two native uploads at once
+    func testASecondUploadStopsBeforeItTouchesAnything() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let first = try FileURLClipboard(fileURL: file, pasteboard: board)
+        let run = try await NativeUploadRun.of(file: file, board: board)
+        guard case FileURLClipboard.ClipboardError.overlappingLease? = run.error else { return XCTFail(String(describing: run.error)) }
+        XCTAssertEqual(run.requests, [])
+        XCTAssertEqual(run.warnings, [])
+        XCTAssertEqual(board.changeCount, first.ownedChangeCount)
+        XCTAssertEqual(try first.restore(), .restored)
+        XCTAssertEqual(board.string(forType: .string), "previous clipboard")
+        // The command takes the turn before it asks Safari for anything.
+        let asked = WindowLevelFakeSafari()
+        let held = try FileURLClipboard.reserve(board)
+        defer { held.release() }
+        let name = board.name
+        let stopped: Bool = await UploadCommand.$fileDialog.withValue(.init(prepare: {}, run: { _ in XCTFail("no worker") }, pasteboard: { NSPasteboard(name: name) })) {
+            await WindowChoice.$isRequired.withValue(true) {
+                await asked.run(UploadCommand.self, ["--native", "#file", file.path]) is FileURLClipboard.ClipboardError
+            }
+        }
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(asked.scripts, [])
+    }
+
+    func testTheWindowAndTheTabReachTheScript() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let run = try await NativeUploadRun.of(file: file, board: board, plan: NativeUploadRun.plan(tab: 3))
+        let script = try XCTUnwrap(run.requests.first).makeScript()
+        XCTAssertTrue(script.contains("set uploadWindowID to 8128"))
+        XCTAssertTrue(script.contains("if uploadTabIndex is not 3"))
+        XCTAssertFalse(script.contains("my verifyUploadRequestedTarget()"), "a tab named by its position has no address to compare")
+    }
+
+    func testTheAddressOfATabThatWasFoundByItReachesTheWorker() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let constraint = try XCTUnwrap(NativeUploadTargetConstraint.from(
+            .urlMatch(.contains("a.example")),
+            resolved: .init(windowIndex: 1, tabIndexInWindow: nil, windowID: 8128, anchorTabIndex: 3, address: "https://a.example/upload#top"), firstMatch: false))
+        let run = try await NativeUploadRun.of(file: file, board: board, plan: NativeUploadRun.plan(tab: 3, constraint: constraint))
+        let request = try XCTUnwrap(run.requests.first)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        let carried = try XCTUnwrap(object["targetConstraint"] as? [String: Any])
+        XCTAssertEqual(carried["pattern"] as? String, "a.example")
+        XCTAssertEqual(carried["address"] as? String, "https://a.example/upload")
+        XCTAssertTrue(request.makeScript().contains("my verifyUploadRequestedTarget()"))
+    }
+
+    /// The path of the file is the one the file system leads to, a `..` behind a link included.
+    // spectra-scenario: file-upload / Native upload resolves symbolic links
+    func testThePathIsTheOneTheFileSystemLeadsTo() async throws {
+        let (file, board) = try fixture()
+        defer { clean(file, board) }
+        let directory = file.deletingLastPathComponent(), inner = directory.appendingPathComponent("real/inner")
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try Data("behind the link".utf8).write(to: directory.appendingPathComponent("real/a.txt"))
+        try Data("as it is written".utf8).write(to: directory.appendingPathComponent("a.txt"))
+        try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("link"), withDestinationURL: inner)
+        let given = try NativeUploadFile(path: directory.path + "/link/../a.txt")
+        XCTAssertTrue(given.url.path.hasSuffix("/real/a.txt"), given.url.path)
+        XCTAssertEqual(given.size, Int64("behind the link".utf8.count))
+        XCTAssertEqual(given.url.standardizedFileURL.path, given.url.path)
+        // A link to the file is the file: the page gets the name that the dialog shows.
+        try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("b.txt"), withDestinationURL: directory.appendingPathComponent("real/a.txt"))
+        XCTAssertEqual(try NativeUploadFile(path: directory.path + "/b.txt"), given)
+        // One regular file, and nothing else.
+        XCTAssertThrowsError(try NativeUploadFile(path: directory.path))
+        XCTAssertThrowsError(try NativeUploadFile(path: "/dev/null"))
+        XCTAssertThrowsError(try NativeUploadFile(path: directory.path + "/none")) {
+            guard case SafariBrowserError.fileNotFound = $0 else { return XCTFail("\($0)") }
         }
     }
+}
 
-    // MARK: - The interpreter reads the plan, rather than performing a fixed sequence
-
-    /// Without this, an interpreter that ignored its argument and hard-coded
-    /// warn → click → script would pass every other test in this file.
-    func testInterpreterForwardsThePlansOwnPayloads() async throws {
-        var warned: [String] = []
-        var jsCalls: [String] = []
-        var scripts: [String] = []
-        var targetWasWindow7 = false
-
-        try await UploadCommand.runNativeUploadEffects(
-            [.warnOnStderr("SENTINEL-WARN"),
-             .openDialogByClickingFileInput(selector: "SENTINEL-SEL", js: "SENTINEL-JS"),
-             .runCombinedScript("SENTINEL-SCRIPT")],
-            jsTarget: .windowIndex(7),
-            warn: { warned.append($0) },
-            runJS: { js, target in
-                jsCalls.append(js)
-                if case .windowIndex(7) = target { targetWasWindow7 = true }
-                return "OK"
-            },
-            runScript: { scripts.append($0) })
-
-        XCTAssertEqual(warned, ["SENTINEL-WARN"], "must emit the plan's text, not a constant of its own")
-        XCTAssertEqual(jsCalls, ["SENTINEL-JS"], "must run the plan's JS verbatim")
-        XCTAssertEqual(scripts, ["SENTINEL-SCRIPT"], "must run the plan's script verbatim")
-        XCTAssertTrue(targetWasWindow7, "must pass the caller's jsTarget through unchanged")
-    }
-
-    func testInterpreterFollowsThePlansOrderRatherThanAFixedOne() async throws {
-        let r = Recorder()
-        try await UploadCommand.runNativeUploadEffects(
-            [.runCombinedScript("s"), .warnOnStderr("w")],   // deliberately inverted
-            jsTarget: .frontWindow,
-            warn: { _ in r.log("warn") },
-            runJS: { _, _ in "OK" },
-            runScript: { _ in r.log("script") })
-        XCTAssertEqual(r.events, ["script", "warn"],
-                       "the order must come from the plan — a hard-coded sequence would give warn first")
-    }
-
-    func testInterpreterHonoursRepeatsAndDoesNothingOnAnEmptyPlan() async throws {
-        let r = Recorder()
-        try await UploadCommand.runNativeUploadEffects(
-            [], jsTarget: .frontWindow,
-            warn: { _ in r.log("warn") }, runJS: { _, _ in "OK" }, runScript: { _ in })
-        XCTAssertEqual(r.events, [], "an empty plan must do nothing")
-
-        let r2 = Recorder()
-        try await UploadCommand.runNativeUploadEffects(
-            [.warnOnStderr("a"), .warnOnStderr("b")],
-            jsTarget: .frontWindow,
-            warn: { r2.log($0) }, runJS: { _, _ in "OK" }, runScript: { _ in })
-        XCTAssertEqual(r2.events, ["a", "b"], "each effect must be interpreted, including repeats")
-    }
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool { lock.withLock { flag } }
+    func set(_ new: Bool) { lock.withLock { flag = new } }
 }

@@ -44,7 +44,7 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         return "set clip to \"mine\"\ntry\n\(script)\non error e\nlog \"failed \" & e\nend try\nlog \"at the end \" & clip"
     }
 
-    // spectra-scenario: file-upload / Clipboard preserved during upload / when it is put back
+    // spectra-scenario: pdf-export / PDF export uses clipboard for path / when it is put back
     func testTheClipboardIsBackBeforeTheFileIsConfirmedAndIsNotWrittenTwice() async throws {
         let pasted = "pasted /tmp/the file.txt", taken = FileDialogDiagnostics.clipboardTaken, back = FileDialogDiagnostics.clipboardBack
         for (what, script, said) in [
@@ -65,7 +65,7 @@ final class FileDialogDiagnosticsTests: XCTestCase {
     }
 
     /// The error of `osascript` is all that it wrote, so what the script says to this program would be in it.
-    // spectra-scenario: file-upload / Clipboard preserved during upload / when a step after that fails
+    // spectra-scenario: pdf-export / PDF export uses clipboard for path / when a step after that fails
     func testTheErrorOfAFailedScriptHasNothingAboutTheClipboard() async throws {
         let script = withoutADialog(confirm: "error \"no button\"").replacingOccurrences(of: "log \"failed \" & e", with: "error e")
         do {
@@ -77,7 +77,7 @@ final class FileDialogDiagnosticsTests: XCTestCase {
         }
     }
 
-    // spectra-scenario: file-upload / Clipboard preserved during upload / when the time is over
+    // spectra-scenario: pdf-export / PDF export uses clipboard for path / when the time is over
     func testAScriptThatIsStoppedWithThePathInTheClipboardIsSaid() async throws {
         let script = withoutADialog(panelCloses: false, confirm: "")
         for limit in Self.limits.dropFirst() {

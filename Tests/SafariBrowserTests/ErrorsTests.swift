@@ -535,7 +535,7 @@ final class ErrorsTests: XCTestCase {
         )
         // #20 F7: user-facing CLI names, not internal Swift function names.
         XCTAssertFalse(
-            description.contains("navigateFileDialog"),
+            description.contains("fileDialogNavigationScript"),
             "Should not leak internal Swift symbol names, got: \(description)"
         )
     }

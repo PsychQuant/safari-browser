@@ -669,15 +669,27 @@ safari-browser screenshot --full path  # full page
 safari-browser pdf --allow-hid [path]  # export as PDF; refuses an existing destination
 safari-browser pdf --allow-hid --overwrite page.pdf  # explicitly allow replacement
 safari-browser upload <sel> <file>     # through JavaScript (default; up to 10 MB, needs no permission)
-safari-browser upload --native <sel> <file>  # native file dialog, any size; brings Safari to the front and takes the keyboard
+safari-browser upload --native <sel> <file>  # native file dialog, any size; brings Safari to the front and uses the clipboard
 safari-browser upload --js "input[type=file]" file.pdf --frame "iframe[src*=picker]"  # a field inside a same-origin frame
 ```
 
-`upload` puts the file into the page through JavaScript, whatever permissions it has, so it takes neither the front nor the keyboard (#494). That way ends at 10 MB. `--native` (or `--allow-hid`) uses Safari's file dialog for a file of any size: it needs the Accessibility permission, brings Safari to the front and takes the keyboard, so an agent should ask the person first. `--js` is still accepted and names the default; together with `--native` or `--allow-hid` it is an error.
+`upload` puts the file into the page through JavaScript, whatever permissions it has, so it takes neither the front nor the keyboard (#494). That way ends at 10 MB. `--native` (or `--allow-hid`) uses Safari's file dialog for a file of any size: it needs the Accessibility permission, brings Safari to the front and uses the clipboard, so an agent should ask the person first. `--js` is still accepted and names the default; together with `--native` or `--allow-hid` it is an error.
 
 `--frame <css>` (only with `--js`) looks the file input up inside a frame of the page, for a picker that keeps its field in an iframe. The frame must be of the page's own origin, and each selector must match exactly one element; anything else is an error that names what was found, before the file is sent. One level only: a frame inside a frame is not reached. The file is made by the frame's own constructors, and `input` and `change` are sent; a page that takes the file and empties the field is not a failure. A line on stderr says which file was given to the field; look at the page to see what it did with it. The 10 MB limit of `--js` holds.
 
 `pdf` always requires `--allow-hid` (no JS alternative).
+
+`upload --native` presses no key (#101). It puts the URL of the file into the clipboard, clicks the file field, chooses Paste in Safari's Edit menu, and presses Open or Upload when the dialog stays open. Until the file is chosen, do not use Safari and do not copy anything.
+
+- **The clipboard** gets back what was in it when the upload has ended, also when it failed or ran out of time. When something else was copied meanwhile, that stays, and stderr says so. Contents of more than 64 MiB, or that cannot be read, are not touched: the upload stops first. When it cannot be put back, stderr says so. A command that is killed or ended with Ctrl-C stops the upload where it is and leaves the file in the clipboard, and macOS has no way to exclude another program that writes at the same moment.
+- **One at a time.** A second native upload of the same user stops at once, before it touches Safari.
+- **The window and the page** that were found at the start stay the target: a window that moved in the order of the windows is still the one, and a page that changed stops the upload before the file field is clicked.
+- **Before Open is pressed**, the command reads which file is selected in the dialog, in column, list and icon view. When it is another file, more than one, or cannot be read, nothing is pressed. While nothing is selected yet, it looks again until the time is over, and it never pastes or presses twice.
+- **Success** means that the page got a new `input` or `change` event with one file of that name, size and time. Before an error is reported, the page is asked for about a second more, so a file that arrived is a success also when you went to another application meanwhile. A page may empty or replace the field afterwards. When the dialog is cancelled, or the field holds that file already, the command fails at once and says so. When the page went to another address as soon as it got the file, the command cannot tell: it fails and says to look at the page before another try. A script of the page that ran earlier can change what the field shows, so this is no proof of the bytes that the page received.
+- **One regular file**, not a folder: a field with `webkitdirectory` is refused. The path is followed as the file system follows it, symbolic links and a `..` behind one included.
+- **Language.** The menu and the buttons are known in English and Traditional Chinese. With Safari in another language the upload stops and says what it did not find.
+
+It was tried on a real Safari on 2026-12-31 (macOS 27.4): with the dialog in the column, list and icon view, with a cancelled dialog, a timeout and a file of 20 MB. Three of the uploads stopped before the file was chosen and pressed nothing: two because the clipboard changed meanwhile, and of the third the message was not kept. Files below a folder with very many entries ran out of time (see `--timeout`). What was measured before is in [`docs/operation-paths.md`](docs/operation-paths.md) and [the readiness report](docs/native-readiness.md).
 
 `pdf --overwrite` is a separate opt-in for replacing a destination and still requires `--allow-hid`. Without it, an existing effective path is rejected before GUI interaction; a path created later is preserved by an atomic no-replace operation. A path without an extension receives `.pdf`; an explicit extension (including `.txt`) is kept. A successful command prints the actual published path with terminal control characters escaped.
 
@@ -685,7 +697,7 @@ Safari exports to a unique private staging `.pdf`. The command waits for the ori
 
 With `--overwrite`, publication replaces the destination directory entry. A leaf symlink to a regular file or a missing target is replaced without writing through to its target; directories, links to directories, and special files are refused. Existing regular-file permissions are retained, and a new file receives the staging PDF's permissions. Temporary content stays in private directories and is cleaned up on normal success, failure, or cancellation.
 
-PDF export opens the menu using English or Traditional Chinese labels; other menu languages fail explicitly without a Print fallback. Native upload and PDF export may confirm the initial Open/Save sheet for the path you supplied. Initial confirmation requires a unique enabled button named `Open`, `Upload`, `Save`, `打開`, `開啟`, `上傳`, or `儲存`, with frontmost and sheet checks. Missing, ambiguous, disabled, or unsupported-language buttons cause refusal; no Return fallback is sent. If the file chooser remains open after refusal, cancel it in Safari before retrying. The keyboard-control warning appears before GUI interaction. Captured confirmation diagnostics are returned afterwards as a terminal-escaped, bounded `file dialog trace:` on stderr, including on failure or timeout; they record attempted actions and do not prove the file operation succeeded.
+PDF export opens the menu using English or Traditional Chinese labels; other menu languages fail explicitly without a Print fallback. Native upload and PDF export may confirm the initial Open/Save sheet for the path you supplied. Initial confirmation requires a unique enabled button named `Open`, `Upload`, `Save`, `打開`, `開啟`, `上傳`, or `儲存`, with frontmost and sheet checks. Missing, ambiguous, disabled, or unsupported-language buttons cause refusal; no Return fallback is sent. If the file chooser remains open after refusal, cancel it in Safari before retrying. The applicable interference warning appears before GUI interaction (native dialog/focus/clipboard for upload; keyboard control for PDF). Captured confirmation diagnostics are returned afterwards as a terminal-escaped, bounded `file dialog trace:` on stderr, including on failure or timeout; they record attempted actions and do not prove the file operation succeeded.
 
 Which commands synthesise keyboard/mouse events, which reach Safari another way, and the rule for when a keystroke path may be deleted: [`docs/operation-paths.md`](docs/operation-paths.md). Note `--allow-hid` on `pdf` gates the *save-destination* keystrokes, not the export itself — that part is already keystroke-free.
 
@@ -888,7 +900,7 @@ cannot be predicted by the entry probe. Target-aware timeout paths recheck
 that window when both probe time and invocation allowance remain, and when it has no dialog, look at all
 windows once (#489). A dialog that is seen in the window of the target replaces the timeout as the error. The
 timeout stays, and a line names that dialog, when a daemon ran the command, for the navigation of `open`, and for the
-click of `upload --native`, which opens a dialog itself. For `js`, whose one check of that window was before the code
+worker of `upload --native`, whose click opens a dialog itself. For `js`, whose one check of that window was before the code
 ran, the timeout stays too, and the line names the window alone. A dialog in another window never replaces the error. Safari only renders a dialog in a window's
 *active* tab: an alert pending in a background tab freezes that tab's JavaScript
 without any dialog to find — `tab focus` the tab first (#131). Without the Accessibility grant the probe cannot run, and it
@@ -1428,20 +1440,22 @@ is still open but no longer has the tab the target named. With no
 targeting flag they act on the front window, and only with one window
 open (#287). One limit: once
 `pdf`'s save sheet or `upload`'s file dialog is on screen, a window that
-disappears stops the script with its own message ("no further keystroke
-was sent"), not with `No Safari document matches`.
+disappears stops the script with its own message, not with
+`No Safari document matches`.
 
 `pdf` and `upload --native` briefly **raise the resolved window to the
-front** before their System Events keystrokes. Keystrokes inherently
-target the front window, so the raise is part of the operation, not just
-identification. When the target is a background tab within that window,
+front** before they use its dialog. Keystrokes (`pdf`) and the menu of
+Safari (`upload`) go to the front window, so the raise is part of the
+operation, not just identification. When the target is a background tab within that window,
 they also switch to that tab first (`set current tab of window id W`) —
 a passively interfering side effect transitively authorized by
-`--native` / `--allow-hid` in the non-interference spec. Before every
-keystroke a native upload checks that the resolved window is still open
-and is Safari's front window, that it still shows the page the file
-dialog belongs to, and that Safari is the frontmost application; when
-any of these fails it stops and sends nothing further.
+`--native` / `--allow-hid` in the non-interference spec. Before it
+opens the menu and before it presses Open, a native upload checks that the
+resolved window is still open and is Safari's front window, that it still
+shows the page the file dialog belongs to, that Safari is the frontmost
+application and that the clipboard is still its own; when any of these
+fails it presses nothing further. While the menu is open Safari answers
+nothing, so there the window in front is known by its title.
 
 `close` raises nothing and switches no tab: it closes the tab it
 resolved, in one step, and a background tab closes without changing the
@@ -1451,8 +1465,8 @@ that position no longer satisfies the flag, or shows another page than
 the one that was found, the command fails with a "Target tab changed"
 error and does not look for the tab again. The error says what
 had been done by then: nothing, for `close`, `pdf` and `open`; for a
-native upload, whether its tab script had already run or the file
-input had already been clicked. With `--url` a page may write
+native upload, whether its tab script had already run; the file input was
+not clicked then. With `--url` a page may write
 something else behind the `#` of its address until the file dialog of
 `upload` or the export of `pdf` begins; from then on, and with
 `--first-match` or `--url-regex`, the whole address has to stay. Two tabs
@@ -1994,3 +2008,11 @@ process is still waiting, checks the query latency and one handler execution,
 then performs guarded recovery and owned-window cleanup. Exit 77 means no GUI
 acceptance was performed. The query itself never activates or dismisses; fixture
 setup and cleanup perform those explicit actions.
+
+Native upload acceptance uses owned localhost fixtures and requires an explicit quiet Safari session:
+
+```bash
+python3 Tests/native-upload-live.py --live-gui --binary .build/debug/safari-browser --profile 個人
+```
+
+With more than one Safari profile, name yours with `--profile`; without it, the test window opens in the profile of the window in front, which can be another person's. Without `--live-gui`, the harness exits 77 without opening Safari or reading the clipboard. It checks success, cancellation and a short deadline; a chooser that was never observed is a skipped acceptance case. Unknown cancellation or window cleanup is retained for inspection and is never retried automatically. Pure harness checks are part of `make test-all`.

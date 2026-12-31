@@ -671,7 +671,7 @@ final class URLTextTests: XCTestCase {
                 "self.url = url", "url: tab.url,", "for tab in window.tabs where matcher.matches(tab.url) {", "url: tab.url,",
                 "address: match.url", "for tab in window.tabs where matcher.matches(tab.url) {", "address: first.tab.url",
             ],
-            "Utilities/Errors.swift": [], "Commands/TabCommand.swift": [], "Commands/UploadCommand.swift": [],
+            "Utilities/Errors.swift": [], "Commands/TabCommand.swift": [],
             // The JSON of `tabs --json`, which the user asked for.
             "Commands/TabsCommand.swift": [#"["index": tab.index, "title": tab.title, "url": tab.url,"#],
         ]

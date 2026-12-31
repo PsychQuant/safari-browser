@@ -44,6 +44,8 @@
 
 ## System Events 檔案上傳
 
+> 這一段是最早的研究。#101 之後 `upload --native` 不送按鍵；現在的做法與實測見 `docs/operation-paths.md` 4.1。
+
 ### 前提
 
 - System Preferences → Privacy & Security → Accessibility → 允許 Terminal / Claude Code

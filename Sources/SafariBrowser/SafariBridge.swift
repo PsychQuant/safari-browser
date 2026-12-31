@@ -339,7 +339,7 @@ enum SafariBridge {
         let line = text + "\n"
         if let warnWriter { warnWriter(line) }
         else if let context = DaemonRequestContext.current { context.emit(line) }
-        else { FileHandle.standardError.write(Data(line.utf8)) }
+        else { StandardError.say(line) }
     }
 
     /// #354: the current position of the window whose id `pinWindowAtStart` read. A window that is gone is the
@@ -1100,10 +1100,25 @@ enum SafariBridge {
         if !named, let missing = try await noTabInFront() { throw missing }
     }
 
-    /// For a call that can itself open a dialog of Safari: `upload --native` clicks a file field. When a dialog is seen
-    /// after its timeout, it can be the one that was asked for. So it gets a line of its own, and the error stays the
-    /// timeout (#548).
-    @TaskLocal static var canOpenADialogOfSafari = false
+    /// What else is said of a dialog after a timeout, once the window itself was looked at (`after`).
+    private static func sayMoreOfDialogs(
+        _ key: BlockingDialogGate.WindowKey, after: BlockingDialogState, looksAtOtherWindows: Bool = true, warnWriter: ((String) -> Void)? = nil
+    ) {
+        let gate = BlockingDialogGate.shared
+        if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
+            emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
+        } else if looksAtOtherWindows, let line = gate.otherWindowLine(than: key, after: after) {
+            emitDiagnosticLine(line, warnWriter: warnWriter)
+        }
+    }
+
+    /// `upload --native` clicks a file field, which can itself open a dialog. The one that is seen after its time ran out
+    /// can be the one that was asked for: it gets a line of its own, also when the command named one before, and the error
+    /// stays the timeout (#548).
+    static func nameDialogAfterNativeUpload(windowID: Int) {
+        let key = BlockingDialogGate.WindowKey.id(windowID)
+        sayMoreOfDialogs(key, after: BlockingDialogGate.shared.check(key, forceRefresh: true, namesItAgain: true))
+    }
 
     /// Run an AppleScript against a target document, translating "not found"
     /// errors from `.urlContains` / `.windowIndex` / `.documentIndex` into
@@ -1123,18 +1138,12 @@ enum SafariBridge {
         sourceForm: Bool = false,
         windowLevel: Bool = false
     ) async throws -> String {
-        /// The lines about a dialog that can be the cause of a timeout.
         func explainTimeout(refusing: Bool) throws {
             guard let key = dialogKey else { return }
             let gate = BlockingDialogGate.shared
-            // Before a click that can open a dialog there was none, or it would have been refused: the one now is new.
-            let after = gate.check(key, forceRefresh: true, namesItAgain: canOpenADialogOfSafari)
-            if refusing, !canOpenADialogOfSafari { try gate.throwIfBlocked(key) }
-            if gate.dialogCannotBeRuledOutForLackOfAccessibility(after: after) {
-                emitDiagnosticLine(BlockingDialogWarning.possibleDialogLine(windowKey: key), warnWriter: warnWriter)
-            } else if looksAtOtherWindows, let line = gate.otherWindowLine(than: key, after: after) {
-                emitDiagnosticLine(line, warnWriter: warnWriter)
-            }
+            let after = gate.check(key, forceRefresh: true)
+            if refusing { try gate.throwIfBlocked(key) }
+            sayMoreOfDialogs(key, after: after, looksAtOtherWindows: looksAtOtherWindows, warnWriter: warnWriter)
         }
         do {
             // #353 + #363: a script that answers a list is read in AppleScript source form; its
@@ -5622,9 +5631,10 @@ enum SafariBridge {
         _ executable: String,
         _ arguments: [String],
         timeout: TimeInterval = SafariBridge.defaultProcessTimeout,
-        stderrWriter: (@Sendable (String) -> Void)? = nil
+        stderrWriter: (@Sendable (String) -> Void)? = nil,
+        importOwnTiming: Bool = false
     ) async throws -> String {
-        try await runProcessWithTimeout(executable, arguments, timeout: timeout, stderrWriter: stderrWriter)
+        try await runProcessWithTimeout(executable, arguments, timeout: timeout, stderrWriter: stderrWriter, importOwnTiming: importOwnTiming)
     }
 
     /// File-dialog logs are delivered after the subprocess finishes, including
@@ -5721,6 +5731,7 @@ enum SafariBridge {
         _ arguments: [String],
         timeout: TimeInterval,
         stderrWriter: (@Sendable (String) -> Void)? = nil,
+        importOwnTiming: Bool = false,
         input: Data? = nil
     ) async throws -> String {
         // #19 F1 + R2-F1' + R2-F1'': reject any timeout that can't survive the
@@ -5783,9 +5794,11 @@ enum SafariBridge {
         }
         await MCPInvocationContext.finishAuxiliary(watchdog)
 
-        if !errorData.isEmpty {
-            stderrWriter?(String(decoding: errorData, as: UTF8.self))
-        }
+        let rawErrors = String(decoding: errorData, as: UTF8.self)
+        let errors = importOwnTiming
+            ? PerformanceTrace.consumingOwnSummaryLines(from: rawErrors, processID: process.processIdentifier)
+            : rawErrors
+        if !errors.isEmpty { stderrWriter?(errors) }
 
         // Only report processTimedOut when the watchdog actually fired AND the
         // subprocess didn't exit cleanly. The extra terminationStatus check
@@ -5807,16 +5820,15 @@ enum SafariBridge {
         }
 
         if process.terminationStatus != 0 {
-            let errorMessage = String(data: errorData, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unknown error"
+            let errorMessage = importOwnTiming ? errors.trimmingCharacters(in: .whitespacesAndNewlines)
+                : (String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unknown error")
             // #73: name the process that actually failed. Every subprocess
             // failure used to render as "AppleScript error:", so a
             // `screencapture` that ran out of disk sent the reader looking at
             // Safari and Apple Events — the one place the fault could not be.
             // osascript keeps the original case: its message text is matched
-            // by UploadCommand.staleDialogGuidance and by the e2e harnesses,
-            // and those greps are the reason this is a split rather than a
-            // rename.
+            // by the callers and by the e2e harnesses, and those greps are the
+            // reason this is a split rather than a rename.
             if (executable as NSString).lastPathComponent == "osascript" {
                 throw SafariBrowserError.appleScriptFailed(errorMessage)
             }
@@ -5897,11 +5909,11 @@ enum SafariBridge {
         // Events. This violates the "don't interrupt unrelated automation"
         // spirit of the non-interference spec unless we explicitly name the
         // side effect, so the user at least sees what's happening.
-        FileHandle.standardError.write(Data("""
+        StandardError.say("""
             ⚠️  Restarting System Events. This will interrupt any other active
                System Events automation (Keyboard Maestro, Alfred, Shortcuts, etc.).
 
-            """.utf8))
+            """)
 
         // killall is best effort — if System Events is already dead, it will
         // exit non-zero and runShell will throw. We want to continue regardless.
@@ -5927,24 +5939,20 @@ enum SafariBridge {
         let waitingMessage = Task.detached {
             try? await Task.sleep(nanoseconds: 500_000_000)
             if Task.isCancelled { return }
-            FileHandle.standardError.write(
-                Data("⏳ Waiting for System Events...\n".utf8)
-            )
+            StandardError.say("⏳ Waiting for System Events...\n")
         }
         try await MCPInvocationContext.finishingAuxiliary(waitingMessage) {
             do {
                 try await probeSystemEvents()
                 return
             } catch {
-                FileHandle.standardError.write(
-                    Data("⚠️  System Events not responding, attempting restart...\n".utf8)
-                )
+                StandardError.say("⚠️  System Events not responding, attempting restart...\n")
             }
 
             // #20 F6: restartSystemEvents now throws, so the underlying error is
             // propagated directly. No redundant third probe.
             try await restartSystemEvents()
-            FileHandle.standardError.write(Data("✓ System Events recovered\n".utf8))
+            StandardError.say("✓ System Events recovered\n")
         }
     }
 
@@ -5969,12 +5977,10 @@ enum SafariBridge {
     /// file dialog sheet already open on `front window`. It defines its own
     /// `maxWait`, so a caller that also needs one may set its own beforehand.
     ///
-    /// `ownerGuard` (#353) is a statement placed where `pdf` checks its owner: before each keystroke, in each
-    /// wait, and before the confirmation. `upload` passes its front-window check when it acts on a window id;
-    /// with `pdfSave` the two PDF lines are used and the argument is ignored. Without either the fragment is
-    /// the text sent before #353.
-    static func fileDialogNavigationScript(path: String, pdfSave: Bool = false, ownerGuard: String = "") -> String {
-        let pdfGuard = pdfSave ? "my verifyPDFOwner(pdfWindowID, pdfPageURL)\nmy checkPDFDeadline(pdfEndTime)" : ownerGuard
+    /// With `pdfSave` the owner and the deadline of the PDF are checked before each keystroke, in each wait, and
+    /// before the confirmation. A native upload no longer types: its dialog is `NativeUploadScript` (#101).
+    static func fileDialogNavigationScript(path: String, pdfSave: Bool = false) -> String {
+        let pdfGuard = pdfSave ? "my verifyPDFOwner(pdfWindowID, pdfPageURL)\nmy checkPDFDeadline(pdfEndTime)" : ""
         let saveNameGuard = pdfSave ? """
         set expectedSaveFields to {}
         repeat with panelGroup in splitter groups of sheet 1 of front window
@@ -6092,54 +6098,6 @@ enum SafariBridge {
         """
     }
 
-    /// The complete script `navigateFileDialog` runs. Pure, so the sharing
-    /// invariant with `UploadCommand` is testable without a Safari.
-    static func fileDialogNavigationOuterScript(path: String) -> String {
-        """
-        tell application "Safari" to activate
-        tell application "System Events"
-            tell process "Safari"
-                -- Verify Safari is frontmost before sending any keystrokes
-                if not frontmost then
-                    error "Safari is not frontmost — aborting to avoid sending keystrokes to wrong application"
-                end if
-
-        \(fileDialogNavigationScript(path: path))
-            end tell
-        end tell
-        """
-    }
-
-    /// Navigate a macOS file dialog using System Events.
-    /// Uses clipboard paste (Cmd+V) for path input instead of keystroke.
-    /// Saves and restores the user's clipboard content.
-    /// Requires: a file dialog sheet to be already open on Safari's front window.
-    ///
-    /// Compatibility entry point. PDF and upload embed the same navigation
-    /// fragment in their own combined scripts to retain a single invocation.
-    ///
-    /// `runner` exists so a test can observe the invocation this actually makes
-    /// — how many, and with what. Asserting on `fileDialogNavigationOuterScript`
-    /// alone would not notice this function drifting back to a private copy of
-    /// the script while the generator stayed behind for the tests to pass.
-    static func navigateFileDialog(
-        path: String,
-        runner: ((String, [String]) async throws -> Void)? = nil
-    ) async throws {
-        // #20: probe/restart System Events before touching the keyboard. Same
-        // rationale as `UploadCommand.runNativeUpload`.
-        if runner == nil {
-            try await ensureSystemEventsLive()
-        }
-
-        let args = ["-e", fileDialogNavigationOuterScript(path: path)]
-        if let runner {
-            try await runner("/usr/bin/osascript", args)
-        } else {
-            try await runFileDialogScript(fileDialogNavigationOuterScript(path: path))
-        }
-    }
-
     // MARK: - AppleScript Runner
 
     /// The limit that the caller of `runAppleScript` or `runAppleScriptSourceForm` set, for a runner that is asked in place
@@ -6176,7 +6134,7 @@ enum SafariBridge {
                 )
             },
             warnWriter: { msg in
-                FileHandle.standardError.write(Data(msg.utf8))
+                StandardError.say(msg)
             }
         )
     }
@@ -6227,7 +6185,7 @@ enum SafariBridge {
                 )
             },
             warnWriter: warnWriter ?? { msg in
-                FileHandle.standardError.write(Data(msg.utf8))
+                StandardError.say(msg)
             }
         )
     }
