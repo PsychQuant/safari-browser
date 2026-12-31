@@ -46,6 +46,11 @@ struct WindowDialogObservation: Sendable {
     struct SeenDialog: Sendable, Equatable { let windowID: Int, dialog: SafariBridge.BlockingDialog; var isWindow = false }
     /// The windows of which something could not be read, as far as their ids are known (#386).
     let unreadWindowIDs: [Int]
+    /// #600: the windows that are a dialog themselves, as the question whether to leave a page is. Only those that were read
+    /// whole: of a page window that could not be, the part that was read can look like one.
+    var dialogWindowIDs: [Int] {
+        seenDialogs.filter { $0.isWindow && !unreadWindowIDs.contains($0.windowID) && !$0.dialog.buttons.isEmpty }.map(\.windowID)
+    }
     /// Whether windows were looked at but not all of them could be read.
     var isIncomplete: Bool { reason == "incomplete" }
     /// Whether every window could be read, and this one is not among them: Accessibility does not list it (#553).

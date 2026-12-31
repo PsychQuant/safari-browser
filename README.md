@@ -772,6 +772,12 @@ windows cannot be looked at whole, the inspection is incomplete. There is no
 `--url`: Safari exposes the dialog of the tab that a window shows, so `--url`
 could name one tab and find the dialog of another.
 
+While a page asks whether to leave it, Safari shows the question as a window of
+its own, and the window of the page cannot be read. The inspection of that
+window then fails and names the other one by its ID, with the command that reads
+it. Safari does not list it for any profile, so with a preferred profile that
+command begins with `SAFARI_BROWSER_PROFILE=`, and `dialog dismiss` has to as well.
+
 When several dialogs are found, their text is shown only if you said where to
 look, with one of these options or with `--expect-window-id`: without them they
 can belong to windows of any profile.

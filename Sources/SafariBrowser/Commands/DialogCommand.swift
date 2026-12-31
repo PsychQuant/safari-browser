@@ -96,6 +96,11 @@ struct DialogListCommand: AsyncParsableCommand {
         + "If one is visible, stop automation and handle it manually. "
         + "Do not repeat the page action."
 
+    /// Of a look at all windows, after the ones that were asked for could not be read.
+    static func reportDialogWindow(_ observation: WindowDialogObservation) {
+        if let line = BlockingDialogWarning.ownWindowLine(observation) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
+    }
+
     static func reportVisibilityLimit() {
         FileHandle.standardError.write(Data((undetectedDialogGuidance + "\n").utf8))
     }
@@ -113,6 +118,7 @@ struct DialogListCommand: AsyncParsableCommand {
             let look = SafariBridge.observeBlockingDialogs(windowIDs: scope?.windowIDs, sharingTime: true)
             let seen = look.seenDialogs.count >= observation.seenDialogs.count ? look.seenDialogs : observation.seenDialogs
             if !seen.isEmpty { print(Self.describe(seen: seen, scope: scope)) }
+            if scope != nil { Self.reportDialogWindow(SafariBridge.observeBlockingDialogs(sharingTime: true)) }
             throw SafariBrowserError.dialogInspectionIncomplete(unread: look.unreadWindowIDs.isEmpty ? observation.unreadWindowIDs : look.unreadWindowIDs)
         }
         print(try Self.output(for: scan, scope: scope, windowID: observation.singleDialogWindowID))
@@ -309,7 +315,8 @@ struct DialogDismissCommand: AsyncParsableCommand {
             inspect: { SafariBridge.observeBlockingDialogs(windowIDs: $0?.windowIDs) },
             press: { expectedID, scope, decide in
                 SafariBridge.pressDialogButton(expectedWindowID: expectedID, windowIDs: scope?.windowIDs, deciding: decide)
-            })
+            },
+            lookEverywhere: { SafariBridge.observeBlockingDialogs(sharingTime: true) })
     }
 
     /// The same scope is used for observation, synchronous re-read/press and
@@ -317,12 +324,14 @@ struct DialogDismissCommand: AsyncParsableCommand {
     func execute(
         in scope: DialogScope?,
         inspect: (DialogScope?) -> WindowDialogObservation,
-        press: (Int, DialogScope?, (SafariBridge.BlockingDialog) -> SafariBridge.DialogButton?) -> SafariBridge.DialogPressOutcome
+        press: (Int, DialogScope?, (SafariBridge.BlockingDialog) -> SafariBridge.DialogButton?) -> SafariBridge.DialogPressOutcome,
+        lookEverywhere: (() -> WindowDialogObservation)? = nil
     ) throws {
         let observation = inspect(scope)
         let dialog: SafariBridge.BlockingDialog
         switch observation.scanResult {
         case .inspectionIncomplete:
+            if scope != nil, let lookEverywhere { DialogListCommand.reportDialogWindow(lookEverywhere()) }
             throw SafariBrowserError.dialogInspectionIncomplete(unread: observation.unreadWindowIDs)
         case .sessionLocked:
             throw SafariBrowserError.guiSessionLocked
@@ -392,6 +401,11 @@ struct DialogDismissCommand: AsyncParsableCommand {
                 // Several windows can be in it, so the window named above does not say what was looked at.
                 func sayScope() { if let scope { print("inspection scope: \(scope.label)") } }
                 switch after.scanResult {
+                case .inspectionIncomplete where scope != nil && inspect(nil).misses(observedWindowID):
+                    // The dialog was a window of its own (#600).
+                    sayScope()
+                    print("pressed; the window of the dialog is gone")
+                    DialogListCommand.reportVisibilityLimit()
                 case .inspectionIncomplete:
                     sayScope()
                     print("pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.")
