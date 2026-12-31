@@ -315,27 +315,37 @@ final class DaemonGoneClientTests: XCTestCase {
 
     // spectra-scenario: script-exec / The client of the request goes away / a step of two scripts
     func testAStepSendsNoFurtherScriptWhenTheClientClosed() async throws {
-        let mark = FileManager.default.temporaryDirectory.appendingPathComponent("gone-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: mark) }
+        let directory = URL(fileURLWithPath: "/tmp/gone-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let mark = directory.appendingPathComponent("second")
         let cache = await MainActor.run { PreCompiledScripts.CompileCache() }, finished = Finished()
-        let entered = expectation(description: "the step begins")
+        // Close the socket while the *first* AppleScript is in flight. Its shell process
+        // signals entry and waits for the test, independently of GUI timers and scheduling.
+        let entered = mark.appendingPathExtension("entered")
+        let resume = mark.appendingPathExtension("resume")
+        let firstScript = """
+            do shell script "touch '\(entered.path)' || exit 1; i=0; while [ ! -f '\(resume.path)' ]; do i=$((i+1)); [ $i -lt 500 ] || exit 1; /bin/sleep 0.05; done"
+            return 5
+            """
         try await withServer { server, path in
             await server.register("fixture.step") { _ in
-                entered.fulfill()
                 do {
-                    let first = try await cache.execute(source: "do shell script \"/bin/sleep 1\"\nreturn 5")
+                    let first = try await cache.execute(source: firstScript)
                     finished.set("first \(first.int32Value)")
                     _ = try await cache.execute(source: "do shell script \"touch \(mark.path)\"")
                     finished.set("both")
                 } catch is CancellationError { finished.set((finished.how ?? "none") + ", cancelled") }
+                catch { finished.set("error: \(error)") }
                 return Data("{}".utf8)
             }
             let client = try TestUnixSocket.connect(path: path)
             try TestUnixSocket.writeLine(fd: client, line: #"{"method":"fixture.step","params":{},"requestId":1}"#)
-            await fulfillment(of: [entered], timeout: 30)
-            try await Task.sleep(for: .milliseconds(300))
+            let started = await eventually { FileManager.default.fileExists(atPath: entered.path) || finished.how != nil }
             close(client)
-            let ended = await eventually { finished.how?.hasSuffix("cancelled") == true || finished.how == "both" }
+            try Data().write(to: resume)
+            XCTAssertTrue(started && FileManager.default.fileExists(atPath: entered.path), "first script never entered")
+            let ended = await eventually { finished.how != nil && finished.how != "first 5" }
             XCTAssertTrue(ended)
             XCTAssertEqual(finished.how, "first 5, cancelled", "the script that runs in Safari ends; the next one is not sent")
             XCTAssertFalse(FileManager.default.fileExists(atPath: mark.path))
