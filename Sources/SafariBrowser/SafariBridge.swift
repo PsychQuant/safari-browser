@@ -1771,8 +1771,23 @@ enum SafariBridge {
         return TabPlace(answer: answer)
     }
 
+    /// Two windows that are new say nothing about which one is ours: the person may have opened the other. The window that
+    /// was in front stays where it is when it is closed by now, or minimized: `set index` would bring that one back (#509).
     static func openURLInNewWindowScript(_ url: String, foreground: Bool) -> String {
-        """
+        let putBack = """
+            if _front is not 0 then
+                    try
+                        if miniaturized of window id _front then
+                            set _left to ",front"
+                        else
+                            set index of window id _front to 1
+                        end if
+                    on error
+                        set _left to ",front"
+                    end try
+                end if
+            """
+        return """
         tell application "Safari"
             set _before to id of every window
             set _front to 0
@@ -1787,11 +1802,16 @@ enum SafariBridge {
             end if
             make new document with properties {URL:"\(url.escapedForAppleScript)"}
             set _new to 0
+            set _made to 0
             repeat with _w in (get id of every window)
                 set _id to contents of _w
-                if _id is not missing value and _before does not contain _id then set _new to _id
+                if _id is not missing value and _before does not contain _id then
+                    set _new to _id
+                    set _made to _made + 1
+                end if
             end repeat
-            \(foreground ? "activate" : "if _front is not 0 then set index of window id _front to 1")
+            if _made > 1 then set _new to 0
+            \(foreground ? "activate" : putBack)
             return (_new as text) & ",1" & _left
         end tell
         """

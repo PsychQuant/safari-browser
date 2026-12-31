@@ -148,10 +148,13 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
     /// The script itself runs here, with what it asks of Safari filled in: it answers with the window that was not there
     /// before, wherever that one is in the list, and never with the person's.
     func testTheWindowThatIsPrintedIsTheNewOne() throws {
-        for (before, front, after, answer) in [("{101, 202}", "101", "{300, 101, 202}", "300,1"), ("{101, 202}", "101", "{101, 202, 300}", "300,1"),
-                                               ("{}", "", "{300}", "300,1,front"),
-                                               ("{101, missing value}", "missing value", "{300, 101, missing value}", "300,1,left"),
-                                               ("{101}", "101", "{missing value, 101}", "0,1"), ("{}", "101", "{300}", "300,1")] {
+        // `state` is the window that was in front, after the new one was made: how it answers, and whether it is put back.
+        for (before, front, after, answer, state) in [("{101, 202}", "101", "{300, 101, 202}", "300,1", "false"), ("{101, 202}", "101", "{101, 202, 300}", "300,1", "false"),
+                                               ("{}", "", "{300}", "300,1,front", "false"),
+                                               ("{101, 202}", "101", "{300, 101, 202}", "300,1,front", "true"), ("{101, 202}", "101", "{300, 202}", "300,1,front", "gone"),
+                                               ("{101}", "101", "{301, 300, 101}", "0,1", "false"),
+                                               ("{101, missing value}", "missing value", "{300, 101, missing value}", "300,1,left", "false"),
+                                               ("{101}", "101", "{missing value, 101}", "0,1", "false"), ("{}", "101", "{300}", "300,1", "false")] {
             var lines = SafariBridge.openURLInNewWindowScript(Self.page, foreground: false).components(separatedBy: "\n")
             XCTAssertEqual(lines.filter { $0.contains("id of every window") }.count, 2)
             lines = lines.map { line in
@@ -160,28 +163,41 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
                     .replacingOccurrences(of: "id of front window", with: front.isEmpty ? "0" : front)   // not read then
             }
             lines.removeAll { $0.contains("tell application") || $0 == "end tell" || $0.contains("make new document") }
-            lines = lines.map { $0.replacingOccurrences(of: "set index of window id _front to 1", with: "_front as integer") }
+            lines = lines.map {
+                $0.replacingOccurrences(of: "set index of window id _front to 1", with: state == "gone" ? "error number -1728" : "set _raised to _raised & _front")
+                    .replacingOccurrences(of: "miniaturized of window id _front", with: state == "true" ? "true" : "false")
+                    .replacingOccurrences(of: "return (_new", with: "return _raised & \"|\" & (_new")
+            }
+            lines.insert("set _raised to \"\"", at: 0)
+            let raised = front == "101" && state == "false" ? "101" : ""
             let script = lines.joined(separator: "\n")
             var error: NSDictionary?
             let result = NSAppleScript(source: script)?.executeAndReturnError(&error).stringValue
             XCTAssertNil(error, "\(before) \(after): \(String(describing: error))\n\(script)")
-            XCTAssertEqual(result, answer, "\(before) \(after)")
+            XCTAssertEqual(result, raised + "|" + answer, "\(before) \(after) \(state)")
         }
     }
 
     /// #509: without `get`, a loop over what Safari says goes over references to its items, and Safari cannot read those:
     /// the window was made, and then the command failed with -1700. The test above puts a list there, which a loop can take.
     func testALoopOverWhatSafariSaysGetsItFirst() throws {
-        let loop = try NSRegularExpression(pattern: #"repeat with \w+ in \((?!get )[^)]*\bevery\b"#)
+        // A loop over a property (`id of …`, `URL of …`) of windows, tabs or documents. A loop over the elements themselves can be taken.
+        let loop = try NSRegularExpression(pattern: #"repeat with \w+ in \(?\s*(?:id|name|URL|index|bounds|miniaturized)s? of [^\n]*\b(?:every (?:window|tab|document)|windows|tabs|documents)\b"#)
+        func isFound(_ text: String) -> Bool { loop.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
-        var seen = 0
+        var read = 0
         for case let file as URL in try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)) where file.pathExtension == "swift" {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            seen += text.components(separatedBy: "in (get id of every window)").count - 1
-            XCTAssertNil(loop.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), file.lastPathComponent)
+            read += 1
+            XCTAssertFalse(isFound(try String(contentsOf: file, encoding: .utf8)), file.lastPathComponent)
         }
-        XCTAssertEqual(seen, 2, "the loops of `open --new-window` and of the count of the windows")
-        XCTAssertNotNil(loop.firstMatch(in: "repeat with _w in (id of every window)", range: NSRange(location: 0, length: 38)))
+        XCTAssertGreaterThan(read, 50)
+        for script in [SafariBridge.openURLInNewWindowScript(Self.page, foreground: false), WindowChoice.idsScript] {
+            XCTAssertTrue(script.contains("in (get id of every window)"), script)
+        }
+        for wrong in ["(id of every window)", "id of every window", "(id of windows)", "(URL of tabs of window 1)", "(name of every tab of window 1)"] {
+            XCTAssertTrue(isFound("repeat with _w in " + wrong), wrong)
+        }
+        for right in ["(get id of every window)", "_ids", "every window", "(splitter groups of _w)"] { XCTAssertFalse(isFound("repeat with _w in " + right), right) }
     }
 
     // spectra-scenario: non-interference / A page is opened behind what the person is looking at / the new page is the one in front
