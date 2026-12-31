@@ -48,18 +48,18 @@ enum BlockingDialogWarning {
     /// The same for a window that is a dialog itself (#600). Safari does not say which profile it belongs to, so it is not
     /// found among the windows of the preferred one: the command has to be run without that.
     static func listCommand(ofDialogWindow id: Int) -> String {
-        (PreferredProfile.current == nil ? "" : "\(PreferredProfile.key)= ") + listCommand(.id(id))
+        (PreferredProfile.current == nil && !PreferredProfile.isSwitchedOff ? "" : PreferredProfile.withoutIt) + listCommand(.id(id))
     }
 
     /// #600: the window that was asked for could not be read, and a dialog stands in a window of its own. Its id only: it can
     /// be about a page of another profile. Nil when there is none.
-    static func ownWindowLine(_ observation: WindowDialogObservation) -> String? {
-        let ids = observation.dialogWindowIDs
+    /// One of the scope is left out: that it could not be read is what was said already.
+    static func ownWindowLine(_ observation: WindowDialogObservation, besides scope: Set<Int>, afterPress: Bool = false) -> String? {
+        let ids = observation.dialogWindowIDs.filter { !scope.contains($0) }
         guard let first = ids.first else { return nil }
         return "⚠ Safari shows a dialog as a window of its own, " + ids.map { "window id \($0)" }.joined(separator: " and ")
             + ". The question whether to leave a page is shown so, and the window of that page cannot be read then."
-            + " Which window it belongs to is not known. Nothing was pressed. Read it with: \(listCommand(ofDialogWindow: first))"
-            + (PreferredProfile.current == nil ? "" : " (and begin `dialog dismiss` in the same way)")
+            + " Which window it belongs to is not known. Nothing \(afterPress ? "else " : "")was pressed. Read it, without --profile, with: \(listCommand(ofDialogWindow: first))"
     }
 
     static func probeUnavailableLine() -> String {

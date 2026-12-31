@@ -118,7 +118,7 @@ final class IncompleteDialogListingTests: XCTestCase {
     // spectra-scenario: scoped-dialog-inspection / The question stands in a window of its own / both commands point at it
     func testAQuestionInAWindowOfItsOwnIsPointedAt() async throws {
         let line = "⚠ Safari shows a dialog as a window of its own, window id 77. The question whether to leave a page is shown so, and the window of that page cannot be read then. "
-            + "Which window it belongs to is not known. Nothing was pressed. Read it with: "
+            + "Which window it belongs to is not known. Nothing was pressed. Read it, without --profile, with: "
         for (profile, command) in [(nil, "safari-browser dialog list --window-id 77"), ("Work", "SAFARI_BROWSER_PROFILE= safari-browser dialog list --window-id 77")] as [(String?, String)] {
             for run in [{ try await self.report(in: .window(99), self.questionInItsOwnWindow) }, { try await self.report(in: .init(windowIDs: [99, 88], label: "x"), self.questionInItsOwnWindow) }]
                 + (profile == nil ? [{ try await self.dismiss(["--window-id", "99", "--button", "Leave"], self.questionInItsOwnWindow) }] : []) {
@@ -126,12 +126,25 @@ final class IncompleteDialogListingTests: XCTestCase {
                 for _ in 0..<20 where !errors.contains("window id 77") {   // a busy machine can use up the share of a window
                     errors = try await captured(STDERR_FILENO) { ran = try await self.withPreferred(profile, run) }
                 }
-                XCTAssertTrue(errors.hasPrefix(line + command), errors)
+                XCTAssertEqual(errors, line + command + "\n")
                 XCTAssertFalse(errors.contains("88") || errors.contains("Leave this page?"), "one that was not read whole, or the text of what can be another profile's: \(errors)")
                 XCTAssertFalse(ran.output.contains("Leave this page?"), ran.output)
                 XCTAssertEqual(ran.pressed, [])
                 guard case SafariBrowserError.dialogInspectionIncomplete? = ran.error else { return XCTFail("\(String(describing: ran.error))") }
             }
+        }
+        // Each of several is named. One without a button is no question, and one of the scope is not pointed at.
+        var several = questionInItsOwnWindow
+        several.roots = [8, 1, 40, 50]
+        several.nodes[40] = Node(role: "AXWindow", subrole: "AXDialog", children: [41], id: 78)
+        several.nodes[41] = Node(role: "AXButton", title: "Stay")
+        several.nodes[50] = Node(role: "AXWindow", subrole: "AXDialog", id: 79)
+        let seen = GlobalDialogProbe { [several] in several }.lookForDialogs()
+        if !seen.dialogWindowIDs.isEmpty {   // a busy machine can use up the time
+            let both = BlockingDialogWarning.ownWindowLine(seen, besides: [99])
+            XCTAssertTrue(both?.contains("window id 77 and window id 78. ") == true && both?.contains("79") == false, both ?? "nil")
+            XCTAssertTrue(BlockingDialogWarning.ownWindowLine(seen, besides: [77])?.contains("its own, window id 78. ") == true)
+            XCTAssertNil(BlockingDialogWarning.ownWindowLine(seen, besides: [77, 78]))
         }
         // Without a scope the dialog itself is listed, so nothing points at it.
         let all = try await captured(STDERR_FILENO) { _ = try await self.report(in: nil, self.questionInItsOwnWindow) }
@@ -157,23 +170,55 @@ final class IncompleteDialogListingTests: XCTestCase {
 
     // spectra-scenario: scoped-dialog-inspection / The question stands in a window of its own / it is answered
     func testAfterItIsAnsweredItsWindowIsGone() async throws {
-        var answered = questionInItsOwnWindow
-        answered.roots = [30]
-        answered.nodes[30] = Node(role: "AXWindow", id: 99)
         let before = questionInItsOwnWindow
-        for (rest, said) in [(answered, "pressed; the window of the dialog is gone\n"), (besideUnreadable, "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.\n")] {
-            var reads: [DialogScope?] = []
-            let command = try DialogDismissCommand.parse(["--window-id", "77", "--button", "Leave"])
+        func after(_ roots: [Int]) -> Provider { var rest = questionInItsOwnWindow; rest.roots = roots; rest.nodes[30] = Node(role: "AXWindow", id: 98); return rest }
+        let unknown = "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.\n"
+        // The dialog that is open then: none, another one, the same one, and not known, because a window cannot be read.
+        for (rest, inScope, said, pointsAt) in [
+            (after([30]), 77, "pressed; the window of the dialog is gone\n", nil), (after([30, 1]), 78, "pressed; the window of the dialog is gone, and a dialog is open in window id 77\n", nil),
+            (after([30, 1]), 77, unknown, nil), (after([8, 1]), 99, unknown, "window id 77"),
+        ] as [(Provider, Int, String, String?)] {
+            var reads: [DialogScope?] = [], errors = ""
+            var first = before
+            first.nodes[1]!.id = inScope
+            first.roots = [1]   // the page has id 99 as well, and an id that is there twice is refused
+            let command = try DialogDismissCommand.parse(["--window-id", "\(inScope)", "--button", "Leave"])
             let output = try await captured {
-                _ = try await self.captured(STDERR_FILENO) {
-                    try command.execute(in: .window(77), inspect: { scope in
+                errors = try await self.captured(STDERR_FILENO) {
+                    try command.execute(in: .window(inScope), inspect: { scope in
                         reads.append(scope)
-                        return WindowDialogObservation(snapshot: DialogTreeScanner<Provider>().scan(provider: reads.count == 1 ? before : rest, deadline: .now() + 0.7, targetWindowIDs: scope?.windowIDs))
-                    }, press: { _, _, _ in .pressed })
+                        return reads.count == 1 ? WindowDialogObservation(snapshot: DialogTreeScanner<Provider>().scan(provider: first, deadline: .now() + 0.7, targetWindowIDs: scope?.windowIDs))
+                            : .unavailable(reason: "incomplete")
+                    }, press: { _, _, _ in .pressed }, lookEverywhere: { self.observation(rest) })
                 }
             }
             XCTAssertTrue(output.hasSuffix(said), output)
-            XCTAssertEqual(reads, [.window(77), .window(77), nil])
+            XCTAssertEqual(reads, [.window(inScope), .window(inScope)])
+            XCTAssertEqual(errors.contains("a window of its own, " + (pointsAt ?? "")), pointsAt != nil, errors)
+            XCTAssertEqual(errors.contains("Nothing else was pressed"), pointsAt != nil, errors)
+        }
+    }
+
+    // spectra-scenario: scoped-dialog-inspection / The question stands in a window of its own / it opens before the press
+    func testAQuestionThatOpensBeforeThePressIsPointedAt() async throws {
+        let command = try DialogDismissCommand.parse(["--window-id", "42", "--button", "Continue"])
+        let errors = try await captured(STDERR_FILENO) {
+            _ = try await self.captured {
+                XCTAssertThrowsError(try command.execute(in: .window(42), inspect: { _ in self.observation(DialogTreeScannerTests.dialog) }, press: { _, _, _ in .inspectionIncomplete },
+                                                         lookEverywhere: { self.observation(self.questionInItsOwnWindow) }))
+            }
+        }
+        XCTAssertTrue(errors.contains("a window of its own, window id 77. ") && errors.contains("Nothing was pressed"), errors)
+    }
+
+    // spectra-scenario: scoped-dialog-inspection / The question stands in a window of its own / the next command
+    /// Whoever ran the command without the preferred profile gets the next one without it as well.
+    func testTheNextCommandKeepsItsBeginning() async throws {
+        var alone = questionInItsOwnWindow
+        alone.roots = [1]
+        for (off, start) in [(true, "\n  SAFARI_BROWSER_PROFILE= safari-browser dialog dismiss --window-id 77 --button"), (false, "\n  safari-browser dialog dismiss --window-id 77 --button")] {
+            let ran = try await PreferredProfile.$isSwitchedOff.withValue(off) { try await self.list(["--window-id", "77"], in: alone) }
+            XCTAssertTrue(ran.output.contains(start), ran.output)
         }
     }
 

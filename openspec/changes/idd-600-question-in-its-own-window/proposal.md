@@ -8,7 +8,8 @@ A page with unsaved changes can ask whether to leave it. An agent that clicks a 
 
 - `dialog list` and `dialog dismiss` with a scope that could not be read name such a window by its id, with the command that reads it.
 - The warning about a script that did not answer gives a command that also works with a preferred profile.
-- After such a question was answered, `dialog dismiss` says that its window is gone, in place of "could not re-check".
+- After such a question was answered, `dialog dismiss` says that its window is gone, in place of "could not re-check", and names another window that has a dialog then.
+- With the preferred profile switched off, `dialog list` suggests commands that keep it off.
 
 ## Non-Goals
 
@@ -16,8 +17,8 @@ A page with unsaved changes can ask whether to leave it. An agent that clicks a 
 
 ## Impact
 
-- Affected specs: `scoped-dialog-inspection`
+- Affected specs: `scoped-dialog-inspection`, `global-dialog-inspection`
 - Affected code:
-  - Modified: Sources/SafariBrowser/Commands/DialogCommand.swift, Sources/SafariBrowser/Utilities/BlockingDialogGate.swift, Sources/SafariBrowser/Utilities/WindowDialogObservation.swift, Tests/SafariBrowserTests/IncompleteDialogListingTests.swift, README.md, CHANGELOG.md
+  - Modified: Sources/SafariBrowser/Commands/DialogCommand.swift, Sources/SafariBrowser/Utilities/BlockingDialogGate.swift, Sources/SafariBrowser/Utilities/WindowDialogObservation.swift, Sources/SafariBrowser/Utilities/PreferredProfile.swift, Tests/SafariBrowserTests/IncompleteDialogListingTests.swift, README.md, CHANGELOG.md
 
 Refs #600
