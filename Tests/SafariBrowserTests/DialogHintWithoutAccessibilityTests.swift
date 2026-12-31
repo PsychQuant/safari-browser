@@ -143,10 +143,10 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             (windows(withDialog: [303, 202, 202], complete: false), ["a dialog may be open in window id 202 and window id 303 (not every Safari window could be read)", line, "dialog list --window-id 202"]),
             // `js "confirm(…)"` opens one in its own window, and the one probe of `js` is used up by then.
             (windows(withDialog: [50, 71]), ["a dialog is open in window id 50 and window id 71", line, "dialog list --window-id 71"]),
-            (windows(withDialog: [], complete: false), ["not every Safari window could be read", line, "safari-browser dialog list"]),
+            (windows(withDialog: [], complete: false), ["not every Safari window could be read: ", line, "safari-browser dialog list"]),
             (windows(withDialog: []), []), (.unavailable(reason: "locked"), []),
             (windows(withDialog: [202], listed: [202, 303]), ["a dialog may be open in window id 202 (not every Safari window could be read)", line, "dialog list --window-id 202"]),
-            (windows(withDialog: [], listed: [202, 303]), ["did not answer, and not every Safari window could be read", line, "safari-browser dialog list"]),
+            (windows(withDialog: [], listed: [202, 303]), ["did not answer, and not every Safari window could be read (that one is not listed: it can be in a Space that is not shown now)", line, "safari-browser dialog list"]),
         ]
         for (windows, says) in cases {
             for (state, single) in [(BlockingDialogState.clear, false), (.clear, true), (.unprobed, false)] {

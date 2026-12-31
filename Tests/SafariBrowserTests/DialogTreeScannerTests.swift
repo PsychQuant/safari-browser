@@ -279,6 +279,24 @@ final class DialogTreeScannerTests: XCTestCase {
         XCTAssertTrue(scan(p).isComplete)
         XCTAssertEqual(scan(p).candidates.map(\.dialog.buttons), [["OK"]])
     }
+    // spectra-scenario: global-dialog-inspection / The Caps Lock indicator / it is no dialog
+    func testTheCapsLockIndicatorIsNoDialog() {
+        var p = Self.dialog
+        p.roots = [30, 1]
+        p.nodes[30] = Node(role: "AXWindow", subrole: "AXDialog", children: [31], id: 77)
+        p.nodes[31] = Node(role: "AXButton", title: "", identifier: "Capslock")
+        for scanner in [DialogTreeScanner<Provider>(), DialogTreeScanner<Provider>(sharesTimeBetweenWindows: true)] {
+            let result = scanner.scan(provider: p, deadline: .now() + 0.7)
+            XCTAssertTrue(result.isComplete); XCTAssertEqual(result.candidates.map(\.windowID), [42]); XCTAssertEqual(result.observedWindowIDs, [42, 77])
+        }
+        // Anything else about it, and it is a dialog as before.
+        for change in [{ $0.nodes[31]!.identifier = "OK" }, { $0.nodes[31]!.identifier = nil }, { $0.nodes[31]!.role = "AXGroup" },
+                       { $0.nodes[30]!.children = [31, 32]; $0.nodes[32] = Node(role: "AXStaticText", text: "Leave?") },
+                       { $0.nodes[31]!.identifier = "capslock" }] as [(inout Provider) -> Void] {
+            var other = p; change(&other)
+            XCTAssertTrue(scan(other).candidates.contains { $0.windowID == 77 })
+        }
+    }
     func testAbsentOptionalTextAndUnnamedButtonsDoNotShiftNamedButtonElements() {
         var p = Self.dialog
         p.nodes[3]!.text = nil

@@ -226,6 +226,15 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         return (false, complete)
     }
 
+    /// While Caps Lock is on and the address field has the cursor, macOS shows its indicator there, in a window that belongs
+    /// to Safari and has the subrole of a dialog (#604). It is known by its one child. When that cannot be read, it is
+    /// judged like any other window.
+    private func isCapsLockIndicator(_ window: P.Node, reads: ReadOnce<P>, deadline: DispatchTime) -> Bool {
+        guard let children = try? reads.children(window, timeout: remaining(deadline) / 2), children.count == 1,
+              (try? reads.role(children[0], timeout: remaining(deadline) / 2)) == "AXButton" else { return false }
+        return (try? reads.provider.identifier(children[0], timeout: min(remaining(deadline) / 4, 0.1))) == "Capslock"
+    }
+
     private func inspectWindow(
         _ window: P.Node, id: Int, reads: ReadOnce<P>, deadline: DispatchTime,
         snapshot: inout DialogTreeSnapshot<P.Node>, visited: inout Set<P.Node>
@@ -262,6 +271,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 if DialogCandidate.isDocument(role: role, subrole: subrole) { continue }
                 var dialog = !toolbar && isDialog(role: role, subrole: subrole)
                 if dialog, depth == 0 {
+                    if isCapsLockIndicator(node, reads: reads, deadline: deadline) { continue }
                     let window = isBrowserWindow(node, reads: reads, deadline: deadline)
                     dialog = !window.browser
                     if window.browser { snapshot.browserWindowIDs.insert(id) }
