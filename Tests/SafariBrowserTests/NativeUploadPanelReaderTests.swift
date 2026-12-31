@@ -71,6 +71,7 @@ final class NativeUploadPanelReaderTests: XCTestCase {
         XCTAssertEqual(ask("button") { $0.nodes[12]!.children = [13, 14]; $0.nodes[13] = .init(role: "AXSplitGroup", children: [15]) }, "NONE")
         // Not with a second dialog about.
         XCTAssertEqual(ask("button") { $0.nodes[11]!.children = [12, 16]; $0.nodes[16] = .init(role: "AXSheet") }, "UNKNOWN")
+        XCTAssertEqual(ask("button") { $0.nodes[1]!.children = [10, 11, 16]; $0.nodes[16] = .init(role: "AXSheet") }, "UNKNOWN")
         XCTAssertEqual(ask("button") { $0.nodes[1]!.children = [10] }, "UNKNOWN")
     }
 

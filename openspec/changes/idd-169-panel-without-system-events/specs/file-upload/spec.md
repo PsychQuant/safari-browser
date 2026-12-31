@@ -1,0 +1,157 @@
+## ADDED Requirements
+
+### Requirement: The window and its dialog are read without System Events
+
+Once a native upload has started its worker, whether Safari is the frontmost application, which of its windows is in front, how many dialogs the window has, whether one of them has a dialog of its own, and which button confirms SHALL be read by the accessibility API, and not by questions to System Events (#169): each of those took 70 to 160 ms on the Mac where it was measured, and an upload asks some fifty. The window SHALL be the one with the id of the target, wherever it stands. System Events SHALL be used for Safari's "Edit" menu only.
+
+What cannot be read SHALL be no answer: the worker SHALL then stop and do nothing further, as for a check that failed. It SHALL leave out none of the checks that "Upload command accepts full TargetOptions on all execution paths" asks for.
+
+#### Scenario: The window and its dialog are read
+
+- **WHEN** the worker asks about the window
+- **THEN** it gets the answer for the window with that id
+
+##### Example: what each question answers
+
+- **GIVEN** window 902 in front of window 901, and in window 901 a page and a file dialog with the buttons "取消" and "上傳"
+- **WHEN** the worker asks about window 901
+- **THEN** it is not in front, it has one dialog, that has no dialog of its own, and the button is "上傳"
+- **AND** window 902 has no dialog
+
+##### Example: what cannot be read
+
+- **GIVEN** a list of windows, a part of the window or a part of the dialog that gives no answer, no window with that id, or two
+- **WHEN** the worker asks a question that needs it
+- **THEN** there is no answer, and the worker stops
+
+#### Scenario: The button of the file dialog
+
+- **WHEN** the file is selected and the dialog is still open
+- **THEN** the worker presses the one button with an exact name, once
+
+##### Example: one named button
+
+| Buttons in the dialog, or in a split group right in it | The button |
+| ------------------------------------------------------ | ---------- |
+| "取消" and one of "Open", "Upload", "打開", "開啟", "上傳" | that one |
+| "取消" and "open", "Öpen", "Open…", "儲存", or one without a title | none |
+| "Open" and "上傳" | none |
+| "上傳" that is disabled | none, because it is disabled |
+
+##### Example: no button
+
+- **WHEN** there is no such button, or it is disabled
+- **THEN** the upload stops, says which of the two it was, and presses nothing
+
+##### Example: the press
+
+- **WHEN** the button is about to be pressed
+- **THEN** it is looked for again by the name that was read, and the time and the clipboard are looked at once more right before the press
+- **AND** when it is another button by then, or one of these says no, nothing is pressed
+- **AND** a press that Safari does not confirm counts as made, and is not repeated; the page says whether it got the file
+
+## MODIFIED Requirements
+
+### Requirement: Upload command accepts full TargetOptions on all execution paths
+
+The `upload` command SHALL accept `--url <pattern>`, `--window <n>`, `--tab <n>`, and `--document <n>` targeting flags regardless of whether the execution path is `--js` (JavaScript DataTransfer) or `--native` / `--allow-hid` (the file dialog). When targeting flags are supplied and the upload takes the native path, the system SHALL resolve the target through the native path resolver, after `--window <n>` was resolved to the window's id at command start (document-targeting, "Window number resolved to its id at command start"), and SHALL name the window `window id <id>` in every later step (document-targeting, "Window-level commands act on the window they resolved"): the AppleScript that checks a tab the resolution names and makes it current when it is not, the read that checks the target exists, and the script of the worker, which holds that one window from its first statement to its last. Without a targeting flag and without `--profile` the window is the one that is in front when the command starts, held by its id in the same way. When Safari gives no id for the window, the command SHALL fail without switching a tab or opening a file dialog; a page or a window that is not there says so first.
+
+When the resolution names a tab, the read SHALL make, in its own AppleScript and before it reads, the three checks document-targeting asks of a step in a named tab: the window still has a tab at that position (else a document-not-found error), the tab is still the window's current tab, and, when it was found by its URL, it passes the URL check of document-targeting (else a target-changed error). The worker SHALL make the same checks again in its first Safari block, before it raises the window, activates Safari or touches the page, and SHALL also check there that the window is open. It gets what the URL check needs as data and not as script text: the flag, its pattern and the address that the resolution read. Its answer SHALL be the one that the AppleScript of the other steps gives for the same page. The worker reads the page's URL once in that block, and the value it read is both the one the check is made on and the one every later check compares with. A check that fails in that block is reported as document-targeting, "Window-level commands act on the window they resolved", says: a document-not-found error, or the target-changed error of a check that failed after the tab script. Nothing was clicked, raised or opened then. A pattern of more than 65,536 bytes that would have to be compared SHALL be refused before a tab is switched.
+
+Before the click, before the "Edit" menu is opened and before the button of the dialog is pressed, the worker SHALL check that the window is still open and in front, that its current tab is the same one and still shows that URL, compared with regard to case, that the file field is still the same one in the same document, that Safari is the frontmost application, that the clipboard still holds what the command put there, and that there is time left. While the "Edit" menu is open Safari answers nothing, so before "Paste" is pressed the worker SHALL check only that Safari is the frontmost application, that the window in front is still that window, known by its id, with one dialog, the clipboard and the time. The title of the window SHALL count at no step, because a page may change it. When one of these fails the worker SHALL stop and do nothing further, except to close the menu that it opened; this is the script's own error, not a document-not-found error, and the page is asked first ("Upload file via file dialog").
+
+The `upload` command SHALL NOT reject `--url`, `--tab`, or `--document` at validation time when `--native` or `--allow-hid` is also specified.
+
+#### Scenario: upload --native --url resolves to target window
+
+- **WHEN** Safari has two windows, one showing `https://web.plaud.ai/`
+- **AND** user runs `safari-browser upload --native "input[type=file]" "/tmp/audio.mp3" --url plaud`
+- **THEN** the system SHALL resolve `--url plaud` to the plaud window index
+- **AND** SHALL raise the plaud window to the front
+- **AND** SHALL choose the file in the file dialog of that window
+
+#### Scenario: upload --native --url fails for non-matching pattern
+
+- **WHEN** Safari has no window whose URL contains `xyz`
+- **AND** user runs `safari-browser upload --native "input" "/tmp/f.mp3" --url xyz`
+- **THEN** the system SHALL throw `documentNotFound` with `pattern: "xyz"` and the available document URLs
+- **AND** SHALL NOT open a file dialog or change the clipboard
+
+#### Scenario: upload --native --url fails for ambiguous pattern
+
+- **WHEN** Safari has two plaud windows with URLs `https://web.plaud.ai/file/a` and `https://web.plaud.ai/file/b`
+- **AND** user runs `safari-browser upload --native "input" "/tmp/f.mp3" --url plaud`
+- **THEN** the system SHALL throw `ambiguousWindowMatch` listing both matches
+- **AND** SHALL NOT open a file dialog or change the clipboard
+
+#### Scenario: native upload names the window by its id in every step
+
+- **WHEN** user runs `safari-browser upload --native "input[type=file]" /tmp/f.txt --window 2` and window 2 has id 5822 when the command starts
+- **THEN** the read that checks the target and the script of the worker name `window id 5822`
+- **AND** no AppleScript sent after the id was read names `window 2`
+
+##### Example: native upload by window id
+
+Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.example/1`, `https://home.example/2`, `https://home.example/3`; window 2 has id 5822 and tabs `https://work.example/a1`, `https://work.example/a2`; window 3 has id 6933 and the tab `https://work.example/b1`. Tab 1 is the current tab of each window.
+
+| Command | Steps after the resolution |
+| --- | --- |
+| `upload --native "input" f.txt --window 2` | read on `document of window id 5822`; the worker holds `window id 5822`, checks no tab and compares no address |
+| `upload --native "input" f.txt --url work.example/a2` | one AppleScript checks the URL of `tab 2 of window id 5822` and makes it current; read in tab 2 of window id 5822 while it is the current tab; the worker checks that tab again (the window is open; the tab is there; it is current; its URL, read once, passes the URL check), then raises the window; it makes no tab current |
+| `upload --native "input" f.txt --url work.example/a1` | one AppleScript checks the URL of `tab 1 of window id 5822`, and no tab is made current; read in tab 1 while it is the current tab |
+| `upload --native "input" f.txt --url work.example/a2`, when tab 1 is made current again before the read | the upload stops with a target-changed error that says the tab had been made current; no worker runs |
+| `upload --native "input" f.txt --url work.example/a2`, when tab 2 shows another URL before the read | the upload stops at the read with that target-changed error; no worker runs |
+| `upload --native "input" f.txt --url-regex 'a2$'`, when tab 2 shows `https://work.example/x/a2` (which the pattern still matches) before the read or before the worker | the upload stops with that target-changed error: for a regular expression the URL is compared with the one the resolution read |
+| `upload --native "input" f.txt --url work.example/a2`, when the worker finds tab 2 showing `https://work.example/a2#next` | it goes on |
+| `upload --native "input" f.txt --url work.example/a2 --first-match`, when the worker finds tab 2 showing `https://work.example/a2#next` | the target-changed error; nothing is raised |
+| `upload --native "input" f.txt --url work.example --first-match`, when tab 1 closes after the resolution and `https://work.example/a2` takes its position | the tab script stops the upload; no tab is made current |
+| `upload --native "input" f.txt --window-id 5822 --tab-in-window 2`, when tab 2 is closed before the read | the upload stops at the read with a document-not-found error whose pattern is `window id 5822 tab 2` |
+| `upload --native "input" f.txt` | the worker holds `window id 4711`, which is in front |
+
+#### Scenario: The page changes before the file dialog opens
+
+- **WHEN** the page, the tab or the window of a native upload is another one when the worker starts than the one that was found
+- **THEN** the worker stops, and nothing is raised, clicked or opened
+
+##### Example: nothing is raised
+
+| When the worker looks, for tab 2 of a window that was found by its URL | It ends with error number |
+| --- | --- |
+| the window is gone | 9002 |
+| the window has one tab | 9003 |
+| tab 1 is current | 9001 |
+| tab 2 shows another page | 9001 |
+
+##### Example: the comparison of the worker
+
+- **GIVEN** each URL flag, with and without `--first-match`, and a window with and without an id, and addresses with and without a part behind `#`, with other letter case, with another query, and of more than 2,000 characters
+- **WHEN** the worker and the AppleScript of the tab switch compare the same page
+- **THEN** both give the same answer
+
+##### Example: the error
+
+- **GIVEN** a worker that ended with 9001, 9002, 9003, or an error of System Events
+- **WHEN** the command words it
+- **THEN** it is the target-changed error of a check after the tab script, the document-not-found error, the same, or that error as it is
+
+#### Scenario: The window or the tab is gone before the file dialog opens
+
+- **WHEN** the window of a native upload has closed when the worker starts, or has no tab any more at the position that was found
+- **THEN** the command fails with the document-not-found error, and nothing was raised, clicked or opened
+
+#### Scenario: Native upload holds one window
+
+- **WHEN** the order of the windows changes after the window of a native upload was found, with or without `--profile`
+- **THEN** every later step is for the window that was found
+
+##### Example: the order of the windows changes
+
+- **GIVEN** window id 41 of the profile `Personal` in front and window id 42 of the profile `Work` behind it, and an order that changes after each step
+- **WHEN** a file is uploaded with `--profile Work`, alone, with `--url` or with `--window 1`
+- **THEN** the worker is for window id 42
+
+##### Example: Safari does not say which window it is
+
+- **GIVEN** a Safari that gives no id for window 2
+- **WHEN** a file is uploaded with `--window 2`
+- **THEN** no tab is switched and no file dialog opened, and the error names `--window-id`; when there is no window 2, the error says that

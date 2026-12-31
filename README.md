@@ -1455,7 +1455,7 @@ resolved window is still open and is Safari's front window, that it still
 shows the page the file dialog belongs to, that Safari is the frontmost
 application and that the clipboard is still its own; when any of these
 fails it presses nothing further. While the menu is open Safari answers
-nothing, so there the window in front is known by its title.
+nothing, so there the window is known by the id that macOS has for it.
 
 `close` raises nothing and switches no tab: it closes the tab it
 resolved, in one step, and a background tab closes without changing the

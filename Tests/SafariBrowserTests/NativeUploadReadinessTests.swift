@@ -18,7 +18,7 @@ final class NativeUploadReadinessTests: XCTestCase {
     private func runFixture(states: [String], deliveredAt: Int = 0,
                             panel: Bool = true, timeout: Double = 0.15,
                             faultAfterWait: String = "", ownerFailureAtRead: Int = 0,
-                            ownerFailure: String = "owner changed", receiptOutcome: String = "OK") async throws -> Result {
+                            ownerFailure: String = "owner changed", receiptOutcome: String = "OK", pressRefused: Bool = false) async throws -> Result {
         let source = NativeUploadScript.make(selector: "#owned", path: "/tmp/owned.txt",
             fileSize: 5, modificationTimeMilliseconds: 123000, clipboardChangeCount: 42,
             timeout: 8, nonce: "owned-readiness", windowID: 1)
@@ -85,6 +85,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         on recordConfirmation(t)
             my checkUploadDeadline()
             my checkUploadClipboard()
+            if \(pressRefused) then return "REFUSED"
             set confirmations to confirmations + 1
             return "PRESSED"
         end recordConfirmation
@@ -132,6 +133,13 @@ final class NativeUploadReadinessTests: XCTestCase {
             XCTAssertEqual(delivered.selections, 0)
             XCTAssertEqual(delivered.sleeps, 0)
         }
+    }
+
+    /// The reader looks for the button, the time and the clipboard again right before the press, and can say no (#169).
+    // spectra-scenario: file-upload / The button of the file dialog / the press
+    func testAPressThatIsRefusedStopsTheUpload() async throws {
+        let result = try await runFixture(states: ["MATCH"], pressRefused: true)
+        XCTAssertTrue(result.status.contains("confirmation guard refused"), result.status); XCTAssertEqual(result.confirmations, 0)
     }
 
     // spectra-scenario: file-upload / Empty readable selection becomes ready
