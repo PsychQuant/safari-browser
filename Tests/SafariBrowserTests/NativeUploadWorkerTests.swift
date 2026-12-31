@@ -222,6 +222,19 @@ extension NativeUploadWorkerTests {
         XCTAssertEqual(press(readAt: 98), "PRESSED"); XCTAssertEqual(writes, ["confirming file dialog: pressing named button \"上傳\"\n"])
     }
 
+    /// The age is that at the press: finding the button takes time, and so can the line on stderr before it (#169).
+    func testTheAgeIsJudgedRightBeforeThePress() {
+        for (finding, writing, answer, lines) in [(0.5, 0.5, "PRESSED", 1), (1.5, 0, "OLD", 0), (0.5, 1, "OLD", 1)] as [(Double, Double, String, Int)] {
+            var clock = 100.0, writes = 0
+            let said = NativeUploadWorkerContext.press("上傳", readAt: 99, request: request(), now: { clock }, clipboardCount: { 42 },
+                                                       write: { _ in writes += 1; clock += writing }) { _, _, _, isAllowed in
+                clock += finding
+                return isAllowed() ? "PRESSED" : "REFUSED"
+            }
+            XCTAssertEqual(said, answer, "\(finding) \(writing)"); XCTAssertEqual(writes, lines, "\(finding) \(writing)")
+        }
+    }
+
     func testActualWorkerEntryRejectsUnrelatedParentBeforeUI() async throws {
         var value = request()
         value.deadlineUptime = ProcessInfo.processInfo.systemUptime + 5

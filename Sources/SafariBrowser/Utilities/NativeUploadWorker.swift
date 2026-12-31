@@ -133,7 +133,9 @@ enum NativeUploadWorkerContext {
         var isOld = false
         let answer = press(title, request.windowID, request.deadlineUptime) {
             isOld = now() - readAt > freshLimit
-            return !isOld && authorizeConfirmation(title: title, request: request, now: now, clipboardCount: clipboardCount, write: write)
+            guard !isOld, authorizeConfirmation(title: title, request: request, now: now, clipboardCount: clipboardCount, write: write) else { return false }
+            isOld = now() - readAt > freshLimit   // writing to stderr can block
+            return !isOld
         }
         return isOld ? "OLD" : answer
     }

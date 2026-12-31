@@ -579,7 +579,7 @@ enum NativeUploadScript {
                     if selectionResult is not "OK" and selectionResult is not "PENDING" then my refuseUploadResult(selectionResult)
                     if selectionResult is "OK" then exit repeat
                     if not selectionUnread then
-                        if finalSelection is not "MATCH" then error "Native file selection changed before confirmation; no confirmation was sent"
+                        if finalSelection is not "MATCH" then error "Native file selection changed or could not be read before confirmation; no confirmation was sent"
                         -- Full owner validation belongs AFTER the final native
                         -- read, not twice before it. A receipt never authorizes
                         -- another press; only still-pending, still-owned input does.
@@ -591,7 +591,12 @@ enum NativeUploadScript {
                         if pressAnswer is "PRESSED" then exit repeat
                         if pressAnswer is not "OLD" and pressAnswer is not "UNREAD" then error "Native upload confirmation guard refused; no confirmation was sent"
                     end if
-                    if lastRound is 5 then error "Safari answered too slowly to be sure of the selected file; no confirmation was sent"
+                    if lastRound is 5 then
+                        -- The time that is over, or a dialog that is gone, is the reason then.
+                        my verifyUploadPanel()
+                        my checkUploadDeadline()
+                        error "Safari answered too slowly to be sure of the selected file; no confirmation was sent"
+                    end if
                 end repeat
             end if
 

@@ -18,7 +18,7 @@ final class NativeUploadReadinessTests: XCTestCase {
     private func runFixture(states: [String], deliveredAt: Int = 0,
                             panel: Bool = true, timeout: Double = 0.15,
                             faultAfterWait: String = "", ownerFailureAtRead: Int = 0,
-                            ownerFailure: String = "owner changed", receiptOutcome: String = "OK", slowPanels: ClosedRange<Int> = 0...0, slowSelections: ClosedRange<Int> = 0...0, unreadPresses: Int = 0, pressRefused: Bool = false) async throws -> Result {
+                            ownerFailure: String = "owner changed", receiptOutcome: String = "OK", slowPanels: ClosedRange<Int> = 0...0, slowSelections: ClosedRange<Int> = 0...0, unreadPresses: Int = 0, unreadPressTime: Double = 0, pressRefused: Bool = false) async throws -> Result {
         let source = NativeUploadScript.make(selector: "#owned", path: "/tmp/owned.txt",
             fileSize: 5, modificationTimeMilliseconds: 123000, clipboardChangeCount: 42,
             timeout: 8, nonce: "owned-readiness", windowID: 1)
@@ -96,7 +96,10 @@ final class NativeUploadReadinessTests: XCTestCase {
             if \(pressRefused) then return "REFUSED"
             if mockTime - readAt > uploadFreshLimit then return "OLD"
             set presses to presses + 1
-            if presses <= \(unreadPresses) then return "UNREAD"
+            if presses <= \(unreadPresses) then
+                set mockTime to mockTime + \(unreadPressTime)
+                return "UNREAD"
+            end if
             set confirmations to confirmations + 1
             return "PRESSED"
         end recordConfirmation
@@ -154,7 +157,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         let again = try await runFixture(states: ["MATCH"], timeout: 60, slowPanels: 4...4)
         XCTAssertEqual(again.status, "ok"); XCTAssertEqual(again.confirmations, 1); XCTAssertEqual(again.selections, 3)
         let other = try await runFixture(states: ["MATCH", "MATCH", "UNAVAILABLE"], timeout: 60, slowPanels: 4...4)
-        XCTAssertTrue(other.status.contains("selection changed before confirmation"), other.status); XCTAssertEqual(other.confirmations, 0)
+        XCTAssertTrue(other.status.contains("selection changed or could not be read before confirmation"), other.status); XCTAssertEqual(other.confirmations, 0)
         let before = try await runFixture(states: ["MATCH"], timeout: 60, slowPanels: 3...3)
         XCTAssertEqual(before.status, "ok"); XCTAssertEqual(before.selections, 2, "the first look at the panel is made again after the selection")
         let slow = try await runFixture(states: ["MATCH"], timeout: 60, slowPanels: 3...99)
@@ -167,12 +170,15 @@ final class NativeUploadReadinessTests: XCTestCase {
         let selection = try await runFixture(states: ["MATCH", "UNAVAILABLE", "MATCH"], timeout: 60, slowSelections: 2...2)
         XCTAssertEqual(selection.status, "ok"); XCTAssertEqual(selection.confirmations, 1); XCTAssertEqual(selection.selections, 3)
         let answered = try await runFixture(states: ["MATCH", "PENDING", "MATCH"], timeout: 60, slowSelections: 2...2)
-        XCTAssertTrue(answered.status.contains("selection changed before confirmation"), answered.status); XCTAssertEqual(answered.confirmations, 0)
+        XCTAssertTrue(answered.status.contains("selection changed or could not be read before confirmation"), answered.status); XCTAssertEqual(answered.confirmations, 0)
         let button = try await runFixture(states: ["MATCH"], timeout: 60, unreadPresses: 2)
         XCTAssertEqual(button.status, "ok"); XCTAssertEqual(button.confirmations, 1); XCTAssertEqual(button.selections, 4)
         for never in [try await runFixture(states: ["MATCH"], timeout: 60, unreadPresses: 99), try await runFixture(states: ["MATCH", "UNAVAILABLE"], timeout: 60, slowSelections: 2...99)] {
             XCTAssertTrue(never.status.contains("answered too slowly"), never.status); XCTAssertEqual(never.confirmations, 0); XCTAssertEqual(never.selections, 6)
         }
+        // The time of the upload is over in the last round: that is the reason, and not that Safari was slow.
+        let late = try await runFixture(states: ["MATCH"], timeout: 5, unreadPresses: 99, unreadPressTime: 1)
+        XCTAssertTrue(late.status.contains("deadline"), late.status); XCTAssertEqual(late.confirmations, 0); XCTAssertEqual(late.selections, 6)
     }
 
     /// The reader looks for the button, the time and the clipboard again right before the press, and can say no (#169).
