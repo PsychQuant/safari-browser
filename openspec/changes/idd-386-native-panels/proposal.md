@@ -6,7 +6,8 @@
 
 ## What Changes
 
-- The lists in a panel are not entered. A file chooser and a save panel are read whole, and no name of a folder or a file is printed.
+- The lists in a panel that chooses or saves a file are not entered. Such a panel is read whole, and no name of a folder or a file is printed.
+- Of these panels and the one that prints only the button that cancels is pressed. They can be read whole now, but not what is selected in them, so any other button is left to the person.
 - The button that cancels a panel that chooses or saves a file is known by its identifier, because these panels do not name it.
 - A sheet is looked at before the page below it.
 - `close` fails when Safari still has the tab after one second.
@@ -32,4 +33,5 @@
 - Affected specs: `global-dialog-inspection`, `document-targeting`
 - Affected code:
   - Modified: Sources/SafariBrowser/Utilities/DialogTreeScanner.swift, Sources/SafariBrowser/Utilities/BoundedDialogProbe.swift, Sources/SafariBrowser/Utilities/DialogCandidate.swift, Sources/SafariBrowser/SafariBridge+WindowLevel.swift
-  - New: Sources/SafariBrowser/Utilities/TabStaysOpen.swift, Tests/SafariBrowserTests/NativePanelTests.swift
+  - Modified as well: Sources/SafariBrowser/Commands/DialogCommand.swift, Sources/SafariBrowser/Commands/CloseCommand.swift, Sources/SafariBrowser/Utilities/GlobalDialogProbe.swift, Sources/SafariBrowser/Utilities/BackgroundTabs.swift, Sources/SafariBrowser/SafariBridge.swift
+  - New: Sources/SafariBrowser/Utilities/NativePanel.swift, Sources/SafariBrowser/Utilities/TabStaysOpen.swift, Tests/SafariBrowserTests/NativePanelTests.swift

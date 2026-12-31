@@ -135,7 +135,7 @@ final class WindowLevelCloseTests: XCTestCase {
             let error = await fake.run(CloseCommand.self, args)
             XCTAssertEqual((error as? TabStaysOpen)?.place, .init(window: 5822, tab: tab), "\(args): \(String(describing: error))")
             let text = (error as? LocalizedError)?.errorDescription ?? ""
-            XCTAssertTrue(text.contains("has not closed tab \(tab) of window id 5822") && text.contains("safari-browser dialog list --window-id 5822"), text)
+            XCTAssertTrue(text.contains("not known that Safari closed tab \(tab) of window id 5822") && text.contains("safari-browser dialog list --window-id 5822"), text)
             XCTAssertEqual(fake.scripts.filter { $0.contains("return _place & ") }.count, 1, "it is not closed a second time")
         }
     }
@@ -151,6 +151,36 @@ final class WindowLevelCloseTests: XCTestCase {
             XCTAssertFalse(script[asks.lowerBound...].contains(reference), script)
             var problem: NSDictionary?
             XCTAssertTrue(NSAppleScript(source: script)?.compileAndReturnError(&problem) == true, "\(String(describing: problem))")
+        }
+    }
+
+    // spectra-scenario: document-targeting / A dialog keeps the tab / what counts as closed
+    func testWhatTheCloseScriptTakesForClosed() throws {
+        let lines = SafariBridge.closeTabScript(windowReference: "window id 5822", tab: 2, guardClause: nil).components(separatedBy: "\n")
+        let start = try XCTUnwrap(lines.firstIndex(of: "if _own is missing value then return _place")), end = try XCTUnwrap(lines.firstIndex(of: "return _place & \",open\""))
+        // The very lines, with a question of our own in place of the one to Safari.
+        let asks = lines[start...end].joined(separator: "\n").replacingOccurrences(of: "(count of tabs of window id _own)", with: "(my asked())").replacingOccurrences(of: "delay 0.05", with: "")
+        for (own, answer, closed) in [("1", "return 1", true), ("1", "return 2", false), ("1", "return 3", false), ("1", "error \"gone\" number -1728", true), ("1", "error \"gone\" number -1719", true),
+                                      ("1", "error \"busy\" number -1712", false), ("1", "error \"no connection\" number -609", false), ("missing value", "error \"never asked\" number -1", true)] {
+            var problem: NSDictionary?
+            let script = NSAppleScript(source: "on asked()\n\(answer)\nend asked\non run\nset _place to \"5822,2\"\nset _own to \(own)\nset _before to 2\n\(asks)\nend run")
+            XCTAssertEqual(script?.executeAndReturnError(&problem).stringValue, closed ? "5822,2" : "5822,2,open", "\(own), \(answer): \(String(describing: problem))")
+        }
+    }
+
+    // spectra-scenario: document-targeting / A dialog keeps the tab / the tab that was opened behind
+    func testATabThatMayStillCloseLeavesNoPositionBehind() async throws {
+        let file = NSTemporaryDirectory() + "sb-tabs-\(UUID().uuidString).json"
+        defer { for path in [file, file + ".lock"] { try? FileManager.default.removeItem(atPath: path) } }
+        for (noted, left) in [(1, 1), (2, nil), (3, nil)] as [(Int, Int?)] {
+            await BackgroundTabs.$file.withValue(file) {
+                _ = BackgroundTabs.add(.init(window: 4711, tab: 3)); _ = BackgroundTabs.add(.init(window: 5822, tab: noted))
+                let fake = Fake(); fake.keepsTabs = true
+                _ = await fake.run(CloseCommand.self, ["--window-id", "5822", "--tab-in-window", "2"])
+                XCTAssertEqual(BackgroundTabs.entries().map(\.tab), [3, left], "noted \(noted)")
+                BackgroundTabs.unsure(nil)
+                XCTAssertEqual(BackgroundTabs.entries().map(\.tab), [nil, nil], "it is not known which tab it was")
+            }
         }
     }
 

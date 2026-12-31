@@ -86,6 +86,18 @@ enum BackgroundTabs {
         }
     }
 
+    /// This tab can still close (#595), so where the noted tabs from it on will be is not known; without a place that is so for
+    /// all of them. A command without a target then changes nothing until a tab is named.
+    static func unsure(_ place: SafariBridge.TabPlace?) {
+        guard !entries().isEmpty else { return }
+        _ = change { all in
+            all.map { entry in
+                if let place, entry.window != place.window || (entry.tab ?? 0) < place.tab { return entry }
+                return Entry(window: entry.window, tab: nil, time: entry.time, past: entry.past)
+            }
+        }
+    }
+
     /// Reads, changes and writes while no other command does: two that end at the same moment would else lose one of
     /// their notes. A lock that is held for a second is not waited for any longer.
     private static func change(_ new: ([Entry]) -> [Entry]) -> Bool {

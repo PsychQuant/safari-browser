@@ -316,11 +316,14 @@ extension SafariBridge {
             "set _own to id of \(ref)",
             "set _before to count of tabs of \(ref)",
             tab == nil ? "close current tab of \(ref)" : "close _t",
+            // A window without an id cannot be asked about.
+            "if _own is missing value then return _place",
             "repeat 20 times",
             "try",
             "if (count of tabs of window id _own) < _before then return _place",
-            "on error",
-            "return _place",
+            // Only these two say that the window is gone. Any other failure says nothing about the tab.
+            "on error number _n",
+            "if _n is -1728 or _n is -1719 then return _place",
             "end try",
             "delay 0.05",
             "end repeat",

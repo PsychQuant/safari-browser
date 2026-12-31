@@ -44,7 +44,10 @@ struct DialogListCommand: AsyncParsableCommand {
         let identity = windowID.map { "\n  window: Safari window id \($0)" } ?? ""
         let name = "To dismiss it, name the button:\n  safari-browser dialog dismiss\(target) --button \"<title>\""
         var next = [name]
-        if let cancel = dialog.cancel, !cancel.isListed {
+        if dialog.isPanel {
+            next = ["Not shown, because it was not read: \(NativePanel.notShown). So only the button that cancels this panel can be pressed, "
+                + "when the person at the Mac wants that (\(cancelRisk)); the person has to press any other.\n  safari-browser dialog dismiss\(target) --cancel"]
+        } else if let cancel = dialog.cancel, !cancel.isListed {
             next = (dialog.buttons.isEmpty ? [] : [name])
                 + ["To cancel it, when the person at the Mac wants that (\(cancelRisk)):\n  safari-browser dialog dismiss\(target) --cancel"]
         } else if dialog.isEmptySheet {
@@ -149,8 +152,11 @@ struct DialogDismissCommand: AsyncParsableCommand {
         discussion: """
             The button must be named exactly, as shown by `dialog list`. A panel like
             the one that prints can show no buttons and still say which of them
-            cancels it: --cancel presses that one. Cancelling can use up a download
-            that the site offers only once, so ask the person first. There is
+            cancels it: --cancel presses that one. Of a panel that chooses a file,
+            saves or prints, it is the only button that can be pressed, by either
+            option: what is selected there, or the printer, is not read. Cancelling
+            can use up a download that the site offers only once, so ask the person
+            first. There is
             deliberately no way to press "the default button" — that is the
             unread-confirmation hazard #89 refused to build, and a flag would not
             make it safer.
@@ -164,7 +170,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Exact title of the button to press, as shown by `dialog list`")
     var button: String?
 
-    @Flag(name: .long, help: "Press the button that the dialog names as cancelling it, also when no button can be read")
+    @Flag(name: .long, help: "Press the button that cancels the dialog, as the dialog names it or a file panel marks it, also when no button can be read")
     var cancel = false
 
     @OptionGroup var scope: DialogScopeOptions
@@ -247,6 +253,12 @@ struct DialogDismissCommand: AsyncParsableCommand {
         guard current == expected, let identity = current.identity, identity == expected.identity else { return .refuseDialogChanged }
         guard let cancel = current.cancel else { return .refuseCancelGone }
         return cancel == expected.cancel ? .pressCancel : .refuseDialogChanged
+    }
+
+    /// Whether the one button with this title is the one that cancels the dialog.
+    static func cancels(_ title: String, _ dialog: SafariBridge.BlockingDialog) -> Bool {
+        guard let cancel = dialog.cancel, cancel.isListed, case .found(let index) = selectButton(titled: title, from: dialog.buttons) else { return false }
+        return dialog.buttons[index] == cancel.title
     }
 
     /// Printed before the press, so the log records *what* was dismissed rather
@@ -344,6 +356,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
         case .ambiguous(let title, let count):
             throw SafariBrowserError.dialogButtonAmbiguous(titled: title, count: count)
         case .found, nil:
+            if dialog.isPanel, let title, !Self.cancels(title, dialog) { throw PanelButtonRefused(title: title, cancel: dialog.cancel?.title) }
             if scope != nil { print("Safari window id \(observedWindowID)") }
             print(title.map { DialogDismissCommand.preamble(for: dialog, pressing: $0) }
                 ?? DialogDismissCommand.preamble(for: dialog, pressed: dialog.cancel.map(DialogListCommand.cancelText) ?? ""))
@@ -354,7 +367,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
             // replacement dialog absorb the click (#89's hazard).
             var refusal: DialogDismissCommand.PressDecision?
             let outcome = press(observedWindowID, scope) { current in
-                let decision = title.map { DialogDismissCommand.decidePress(title: $0, expected: dialog, current: current) }
+                let decision = (dialog.isPanel ? nil : title).map { DialogDismissCommand.decidePress(title: $0, expected: dialog, current: current) }
                     ?? DialogDismissCommand.decideCancel(expected: dialog, current: current)
                 switch decision {
                 case .press(let index): return .at(index)

@@ -688,6 +688,10 @@ final class BoundedDialogProbeTests: XCTestCase {
         let timeouts = calls.timeouts
         XCTAssertGreaterThan(timeouts.count, 8)
         XCTAssertTrue(timeouts.allSatisfy { $0 > 0 && $0 <= 0.1 })
-        XCTAssertTrue(zip(timeouts, timeouts.dropFirst()).allSatisfy { $0 >= $1 })
+        // The first look for a sheet gives each child of the window a sixteenth of the time (#386). Every other read gets what is left.
+        let brief = timeouts.filter { $0 <= 0.1 / 16 }, rest = timeouts.filter { $0 > 0.1 / 16 }
+        XCTAssertLessThanOrEqual(brief.count, nodes[1]!.children.count, "\(timeouts)")
+        XCTAssertGreaterThan(rest.count, 8)
+        XCTAssertTrue(zip(rest, rest.dropFirst()).allSatisfy { $0 >= $1 }, "\(timeouts)")
     }
 }
