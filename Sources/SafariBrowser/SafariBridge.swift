@@ -5650,8 +5650,7 @@ enum SafariBridge {
             if let fileDialogStandIn { return try await fileDialogStandIn(script) }
             let writer = FileDialogDiagnostics.writer(warnWriter)
             do {
-                return try await runShell("/usr/bin/osascript", ["-e", script], timeout: timeout,
-                                          stderrWriter: { raw in
+                return try await osascript(["-"], input: script, timeout: timeout, stderrWriter: { raw in
                     if let line = FileDialogDiagnostics.trace(raw) { writer(line) }
                     if let line = FileDialogDiagnostics.lostClipboard(raw) { writer(line) }
                 })
@@ -6129,9 +6128,7 @@ enum SafariBridge {
                 )
             },
             statelessFn: { src in
-                try await runProcessWithTimeout(
-                    "/usr/bin/osascript", ["-e", src], timeout: timeout
-                )
+                try await osascript(["-"], input: src, timeout: timeout)
             },
             warnWriter: { msg in
                 StandardError.say(msg)
@@ -6140,9 +6137,7 @@ enum SafariBridge {
     }
 
     /// Arguments that make `osascript` print a result in AppleScript source form (#355).
-    static func sourceFormOsascriptArguments(_ script: String) -> [String] {
-        ["-s", "s", "-e", script]
-    }
+    static let sourceFormOsascriptArguments = ["-s", "s", "-"]
 
     /// Run a script whose result is read as AppleScript source form (#355): the text
     /// `osascript -s s` prints, which `AppleScriptSourceForm.parse` reads back. Used for the
@@ -6180,9 +6175,7 @@ enum SafariBridge {
                 )
             },
             statelessFn: { src in
-                try await runProcessWithTimeout(
-                    "/usr/bin/osascript", sourceFormOsascriptArguments(src), timeout: timeout
-                )
+                try await osascript(sourceFormOsascriptArguments, input: src, timeout: timeout)
             },
             warnWriter: warnWriter ?? { msg in
                 StandardError.say(msg)
