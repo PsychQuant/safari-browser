@@ -285,6 +285,11 @@ input.addEventListener('{event}', event=>{{
 </script>'''.encode('utf-8')
 
 
+def no_dialog(record, output):
+    """`dialog list` names the profile on a line of its own first."""
+    return record['status'] == 'ok' and output.strip().split(b'\n')[-1] == b'no blocking dialog found'
+
+
 class Incomplete(RuntimeError):
     """The text is the reason in the report."""
 
@@ -387,6 +392,8 @@ class Harness:
             seconds = self.options.timeout_seconds if case == 'timeout' else 25
             command, _ = self.runner.run([str(self.binary), 'upload', '--native', '--timeout', str(seconds),
                                           '--url-exact', self.url, '#fixture-file', str(target)], 45)
+            # Beside the report and not in it: it names the path of the file.
+            (self.directory / 'stderr.txt').write_bytes(getattr(self.runner.local, 'stderr', b''))
             clipboard_equal = before == self.clipboard()
         except Incomplete as reason:
             failure = str(reason)
@@ -445,7 +452,7 @@ def main(argv=None):
         # For every command, so that a preferred profile of the person does not send the upload to another window.
         runner.env['SAFARI_BROWSER_PROFILE'] = options.profile or ''
         record, output = runner.run([str(options.binary.resolve()), 'dialog', 'list'], 8)
-        if record['status'] != 'ok' or output.strip() != b'no blocking dialog found':
+        if not no_dialog(record, output):
             report.update(status='skip', reason='gui_preflight_not_clear')
             return 77
         source = directory / 'fingerprint.swift'
@@ -460,7 +467,7 @@ def main(argv=None):
             report.update(status='fail', reason='fingerprint_build_failed'); return 1
         for index, case in enumerate(options.case or ['success']):
             fresh, fresh_output = runner.run([str(options.binary.resolve()), 'dialog', 'list'], 8)
-            if fresh['status'] != 'ok' or fresh_output.strip() != b'no blocking dialog found':
+            if not no_dialog(fresh, fresh_output):
                 report['cases'].append({'case': case, 'status': 'skip', 'reason': 'gui_preflight_not_clear'})
                 break
             case_dir = directory / str(index)

@@ -82,6 +82,11 @@ class OwnershipTests(unittest.TestCase):
         self.assertNotIn('--profile', fixture.opening_arguments(self.url, None))
         # It takes the profile of the window in front.
         self.assertNotIn('make new', fixture.creation_script(self.url, self.marker))
+    def testThePreflightReadsTheAnswerBelowTheNameOfTheProfile(self):
+        for output, clear in ((b'no blocking dialog found\n', True), ('the windows of profile "個人"\nno blocking dialog found\n'.encode(), True),
+                              (b'the windows of profile "W"\n[1] a dialog\n', False), (b'', False)):
+            self.assertEqual(fixture.no_dialog({'status': 'ok'}, output), clear)
+        self.assertFalse(fixture.no_dialog({'status': 'timeout'}, b'no blocking dialog found'))
     def testEveryCommandUsesTheProfileOfTheWindow(self):
         for given, expected in ((['--profile', 'Work'], 'Work'), ([], '')):
             with tempfile.TemporaryDirectory() as directory, patch.object(fixture, 'Runner') as runner, patch('builtins.print'), \
