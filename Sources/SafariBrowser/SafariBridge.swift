@@ -3141,7 +3141,15 @@ enum SafariBridge {
         }
     }
 
-    /// Read the title of the target document. Document-scoped for modal bypass (#21).
+    /// Where to ask for the title. The document of a window has the name of the window, with the profile in front of the
+    /// title; the current tab has the title alone (#599). It answers while a file panel or a question of the page is open
+    /// as well (measured on macOS 27.4), so the bypass of #21 holds.
+    static func titleReference(_ docRef: String) -> String {
+        let window = "document of "
+        return docRef.hasPrefix(window) ? "current tab of " + docRef.dropFirst(window.count) : docRef
+    }
+
+    /// Read the title of the page in the target.
     static func getCurrentTitle(
         target: TargetDocument = .frontWindow,
         firstMatch: Bool = false,
@@ -3156,7 +3164,7 @@ enum SafariBridge {
         )
         return try await runTargetedAppleScript("""
             tell application "Safari"
-                get name of \(docRef)
+                get name of \(titleReference(docRef))
             end tell
             """, target: target, profile: profile)
     }
@@ -3388,8 +3396,8 @@ enum SafariBridge {
             target: target, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
     }
 
-    /// Read `document.title` via JS, for `tab is-marked`. The user-facing `getCurrentTitle` returns Safari's window
-    /// title (which prepends the macOS username), so it is NOT suitable to look for the marker.
+    /// Read `document.title` via JS, for `tab is-marked`. `getCurrentTitle` returns the name that Safari
+    /// has for the page, so it is NOT suitable to look for the marker.
     ///
     /// #329: the title comes back framed (`documentTitleScript`), because the
     /// daemon trims whitespace from both ends of every answer and Foundation's
