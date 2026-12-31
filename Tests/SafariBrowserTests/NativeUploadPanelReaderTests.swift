@@ -5,8 +5,8 @@ import XCTest
 final class NativeUploadPanelReaderTests: XCTestCase {
     final class Provider: NativeUploadPanelProvider {
         struct Failed: Error {}
-        struct Element { var role = "AXGroup", children: [Int] = [], id = 0, title: String?, enabled: Bool? = true }
-        typealias Node = Int; var nodes: [Int: Element], order = [2, 1], front: Bool? = true, pressed: [Int] = [], fails: Set<String> = [], isTaken = true
+        struct Element { var role = "AXGroup", children: [Int] = [], id = 0, title: String?, enabled: Bool? = true, subrole: String? = "AXStandardWindow" }
+        typealias Node = Int; var nodes: [Int: Element], order = [2, 1], focused: Int? = 1, front: Bool? = true, pressed: [Int] = [], fails: Set<String> = [], isTaken = true
         /// Window 901 is node 1, behind window 902: a page and the file dialog, which has its buttons in a split group.
         init() {
             nodes = [
@@ -18,10 +18,11 @@ final class NativeUploadPanelReaderTests: XCTestCase {
         }
         func isFrontmost() throws -> Bool? { if fails.contains("front") { throw Failed() }; return front }
         func windows() throws -> [Int] { if fails.contains("windows") { throw Failed() }; return order }
+        func focusedWindow() throws -> Int? { if fails.contains("focused") { throw Failed() }; return focused }
         func windowID(_ node: Int) throws -> Int { nodes[node]!.id }
         func string(_ node: Int, _ attribute: String) throws -> String? {
             if fails.contains("\(attribute) \(node)") { throw Failed() }
-            return attribute == "AXRole" ? nodes[node]!.role : nodes[node]!.title
+            return attribute == "AXRole" ? nodes[node]!.role : attribute == "AXSubrole" ? nodes[node]!.subrole : nodes[node]!.title
         }
         func flag(_ node: Int, _ attribute: String) throws -> Bool? { if fails.contains("\(attribute) \(node)") { throw Failed() }; return nodes[node]!.enabled }
         func elements(_ node: Int, _ attribute: String, limit: Int) throws -> [Int] { if fails.contains("children \(node)") { throw Failed() }; return nodes[node]!.children }
@@ -46,9 +47,22 @@ final class NativeUploadPanelReaderTests: XCTestCase {
         XCTAssertEqual(ask("button"), "上傳")
     }
 
+    // spectra-scenario: file-upload / The window and its dialog are read / a panel in front of the window
+    func testAPanelThatTakesNoTypingIsNotTheFirstWindow() {
+        func panel(_ provider: Provider) { provider.nodes[3] = .init(role: "AXWindow", id: 903, subrole: "AXDialog"); provider.order = [3, 1, 2] }
+        XCTAssertEqual(ask("first", panel), "YES")
+        XCTAssertEqual(ask("first") { panel($0); $0.nodes[3]!.subrole = nil }, "YES")
+        XCTAssertEqual(ask("first") { panel($0); $0.focused = 3 }, "NO", "it takes what is typed")
+        XCTAssertEqual(ask("first") { panel($0); $0.focused = nil }, "NO", "nobody knows whether it does")
+        XCTAssertEqual(ask("first") { panel($0); $0.nodes[3]!.subrole = "AXStandardWindow" }, "NO")
+        XCTAssertEqual(ask("first") { panel($0); $0.order = [3, 2, 1] }, "NO", "another window is behind the panel")
+        XCTAssertEqual(ask("first") { panel($0); $0.order = [3] }, "UNKNOWN")
+        XCTAssertEqual(ask("first") { panel($0); $0.fails = ["AXSubrole 3"] }, "UNKNOWN")
+    }
+
     // spectra-scenario: file-upload / The window and its dialog are read / what cannot be read
     func testWhatCannotBeReadIsNoAnswer() {
-        for (question, failures) in [("front", ["front"]), ("first", ["windows"]), ("sheets", ["windows", "children 1", "AXRole 10", "AXRole 11"]),
+        for (question, failures) in [("front", ["front"]), ("first", ["windows", "focused"]), ("sheets", ["windows", "children 1", "AXRole 10", "AXRole 11"]),
                                      ("nested", ["windows", "children 1", "children 11", "AXRole 12"]), ("button", ["windows", "children 11", "children 12", "AXRole 13", "AXTitle 14", "AXEnabled 15"])] {
             for failure in failures { XCTAssertEqual(ask(question) { $0.fails = [failure] }, "UNKNOWN", "\(question), \(failure)") }
         }

@@ -15,6 +15,7 @@ below --directory. The file dialog lists the folders above the file as well, so 
 folder with very many entries, such as the temporary one, can use up the time.
 """
 import argparse
+import contextlib
 import hashlib
 import http.server
 import importlib.util
@@ -82,7 +83,8 @@ end tell
  set ownedWindows to windows whose name contains "{marker}"
  if (count ownedWindows) is not 1 then error "owned AX window ambiguous"
  set ownedWindow to item 1 of ownedWindows
- if front window is not ownedWindow then error "owned AX window is not front"
+ -- Safari shows a small panel without a title in front now and then; it is no window with a page.
+ if (first window whose subrole is "AXStandardWindow") is not ownedWindow then error "owned AX window is not front"
 end tell'''
 
 
@@ -339,6 +341,9 @@ class Harness:
                 return 'retained', None
             return 'closed', json.loads(raw)
         except Exception:
+            # Beside the report: which check kept the window open.
+            with contextlib.suppress(OSError):
+                (self.directory / 'cleanup-stderr.txt').write_bytes(getattr(getattr(self.runner, 'local', None), 'stderr', b''))
             return 'retained', None
 
     def exercise(self, case):

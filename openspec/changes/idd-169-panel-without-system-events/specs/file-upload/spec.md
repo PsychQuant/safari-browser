@@ -18,6 +18,13 @@ Safari can be busy for a moment, so what cannot be read SHALL be asked for again
 - **THEN** it is not in front, it has one dialog, that has no dialog of its own, and the button is "上傳"
 - **AND** window 902 has no dialog
 
+##### Example: a panel in front of the window
+
+- **GIVEN** a small panel of Safari in front of window 901, which is not a window with a page
+- **WHEN** the worker asks whether window 901 is in front
+- **THEN** it is, when Safari says that another window gets what is typed
+- **AND** it is not, when the panel gets it, or Safari does not say which one does
+
 ##### Example: what cannot be read
 
 - **GIVEN** a list of windows, a part of the window or a part of the dialog that gives no answer, no window with that id, or two

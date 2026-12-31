@@ -7,6 +7,8 @@ protocol NativeUploadPanelProvider {
     func isFrontmost() throws -> Bool?
     /// The one in front comes first.
     func windows() throws -> [Node]
+    /// The one that gets what is typed.
+    func focusedWindow() throws -> Node?
     func windowID(_ node: Node) throws -> Int
     func string(_ node: Node, _ attribute: String) throws -> String?
     func flag(_ node: Node, _ attribute: String) throws -> Bool?
@@ -32,8 +34,15 @@ enum NativeUploadPanelReader {
                 guard let front = try provider.isFrontmost() else { return unknown }
                 return front ? "YES" : "NO"
             case "first":
-                guard let first = try provider.windows().first else { return unknown }
-                return try provider.windowID(first) == windowID ? "YES" : "NO"
+                // Safari shows a small panel without a title in front of its window now and then. It takes no typing, so
+                // it is passed over. A panel that does take it, such as a question to the person, is the first one.
+                let focused = try provider.focusedWindow().map(provider.windowID)
+                for window in try provider.windows() {
+                    let id = try provider.windowID(window)
+                    if id != windowID, let focused, id != focused, try provider.string(window, "AXSubrole") != "AXStandardWindow" { continue }
+                    return id == windowID ? "YES" : "NO"
+                }
+                return unknown
             case "sheets": return try sheets(provider, windowID).map { String($0.count) } ?? unknown
             case "nested":
                 guard let sheets = try sheets(provider, windowID) else { return unknown }
@@ -113,6 +122,10 @@ extension NativeUploadPanelReader {
 extension NativeSelectionAXProvider: NativeUploadPanelProvider {
     /// Asked of Safari itself: what `NSRunningApplication` says is as old as the last turn of the run loop.
     func isFrontmost() throws -> Bool? { try flag(root, kAXFrontmostAttribute) }
+    func focusedWindow() throws -> AXUIElement? {
+        guard let value = try value(root, kAXFocusedWindowAttribute) else { return nil }
+        return CFGetTypeID(value) == AXUIElementGetTypeID() ? unsafeDowncast(value, to: AXUIElement.self) : nil
+    }
     func flag(_ node: AXUIElement, _ attribute: String) throws -> Bool? {
         guard let value = try value(node, attribute) else { return nil }
         return CFGetTypeID(value) == CFBooleanGetTypeID() ? CFEqual(value, kCFBooleanTrue) : nil
