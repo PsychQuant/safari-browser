@@ -1787,7 +1787,7 @@ enum SafariBridge {
             end if
             make new document with properties {URL:"\(url.escapedForAppleScript)"}
             set _new to 0
-            repeat with _w in (id of every window)
+            repeat with _w in (get id of every window)
                 set _id to contents of _w
                 if _id is not missing value and _before does not contain _id then set _new to _id
             end repeat

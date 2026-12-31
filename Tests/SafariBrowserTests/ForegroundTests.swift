@@ -169,6 +169,21 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// #509: without `get`, a loop over what Safari says goes over references to its items, and Safari cannot read those:
+    /// the window was made, and then the command failed with -1700. The test above puts a list there, which a loop can take.
+    func testALoopOverWhatSafariSaysGetsItFirst() throws {
+        let loop = try NSRegularExpression(pattern: #"repeat with \w+ in \((?!get )[^)]*\bevery\b"#)
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        var seen = 0
+        for case let file as URL in try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)) where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            seen += text.components(separatedBy: "in (get id of every window)").count - 1
+            XCTAssertNil(loop.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), file.lastPathComponent)
+        }
+        XCTAssertEqual(seen, 2, "the loops of `open --new-window` and of the count of the windows")
+        XCTAssertNotNil(loop.firstMatch(in: "repeat with _w in (id of every window)", range: NSRange(location: 0, length: 38)))
+    }
+
     // spectra-scenario: non-interference / A page is opened behind what the person is looking at / the new page is the one in front
     /// Safari had no window, or the one that was in front could not be put back. Nobody has to be asked whether the page may
     /// be shown: it is.
