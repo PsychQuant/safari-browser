@@ -297,7 +297,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
                     .replacingOccurrences(of: #" with properties \{.*\}"#, with: "", options: .regularExpression)
             }
             var error: NSDictionary?
-            let answer = NSAppleScript(source: lines.joined(separator: "\n"))!.executeAndReturnError(&error)
+            let answer = NSAppleScript(source: lines.joined(separator: "\n"))!.runOfflineFixture(&error)
             XCTAssertNil(error, lines.joined(separator: "\n"))
             XCTAssertEqual(answer.stringValue, script.contains("index of current tab") ? "SBPDF:x\u{1D}4\u{1D}7" : "SBPDF:x")
         }
@@ -524,7 +524,7 @@ final class OpenFromPDFTests: XCTestCase, @unchecked Sendable {
         let lines = script.components(separatedBy: "\n").map { line in
             line.contains("do JavaScript") ? "set _left to delay 0" : line.contains("set URL") ? "error \"not reached\"" : line
         }
-        let answer = NSAppleScript(source: lines.joined(separator: "\n") + "\nreturn _left\n")!.executeAndReturnError(&error)
+        let answer = NSAppleScript(source: lines.joined(separator: "\n") + "\nreturn _left\n")!.runOfflineFixture(&error)
         XCTAssertNil(error)
         XCTAssertEqual(answer.stringValue, "")
     }

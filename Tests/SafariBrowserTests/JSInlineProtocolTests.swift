@@ -452,7 +452,7 @@ final class JSInlineProtocolTests: XCTestCase {
     /// error number (as `error -N`).
     private func runAppleScript(_ source: String) -> String {
         var error: NSDictionary?
-        let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
+        let result = NSAppleScript(source: source)?.runOfflineFixture(&error)
         if let error { return "error \(error["NSAppleScriptErrorNumber"] ?? "?")" }
         return result?.stringValue ?? "nil"
     }

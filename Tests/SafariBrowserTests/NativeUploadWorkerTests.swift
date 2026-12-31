@@ -141,12 +141,12 @@ extension NativeUploadWorkerTests {
         return (current application's SBNativeUploadBridge's selectionForWindow:8128) as text
         """))
         var error: NSDictionary?
-        let result = script.executeAndReturnError(&error)
+        let result = script.runOfflineFixture(&error)
         XCTAssertNil(error)
         XCTAssertEqual(result.stringValue, "OWNER_CHANGED")
         var expired = request(); expired.deadlineUptime = 0
         let bound = NativeUploadWorkerContext.$request.withValue(expired) {
-            script.executeAndReturnError(&error).stringValue
+            script.runOfflineFixture(&error).stringValue
         }
         XCTAssertNil(error)
         XCTAssertEqual(bound, "DEADLINE", "Objective-C dispatch must retain the TaskLocal request")
@@ -195,12 +195,12 @@ extension NativeUploadWorkerTests {
         return (current application's SBNativeUploadBridge's logConfirmation:"Open") as boolean
         """))
         var error: NSDictionary?
-        let absent = script.executeAndReturnError(&error)
+        let absent = script.runOfflineFixture(&error)
         XCTAssertNil(error, "A refused confirmation must return false, not a missing value")
         XCTAssertFalse(absent.booleanValue)
         var expired = request(); expired.deadlineUptime = 0
         let result = NativeUploadWorkerContext.$request.withValue(expired) {
-            script.executeAndReturnError(&error)
+            script.runOfflineFixture(&error)
         }
         XCTAssertNil(error)
         XCTAssertFalse(result.booleanValue)
@@ -285,10 +285,10 @@ extension NativeUploadWorkerTests {
         return (current application's SBNativeUploadBridge's targetMatchesWindow:8128 urlString:"https://fixture.invalid/upload") as boolean
         """))
         var error: NSDictionary?
-        XCTAssertFalse(script.executeAndReturnError(&error).booleanValue)
+        XCTAssertFalse(script.runOfflineFixture(&error).booleanValue)
         XCTAssertNil(error)
         var expired = try constrainedRequest(); expired.deadlineUptime = 0
-        let result = NativeUploadWorkerContext.$request.withValue(expired) { script.executeAndReturnError(&error) }
+        let result = NativeUploadWorkerContext.$request.withValue(expired) { script.runOfflineFixture(&error) }
         XCTAssertFalse(result.booleanValue)
         XCTAssertNil(error)
     }

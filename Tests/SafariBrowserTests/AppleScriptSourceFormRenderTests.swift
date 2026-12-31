@@ -29,7 +29,7 @@ final class AppleScriptSourceFormRenderTests: XCTestCase {
     static func renderedSourceForm(_ script: String, file: StaticString = #filePath, line: UInt = #line) throws -> String {
         let compiled = try XCTUnwrap(NSAppleScript(source: script), file: file, line: line)
         var error: NSDictionary?
-        let descriptor = compiled.executeAndReturnError(&error)
+        let descriptor = compiled.runOfflineFixture(&error)
         XCTAssertNil(error, "NSAppleScript failed: \(String(describing: error))", file: file, line: line)
         return AppleScriptSourceForm.render(descriptor)
     }

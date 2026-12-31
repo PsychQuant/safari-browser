@@ -163,7 +163,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             lines = lines.map { $0.replacingOccurrences(of: "set index of window id _front to 1", with: "_front as integer") }
             let script = lines.joined(separator: "\n")
             var error: NSDictionary?
-            let result = NSAppleScript(source: script)?.executeAndReturnError(&error).stringValue
+            let result = NSAppleScript(source: script)?.runOfflineFixture(&error).stringValue
             XCTAssertNil(error, "\(before) \(after): \(String(describing: error))\n\(script)")
             XCTAssertEqual(result, answer, "\(before) \(after)")
         }
@@ -220,7 +220,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             var lines = script[start.lowerBound..<make.lowerBound].components(separatedBy: "\n")
             lines[0] = "set _w to missing value"
             var error: NSDictionary?
-            NSAppleScript(source: lines.joined(separator: "\n"))?.executeAndReturnError(&error)
+            NSAppleScript(source: lines.joined(separator: "\n"))?.runOfflineFixture(&error)
             XCTAssertTrue((error?[NSAppleScript.errorMessage] as? String)?.contains("no tab was opened") == true, "\(String(describing: error))\n\(lines)")
         }
     }

@@ -197,7 +197,7 @@ final class WindowLevelCloseTests: XCTestCase {
                 end run
                 """
             var problem: NSDictionary?
-            let answer = NSAppleScript(source: source)?.executeAndReturnError(&problem).stringValue
+            let answer = NSAppleScript(source: source)?.runOfflineFixture(&problem).stringValue
             XCTAssertEqual(answer, "5822,\(slot),\(closed ? "closed" : (changed ? "changed" : "open")),\(polls)",
                            "\(count), \(urls): \(String(describing: problem))", line: line)
         }

@@ -320,31 +320,37 @@ final class DaemonGoneClientTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let mark = directory.appendingPathComponent("second")
         let cache = await MainActor.run { PreCompiledScripts.CompileCache() }, finished = Finished()
-        // Close the socket while the *first* AppleScript is in flight. Its shell process
-        // signals entry and waits for the test, independently of GUI timers and scheduling.
-        let entered = mark.appendingPathExtension("entered")
-        let resume = mark.appendingPathExtension("resume")
-        let firstScript = """
-            do shell script "touch '\(entered.path)' || exit 1; i=0; while [ ! -f '\(resume.path)' ]; do i=$((i+1)); [ $i -lt 500 ] || exit 1; /bin/sleep 0.05; done"
-            return 5
-            """
+        // Outside a desktop session even a completed shell command can come
+        // back as -600. Hold the first result in the step until the client closes.
+        // With a GUI, close during the first AppleScript itself as well.
+        let background = GUISession.live.state == .unavailable
+        let entered = expectation(description: "first script")
+        let gate = Gate()
         try await withServer { server, path in
             await server.register("fixture.step") { _ in
                 do {
-                    let first = try await cache.execute(source: firstScript)
+                    if !background { entered.fulfill() }
+                    let first = try await cache.execute(source: background ? "return 5" : "delay 1\nreturn 5")
+                    if background {
+                        entered.fulfill()
+                        await gate.wait()
+                    }
                     finished.set("first \(first.int32Value)")
                     _ = try await cache.execute(source: "do shell script \"touch \(mark.path)\"")
                     finished.set("both")
                 } catch is CancellationError { finished.set((finished.how ?? "none") + ", cancelled") }
-                catch { finished.set("error: \(error)") }
+                catch {
+                    if background && finished.how == nil { entered.fulfill() }
+                    finished.set("error: \(error)")
+                }
                 return Data("{}".utf8)
             }
             let client = try TestUnixSocket.connect(path: path)
             try TestUnixSocket.writeLine(fd: client, line: #"{"method":"fixture.step","params":{},"requestId":1}"#)
-            let started = await eventually { FileManager.default.fileExists(atPath: entered.path) || finished.how != nil }
+            await fulfillment(of: [entered], timeout: 30)
+            if !background { try await Task.sleep(for: .milliseconds(300)) }
             close(client)
-            try Data().write(to: resume)
-            XCTAssertTrue(started && FileManager.default.fileExists(atPath: entered.path), "first script never entered")
+            await gate.open()
             let ended = await eventually { finished.how != nil && finished.how != "first 5" }
             XCTAssertTrue(ended)
             XCTAssertEqual(finished.how, "first 5, cancelled", "the script that runs in Safari ends; the next one is not sent")
