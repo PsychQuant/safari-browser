@@ -101,6 +101,20 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **WHEN** `upload` runs without `--js`, `--native` and `--allow-hid`
 - **THEN** no script opens a file dialog, activates Safari or raises a window, and the way the file goes in does not depend on what is granted
 
+#### Scenario: The Edit menu is filled a moment after it opens
+
+- **WHEN** the "Edit" menu is open, and "Paste" is not in it yet or cannot be used yet
+- **THEN** the worker looks at the menu again, at most ten times in about half a second, and checks before each time that Safari and the window are still in front, that the clipboard still holds the file and that the time is not over
+- **AND** it opens the menu once and chooses "Paste" at most once
+
+##### Example: looks at the menu
+
+| The first two looks find | The third finds | Result |
+| ------------------------ | --------------- | ------ |
+| no menu, no "Paste", or one that cannot be used | "Paste" | it is chosen once |
+| the same | the same, and so does every other look | the upload stops after ten looks, and nothing was pasted |
+| the same, and then the person goes to another app or copies something, or the time is over | it is not asked | the upload stops, and nothing was pasted |
+
 #### Scenario: The time runs out in the file dialog
 
 - **WHEN** the worker that clicks the field and uses the file dialog does not end within its time limit

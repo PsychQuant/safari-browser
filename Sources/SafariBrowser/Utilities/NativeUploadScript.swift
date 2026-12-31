@@ -474,7 +474,20 @@ enum NativeUploadScript {
                 set uploadEditItem to editItem
                 set uploadMenuTracking to true
                 perform action "AXPress" of editItem
-                set pasteItems to menu items of menu 1 of editItem whose name is "Paste" or name is "貼上"
+                -- Safari can fill the menu a moment after it opens. Nothing was pasted yet, so it is looked at again,
+                -- for half a second at most, and only while the person has not gone elsewhere.
+                repeat with menuLook from 1 to 10
+                    set pasteItems to {}
+                    try
+                        set pasteItems to menu items of menu 1 of editItem whose name is "Paste" or name is "貼上"
+                    end try
+                    if (count pasteItems) > 1 then exit repeat
+                    if (count pasteItems) is 1 then
+                        if enabled of item 1 of pasteItems then exit repeat
+                    end if
+                    my verifyUploadMenuState()
+                    if menuLook < 10 then delay 0.05
+                end repeat
                 if (count pasteItems) is not 1 then error "A unique Paste menu item is unavailable for native upload"
                 set pasteItem to item 1 of pasteItems
                 if not (enabled of pasteItem) then error "Paste is disabled for native upload"

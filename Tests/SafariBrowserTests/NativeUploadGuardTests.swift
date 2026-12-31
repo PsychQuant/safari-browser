@@ -201,6 +201,41 @@ final class NativeUploadGuardTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: file-upload / The Edit menu is filled a moment after it opens / looks at the menu
+    func testPasteIsLookedForAgainWhenTheMenuIsNotReadyYet() async throws {
+        let body = try picking(part(from: "tell application \"System Events\" to tell process \"Safari\"\n        set editMenus to", to: "perform action \"AXPress\" of pasteItem\n    end tell"))
+            .replacingOccurrences(of: "perform action \"AXPress\" of editItem", with: "set opened to opened + 1")
+            .replacingOccurrences(of: "perform action \"AXPress\" of pasteItem", with: "set pastes to pastes + 1")
+            .replacingOccurrences(of: "enabled of", with: "|enabled| of")
+        // `early` is what the first two looks at the menu find: no menu at all, no Paste, or one that cannot be used yet.
+        func outcome(_ early: String, readyAt look: Int, then: String = "") async throws -> String {
+            try await run(body, helpers: """
+            property opened : 0
+            property pastes : 0
+            property looks : 0
+            on picked(place, names)
+                if place starts with "menu bar" then return {{|name|:"Edit", |enabled|:true}}
+                set looks to looks + 1
+                \(then)
+                if looks < \(look) then \(early)
+                return {{|name|:"Paste", |enabled|:true}}
+            end picked
+            """, result: "opened & \":\" & pastes & \":\" & looks")
+        }
+        for early in ["error \"Can’t get menu 1.\" number -1719", "return {}", "return {{|name|:\"Paste\", |enabled|:false}}"] {
+            let ready = try await outcome(early, readyAt: 3)
+            XCTAssertEqual(ready, "passed|1:1:3", early)
+            // It is not looked for without end, and the menu is opened once.
+            let never = try await outcome(early, readyAt: 1000)
+            XCTAssertTrue(never.hasSuffix("|1:0:10") && !never.hasPrefix("passed"), "\(early): \(never)")
+            // Between two looks the person can go to another app, or copy something: then nothing is pasted.
+            for change in ["isFrontmost to false", "clipboardCount to 43", "uptime to 101"] {
+                let left = try await outcome(early, readyAt: 3, then: "set \(change)")
+                XCTAssertTrue(left.hasSuffix("|1:0:1") && !left.hasPrefix("passed"), "\(early), \(change): \(left)")
+            }
+        }
+    }
+
     /// The button of the dialog: one, by its exact name, that can be pressed, in the dialog itself or in a split group of it.
     func testTheButtonIsFoundByItsName() async throws {
         let body = try part(from: "set fileButtons to buttons of sheet 1 of front window", to: "set confirmationTitle to title of confirmationButton\n")

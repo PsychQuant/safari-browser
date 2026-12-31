@@ -374,10 +374,13 @@ class Harness:
             (self.directory / 'owned-identity.json').write_text(json.dumps({'windowID': None, 'url': self.url, 'marker': self.marker, 'creationAttempted': True}))
             # The menu way of `open` may take 45 seconds by itself.
             opened, _ = self.runner.run([str(self.binary), *opening_arguments(self.url, self.options.profile)], 75)
-            if opened['status'] != 'ok':
+            # Beside the report and not in it, as for the upload below.
+            (self.directory / 'open-stderr.log').write_bytes(getattr(getattr(self.runner, 'local', None), 'stderr', b''))
+            if opened['status'] == 'timeout':
                 raise Incomplete('opening_did_not_end_a_window_may_be_left_open')
-            if opened['exitCode'] != 0:
-                raise Incomplete('own_window_not_opened_is_the_profile_right')
+            # Every other end that is not 0 has the status `error`.
+            if opened['status'] != 'ok' or opened['exitCode'] != 0:
+                raise Incomplete('open_failed_see_its_stderr_is_the_profile_right')
             try:
                 created = self.runner.native(creation_script(self.url, self.marker), 17)
             except Exception:
@@ -451,7 +454,14 @@ def main(argv=None):
         runner = Runner(directory)
         # For every command, so that a preferred profile of the person does not send the upload to another window.
         runner.env['SAFARI_BROWSER_PROFILE'] = options.profile or ''
-        record, output = runner.run([str(options.binary.resolve()), 'dialog', 'list'], 8)
+        def look_for_dialogs():
+            # A dialog of any window stops the test, and the profile need not have a window yet: so it looks at all of them.
+            runner.env['SAFARI_BROWSER_PROFILE'] = ''
+            try:
+                return runner.run([str(options.binary.resolve()), 'dialog', 'list'], 8)
+            finally:
+                runner.env['SAFARI_BROWSER_PROFILE'] = options.profile or ''
+        record, output = look_for_dialogs()
         if not no_dialog(record, output):
             report.update(status='skip', reason='gui_preflight_not_clear')
             return 77
@@ -466,7 +476,7 @@ def main(argv=None):
         if compilation['status'] != 'ok':
             report.update(status='fail', reason='fingerprint_build_failed'); return 1
         for index, case in enumerate(options.case or ['success']):
-            fresh, fresh_output = runner.run([str(options.binary.resolve()), 'dialog', 'list'], 8)
+            fresh, fresh_output = look_for_dialogs()
             if not no_dialog(fresh, fresh_output):
                 report['cases'].append({'case': case, 'status': 'skip', 'reason': 'gui_preflight_not_clear'})
                 break
@@ -480,6 +490,10 @@ def main(argv=None):
         statuses = [item['status'] for item in report['cases']]
         report['status'] = 'fail' if 'fail' in statuses else 'skip' if 'skip' in statuses else 'pass'
         return {'pass': 0, 'skip': 77, 'fail': 1}[report['status']]
+    except KeyboardInterrupt:
+        # The upload was killed with the harness, so it could not put back what was in the clipboard.
+        report.update(status='fail', reason='interrupted_the_clipboard_and_an_own_window_may_be_left')
+        return 130
     except Exception:
         report.update(status='fail', reason='harness_incomplete')
         return 1

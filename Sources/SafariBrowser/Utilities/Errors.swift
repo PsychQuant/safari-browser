@@ -314,12 +314,13 @@ enum SafariBrowserError: LocalizedError {
             let quoted = BlockingDialogWarning.messageText(message)
             let buttonLine = buttons.isEmpty
                 ? "Its buttons could not be read."
-                : "Dismiss it with: \(BlockingDialogWarning.buttonsText(buttons))"
+                : "Its buttons: \(BlockingDialogWarning.buttonsText(buttons))"
             return """
                 A dialog is open and blocking this tab: \(quoted)
                 \(buttonLine)
                 It is a JavaScript dialog of the page, or one of Safari itself: an `upload --native` that
-                ran out of time can have left its file dialog open (Esc closes that one).
+                ran out of time can have left its file dialog open. Cancel that one, with Esc or with
+                `safari-browser dialog dismiss --cancel`: which file is selected in it was not checked.
                 JavaScript in the tab cannot run until someone dismisses it, which is why
                 the failure looked like a timeout, an empty page, or a System Events fault.
                 The dialog may be on a Safari window in another Space — check every Space,

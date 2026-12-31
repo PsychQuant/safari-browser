@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Non-GUI tests for native-upload-live.py; no Safari or pasteboard access."""
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -92,13 +93,27 @@ class OwnershipTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory, patch.object(fixture, 'Runner') as runner, patch('builtins.print'), \
                     patch.object(fixture.sys, 'platform', 'darwin'):
                 runner.return_value.env = {}
-                runner.return_value.run.return_value = ({'status': 'error', 'exitCode': 1}, b'')
+                looked = []
+                def run(argv, limit):
+                    looked.append((argv[1:], runner.return_value.env['SAFARI_BROWSER_PROFILE']))
+                    return {'status': 'error', 'exitCode': 1}, b''
+                runner.return_value.run.side_effect = run
                 self.assertEqual(fixture.main(['--live-gui', '--binary', __file__, '--directory', directory, *given]), 77)
+                # Only the look for dialogs is for the windows of every profile.
+                self.assertEqual(looked, [(['dialog', 'list'], '')])
                 self.assertEqual(runner.return_value.env['SAFARI_BROWSER_PROFILE'], expected)
         with patch('sys.stderr'), self.assertRaises(SystemExit):
             fixture.main(['--live-gui', '--binary', __file__, '--profile', ''])
+    def testAnInterruptedRunSaysThatTheClipboardWasNotPutBack(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(fixture, 'Runner') as runner, patch('builtins.print'), \
+                patch.object(fixture.sys, 'platform', 'darwin'):
+            runner.return_value.env = {}
+            runner.return_value.run.side_effect = KeyboardInterrupt
+            self.assertEqual(fixture.main(['--live-gui', '--binary', __file__, '--directory', directory]), 130)
+            report = json.loads(next(Path(directory).glob('*/report.json')).read_text())
+            self.assertEqual((report['status'], report['reason']), ('fail', 'interrupted_the_clipboard_and_an_own_window_may_be_left'))
     def testAWindowThatDidNotOpenIsNamedInTheReport(self):
-        for opened, native, reason in ((('ok', 1), None, 'own_window_not_opened_is_the_profile_right'),
+        for opened, native, reason in ((('error', 1), None, 'open_failed_see_its_stderr_is_the_profile_right'),
                                        (('timeout', -9), None, 'opening_did_not_end_a_window_may_be_left_open'),
                                        (('ok', 0), RuntimeError('none'), 'own_window_opened_but_not_found_it_is_left_open')):
             class Runner:
