@@ -29,8 +29,7 @@ final class NativeUploadScriptTests: XCTestCase {
         XCTAssertTrue(source.contains("set uploadWindowID to 901"))
         XCTAssertTrue(source.contains("Unexpected sheet before native upload"))
         XCTAssertTrue(source.contains("Nested sheet appeared"))
-        XCTAssertTrue(source.contains("SBNativeUploadBridge's logConfirmation:confirmationTitle"))
-        XCTAssertEqual(source.components(separatedBy: "perform action \"AXPress\" of confirmationButton").count - 1, 1)
+        XCTAssertEqual(source.components(separatedBy: "SBNativeUploadBridge's pressButton:confirmationTitle").count - 1, 1)
         XCTAssertTrue(source.contains("my verifyUploadMenuState()\n        set uploadPasted to true\n        perform action \"AXPress\" of pasteItem"))
     }
 
@@ -126,7 +125,7 @@ final class NativeUploadScriptTests: XCTestCase {
             return String(source[begin.lowerBound..<end.upperBound])
         }
         let begin = try XCTUnwrap(source.range(of: "-- Nothing is pressed from here on"))
-        let nested = "tell application \"System Events\" to tell process \"Safari\" to set nestedSheet to exists sheet 1 of sheet 1 of front window"
+        let nested = "set nestedSheet to my lookAt(\"nested\") is \"YES\""
         var last = String(source[begin.lowerBound...])
         XCTAssertTrue(last.contains(nested))
         last = last.replacingOccurrences(of: nested, with: "set nestedSheet to nestedSheets")
@@ -241,7 +240,7 @@ final class NativeUploadScriptTests: XCTestCase {
     /// The last questions are short, go to the tab by its place, and the page is cleaned up because it was prepared.
     func testTheLastLookIsShort() throws {
         let source = script()
-        for (name, asks) in [("lastLookAtUpload", "in tab uploadTabIndex of window id uploadWindowID"), ("uploadSheetState", "count of sheets of front window"), ("cleanupUploadPage", "in tab uploadTabIndex of window id uploadWindowID")] {
+        for (name, asks) in [("lastLookAtUpload", "in tab uploadTabIndex of window id uploadWindowID"), ("uploadSheetState", "my uploadSheetCount()"), ("cleanupUploadPage", "in tab uploadTabIndex of window id uploadWindowID")] {
             let begin = try XCTUnwrap(source.range(of: "on \(name)()")), end = try XCTUnwrap(source.range(of: "end \(name)", range: begin.lowerBound..<source.endIndex))
             let body = String(source[begin.lowerBound..<end.lowerBound])
             let limit = try XCTUnwrap(body.range(of: "with timeout of 1 second\n")), ask = try XCTUnwrap(body.range(of: asks)), over = try XCTUnwrap(body.range(of: "end timeout"))
@@ -258,7 +257,7 @@ final class NativeUploadScriptTests: XCTestCase {
         // Safari does not answer while its menu is open.
         XCTAssertTrue(source.contains("on cleanupUploadPage()\n    if uploadMenuTracking then return"))
         // While it waits for the dialog, too.
-        let wait = try XCTUnwrap(source.range(of: "if selectionResult is not \"PENDING\" then my refuseUploadResult(selectionResult)\n        tell application \"System Events\" to tell process \"Safari\"\n            if exists sheet 1 of front window then\n                if (count sheets"))
+        let wait = try XCTUnwrap(source.range(of: "if selectionResult is not \"PENDING\" then my refuseUploadResult(selectionResult)\n        set sheetCount to my uploadSheetCount()\n"))
         XCTAssertLessThan(clicked.lowerBound, wait.lowerBound)
     }
 
@@ -442,9 +441,8 @@ final class NativeUploadScriptTests: XCTestCase {
         let source = script()
         XCTAssertFalse(source.contains("AXSelected"))
         XCTAssertFalse(source.contains("awaitUploadMenuClosed"))
-        // The title is read just before the menu opens, and compared only while it is open.
-        let title = try XCTUnwrap(source.range(of: "set uploadAXWindowName to name of front window")), press = try XCTUnwrap(source.range(of: "perform action \"AXPress\" of editItem"))
-        XCTAssertLessThan(title.lowerBound, press.lowerBound)
+        // System Events is slow (#169): it is asked for the Edit menu only.
+        XCTAssertEqual(source.components(separatedBy: "tell application \"System Events\"").count - 1, 2)
         XCTAssertEqual(source.components(separatedBy: "my verifyUploadAXOwner()").count, 2)
         let pasted = try XCTUnwrap(source.range(of: "perform action \"AXPress\" of pasteItem"))
         let resumed = try XCTUnwrap(source.range(of: "my verifyUploadCompletionTarget()", range: pasted.upperBound..<source.endIndex))
@@ -540,14 +538,9 @@ final class NativeUploadScriptTests: XCTestCase {
         var fragment = String(source[begin.lowerBound..<end.lowerBound])
         let selection = try XCTUnwrap(fragment.split(separator: "\n").first { $0.contains("set selectionResult to my readUploadCompletion()") })
         fragment = fragment.replacingOccurrences(of: String(selection), with: "set selectionResult to observedDelivery")
-        let buttons = try XCTUnwrap(fragment.range(of: "set fileButtons to buttons of sheet 1 of front window"))
-        let title = try XCTUnwrap(fragment.range(of: "set confirmationTitle to title of confirmationButton", range: buttons.lowerBound..<fragment.endIndex))
-        fragment.replaceSubrange(buttons.lowerBound..<title.upperBound, with: "set confirmationTitle to \"Open\"")
         fragment = fragment
-            .replacingOccurrences(of: "tell application \"System Events\" to tell process \"Safari\"", with: "tell me")
-            .replacingOccurrences(of: "(exists sheet 1 of front window)", with: "true")
-            .replacingOccurrences(of: "perform action \"AXPress\" of confirmationButton", with: "set dispatchCount to dispatchCount + 1")
-            .replacingOccurrences(of: "current application's SBNativeUploadBridge's logConfirmation:confirmationTitle", with: "my recordConfirmation(confirmationTitle)")
+            .replacingOccurrences(of: "my lookAt(\"button\")", with: "\"Open\"").replacingOccurrences(of: "my uploadSheetCount()", with: "1")
+            .replacingOccurrences(of: "(current application's SBNativeUploadBridge's pressButton:confirmationTitle) as text", with: "my recordConfirmation(confirmationTitle)")
         XCTAssertFalse(fragment.contains("tell application"))
         for (delivery, evidence, clipboardChangesAtRead, expectedDispatch, minimumReads, allowLog) in [
             ("PENDING", "MATCH", 0, 1, 1, true),
@@ -581,7 +574,9 @@ final class NativeUploadScriptTests: XCTestCase {
                 return "\(evidence)"
             end readUploadSelection
             on recordConfirmation(t)
-                return \(allowLog ? "true" : "false")
+                if not \(allowLog) then return "REFUSED"
+                set dispatchCount to dispatchCount + 1
+                return "PRESSED"
             end recordConfirmation
             try
                 \(fragment)

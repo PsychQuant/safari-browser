@@ -138,6 +138,20 @@ final class SBNativeUploadBridge: NSObject {
             clipboardCount: { NSPasteboard.general.changeCount }, probe: NativeUploadSelectionProbe.check) as NSString
     }
 
+    @objc(lookAt:)
+    static func lookAt(_ question: String) -> NSString {
+        MainActor.preconditionIsolated()
+        guard let request = NativeUploadWorkerContext.request else { return NativeUploadPanelReader.unknown as NSString }
+        return NativeUploadPanelReader.answer(question, windowID: request.windowID, deadlineUptime: request.deadlineUptime) as NSString
+    }
+
+    @objc(pressButton:)
+    static func pressButton(_ title: String) -> NSString {
+        MainActor.preconditionIsolated()
+        guard let request = NativeUploadWorkerContext.request else { return "REFUSED" }
+        return NativeUploadPanelReader.press(title, windowID: request.windowID, deadlineUptime: request.deadlineUptime) { logConfirmation(title) } as NSString
+    }
+
     @objc(targetMatchesWindow:urlString:)
     static func targetMatchesWindow(_ windowID: Int, urlString: String) -> Bool {
         MainActor.preconditionIsolated()

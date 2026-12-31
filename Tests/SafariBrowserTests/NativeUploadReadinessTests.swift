@@ -26,17 +26,9 @@ final class NativeUploadReadinessTests: XCTestCase {
         let end = try XCTUnwrap(source.range(of: "-- Nothing is pressed from here on", range: begin.upperBound..<source.endIndex))
         let refuse = try XCTUnwrap(source.range(of: "on refuseUploadResult(uploadResult)")), refuseEnd = try XCTUnwrap(source.range(of: "end refuseUploadResult"))
         var fragment = String(source[begin.lowerBound..<end.lowerBound])
-        let buttons = try XCTUnwrap(fragment.range(of: "set fileButtons to buttons of sheet 1 of front window"))
-        let title = try XCTUnwrap(fragment.range(of: "set confirmationTitle to title of confirmationButton",
-            range: buttons.lowerBound..<fragment.endIndex))
-        fragment.replaceSubrange(buttons.lowerBound..<title.upperBound,
-                                 with: "set confirmationTitle to \"Open\"")
         fragment = fragment
-            .replacingOccurrences(of: "tell application \"System Events\" to tell process \"Safari\"", with: "tell me")
-            .replacingOccurrences(of: "(exists sheet 1 of front window)", with: "fixturePanel")
-            .replacingOccurrences(of: "perform action \"AXPress\" of confirmationButton",
-                                  with: "set confirmations to confirmations + 1")
-            .replacingOccurrences(of: "current application's SBNativeUploadBridge's logConfirmation:confirmationTitle",
+            .replacingOccurrences(of: "my lookAt(\"button\")", with: "\"Open\"")
+            .replacingOccurrences(of: "(current application's SBNativeUploadBridge's pressButton:confirmationTitle) as text",
                                   with: "my recordConfirmation(confirmationTitle)")
             .replacingOccurrences(of: "((current application's NSProcessInfo's processInfo()'s systemUptime()) as real)",
                                   with: "mockTime")
@@ -93,8 +85,13 @@ final class NativeUploadReadinessTests: XCTestCase {
         on recordConfirmation(t)
             my checkUploadDeadline()
             my checkUploadClipboard()
-            return true
+            set confirmations to confirmations + 1
+            return "PRESSED"
         end recordConfirmation
+        on uploadSheetCount()
+            if fixturePanel then return 1
+            return 0
+        end uploadSheetCount
         on fixtureDelay(delaySeconds)
             set sleeps to sleeps + 1
             delay delaySeconds

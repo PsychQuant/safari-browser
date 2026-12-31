@@ -194,7 +194,6 @@ enum NativeUploadScript {
         property uploadPageURL : missing value
         property uploadTabIndex : missing value
         property uploadEndTime : 0
-        property uploadAXWindowName : missing value
         property uploadEditItem : missing value
         property uploadMenuTracking : false
         property uploadMenuCancelAttempted : false
@@ -210,6 +209,22 @@ enum NativeUploadScript {
         on checkUploadClipboard()
             if ((current application's NSPasteboard's generalPasteboard()'s changeCount()) as integer) is not \(clipboardChangeCount) then error "Clipboard changed during native upload; no further file action was sent"
         end checkUploadClipboard
+
+        -- Safari's window and its file dialog, by the accessibility API and not by System Events, which is some
+        -- hundred times slower (#169). What cannot be read is no answer, and then nothing more is done.
+        on lookAt(uploadQuestion)
+            set uploadAnswer to (current application's SBNativeUploadBridge's lookAt:uploadQuestion) as text
+            if uploadAnswer is "UNKNOWN" then error "Safari's window could not be read; no further file action was sent"
+            return uploadAnswer
+        end lookAt
+
+        on verifyUploadFrontmost()
+            if my lookAt("front") is not "YES" then error "Safari lost focus during native upload"
+        end verifyUploadFrontmost
+
+        on uploadSheetCount()
+            return (my lookAt("sheets")) as integer
+        end uploadSheetCount
 
         \(requestedTargetHandler)
 
@@ -238,7 +253,7 @@ enum NativeUploadScript {
                 with timeout of 1 second
                     tell application "Safari" to set frontID to id of front window
                     if frontID is not uploadWindowID then return "unknown"
-                    tell application "System Events" to tell process "Safari" to set sheetCount to count of sheets of front window
+                    set sheetCount to my uploadSheetCount()
                 end timeout
                 if sheetCount is 0 then return "none"
                 return "open"
@@ -300,9 +315,7 @@ enum NativeUploadScript {
                 if id of front window is not uploadWindowID then error "Native upload target window changed"
                 if (do JavaScript "\(owner)" in current tab of window id uploadWindowID) is not "OK" then error "Native upload target tab, document or input changed"
             end tell
-            tell application "System Events" to tell process "Safari"
-                if not frontmost then error "Safari lost focus during native upload"
-            end tell
+            my verifyUploadFrontmost()
         end verifyUploadOwner
 
         on verifyUploadState()
@@ -319,27 +332,21 @@ enum NativeUploadScript {
                 if index of current tab of window id uploadWindowID is not uploadTabIndex then error "Native upload target tab changed"
                 if id of front window is not uploadWindowID then error "Native upload target window changed"
             end tell
-            tell application "System Events" to tell process "Safari"
-                if not frontmost then error "Safari lost focus during native upload"
-            end tell
+            my verifyUploadFrontmost()
             my checkUploadDeadline()
             my checkUploadClipboard()
         end verifyUploadCompletionTarget
 
-        -- While the Edit menu is open Safari does not answer, so the window in front is known by its title, as it
-        -- was read just before. A title changes at any other time as well, so nothing else depends on it.
+        -- While the Edit menu is open Safari does not answer Apple events, so its window is known by the id that the
+        -- accessibility API has for it.
         on verifyUploadAXOwner()
-            tell application "System Events" to tell process "Safari"
-                if not frontmost then error "Safari lost focus during native upload"
-                if name of front window is not uploadAXWindowName then error "The window in front, or its title, changed while the Edit menu was open"
-            end tell
+            my verifyUploadFrontmost()
+            if my lookAt("first") is not "YES" then error "The window in front changed while the Edit menu was open"
         end verifyUploadAXOwner
 
         on verifyUploadAXPanel()
-            tell application "System Events" to tell process "Safari"
-                if (count of sheets of front window) is not 1 then error "The unique owned file dialog is unavailable"
-                if exists sheet 1 of sheet 1 of front window then error "Nested sheet appeared; no file confirmation was sent"
-            end tell
+            if my uploadSheetCount() is not 1 then error "The unique owned file dialog is unavailable"
+            if my lookAt("nested") is not "NO" then error "Nested sheet appeared; no file confirmation was sent"
         end verifyUploadAXPanel
 
         on verifyUploadPanel()
@@ -419,8 +426,7 @@ enum NativeUploadScript {
             repeat
                 my checkUploadDeadline()
                 my checkUploadClipboard()
-                tell application "System Events" to tell process "Safari" to set uploadFrontmost to frontmost
-                if uploadFrontmost then exit repeat
+                if my lookAt("front") is "YES" then exit repeat
                 delay 0.05
             end repeat
             my verifyUploadNativeTarget()
@@ -430,9 +436,7 @@ enum NativeUploadScript {
                     if URL of current tab of window id uploadWindowID is not uploadPageURL then error "Native upload target page changed before opening"
                 end considering
             end tell
-            tell application "System Events" to tell process "Safari"
-                if exists sheet 1 of front window then error "Unexpected sheet before native upload; no chooser was opened"
-            end tell
+            if my uploadSheetCount() is not 0 then error "Unexpected sheet before native upload; no chooser was opened"
             my checkUploadDeadline()
             my checkUploadClipboard()
             tell application "Safari" to set initialResult to do JavaScript "\(initial)" in current tab of window id uploadWindowID
@@ -441,9 +445,7 @@ enum NativeUploadScript {
             if initialResult is not "OK" then error "The file field could not be prepared for a native upload"
             set uploadInitialized to true
             my verifyUploadState()
-            tell application "System Events" to tell process "Safari"
-                if exists sheet 1 of front window then error "Unexpected sheet before native upload; no chooser was opened"
-            end tell
+            if my uploadSheetCount() is not 0 then error "Unexpected sheet before native upload; no chooser was opened"
             my verifyUploadState()
             set uploadOpened to true
             tell application "Safari" to set openResult to do JavaScript "\(open)" in current tab of window id uploadWindowID
@@ -455,12 +457,9 @@ enum NativeUploadScript {
                 -- The person can have cancelled it, or chosen the file, before it was seen here.
                 set selectionResult to my readUploadCompletion()
                 if selectionResult is not "PENDING" then my refuseUploadResult(selectionResult)
-                tell application "System Events" to tell process "Safari"
-                    if exists sheet 1 of front window then
-                        if (count sheets of front window) is not 1 then error "Multiple native upload sheets appeared"
-                        exit repeat
-                    end if
-                end tell
+                set sheetCount to my uploadSheetCount()
+                if sheetCount > 1 then error "Multiple native upload sheets appeared"
+                if sheetCount is 1 then exit repeat
                 delay 0.1
             end repeat
             my verifyUploadPanel()
@@ -470,7 +469,6 @@ enum NativeUploadScript {
                 set editItem to item 1 of editMenus
                 if not (enabled of editItem) then error "Edit menu is disabled for native upload"
                 my verifyUploadPanel()
-                set uploadAXWindowName to name of front window
                 set uploadEditItem to editItem
                 set uploadMenuTracking to true
                 perform action "AXPress" of editItem
@@ -507,15 +505,13 @@ enum NativeUploadScript {
                 set selectionResult to my readUploadCompletion()
                 if selectionResult is "OK" then exit repeat
                 if selectionResult is not "PENDING" then my refuseUploadResult(selectionResult)
-                tell application "System Events" to tell process "Safari"
-                    if (exists sheet 1 of front window) then
-                        my verifyUploadPanel()
-                        set nativeSelection to my readUploadSelection()
-                        my verifyUploadPanel()
-                        if nativeSelection is "MATCH" then exit repeat
-                        if nativeSelection is not "PENDING" then error "Native file selection is unavailable, ambiguous or does not match the requested file; no confirmation was sent"
-                    end if
-                end tell
+                if my uploadSheetCount() > 0 then
+                    my verifyUploadPanel()
+                    set nativeSelection to my readUploadSelection()
+                    my verifyUploadPanel()
+                    if nativeSelection is "MATCH" then exit repeat
+                    if nativeSelection is not "PENDING" then error "Native file selection is unavailable, ambiguous or does not match the requested file; no confirmation was sent"
+                end if
                 my checkUploadDeadline()
                 set selectionPause to uploadEndTime - ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real)
                 if selectionPause > 0.1 then set selectionPause to 0.1
@@ -524,48 +520,33 @@ enum NativeUploadScript {
                 end if
                 my checkUploadDeadline()
             end repeat
-            tell application "System Events" to tell process "Safari"
-                if selectionResult is not "OK" then
-                    -- The readiness read replaces the original first selection
-                    -- read. The second check immediately before AXPress remains.
-                    set fileButtons to buttons of sheet 1 of front window
-                    repeat with panelGroup in splitter groups of sheet 1 of front window
-                        set fileButtons to fileButtons & (buttons of panelGroup)
-                    end repeat
-                    set confirmationButtons to {}
-                    repeat with candidateButton in fileButtons
-                        considering case and diacriticals
-                            if (title of candidateButton) is in {"Open", "Upload", "打開", "開啟", "上傳"} then
-                                set end of confirmationButtons to contents of candidateButton
-                            end if
-                        end considering
-                    end repeat
-                    if (count confirmationButtons) is not 1 then error "A unique named Open/Upload button is unavailable; no file confirmation was sent"
-                    set confirmationButton to item 1 of confirmationButtons
-                    if not (enabled of confirmationButton) then error "The named upload confirmation button is disabled; no confirmation was sent"
-                    set confirmationTitle to title of confirmationButton
+            if selectionResult is not "OK" then
+                -- The readiness read replaces the original first selection
+                -- read. The second check immediately before AXPress remains.
+                set confirmationTitle to my lookAt("button")
+                if confirmationTitle is "NONE" then error "A unique named Open/Upload button is unavailable; no file confirmation was sent"
+                if confirmationTitle is "DISABLED" then error "The named upload confirmation button is disabled; no confirmation was sent"
+                my verifyUploadPanel()
+                set finalSelection to my readUploadSelection()
+                -- Delivery can arrive while the native read is in flight.
+                -- Keep window/tab ownership, but allow a delivered input to
+                -- be consumed before deciding whether another action is due.
+                my verifyUploadCompletionTarget()
+                if finalSelection is not "MATCH" and finalSelection is not "PENDING" and finalSelection is not "UNAVAILABLE" then error "Native upload selection guard refused; no confirmation was sent"
+                set selectionResult to my readUploadCompletion()
+                if selectionResult is not "OK" and selectionResult is not "PENDING" then my refuseUploadResult(selectionResult)
+                if selectionResult is "PENDING" then
+                    if finalSelection is not "MATCH" then error "Native file selection changed before confirmation; no confirmation was sent"
+                    -- Full owner validation belongs AFTER the final native
+                    -- read, not twice before it. A receipt never authorizes
+                    -- another press; only still-pending, still-owned input does.
                     my verifyUploadPanel()
-                    set finalSelection to my readUploadSelection()
-                    -- Delivery can arrive while the native read is in flight.
-                    -- Keep window/tab ownership, but allow a delivered input to
-                    -- be consumed before deciding whether another action is due.
-                    my verifyUploadCompletionTarget()
-                    if finalSelection is not "MATCH" and finalSelection is not "PENDING" and finalSelection is not "UNAVAILABLE" then error "Native upload selection guard refused; no confirmation was sent"
-                    set selectionResult to my readUploadCompletion()
-                    if selectionResult is not "OK" and selectionResult is not "PENDING" then my refuseUploadResult(selectionResult)
-                    if selectionResult is "PENDING" then
-                        if finalSelection is not "MATCH" then error "Native file selection changed before confirmation; no confirmation was sent"
-                        -- Full owner validation belongs AFTER the final native
-                        -- read, not twice before it. A receipt never authorizes
-                        -- another press; only still-pending, still-owned input does.
-                        my verifyUploadPanel()
-                        my checkUploadDeadline()
-                        my checkUploadClipboard()
-                        if not ((current application's SBNativeUploadBridge's logConfirmation:confirmationTitle) as boolean) then error "Native upload confirmation guard refused; no confirmation was sent"
-                        perform action "AXPress" of confirmationButton
-                    end if
+                    my checkUploadDeadline()
+                    my checkUploadClipboard()
+                    -- The button is found again by this name, and the clock and the clipboard are looked at, right before the press.
+                    if ((current application's SBNativeUploadBridge's pressButton:confirmationTitle) as text) is not "PRESSED" then error "Native upload confirmation guard refused; no confirmation was sent"
                 end if
-            end tell
+            end if
 
             -- Nothing is pressed from here on, so the person may use the Mac again; only the answer of the page counts.
             repeat
@@ -577,7 +558,7 @@ enum NativeUploadScript {
                     if my uploadSheetState() is "open" then
                         set nestedSheet to false
                         try
-                            tell application "System Events" to tell process "Safari" to set nestedSheet to exists sheet 1 of sheet 1 of front window
+                            set nestedSheet to my lookAt("nested") is "YES"
                         end try
                         if nestedSheet then error "Safari asks something in its file dialog; nothing further was pressed"
                     end if
