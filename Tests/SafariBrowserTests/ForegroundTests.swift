@@ -144,6 +144,8 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(ran.out, "--window-id 101 --tab-in-window 3\n")
     }
 
+    // spectra-scenario: non-interference / A page is opened behind what the person is looking at / the window in front is gone or minimized
+    // spectra-scenario: non-interference / A page is opened behind what the person is looking at / two windows are new
     // spectra-scenario: non-interference / A page is opened behind what the person is looking at / a new window
     /// The script itself runs here, with what it asks of Safari filled in: it answers with the window that was not there
     /// before, wherever that one is in the list, and never with the person's.
