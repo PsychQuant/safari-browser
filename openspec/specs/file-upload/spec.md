@@ -296,7 +296,7 @@ The `upload` command SHALL accept `--url <pattern>`, `--window <n>`, `--tab <n>`
 
 When the resolution names a tab, the read SHALL make, in its own AppleScript and before it reads, the three checks document-targeting asks of a step in a named tab: the window still has a tab at that position (else a document-not-found error), the tab is still the window's current tab, and, when it was found by its URL, it passes the URL check of document-targeting (else a target-changed error). The worker SHALL make the same checks again in its first Safari block, before it raises the window, activates Safari or touches the page, and SHALL also check there that the window is open. It gets what the URL check needs as data and not as script text: the flag, its pattern and the address that the resolution read. Its answer SHALL be the one that the AppleScript of the other steps gives for the same page. The worker reads the page's URL once in that block, and the value it read is both the one the check is made on and the one every later check compares with. A check that fails in that block is reported as document-targeting, "Window-level commands act on the window they resolved", says: a document-not-found error, or the target-changed error of a check that failed after the tab script. Nothing was clicked, raised or opened then. A pattern of more than 65,536 bytes that would have to be compared SHALL be refused before a tab is switched.
 
-Before the click, before the "Edit" menu is opened and before the button of the dialog is pressed, the worker SHALL check that the window is still open and in front, that its current tab is the same one and still shows that URL, compared with regard to case, that the file field is still the same one in the same document, that Safari is the frontmost application, that the clipboard still holds what the command put there, and that there is time left. While the "Edit" menu is open Safari answers nothing, so before "Paste" is pressed the worker SHALL check only that Safari is the frontmost application, that the window in front has the title that was read just before the menu was opened and one dialog, the clipboard and the time; at no other step SHALL the title count, because a page may change it. When one of these fails the worker SHALL stop and do nothing further, except to close the menu that it opened; this is the script's own error, not a document-not-found error, and the page is asked first ("Upload file via file dialog").
+Before the click, before the "Edit" menu is opened and before the button of the dialog is pressed, the worker SHALL check that the window is still open and in front, that its current tab is the same one and still shows that URL, compared with regard to case, that the file field is still the same one in the same document, that Safari is the frontmost application, that the clipboard still holds what the command put there, and that there is time left. While the "Edit" menu is open Safari answers nothing, so before "Paste" is pressed the worker SHALL check only that Safari is the frontmost application, that the window in front is still that window, known by its id, with one dialog, the clipboard and the time. The title of the window SHALL count at no step, because a page may change it. When one of these fails the worker SHALL stop and do nothing further, except to close the menu that it opened; this is the script's own error, not a document-not-found error, and the page is asked first ("Upload file via file dialog").
 
 The `upload` command SHALL NOT reject `--url`, `--tab`, or `--document` at validation time when `--native` or `--allow-hid` is also specified.
 
@@ -605,7 +605,7 @@ Native upload SHALL reject a webkitdirectory file input before opening a chooser
 ---
 ### Requirement: Native upload proves the selected path before confirmation
 
-The native upload flow SHALL obtain bounded read-only native AX evidence for the exact requested regular-file path before dispatching its named initial confirmation. It SHALL bind the Safari CGWindowID, unique open-panel, explicit selected leaf and resolved file URL. It SHALL support the measured column, list and icon views, enforce time/node/depth/array limits, and reject missing, ambiguous, mismatched or unknown evidence without confirmation or HID fallback. Every authorization read, including the last selected-path read before confirmation, SHALL be followed by full window, tab, page, input, foreground, panel, clipboard and deadline checks unless a verified delivery receipt has moved the transaction into read-only completion. Observed delivery SHALL enter a read-only completion phase without another confirmation.
+The native upload flow SHALL obtain bounded read-only native AX evidence for the exact requested regular-file path before dispatching its named initial confirmation. It SHALL bind the Safari CGWindowID, unique open-panel, explicit selected leaf and resolved file URL. It SHALL support the measured column, list and icon views, enforce time/node/depth/array limits, and reject missing, ambiguous, mismatched or unknown evidence without confirmation or HID fallback. Every authorization read, including the last selected-path read before confirmation, SHALL be followed by full window, tab, page, input, foreground, panel, clipboard and deadline checks unless a verified delivery receipt has moved the transaction into read-only completion. The last selected-path read and the checks after it SHALL NOT be older than two seconds when the button is pressed, which is looked at after the button was found, and the same holds for the checks before Paste. When they are older, when the last selected-path read got no answer in its 0.8 seconds, or when the button could not be read for the press, all of them SHALL be made again, five times in all, and after that the flow SHALL stop. Observed delivery SHALL enter a read-only completion phase without another confirmation.
 
 #### Scenario: Selected file in a supported view
 
@@ -614,8 +614,19 @@ The native upload flow SHALL obtain bounded read-only native AX evidence for the
 
 #### Scenario: Incomplete or conflicting selection evidence
 
-- **WHEN** the AX traversal exceeds a bound, observes an unsupported view, multiple selections, a different file, or changed window/clipboard
+- **WHEN** the AX traversal exceeds a bound, observes an unsupported view, multiple selections or a different file, for 3 seconds after Paste or in the last read before the press, or the window or the clipboard changed
 - **THEN** the flow SHALL fail without dispatching confirmation
+
+#### Scenario: Safari stops for a moment in the last check
+
+- **WHEN** Safari answers the last questions before Paste or before the press so slowly that the first answer is older than two seconds, or gives no answer to the last look at the selection or at the button
+- **THEN** all of them SHALL be asked again before anything is pasted or pressed
+
+##### Example: another file in that time
+
+- **GIVEN** the selected file was read, and Safari stops for 2.5 seconds after that
+- **WHEN** the person has chosen another file by then
+- **THEN** the second read finds it, and nothing is pressed
 
 #### Scenario: Paste already delivered the file
 
@@ -672,9 +683,9 @@ After initialization with genuine browser intrinsics, direct changes to the page
 ---
 ### Requirement: Native upload waits only on proven pending selection
 
-The native selection reader SHALL distinguish MATCH, PENDING and UNAVAILABLE. PENDING SHALL require a supported native file view whose required bounded structure and selection-collection reads all succeed, at least one successful bounded selected-rows or selected-children collection read, and zero entries across those collections, followed by the existing owner and deadline checks. Missing or unreadable required attributes, selected groups without valid leaf evidence, different files, ambiguous selections, unsupported structure and exceeded bounds SHALL remain UNAVAILABLE and SHALL stop the transaction without confirmation while delivery remains unverified. An explicitly empty readable selection SHALL NOT be treated as evidence of a selected file.
+The native selection reader SHALL distinguish MATCH, PENDING and UNAVAILABLE. PENDING SHALL require a supported native file view whose required bounded structure and selection-collection reads all succeed, at least one successful bounded selected-rows or selected-children collection read, and zero entries across those collections, followed by the existing owner and deadline checks. Missing or unreadable required attributes, selected groups without valid leaf evidence, different files, ambiguous selections, unsupported structure and exceeded bounds SHALL remain UNAVAILABLE, SHALL never lead to a confirmation, and SHALL stop the transaction when they last for 3 seconds before the first MATCH, or are the answer of the read before the press, while delivery remains unverified: the file dialog goes to the folder of the file and builds its list anew after Paste, and in that moment its selection cannot be read or is still the old one. An explicitly empty readable selection SHALL NOT be treated as evidence of a selected file.
 
-After Paste, the command SHALL inspect its completion receipt or selected path immediately without an unconditional settle delay. It SHALL wait only for a proven PENDING selection or for its existing PENDING completion receipt after the chooser disappears. Each observation SHALL preserve the original ownership, clipboard and monotonic deadline guards. Each wait SHALL request at most 100 ms and at most the original remaining time. The command SHALL NOT reset the deadline or repeat Paste, menu cancellation or confirmation while waiting. The immediate MATCH path SHALL reuse its first selected-path read and SHALL retain the second read before confirmation. Observed delivery SHALL enter the existing read-only completion phase.
+After Paste, the command SHALL inspect its completion receipt or selected path immediately without an unconditional settle delay. It SHALL wait only for a proven PENDING selection, for an UNAVAILABLE one for at most 3 seconds without a PENDING one between, or for its existing PENDING completion receipt after the chooser disappears. Each observation SHALL preserve the original ownership, clipboard and monotonic deadline guards. Each wait SHALL request at most 100 ms and at most the original remaining time. The command SHALL NOT reset the deadline or repeat Paste, menu cancellation or confirmation while waiting. The immediate MATCH path SHALL reuse its first selected-path read and SHALL retain the second read before confirmation. Observed delivery SHALL enter the existing read-only completion phase.
 
 #### Scenario: Immediate selected path or completed delivery
 
@@ -690,7 +701,20 @@ After Paste, the command SHALL inspect its completion receipt or selected path i
 #### Scenario: Unknown evidence is not pending
 
 - **WHEN** a selection read fails, exceeds a bound, encounters a selected group without a valid leaf, or observes a different or ambiguous file and no valid completion receipt has been observed
-- **THEN** the command SHALL fail without further waiting or confirmation rather than converting UNAVAILABLE to PENDING
+- **THEN** the command SHALL press nothing, and SHALL fail when that has lasted for 3 seconds before the first MATCH, or with the timeout when the original deadline comes first, rather than converting UNAVAILABLE to PENDING
+
+#### Scenario: The selection is unclear for a moment
+
+- **WHEN** the selection is UNAVAILABLE right after Paste and MATCH less than 3 seconds later, and all ownership guards remain valid
+- **THEN** the command SHALL go on, with the second read before the confirmation as for any other MATCH, and SHALL NOT repeat Paste
+
+##### Example: what follows from the answers
+
+| Answers, one after another | The command |
+| -------------------------- | ----------- |
+| UNAVAILABLE, MATCH, and MATCH before the press | presses the button |
+| UNAVAILABLE for 3 seconds | fails; nothing was pressed |
+| MATCH, and UNAVAILABLE before the press | fails; nothing was pressed |
 
 #### Scenario: Deadline or ownership expires while pending
 
@@ -727,4 +751,77 @@ After the final native selected-path read, the command SHALL recheck completion 
 
 - **WHEN** the final native read reports PENDING or UNAVAILABLE but completion ownership is intact and the fresh private receipt verifies delivery
 - **THEN** the command SHALL enter read-only completion without confirmation
-- **AND** a pending receipt instead SHALL fail without restarting selection waits
+- **AND** a pending receipt instead SHALL fail without restarting selection waits, unless the native read got no answer in its time: then the last checks SHALL be made again, five times in all
+
+---
+### Requirement: The window and its dialog are read without System Events
+
+Once a native upload has started its worker, whether Safari is the frontmost application, which of its windows is in front, how many dialogs the window has, whether one of them has a dialog of its own, and which button confirms SHALL be read by the accessibility API or asked of Safari itself, and not by questions to System Events (#169): each of those took 70 to 160 ms on the Mac where it was measured, and an upload asks some fifty. The window SHALL be the one with the id of the target, wherever it stands. System Events SHALL be used for Safari's "Edit" menu only.
+
+Safari can be busy for a moment, so what cannot be read SHALL be asked for again, five times in all. What still cannot be read SHALL be no answer: the worker SHALL then stop and do nothing further, as for a check that failed, and when the time of the upload is over by then, the error SHALL be the timeout. Only after the button was pressed or the page got the file, and when an error is worded, SHALL a dialog that cannot be read count as not known and stop nothing. It SHALL leave out none of the checks that "Upload command accepts full TargetOptions on all execution paths" asks for.
+
+#### Scenario: The window and its dialog are read
+
+- **WHEN** the worker asks about the window
+- **THEN** it gets the answer for the window with that id
+
+##### Example: what each question answers
+
+- **GIVEN** window 902 in front of window 901, and in window 901 a page and a file dialog with the buttons "取消" and "上傳"
+- **WHEN** the worker asks about window 901
+- **THEN** it is not in front, it has one dialog, that has no dialog of its own, and the button is "上傳"
+- **AND** window 902 has no dialog
+
+##### Example: a panel in front of the window
+
+- **GIVEN** a small panel of Safari in front of window 901, which is not a window with a page
+- **WHEN** the worker asks whether window 901 is in front
+- **THEN** it is, when Safari says that another window gets what is typed
+- **AND** it is not, when the panel gets it, or Safari does not say which one does
+
+##### Example: what cannot be read
+
+- **GIVEN** a list of windows, a part of the window or a part of the dialog that gives no answer, no window with that id, or two
+- **WHEN** the worker asks a question that needs it
+- **THEN** there is no answer
+
+##### Example: Safari is busy for a moment
+
+| Answers to the same question | The worker |
+| ---------------------------- | ---------- |
+| none, none, "one dialog" | goes on |
+| none, five times | stops, and says that the window could not be read |
+| none, and then the time is over | stops with the timeout |
+
+#### Scenario: The button of the file dialog
+
+- **WHEN** the file is selected and the dialog is still open
+- **THEN** the worker presses the one button with an exact name, once
+
+##### Example: one named button
+
+| Buttons in the dialog, or in a split group right in it | The button |
+| ------------------------------------------------------ | ---------- |
+| "取消" and one of "Open", "Upload", "打開", "開啟", "上傳" | that one |
+| "取消" and "open", "Öpen", "Open…", "儲存", or one without a title | none |
+| "Open" and "上傳" | none |
+| "上傳" that is disabled | none, because it is disabled |
+
+##### Example: no button
+
+- **WHEN** there is no such button, or it is disabled
+- **THEN** the upload stops, says which of the two it was, and presses nothing
+
+##### Example: the press
+
+- **WHEN** the button is about to be pressed
+- **THEN** it is looked for again by the name that was read, and the time and the clipboard are looked at once more right before the press
+- **AND** when it is another button by then, or one of these says no, nothing is pressed
+- **AND** a press that Safari does not confirm counts as made, unless it is certain that it was not, and is never repeated; the page says whether it got the file
+
+#### Scenario: Safari does not come to the front
+
+- **GIVEN** macOS keeps another program in front, for example while it asks for a password
+- **WHEN** Safari is not in front 10 seconds after it was asked to come there
+- **THEN** the upload stops before the file field is clicked, and says that Safari did not come to the front, that nothing was clicked, and what to look for
+- **AND** when the time of the upload is over before that, the error is the timeout
