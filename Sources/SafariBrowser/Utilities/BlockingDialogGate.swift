@@ -72,10 +72,11 @@ enum BlockingDialogWarning {
         var incomplete = observation.isIncomplete, isElsewhere = false
         if case .id(let own) = windowKey, own > 0, observation.misses(own) { (incomplete, isElsewhere) = (true, true) }
         guard !ids.isEmpty || incomplete else { return nil }
+        let unread = "not every Safari window could be read" + (isElsewhere ? ", and its own is not listed: it can be in a Space that is not shown now" : "")
         // What an incomplete look saw can turn out to be a page window whose own nodes could not be read.
-        let seen = ids.isEmpty ? "not every Safari window could be read" + (isElsewhere ? " (that one is not listed: it can be in a Space that is not shown now)" : "")
+        let seen = ids.isEmpty ? unread
             : "a dialog \(incomplete ? "may be" : "is") open in " + ids.map { "window id \($0)" }.joined(separator: " and ")
-                + (incomplete ? " (not every Safari window could be read)" : "")
+                + (incomplete ? " (\(unread))" : "")
         var first = ids.first
         if case .id(let own) = windowKey, ids.contains(own) { first = own } // the likeliest cause
         return "⚠ \(windowKey?.humanDescription ?? "the script") did not answer, and \(seen): a dialog keeps the page of its own window from answering,"

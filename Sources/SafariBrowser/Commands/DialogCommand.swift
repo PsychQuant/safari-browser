@@ -7,8 +7,7 @@ import Foundation
 /// #89 made these dialogs detectable and refused to close them, on the grounds
 /// that clicking an unread dialog can confirm an action the user never saw.
 /// That holds for anything automatic. It left no path at all for the case where
-/// the user *has* read it — or cannot, because the dialog is on a Space they
-/// are not looking at — and just wants it gone.
+/// the user *has* read it and just wants it gone.
 ///
 /// This is that path, shaped so the original objection still bites: the button
 /// has to be named, or be the one that the dialog itself names as cancelling it
@@ -93,6 +92,7 @@ struct DialogListCommand: AsyncParsableCommand {
 
     static let noDialogMessage = "no blocking dialog found"
     static let undetectedDialogGuidance = "Only dialogs that Safari exposes to other programs can be found. "
+        + "A window in a Space that is not shown now is not among them. "
         + "If one is visible, stop automation and handle it manually. "
         + "Do not repeat the page action."
 

@@ -455,8 +455,11 @@ final class BoundedDialogProbeTests: XCTestCase {
         nodes[30] = Node(role: "AXPage", subrole: "AXDialog", children: [31]); nodes[31] = Node(children: [32]); nodes[32] = Node(children: [33])
         nodes[33] = Node(role: "AXStaticText")
         XCTAssertEqual(verdict(nodes: nodes).state, .clear)
-        nodes[30]!.subrole = nil; nodes[6]!.subrole = nil
-        XCTAssertEqual(verdict(nodes: nodes).state, .unprobed)
+        nodes[30]!.subrole = nil
+        for other in [Node(children: [30]), Node(role: "AXScrollArea", subrole: "AXPDFPluginSubrole", children: [30])] {
+            nodes[6] = other
+            XCTAssertEqual(verdict(nodes: nodes).state, .unprobed)
+        }
     }
 
     // spectra-scenario: blocking-dialog-probe / A window without a dialog / the levels of a plain window

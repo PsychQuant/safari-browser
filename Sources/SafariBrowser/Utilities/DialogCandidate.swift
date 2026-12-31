@@ -5,7 +5,8 @@ import Foundation
 /// list`, `dismiss`, `is dialog` and the dialog state in `documents` / `tabs`)
 /// keeps its own copy of the dialog test and walks the whole window, chrome
 /// included. A window root with a dialog subrole is a dialog there only when it
-/// is not a browser window: one with a toolbar or a tab bar directly under it (#333).
+/// is not a browser window, one with a toolbar or a tab bar directly under it (#333), and not the Caps Lock indicator
+/// of macOS (#604).
 /// When that could not be told in time, the root stays a candidate, a toolbar or tab
 /// bar directly under it is not entered, and the answer is incomplete.
 enum DialogCandidate {

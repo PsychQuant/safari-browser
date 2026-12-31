@@ -7,7 +7,7 @@ With Caps Lock on and the cursor in the address field, `dialog list` reported a 
 ## What Changes
 
 - The indicator is not taken for a dialog.
-- The error of an incomplete inspection, and the warning after a timeout, name a Space that is not shown as a possible cause.
+- The error of an incomplete inspection, the note with "no blocking dialog found" and the warning after a timeout say that a window in a Space that is not shown is not looked at. README no longer recommends `dialog list` for such a window.
 
 ## Non-Goals
 
@@ -18,6 +18,6 @@ With Caps Lock on and the cursor in the address field, `dialog list` reported a 
 
 - Affected specs: `global-dialog-inspection`
 - Affected code:
-  - Modified: Sources/SafariBrowser/Utilities/DialogTreeScanner.swift, Sources/SafariBrowser/Utilities/BlockingDialogGate.swift, Sources/SafariBrowser/Utilities/Errors.swift, Tests/SafariBrowserTests/DialogTreeScannerTests.swift, Tests/SafariBrowserTests/DialogHintWithoutAccessibilityTests.swift, Tests/SafariBrowserTests/ScopedDialogCommandTests.swift, CHANGELOG.md
+  - Modified: Sources/SafariBrowser/Utilities/DialogTreeScanner.swift, Sources/SafariBrowser/Utilities/BlockingDialogGate.swift, Sources/SafariBrowser/Utilities/Errors.swift, Sources/SafariBrowser/Utilities/DialogCandidate.swift, Sources/SafariBrowser/Commands/DialogCommand.swift, README.md, Tests/SafariBrowserTests/DialogTreeScannerTests.swift, Tests/SafariBrowserTests/DialogHintWithoutAccessibilityTests.swift, Tests/SafariBrowserTests/ScopedDialogCommandTests.swift, CHANGELOG.md
 
 Refs #604, #568
