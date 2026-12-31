@@ -2,9 +2,9 @@
 
 ### Requirement: The window and its dialog are read without System Events
 
-Once a native upload has started its worker, whether Safari is the frontmost application, which of its windows is in front, how many dialogs the window has, whether one of them has a dialog of its own, and which button confirms SHALL be read by the accessibility API, and not by questions to System Events (#169): each of those took 70 to 160 ms on the Mac where it was measured, and an upload asks some fifty. The window SHALL be the one with the id of the target, wherever it stands. System Events SHALL be used for Safari's "Edit" menu only.
+Once a native upload has started its worker, whether Safari is the frontmost application, which of its windows is in front, how many dialogs the window has, whether one of them has a dialog of its own, and which button confirms SHALL be read by the accessibility API or asked of Safari itself, and not by questions to System Events (#169): each of those took 70 to 160 ms on the Mac where it was measured, and an upload asks some fifty. The window SHALL be the one with the id of the target, wherever it stands. System Events SHALL be used for Safari's "Edit" menu only.
 
-Safari can be busy for a moment, so what cannot be read SHALL be asked for again, five times in all. What still cannot be read SHALL be no answer: the worker SHALL then stop and do nothing further, as for a check that failed, and when the time of the upload is over by then, the error SHALL be the timeout. Only after the button was pressed, and when an error is worded, SHALL a dialog that cannot be read count as not known and stop nothing. It SHALL leave out none of the checks that "Upload command accepts full TargetOptions on all execution paths" asks for.
+Safari can be busy for a moment, so what cannot be read SHALL be asked for again, five times in all. What still cannot be read SHALL be no answer: the worker SHALL then stop and do nothing further, as for a check that failed, and when the time of the upload is over by then, the error SHALL be the timeout. Only after the button was pressed or the page got the file, and when an error is worded, SHALL a dialog that cannot be read count as not known and stop nothing. It SHALL leave out none of the checks that "Upload command accepts full TargetOptions on all execution paths" asks for.
 
 #### Scenario: The window and its dialog are read
 
@@ -180,7 +180,7 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 
 ### Requirement: Native upload waits only on proven pending selection
 
-The native selection reader SHALL distinguish MATCH, PENDING and UNAVAILABLE. PENDING SHALL require a supported native file view whose required bounded structure and selection-collection reads all succeed, at least one successful bounded selected-rows or selected-children collection read, and zero entries across those collections, followed by the existing owner and deadline checks. Missing or unreadable required attributes, selected groups without valid leaf evidence, different files, ambiguous selections, unsupported structure and exceeded bounds SHALL remain UNAVAILABLE, SHALL never lead to a confirmation, and SHALL stop the transaction when they last for 3 seconds while delivery remains unverified: the file dialog goes to the folder of the file and builds its list anew after Paste, and in that moment its selection cannot be read or is still the old one. An explicitly empty readable selection SHALL NOT be treated as evidence of a selected file.
+The native selection reader SHALL distinguish MATCH, PENDING and UNAVAILABLE. PENDING SHALL require a supported native file view whose required bounded structure and selection-collection reads all succeed, at least one successful bounded selected-rows or selected-children collection read, and zero entries across those collections, followed by the existing owner and deadline checks. Missing or unreadable required attributes, selected groups without valid leaf evidence, different files, ambiguous selections, unsupported structure and exceeded bounds SHALL remain UNAVAILABLE, SHALL never lead to a confirmation, and SHALL stop the transaction when they last for 3 seconds before the first MATCH, or are the answer of the read before the press, while delivery remains unverified: the file dialog goes to the folder of the file and builds its list anew after Paste, and in that moment its selection cannot be read or is still the old one. An explicitly empty readable selection SHALL NOT be treated as evidence of a selected file.
 
 After Paste, the command SHALL inspect its completion receipt or selected path immediately without an unconditional settle delay. It SHALL wait only for a proven PENDING selection, for an UNAVAILABLE one for at most 3 seconds without a PENDING one between, or for its existing PENDING completion receipt after the chooser disappears. Each observation SHALL preserve the original ownership, clipboard and monotonic deadline guards. Each wait SHALL request at most 100 ms and at most the original remaining time. The command SHALL NOT reset the deadline or repeat Paste, menu cancellation or confirmation while waiting. The immediate MATCH path SHALL reuse its first selected-path read and SHALL retain the second read before confirmation. Observed delivery SHALL enter the existing read-only completion phase.
 
@@ -198,7 +198,7 @@ After Paste, the command SHALL inspect its completion receipt or selected path i
 #### Scenario: Unknown evidence is not pending
 
 - **WHEN** a selection read fails, exceeds a bound, encounters a selected group without a valid leaf, or observes a different or ambiguous file and no valid completion receipt has been observed
-- **THEN** the command SHALL press nothing, and SHALL fail when that has lasted for 3 seconds, or with the timeout when the original deadline comes first, rather than converting UNAVAILABLE to PENDING
+- **THEN** the command SHALL press nothing, and SHALL fail when that has lasted for 3 seconds before the first MATCH, or with the timeout when the original deadline comes first, rather than converting UNAVAILABLE to PENDING
 
 #### Scenario: The selection is unclear for a moment
 
@@ -226,7 +226,7 @@ After Paste, the command SHALL inspect its completion receipt or selected path i
 
 ### Requirement: Native upload proves the selected path before confirmation
 
-The native upload flow SHALL obtain bounded read-only native AX evidence for the exact requested regular-file path before dispatching its named initial confirmation. It SHALL bind the Safari CGWindowID, unique open-panel, explicit selected leaf and resolved file URL. It SHALL support the measured column, list and icon views, enforce time/node/depth/array limits, and reject missing, ambiguous, mismatched or unknown evidence without confirmation or HID fallback. Every authorization read, including the last selected-path read before confirmation, SHALL be followed by full window, tab, page, input, foreground, panel, clipboard and deadline checks unless a verified delivery receipt has moved the transaction into read-only completion. The last selected-path read and the checks around it SHALL NOT be older than one second when the button is pressed, and the same holds for the checks before Paste; when Safari took longer to answer, they SHALL be made again, five times in all, and after that the flow SHALL stop. Observed delivery SHALL enter a read-only completion phase without another confirmation.
+The native upload flow SHALL obtain bounded read-only native AX evidence for the exact requested regular-file path before dispatching its named initial confirmation. It SHALL bind the Safari CGWindowID, unique open-panel, explicit selected leaf and resolved file URL. It SHALL support the measured column, list and icon views, enforce time/node/depth/array limits, and reject missing, ambiguous, mismatched or unknown evidence without confirmation or HID fallback. Every authorization read, including the last selected-path read before confirmation, SHALL be followed by full window, tab, page, input, foreground, panel, clipboard and deadline checks unless a verified delivery receipt has moved the transaction into read-only completion. The last selected-path read and the checks after it SHALL NOT be older than two seconds when the button is pressed, which is looked at after the button was found, and the same holds for the checks before Paste. When they are older, when the last selected-path read got no answer in its 0.8 seconds, or when the button could not be read for the press, all of them SHALL be made again, five times in all, and after that the flow SHALL stop. Observed delivery SHALL enter a read-only completion phase without another confirmation.
 
 #### Scenario: Selected file in a supported view
 
@@ -240,12 +240,12 @@ The native upload flow SHALL obtain bounded read-only native AX evidence for the
 
 #### Scenario: Safari stops for a moment in the last check
 
-- **WHEN** Safari answers one of the last questions before Paste or before the press only after more than a second
+- **WHEN** Safari answers the last questions before Paste or before the press so slowly that the first answer is older than two seconds, or gives no answer to the last look at the selection or at the button
 - **THEN** all of them SHALL be asked again before anything is pasted or pressed
 
 ##### Example: another file in that time
 
-- **GIVEN** the selected file was read, and Safari stops for 1.5 seconds after that
+- **GIVEN** the selected file was read, and Safari stops for 2.5 seconds after that
 - **WHEN** the person has chosen another file by then
 - **THEN** the second read finds it, and nothing is pressed
 
@@ -253,3 +253,28 @@ The native upload flow SHALL obtain bounded read-only native AX evidence for the
 
 - **WHEN** the trusted input/change snapshot records delivery before the named confirmation
 - **THEN** the flow SHALL perform only read-only completion checks and SHALL NOT confirm again
+
+### Requirement: Native upload rechecks delivery after final selection evidence
+
+After the final native selected-path read, the command SHALL recheck completion ownership and read the transaction receipt before authorizing confirmation. A verified receipt SHALL enter read-only completion without another confirmation or confirmation announcement, including when the delivered input has been consumed, its same-document URL changed, or the former selected-path observation is no longer available. Explicit request-owner, deadline, clipboard or unknown protocol failures SHALL stop every further file action; when a receipt is available by then, the upload SHALL be reported as the success that it is ("Upload file via file dialog"). A pending receipt SHALL require full post-read ownership validation before confirmation. Any other receipt status or failed guard SHALL stop without a file action. This requirement SHALL NOT imply an atomic OS transaction.
+
+#### Scenario: Owner changes during the final read
+
+- **WHEN** tab, page, input or front-window ownership changes during the second selected-path read and delivery remains pending
+- **THEN** post-read validation SHALL refuse confirmation
+
+#### Scenario: Delivery arrives during the final read
+
+- **WHEN** the final selected-path read is followed by a valid receipt and the page consumes its input or changes its same-document URL
+- **THEN** the command SHALL skip confirmation and retain the existing read-only completion checks
+
+#### Scenario: Late delivery metadata is invalid
+
+- **WHEN** the post-read receipt reports a metadata mismatch
+- **THEN** the command SHALL fail without confirmation
+
+#### Scenario: Delivery outlives the selected-path observation
+
+- **WHEN** the final native read reports PENDING or UNAVAILABLE but completion ownership is intact and the fresh private receipt verifies delivery
+- **THEN** the command SHALL enter read-only completion without confirmation
+- **AND** a pending receipt instead SHALL fail without restarting selection waits, unless the native read got no answer in its time: then the last checks SHALL be made again, five times in all

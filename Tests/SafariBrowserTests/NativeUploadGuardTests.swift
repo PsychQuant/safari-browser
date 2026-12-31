@@ -77,7 +77,7 @@ final class NativeUploadGuardTests: XCTestCase {
             end if
             if question is "sheets" then
                 set slowSheets to slowSheets + 1
-                if slowSheets <= slowTimes then set uptime to uptime + 1.5
+                if slowSheets <= slowTimes then set uptime to uptime + 2.5
                 return sheetCount as text
             end if
             set answer to missing value
@@ -145,7 +145,7 @@ final class NativeUploadGuardTests: XCTestCase {
         }
     }
 
-    /// Nothing is pasted on what was seen more than a second before.
+    /// Nothing is pasted on what was seen more than two seconds before.
     // spectra-scenario: file-upload / Safari stops for a moment in the last check
     func testWhatWasSeenBeforePasteIsNotOld() async throws {
         for (slow, expected) in [("0", "passed|1"), ("1", "passed|2"), ("4", "passed|5"), ("5", "nothing was pasted|5")] {
@@ -154,7 +154,7 @@ final class NativeUploadGuardTests: XCTestCase {
         }
         let paste = try part(from: "set pasteItem to item 1 of pasteItems", to: "perform action \"AXPress\" of pasteItem")
         XCTAssertTrue(paste.contains("my verifyFreshUploadMenuState()"), paste)
-        for line in ["property uploadFrontLimit : 10\n", "property uploadUnclearLimit : 3\n", "property uploadFreshLimit : 1\n"] { XCTAssertTrue(source.contains(line), line) }
+        for line in ["property uploadFrontLimit : 10\n", "property uploadUnclearLimit : 3\n", "property uploadFreshLimit : 2.0\n", "property uploadLookLimit : 0.75\n"] { XCTAssertTrue(source.contains(line), line) }
     }
 
     /// Safari can be busy for a moment: it is asked again. What stays unread stops the script, and the time that is over is said as that.

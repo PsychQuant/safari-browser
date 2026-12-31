@@ -192,7 +192,7 @@ extension NativeUploadWorkerTests {
     /// asked of Safari.
     @MainActor
     func testTheBridgeAnswersNothingWithoutARequestOrTime() throws {
-        for (call, answer, isTimed) in [("lookAt:\"front\"", "UNKNOWN", true), ("pressButton:\"Open\"", "REFUSED", true), ("lookAfterwardsAt:\"anything\"", "UNKNOWN", false)] {
+        for (call, answer, isTimed) in [("lookAt:\"front\"", "UNKNOWN", true), ("pressButton:\"Open\" readAt:1.5", "REFUSED", true), ("lookAfterwardsAt:\"anything\"", "UNKNOWN", false)] {
             let script = try XCTUnwrap(NSAppleScript(source: "use framework \"Foundation\"\nreturn (current application's SBNativeUploadBridge's \(call)) as text"))
             var error: NSDictionary?, expired = request(); expired.deadlineUptime = 0
             XCTAssertEqual(script.executeAndReturnError(&error).stringValue, answer, call); XCTAssertNil(error)
@@ -212,14 +212,14 @@ extension NativeUploadWorkerTests {
     /// Right before the press the time and the clipboard are looked at once more, and the press is announced.
     func testThePressAsksOnceMore() {
         var writes: [String] = []
-        func press(now: Double = 100, count: Int = 42) -> String {
-            NativeUploadWorkerContext.press("上傳", request: request(), now: { now }, clipboardCount: { count }, write: { writes.append($0) }) { title, window, deadline, isAllowed in
+        func press(now: Double = 100, count: Int = 42, readAt: Double = 99) -> String {
+            NativeUploadWorkerContext.press("上傳", readAt: readAt, request: request(), now: { now }, clipboardCount: { count }, write: { writes.append($0) }) { title, window, deadline, isAllowed in
                 XCTAssertEqual(title, "上傳"); XCTAssertEqual(window, self.request().windowID); XCTAssertEqual(deadline, self.request().deadlineUptime)
                 return isAllowed() ? "PRESSED" : "REFUSED"
             }
         }
-        XCTAssertEqual(press(count: 43), "REFUSED"); XCTAssertEqual(press(now: 107), "REFUSED"); XCTAssertEqual(writes, [])
-        XCTAssertEqual(press(), "PRESSED"); XCTAssertEqual(writes, ["confirming file dialog: pressing named button \"上傳\"\n"])
+        XCTAssertEqual(press(count: 43), "REFUSED"); XCTAssertEqual(press(now: 107, readAt: 106), "REFUSED"); XCTAssertEqual(press(readAt: 97.9), "OLD"); XCTAssertEqual(writes, [])
+        XCTAssertEqual(press(readAt: 98), "PRESSED"); XCTAssertEqual(writes, ["confirming file dialog: pressing named button \"上傳\"\n"])
     }
 
     func testActualWorkerEntryRejectsUnrelatedParentBeforeUI() async throws {

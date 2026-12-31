@@ -29,7 +29,7 @@ final class NativeUploadScriptTests: XCTestCase {
         XCTAssertTrue(source.contains("set uploadWindowID to 901"))
         XCTAssertTrue(source.contains("Unexpected sheet before native upload"))
         XCTAssertTrue(source.contains("Nested sheet appeared"))
-        XCTAssertEqual(source.components(separatedBy: "SBNativeUploadBridge's pressButton:confirmationTitle").count - 1, 1)
+        XCTAssertEqual(source.components(separatedBy: "SBNativeUploadBridge's pressButton:confirmationTitle readAt:lastRoundStart").count - 1, 1)
         XCTAssertTrue(source.contains("my verifyFreshUploadMenuState()\n        set uploadPasted to true\n        perform action \"AXPress\" of pasteItem"))
     }
 
@@ -540,7 +540,7 @@ final class NativeUploadScriptTests: XCTestCase {
         fragment = fragment.replacingOccurrences(of: String(selection), with: "set selectionResult to observedDelivery")
         fragment = fragment
             .replacingOccurrences(of: "my lookAt(\"button\")", with: "\"Open\"").replacingOccurrences(of: "my uploadSheetCount()", with: "1")
-            .replacingOccurrences(of: "(current application's SBNativeUploadBridge's pressButton:confirmationTitle) as text", with: "my recordConfirmation(confirmationTitle)")
+            .replacingOccurrences(of: "(current application's SBNativeUploadBridge's pressButton:confirmationTitle readAt:lastRoundStart) as text", with: "my recordConfirmation(confirmationTitle)")
         XCTAssertFalse(fragment.contains("tell application"))
         for (delivery, evidence, clipboardChangesAtRead, expectedDispatch, minimumReads, allowLog) in [
             ("PENDING", "MATCH", 0, 1, 1, true),
@@ -557,7 +557,8 @@ final class NativeUploadScriptTests: XCTestCase {
             use scripting additions
             property uploadEndTime : \(ProcessInfo.processInfo.systemUptime + 60)
             property uploadUnclearLimit : 0
-            property uploadFreshLimit : 1
+            property uploadFreshLimit : 2
+            property uploadLookLimit : 0.75
             property observedDelivery : "\(delivery)"
             property dispatchCount : 0
             property reads : 0

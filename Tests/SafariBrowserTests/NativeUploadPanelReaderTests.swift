@@ -105,12 +105,12 @@ final class NativeUploadPanelReaderTests: XCTestCase {
             XCTAssertEqual(NativeUploadPanelReader.canBeTaken(status), taken, "\(status.rawValue)")
         }
         // Too late, before anybody is asked.
-        XCTAssertTrue(press("上傳", { $0.fails = ["prepare"] }) == ("REFUSED", [], 0))
+        XCTAssertTrue(press("上傳", { $0.fails = ["prepare"] }) == ("UNREAD", [], 0))
         XCTAssertTrue(press("上傳", allow: false) == ("REFUSED", [], 1))
         // Another button than the one that was read, or none: nobody is asked, and nothing is pressed.
         XCTAssertTrue(press("Open") == ("REFUSED", [], 0)); XCTAssertTrue(press("取消") == ("REFUSED", [], 0)); XCTAssertTrue(press("NONE") == ("REFUSED", [], 0))
-        for change in [{ $0.nodes[15]!.enabled = false }, { $0.fails = ["windows"] }, { $0.nodes[1]!.children = [10] }] as [(Provider) -> Void] {
-            XCTAssertTrue(press("上傳", change) == ("REFUSED", [], 0))
-        }
+        XCTAssertTrue(press("上傳", { $0.nodes[15]!.enabled = false }) == ("REFUSED", [], 0))
+        // No answer: nothing is pressed, and it can be asked again.
+        for change in [{ $0.fails = ["windows"] }, { $0.nodes[1]!.children = [10] }] as [(Provider) -> Void] { XCTAssertTrue(press("上傳", change) == ("UNREAD", [], 0)) }
     }
 }

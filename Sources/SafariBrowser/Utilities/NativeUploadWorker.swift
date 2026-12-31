@@ -126,13 +126,20 @@ enum NativeUploadWorkerContext {
     }
 
     /// The press asks `authorizeConfirmation` after it has found the button, right before it presses.
-    static func press(_ title: String, request: NativeUploadRequest, now: @escaping () -> Double, clipboardCount: @escaping () -> Int,
+    /// "OLD" when the selection was read too long ago by then: finding the button can take its time as well.
+    static func press(_ title: String, readAt: Double, request: NativeUploadRequest, now: @escaping () -> Double, clipboardCount: @escaping () -> Int,
                       write: @escaping (String) throws -> Void,
                       press: (String, Int, Double, () -> Bool) -> String) -> String {
-        press(title, request.windowID, request.deadlineUptime) {
-            authorizeConfirmation(title: title, request: request, now: now, clipboardCount: clipboardCount, write: write)
+        var isOld = false
+        let answer = press(title, request.windowID, request.deadlineUptime) {
+            isOld = now() - readAt > freshLimit
+            return !isOld && authorizeConfirmation(title: title, request: request, now: now, clipboardCount: clipboardCount, write: write)
         }
+        return isOld ? "OLD" : answer
     }
+
+    /// What was read before Paste or before the press counts for this long, in seconds.
+    static let freshLimit = 2.0
 
     static func confirmationLine(_ title: String) -> String? {
         guard ["Open", "Upload", "打開", "開啟", "上傳"].contains(title) else { return nil }
@@ -158,11 +165,11 @@ final class SBNativeUploadBridge: NSObject {
         return NativeUploadPanelReader.answer(question, windowID: request.windowID, deadlineUptime: request.deadlineUptime) as NSString
     }
 
-    @objc(pressButton:)
-    static func pressButton(_ title: String) -> NSString {
+    @objc(pressButton:readAt:)
+    static func pressButton(_ title: String, readAt: Double) -> NSString {
         MainActor.preconditionIsolated()
         guard let request = NativeUploadWorkerContext.request else { return "REFUSED" }
-        return NativeUploadWorkerContext.press(title, request: request, now: { ProcessInfo.processInfo.systemUptime },
+        return NativeUploadWorkerContext.press(title, readAt: readAt, request: request, now: { ProcessInfo.processInfo.systemUptime },
             clipboardCount: { NSPasteboard.general.changeCount },
             write: { try FileHandle.standardError.write(contentsOf: Data($0.utf8)) }, press: NativeUploadPanelReader.press) as NSString
     }

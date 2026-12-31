@@ -61,10 +61,13 @@ enum NativeUploadPanelReader {
 
     /// Presses the button with the title that "button" answered, after `isAllowed` said so right before it. A press that
     /// Safari does not confirm may have been taken, so it counts as one and is never repeated: the page says what came of it.
+    /// "UNREAD" when the button or the dialog did not answer: nothing was pressed then.
     static func press<P: NativeUploadPanelProvider>(_ title: String, provider: P, windowID: Int, isAllowed: () -> Bool) -> String {
-        guard case .one(let node, title)? = try? button(provider, windowID), (try? provider.prepareToPress(node)) != nil,
-              isAllowed(), provider.press(node) else { return "REFUSED" }
-        return "PRESSED"
+        guard let found = try? button(provider, windowID) else { return "UNREAD" }
+        if case .noDialog = found { return "UNREAD" }
+        guard case .one(let node, title) = found else { return "REFUSED" }
+        guard (try? provider.prepareToPress(node)) != nil else { return "UNREAD" }
+        return isAllowed() && provider.press(node) ? "PRESSED" : "REFUSED"
     }
 
     private enum Button<Node> { case one(Node, String), disabled, none, noDialog }

@@ -18,7 +18,7 @@ final class NativeUploadReadinessTests: XCTestCase {
     private func runFixture(states: [String], deliveredAt: Int = 0,
                             panel: Bool = true, timeout: Double = 0.15,
                             faultAfterWait: String = "", ownerFailureAtRead: Int = 0,
-                            ownerFailure: String = "owner changed", receiptOutcome: String = "OK", slowPanels: ClosedRange<Int> = 0...0, pressRefused: Bool = false) async throws -> Result {
+                            ownerFailure: String = "owner changed", receiptOutcome: String = "OK", slowPanels: ClosedRange<Int> = 0...0, slowSelections: ClosedRange<Int> = 0...0, unreadPresses: Int = 0, pressRefused: Bool = false) async throws -> Result {
         let source = NativeUploadScript.make(selector: "#owned", path: "/tmp/owned.txt",
             fileSize: 5, modificationTimeMilliseconds: 123000, clipboardChangeCount: 42,
             timeout: 8, nonce: "owned-readiness", windowID: 1)
@@ -28,8 +28,8 @@ final class NativeUploadReadinessTests: XCTestCase {
         var fragment = String(source[begin.lowerBound..<end.lowerBound])
         fragment = fragment
             .replacingOccurrences(of: "my lookAt(\"button\")", with: "\"Open\"")
-            .replacingOccurrences(of: "(current application's SBNativeUploadBridge's pressButton:confirmationTitle) as text",
-                                  with: "my recordConfirmation(confirmationTitle)")
+            .replacingOccurrences(of: "(current application's SBNativeUploadBridge's pressButton:confirmationTitle readAt:lastRoundStart) as text",
+                                  with: "my recordConfirmation(confirmationTitle, lastRoundStart)")
             .replacingOccurrences(of: "((current application's NSProcessInfo's processInfo()'s systemUptime()) as real)",
                                   with: "mockTime")
         let delay = try NSRegularExpression(pattern: #"(?m)^(\s*)delay (.+)$"#)
@@ -46,8 +46,10 @@ final class NativeUploadReadinessTests: XCTestCase {
         property mockTime : 0.0
         property uploadEndTime : \(timeout)
         property uploadUnclearLimit : 0.25
-        property uploadFreshLimit : 1
+        property uploadFreshLimit : 2
+        property uploadLookLimit : 0.75
         property panelLooks : 0
+        property presses : 0
         property fixturePanel : \(panel ? "true" : "false")
         property nativeStates : {\(literals)}
         property selections : 0
@@ -71,7 +73,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         on verifyUploadPanel()
             if not ownerIsValid then error "\(ownerFailure)"
             set panelLooks to panelLooks + 1
-            if panelLooks >= \(slowPanels.lowerBound) and panelLooks <= \(slowPanels.upperBound) then set mockTime to mockTime + 1.5
+            if panelLooks >= \(slowPanels.lowerBound) and panelLooks <= \(slowPanels.upperBound) then set mockTime to mockTime + 2.5
             my checkUploadDeadline()
             my checkUploadClipboard()
         end verifyUploadPanel
@@ -83,14 +85,18 @@ final class NativeUploadReadinessTests: XCTestCase {
         end readUploadCompletion
         on readUploadSelection()
             set selections to selections + 1
+            if selections >= \(slowSelections.lowerBound) and selections <= \(slowSelections.upperBound) then set mockTime to mockTime + 0.8
             if selections is \(ownerFailureAtRead) then set ownerIsValid to false
             if selections > (count nativeStates) then return last item of nativeStates
             return item selections of nativeStates
         end readUploadSelection
-        on recordConfirmation(t)
+        on recordConfirmation(t, readAt)
             my checkUploadDeadline()
             my checkUploadClipboard()
             if \(pressRefused) then return "REFUSED"
+            if mockTime - readAt > uploadFreshLimit then return "OLD"
+            set presses to presses + 1
+            if presses <= \(unreadPresses) then return "UNREAD"
             set confirmations to confirmations + 1
             return "PRESSED"
         end recordConfirmation
@@ -141,15 +147,31 @@ final class NativeUploadReadinessTests: XCTestCase {
     }
 
     /// Safari can stop for a moment in the last check, and the person can choose another file in that time. So what was read
-    /// is read again when it is older than a second. The looks at the panel: two while it waits for the file, then two in each round.
+    /// is read again when it is older than two seconds. The looks at the panel: two while it waits for the file, then two in each round.
     // spectra-scenario: file-upload / Safari stops for a moment in the last check
     func testWhatWasReadBeforeThePressIsNotOld() async throws {
         let again = try await runFixture(states: ["MATCH"], timeout: 60, slowPanels: 4...4)
         XCTAssertEqual(again.status, "ok"); XCTAssertEqual(again.confirmations, 1); XCTAssertEqual(again.selections, 3)
         let other = try await runFixture(states: ["MATCH", "MATCH", "UNAVAILABLE"], timeout: 60, slowPanels: 4...4)
         XCTAssertTrue(other.status.contains("selection changed before confirmation"), other.status); XCTAssertEqual(other.confirmations, 0)
+        let before = try await runFixture(states: ["MATCH"], timeout: 60, slowPanels: 3...3)
+        XCTAssertEqual(before.status, "ok"); XCTAssertEqual(before.selections, 2, "the first look at the panel is made again after the selection")
         let slow = try await runFixture(states: ["MATCH"], timeout: 60, slowPanels: 3...99)
         XCTAssertTrue(slow.status.contains("answered too slowly"), slow.status); XCTAssertEqual(slow.confirmations, 0); XCTAssertEqual(slow.selections, 6)
+    }
+
+    /// A look that Safari did not answer in its time says nothing: everything is read again. One that it answered counts.
+    // spectra-scenario: file-upload / Safari stops for a moment in the last check
+    func testALastLookThatWasNotAnsweredIsMadeAgain() async throws {
+        let selection = try await runFixture(states: ["MATCH", "UNAVAILABLE", "MATCH"], timeout: 60, slowSelections: 2...2)
+        XCTAssertEqual(selection.status, "ok"); XCTAssertEqual(selection.confirmations, 1); XCTAssertEqual(selection.selections, 3)
+        let answered = try await runFixture(states: ["MATCH", "PENDING", "MATCH"], timeout: 60, slowSelections: 2...2)
+        XCTAssertTrue(answered.status.contains("selection changed before confirmation"), answered.status); XCTAssertEqual(answered.confirmations, 0)
+        let button = try await runFixture(states: ["MATCH"], timeout: 60, unreadPresses: 2)
+        XCTAssertEqual(button.status, "ok"); XCTAssertEqual(button.confirmations, 1); XCTAssertEqual(button.selections, 4)
+        for never in [try await runFixture(states: ["MATCH"], timeout: 60, unreadPresses: 99), try await runFixture(states: ["MATCH", "UNAVAILABLE"], timeout: 60, slowSelections: 2...99)] {
+            XCTAssertTrue(never.status.contains("answered too slowly"), never.status); XCTAssertEqual(never.confirmations, 0); XCTAssertEqual(never.selections, 6)
+        }
     }
 
     /// The reader looks for the button, the time and the clipboard again right before the press, and can say no (#169).
