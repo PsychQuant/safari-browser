@@ -250,7 +250,7 @@ final class NativeUploadGuardTests: XCTestCase {
     // spectra-scenario: file-upload / The button of the file dialog / no button
     func testWithoutAButtonTheScriptStops() async throws {
         let body = try part(from: "set confirmationTitle to my lookAt(\"button\")", to: "\n        my verifyUploadPanel()", included: false)
-        for (seen, expected) in [("上傳", "passed|"), ("NONE", "A unique named Open/Upload button is unavailable"), ("DISABLED", "is disabled")] {
+        for (seen, expected) in [("上傳", "passed|"), ("NONE", "A unique named Open/Upload button is unavailable"), ("DISABLED", "The named upload confirmation button is disabled")] {
             let outcome = try await run(body.replacingOccurrences(of: "my lookAt(\"button\")", with: "\"\(seen)\""), result: "\"\"")
             XCTAssertTrue(outcome.hasPrefix(expected), outcome)
         }
