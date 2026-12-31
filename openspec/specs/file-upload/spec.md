@@ -8,15 +8,22 @@ TBD - created by archiving change 'phase2-advanced-features'. Update Purpose aft
 
 ### Requirement: Upload file via file dialog
 
-The system SHALL put the file into the page through JavaScript (DataTransfer) by default, whatever permissions it has. It SHALL use the native macOS file dialog only with `--native` or `--allow-hid`, because the dialog brings Safari to the front and takes the keyboard (#494). `--js` together with one of these two SHALL be a usage error, because they name different ways.
+The system SHALL put the file into the page through JavaScript (DataTransfer) by default, whatever permissions it has. It SHALL use the native macOS file dialog only with `--native` or `--allow-hid`, because the dialog brings Safari to the front and uses the clipboard (#494, #101). `--js` together with one of these two SHALL be a usage error, because they name different ways.
 
-The native file dialog path SHALL:
-1. Use clipboard paste (`Cmd+V`) instead of `keystroke` for path input
-2. Save the user's clipboard content before the paste, and put it back as soon as the panel for the path has closed, before the file is confirmed, or when a step before that fails. What was put back SHALL NOT be written a second time, because something new can be in the clipboard by then. When the script is stopped while the path is in the clipboard, at the time limit or because it was ended, stderr SHALL say that what was in it is lost (#549); a command that the person ends with Ctrl-C, or that is killed, says nothing more. What the script writes about the clipboard for this SHALL NOT be shown, in the error of a script that fails neither
-3. Use `repeat until exists` polling instead of fixed `delay` for all dialog state transitions
-4. Click the one button of the dialog that is named Open, Upload, Save, 打開, 開啟, 上傳 or 儲存. macOS writes the last four in Traditional Chinese; in another language the command fails. When there is none, more than one, or it is disabled, the command SHALL fail, and SHALL NOT send a Return in its place
+The native file dialog path SHALL choose the file by its URL and press no key (#101):
 
-When the click on the file field gets no answer in time, with a daemon too, or the script that drives the dialog runs into the time limit (`--timeout`), what the dialog did is not known. The error SHALL stay the timeout. When the check that follows the click sees a dialog in that window, a line of its own SHALL name it (`blocking-dialog-probe`). It can be one that the page opened in the click, an alert for example, or the file dialog itself, and that check cannot tell them apart. So the error SHALL NOT say that a dialog blocks the tab, as it does for other commands (#548). In every case stderr SHALL say which of the two it was, that the file dialog may be open, to close it with Esc before another try, and how to finish by hand: Cmd+Shift+G in the dialog, and the full path of the file (#518). A step before the click that runs out of time SHALL NOT say anything of a dialog.
+1. The file SHALL be one regular file. Its path is followed as the file system follows it, symbolic links and a `..` behind one included, before anything in Safari is touched. A file that is not there, or that is something else, SHALL be refused then
+2. What is in the clipboard, all items and types, SHALL be read first. When a part cannot be read, or it is more than 64 MiB, the command SHALL fail and leave the clipboard as it is. Then the URL of the file is put there. When it cannot be put back at the end, stderr SHALL say so, and the upload SHALL be reported as what it is: its error stays the error, and a file that arrived is a success
+3. One worker process SHALL click the file field, choose "Paste" in the "Edit" menu of Safari (編輯 and 貼上 in Traditional Chinese; in another language the command fails), and, when the dialog stays open with the file selected, press its one button that is named Open, Upload, 打開, 開啟 or 上傳. When there is none, more than one, or it is disabled, the command SHALL fail, and SHALL NOT send a Return in its place. It SHALL wait for what it can see, and not for a fixed time
+4. The clipboard SHALL get back what was in it when the worker has ended, whether that worked, failed or ran out of time. When something else was put there meanwhile, that SHALL be left alone, and stderr SHALL say so. What was put back SHALL NOT be written a second time. When the command itself is killed, or the person ends it with Ctrl-C, the worker SHALL end at once as well, so that no file is chosen that the person did not wait for; the clipboard keeps the file, a menu or a dialog that was open stays open, and nothing more is said. A step of `exec` is a command of its own: when `exec` is ended with Ctrl-C in a terminal, the upload that it started goes on. Another program can write to the clipboard between the last look and the write, and macOS has no way to exclude that
+5. When a dialog is open in the window already, the command SHALL fail before the clipboard is changed and before Safari comes to the front, with the error that names it, as every command that runs JavaScript does (`blocking-dialog-probe`)
+6. One native upload SHALL run at a time for each user. A second one SHALL fail at once, before it asks Safari for anything and before the clipboard is read
+
+When the worker runs into the time limit (`--timeout`), or stops because it sees that the time is over, what the dialog did is not known. The error SHALL be the timeout, with the number of seconds that was given; only when the last question to the page finds that the dialog was cancelled or that the page got another file, it SHALL be that, and what follows here SHALL NOT be said. When the check that follows sees a dialog in that window, a line of its own SHALL name it (`blocking-dialog-probe`). It can be one that the page opened in the click, an alert for example, or the file dialog itself, and that check cannot tell them apart. So the error SHALL NOT say that a dialog blocks the tab, as it does for other commands (#548). With the timeout stderr SHALL always say that the time ran out while the file dialog was being used, that it may be open, to close it with Esc before another try, and how to finish by hand: Cmd+Shift+G in the dialog, and the full path of the file (#518). A step before the worker that runs out of time SHALL NOT say anything of a dialog. What is said when the worker ran out of time SHALL also be to look at the page before another try, because the page can have the file by then, and that a folder above the file with very many entries can need a longer `--timeout`, or a copy of the file in a place that has no such folder above it (#596).
+
+The page SHALL decide whether the upload worked. Before the command reports an error that came after the click, the time limit of the script included, the script SHALL go on asking the page for about a second, in the tab by its place, also while a dialog is still seen, because it can be closing; when the page got the file, the command SHALL succeed. So a dialog that closed by itself, another application in front, something new in the clipboard or another tab that the page opened SHALL NOT make a failure of a file that arrived. After the button of the dialog was pressed the script presses nothing more, and SHALL NOT look any more at which application is in front or at the clipboard.
+
+When the page says that the dialog was cancelled or that it got another file, the error SHALL be that and nothing more, also in the place of the error of the check that failed. Another error that came after the click, other than the timeout, SHALL say what was seen last: that the dialog may still be open, when one is seen in that window or that cannot be told, and not when none is seen; and that the page may have the file already, when the page did not say what it got and either "Paste" was pressed and the page is another one now, does not answer or a dialog is not seen any more, or "Paste" was not pressed and the page is another one now or does not answer, and a dialog is not seen. That it cannot be told whether there is a dialog counts as not seen here.
 
 A relative path SHALL be read from the working directory of the command, whichever way the file goes, and `~` at its start as the home folder: the file dialog itself would read it from the folder that it shows. `.` is dropped and `..` stays as it is written, because a folder before it can be a symbolic link. `File not found` SHALL name the whole path that was looked at, or the path as it was given when the working directory is not known (#395).
 
@@ -59,7 +66,35 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 #### Scenario: Upload with --native
 
 - **WHEN** user runs `safari-browser upload "input[type=file]" "/path/to/file" --native` and Accessibility permission is granted
-- **THEN** the system uses native file dialog with clipboard path input, completing in under 2 seconds of keyboard control
+- **THEN** the file is chosen in the native file dialog by its URL, and the page has it
+
+#### Scenario: Native upload sends no keystroke
+
+- **WHEN** a file is chosen in the file dialog of `upload --native`
+- **THEN** no key is pressed and no mouse event is sent
+
+##### Example: the script
+
+- **GIVEN** the script of the worker for a file, a field and a target
+- **WHEN** it is made
+- **THEN** it has no `keystroke`, no `key code` and no Go to Folder panel, and acts on the menu and the button through Accessibility
+
+#### Scenario: Native upload resolves symbolic links
+
+- **WHEN** the path of an `upload --native` goes through a symbolic link, and has a `..` behind it
+- **THEN** the file is the one that the file system leads to
+- **AND** a folder, `/dev/null` and a path that names nothing are refused, with nothing said about the clipboard
+
+#### Scenario: Native upload with an element that is not there
+
+- **WHEN** the page has no field for the selector of an `upload --native`
+- **THEN** the error is `Element not found` with the selector, and no file dialog is opened
+
+##### Example: only the answer of the script
+
+- **GIVEN** a worker that ended with a message that holds the text of a missing field at another place than its end, and one that ran out of time with that text in its command line
+- **WHEN** the command words the error
+- **THEN** it is `Element not found` for neither
 
 #### Scenario: Upload without a flag goes through JavaScript
 
@@ -72,55 +107,114 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **WHEN** `upload` runs without `--js`, `--native` and `--allow-hid`
 - **THEN** no script opens a file dialog, activates Safari or raises a window, and the way the file goes in does not depend on what is granted
 
+#### Scenario: The Edit menu is filled a moment after it opens
+
+- **WHEN** the "Edit" menu is open, and "Paste" is not in it yet or cannot be used yet
+- **THEN** the worker looks at the menu again, at most ten times in about half a second, and checks before each time that Safari and the window are still in front, that the clipboard still holds the file and that the time is not over
+- **AND** it opens the menu once and chooses "Paste" at most once
+
+##### Example: looks at the menu
+
+| The first two looks find | The third finds | Result |
+| ------------------------ | --------------- | ------ |
+| no menu, no "Paste", or one that cannot be used | "Paste" | it is chosen once |
+| the same | the same, and so does every other look | the upload stops after ten looks, and nothing was pasted |
+| the same, and then the person goes to another app or copies something, or the time is over | it is not asked | the upload stops, and nothing was pasted |
+
 #### Scenario: The time runs out in the file dialog
 
-- **WHEN** the click on the file field, or the script that drives the file dialog, does not end within its time limit
+- **WHEN** the worker that clicks the field and uses the file dialog does not end within its time limit
 - **THEN** the command fails with the timeout, and stderr says what to do about the dialog, also when a dialog is seen
 
 ##### Example: what is said then
 
 | What fails, and with what | The error | On stderr, that the dialog may be open |
 | --- | --- | --- |
-| the dialog script, with the time limit of 60 s | `Process timed out after 60 seconds: /usr/bin/osascript` | yes |
-| the click, with a time limit or that of a request to a daemon | that | yes |
-| the dialog script, with `File dialog did not appear within 10 seconds` | that, and how to recover | no |
-| the dialog script, with `Safari lost focus after activate` | that | no |
-| the click, because the connection to a daemon broke | that | no |
-| the click, because there is no such field | that | no |
+| the worker, stopped at the time limit of 60 s | `Process timed out after 60 seconds: native file upload` | yes |
+| the worker, which sees by itself that the 60 s are over | the same | yes |
+| the worker, because Safari lost the focus before the field was clicked | that | no |
+| the worker, because there is no such field | `Element not found`, with the selector | no |
 
 ##### Example: a dialog that is seen after the click
 
-- **GIVEN** a click on the file field that gets no answer in time, without a daemon and with one, and a dialog in that window with the text `Which kind of file?`
+- **GIVEN** a worker that ran out of time, and a dialog in that window with the text `Which kind of file?`
 - **WHEN** the check that follows sees that dialog
-- **THEN** the error is the timeout, or that of the daemon, which does not know whether the click was carried out
+- **THEN** the error is the timeout
 - **AND** stderr has one line that names the dialog and its text, and says that the file dialog may be open
 - **AND** when the check sees no dialog, or could not look at the whole window, no line gives the text of one, and stderr says that the file dialog may be open; the look at all windows of `blocking-dialog-probe` follows, and a dialog in another window has its line too
-- **AND** when the command had named another dialog before the click, which was closed, the line is written all the same
 
-#### Scenario: Clipboard preserved during upload
+#### Scenario: Native upload restores clipboard
 
 - **WHEN** user has text "important data" in clipboard and runs `upload --native`
 - **THEN** after upload completes, the clipboard contains "important data" (restored)
 
-##### Example: when it is put back
+##### Example: after a failure
 
-| What happens | In the clipboard when the file is confirmed | At the end |
-| ------------ | ------------------------------------------- | ---------- |
-| all goes well | what was there | what was there |
-| the person copies something, and then the button is missing | what was there | what the person copied |
-| Safari is not in front when the keys would be sent | not reached | what was there; it was never written |
+- **GIVEN** text in the clipboard
+- **WHEN** the worker fails
+- **THEN** the text is there again, the error is that of the worker, and no second worker is started
 
-##### Example: when a step after that fails
+##### Example: it cannot be put back
 
-- **GIVEN** a dialog without a button to confirm the file
-- **WHEN** the script fails there
-- **THEN** the error says that, and has no line about the clipboard
+- **GIVEN** text in the clipboard, and a clipboard that takes nothing at the end
+- **WHEN** the worker fails, with a timeout or because there is no such field
+- **THEN** the error is that timeout, or `Element not found`, and one line on stderr says that the clipboard could not be put back
+- **AND** when the worker succeeds, the command succeeds, with the same line
 
-##### Example: when the time is over
+##### Example: nobody reads stderr any more
 
-- **GIVEN** a panel for the path that does not close
-- **WHEN** `--timeout` ends the script
-- **THEN** the error is the timeout, and stderr says that the path was in the clipboard and that what was there before is lost
+- **GIVEN** text in the clipboard, and an upload whose stderr goes to a program that has ended
+- **WHEN** a line would be written there, from the check of System Events on
+- **THEN** the line is lost, the upload goes on, and the text is in the clipboard again at the end
+- **AND** a line before that check can end the command, when nothing is in the clipboard and no dialog is open yet
+
+##### Example: the person copied something meanwhile
+
+- **GIVEN** text in the clipboard
+- **WHEN** the person copies something else while the worker runs
+- **THEN** what the person copied stays, and a line on stderr says that it was left alone
+
+#### Scenario: The upload stops with its file dialog open
+
+- **WHEN** the worker stops after it clicked the file field, for a reason other than the time, because another file is selected for example
+- **THEN** the error says why, that the file dialog may still be open, and to press Esc in it before another try
+- **AND** an error from before the click says nothing of a dialog
+
+##### Example: what was seen last
+
+| After "Paste", what the page answers | A dialog in the window | What the error adds |
+| --- | --- | --- |
+| no file yet | yes | the dialog may still be open |
+| no file yet | no | the page may have the file already |
+| no file yet | that cannot be told | both |
+| it is another page now, or it does not answer | no | the page may have the file already |
+| it is another page now, or it does not answer | yes, it is closing for example | both |
+| it got another file, or the dialog was cancelled | yes, no, or that cannot be told | nothing: the error is that |
+
+#### Scenario: A dialog is open before a native upload
+
+- **WHEN** a page shows a dialog, with the text `Leave the page?` for example, and `upload --native` runs for that window, with or without a target
+- **THEN** the command fails and names that dialog, no worker is started, and the clipboard is as it was
+
+#### Scenario: A file that arrived is a success
+
+- **WHEN** the page got the file, and the dialog closed by itself, another application came to the front, something was copied, or the time of the script was over
+- **THEN** the command succeeds
+
+#### Scenario: The page changes when it gets the file
+
+- **WHEN** a page goes to another address as soon as it gets the file, so that nothing can be asked of it any more
+- **THEN** the command fails and says that the page changed, and to look at the page before another try because it may have the file already
+
+#### Scenario: The file dialog is cancelled
+
+- **WHEN** the person cancels the file dialog, at any moment after it was opened, or the file that is chosen in it is the one that the field holds
+- **THEN** the command fails at once and names these two reasons, and does not wait for the time to be over
+
+#### Scenario: Two native uploads at once
+
+- **WHEN** a second `upload --native` starts while the first one uses the clipboard
+- **THEN** the second one fails before it asks Safari for anything, and the clipboard of the first one stays as it is
 
 #### Scenario: JS upload detects navigation
 
@@ -198,11 +292,11 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 ---
 ### Requirement: Upload command accepts full TargetOptions on all execution paths
 
-The `upload` command SHALL accept `--url <pattern>`, `--window <n>`, `--tab <n>`, and `--document <n>` targeting flags regardless of whether the execution path is `--js` (JavaScript DataTransfer) or `--native` / `--allow-hid` (System Events keystrokes). When targeting flags are supplied and the upload takes a native path (`--native`, `--allow-hid`, or the default when Accessibility is granted), the system SHALL resolve the target through the native path resolver, after `--window <n>` was resolved to the window's id at command start (document-targeting, "Window number resolved to its id at command start"), and SHALL name the window `window id <id>` in every later step (document-targeting, "Window-level commands act on the window they resolved"): the AppleScript that checks a tab the resolution names and makes it current when it is not, the read that checks the target exists and the click on the file input, and the script that raises the window and sends the keystrokes. When the resolution names a tab, the read and the click SHALL each make, in their own AppleScript and before they act, the three checks document-targeting asks of a step in a named tab: the window still has a tab at that position (else a document-not-found error), the tab is still the window's current tab, and, when it was found by its URL, it passes the URL check of document-targeting (else a target-changed error). The tab script, the read, the click and the first Safari block of the dialog script all make that same check. When a check fails the upload SHALL NOT click the file input.
+The `upload` command SHALL accept `--url <pattern>`, `--window <n>`, `--tab <n>`, and `--document <n>` targeting flags regardless of whether the execution path is `--js` (JavaScript DataTransfer) or `--native` / `--allow-hid` (the file dialog). When targeting flags are supplied and the upload takes the native path, the system SHALL resolve the target through the native path resolver, after `--window <n>` was resolved to the window's id at command start (document-targeting, "Window number resolved to its id at command start"), and SHALL name the window `window id <id>` in every later step (document-targeting, "Window-level commands act on the window they resolved"): the AppleScript that checks a tab the resolution names and makes it current when it is not, the read that checks the target exists, and the script of the worker, which holds that one window from its first statement to its last. Without a targeting flag and without `--profile` the window is the one that is in front when the command starts, held by its id in the same way. When Safari gives no id for the window, the command SHALL fail without switching a tab or opening a file dialog; a page or a window that is not there says so first.
 
-In its first Safari block, before it raises the window, that script SHALL stop, with nothing raised and no keystroke sent, when the window is no longer open, and, when the resolution names a tab, when the window has no tab at that position, when the tab no longer passes the URL check, or when it is no longer the window's current tab. It SHALL read the page's URL once in that block (of the named tab, once it has found that the tab is there and before the URL check and the current-tab check; of the window's current tab when the resolution names no tab), and the value it read is both the one the URL check is made on and the one every later owner check compares with; no second read of the URL lies between them. A check that fails in that block is reported as document-targeting, "Window-level commands act on the window they resolved", says: a document-not-found error, or the target-changed error of a check that failed after the click. Because the click came first, a document-not-found error from that block SHALL be followed, on stderr, by the same advice that target-changed error carries: the click may have opened a file dialog, to be dismissed before a retry.
+When the resolution names a tab, the read SHALL make, in its own AppleScript and before it reads, the three checks document-targeting asks of a step in a named tab: the window still has a tab at that position (else a document-not-found error), the tab is still the window's current tab, and, when it was found by its URL, it passes the URL check of document-targeting (else a target-changed error). The worker SHALL make the same checks again in its first Safari block, before it raises the window, activates Safari or touches the page, and SHALL also check there that the window is open. It gets what the URL check needs as data and not as script text: the flag, its pattern and the address that the resolution read. Its answer SHALL be the one that the AppleScript of the other steps gives for the same page. The worker reads the page's URL once in that block, and the value it read is both the one the check is made on and the one every later check compares with. A check that fails in that block is reported as document-targeting, "Window-level commands act on the window they resolved", says: a document-not-found error, or the target-changed error of a check that failed after the tab script. Nothing was clicked, raised or opened then. A pattern of more than 65,536 bytes that would have to be compared SHALL be refused before a tab is switched.
 
-After the file dialog has appeared and before the first keystroke, and again before every later keystroke, inside each of the two waits, and before the click that confirms the dialog, the script SHALL check four things, in this order: (1) the window is still open; (2) `id of front window` is `<id>`; (3) the front window's current tab still shows the URL the first block read, compared with regard to case; (4) Safari is the frontmost application, because System Events sends keystrokes to whichever application is frontmost, whatever Safari's own window order says. When any of the four fails the script SHALL stop, send nothing further, and say that no further keystroke was sent and that a file dialog that is still open is to be dismissed before a retry; this is the script's own error, not a document-not-found error. With no targeting flag and no `--profile`, and when no window id is available, the script is the one sent before this requirement and makes none of these checks.
+Before the click, before the "Edit" menu is opened and before the button of the dialog is pressed, the worker SHALL check that the window is still open and in front, that its current tab is the same one and still shows that URL, compared with regard to case, that the file field is still the same one in the same document, that Safari is the frontmost application, that the clipboard still holds what the command put there, and that there is time left. While the "Edit" menu is open Safari answers nothing, so before "Paste" is pressed the worker SHALL check only that Safari is the frontmost application, that the window in front has the title that was read just before the menu was opened and one dialog, the clipboard and the time; at no other step SHALL the title count, because a page may change it. When one of these fails the worker SHALL stop and do nothing further, except to close the menu that it opened; this is the script's own error, not a document-not-found error, and the page is asked first ("Upload file via file dialog").
 
 The `upload` command SHALL NOT reject `--url`, `--tab`, or `--document` at validation time when `--native` or `--allow-hid` is also specified.
 
@@ -212,26 +306,26 @@ The `upload` command SHALL NOT reject `--url`, `--tab`, or `--document` at valid
 - **AND** user runs `safari-browser upload --native "input[type=file]" "/tmp/audio.mp3" --url plaud`
 - **THEN** the system SHALL resolve `--url plaud` to the plaud window index
 - **AND** SHALL raise the plaud window to the front
-- **AND** SHALL perform the clipboard-paste file-dialog keystroke sequence against that window
+- **AND** SHALL choose the file in the file dialog of that window
 
 #### Scenario: upload --native --url fails for non-matching pattern
 
 - **WHEN** Safari has no window whose URL contains `xyz`
 - **AND** user runs `safari-browser upload --native "input" "/tmp/f.mp3" --url xyz`
 - **THEN** the system SHALL throw `documentNotFound` with `pattern: "xyz"` and the available document URLs
-- **AND** SHALL NOT attempt any keystroke dispatch
+- **AND** SHALL NOT open a file dialog or change the clipboard
 
 #### Scenario: upload --native --url fails for ambiguous pattern
 
 - **WHEN** Safari has two plaud windows with URLs `https://web.plaud.ai/file/a` and `https://web.plaud.ai/file/b`
 - **AND** user runs `safari-browser upload --native "input" "/tmp/f.mp3" --url plaud`
 - **THEN** the system SHALL throw `ambiguousWindowMatch` listing both matches
-- **AND** SHALL NOT attempt any keystroke dispatch
+- **AND** SHALL NOT open a file dialog or change the clipboard
 
 #### Scenario: native upload names the window by its id in every step
 
 - **WHEN** user runs `safari-browser upload --native "input[type=file]" /tmp/f.txt --window 2` and window 2 has id 5822 when the command starts
-- **THEN** the read that checks the target, the click on the file input and the dialog script name `window id 5822`
+- **THEN** the read that checks the target and the script of the worker name `window id 5822`
 - **AND** no AppleScript sent after the id was read names `window 2`
 
 ##### Example: native upload by window id
@@ -240,31 +334,65 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 
 | Command | Steps after the resolution |
 | --- | --- |
-| `upload --native "input" f.txt --window 2` | read and click on `document of window id 5822`; the dialog script raises `window id 5822` |
-| `upload --native "input" f.txt --url work.example/a2` | one AppleScript checks the URL of `tab 2 of window id 5822` and makes it current; read and click in tab 2 of window id 5822 while it is the current tab; the dialog script checks that tab again (it is there; its URL, read once, passes the URL check; it is current), then raises `window id 5822`; it makes no tab current |
-| `upload --native "input" f.txt --url work.example/a1` | one AppleScript checks the URL of `tab 1 of window id 5822`, and no tab is made current; read and click in tab 1 while it is the current tab |
-| `upload --native "input" f.txt --url work.example/a2`, when tab 1 is made current again before the read | the upload stops with a target-changed error that says the tab had been made current; the file input is not clicked and no dialog script runs |
-| `upload --native "input" f.txt --url work.example/a2`, when tab 2 shows another URL before the read | the upload stops at the read with that target-changed error; the file input is not clicked |
-| `upload --native "input" f.txt --url work.example/a2`, when tab 1 is made current again between the read and the click | the click's own check stops the upload with that target-changed error, after the keyboard warning; no dialog script runs |
-| `upload --native "input" f.txt --url work.example/a2`, when tab 2 shows another URL between the read and the click | the click's own URL check stops the upload with that target-changed error; the file input is not clicked |
-| `upload --native "input" f.txt --url-regex 'a2$'`, when tab 2 shows `https://work.example/x/a2` (which the pattern still matches) before the read | the upload stops at the read with that target-changed error: for a regular expression the URL is compared with the one the resolution read |
-| `upload --native "input" f.txt --url work.example/a2`, when the first block of the dialog script finds tab 2 showing `https://work.example/a2#next` | it goes on, and raises `window id 5822` |
-| `upload --native "input" f.txt --url work.example/a2 --first-match`, when the first block of the dialog script finds tab 2 showing `https://work.example/a2#next` | it ends with error number 9001; nothing is raised |
+| `upload --native "input" f.txt --window 2` | read on `document of window id 5822`; the worker holds `window id 5822`, checks no tab and compares no address |
+| `upload --native "input" f.txt --url work.example/a2` | one AppleScript checks the URL of `tab 2 of window id 5822` and makes it current; read in tab 2 of window id 5822 while it is the current tab; the worker checks that tab again (the window is open; the tab is there; it is current; its URL, read once, passes the URL check), then raises the window; it makes no tab current |
+| `upload --native "input" f.txt --url work.example/a1` | one AppleScript checks the URL of `tab 1 of window id 5822`, and no tab is made current; read in tab 1 while it is the current tab |
+| `upload --native "input" f.txt --url work.example/a2`, when tab 1 is made current again before the read | the upload stops with a target-changed error that says the tab had been made current; no worker runs |
+| `upload --native "input" f.txt --url work.example/a2`, when tab 2 shows another URL before the read | the upload stops at the read with that target-changed error; no worker runs |
+| `upload --native "input" f.txt --url-regex 'a2$'`, when tab 2 shows `https://work.example/x/a2` (which the pattern still matches) before the read or before the worker | the upload stops with that target-changed error: for a regular expression the URL is compared with the one the resolution read |
+| `upload --native "input" f.txt --url work.example/a2`, when the worker finds tab 2 showing `https://work.example/a2#next` | it goes on |
+| `upload --native "input" f.txt --url work.example/a2 --first-match`, when the worker finds tab 2 showing `https://work.example/a2#next` | the target-changed error; nothing is raised |
 | `upload --native "input" f.txt --url work.example --first-match`, when tab 1 closes after the resolution and `https://work.example/a2` takes its position | the tab script stops the upload; no tab is made current |
 | `upload --native "input" f.txt --window-id 5822 --tab-in-window 2`, when tab 2 is closed before the read | the upload stops at the read with a document-not-found error whose pattern is `window id 5822 tab 2` |
-| the dialog script of `upload --native "input" f.txt --url work.example/a2`, when its first block finds tab 2 showing another URL, not current, gone, or the window gone | it ends with error number 9001, 9001, 9003, 9002; nothing is raised; for 9003 and 9002 the document-not-found error is followed on stderr by the advice to dismiss a file dialog that may be open |
-| the first block of the dialog script of `upload --native "input" f.txt --url work.example/a2` | reads the URL of tab 2 once into the variable the owner checks compare with, and makes the URL check on that variable |
-| `upload --native "input" f.txt --window 2`, when the id of window 2 cannot be read | `window 2` throughout; the dialog script sent before this requirement |
-| `upload --native "input" f.txt` | unchanged: `window 1` |
+| `upload --native "input" f.txt` | the worker holds `window id 4711`, which is in front |
 
-##### Example: front window check before every keystroke
+#### Scenario: The page changes before the file dialog opens
 
-In the dialog script for window id 5822, every `keystroke` line and the click that confirms the dialog is preceded, after the previous keystroke, by a call of the owner check, which fails when window id 5822 is gone, when `id of front window` is not 5822, when the front window's current tab no longer shows the URL the script read before it raised the window, or when Safari is not the frontmost application. The script for no targeting flag contains no such call and is the text sent before this requirement.
+- **WHEN** the page, the tab or the window of a native upload is another one when the worker starts than the one that was found
+- **THEN** the worker stops, and nothing is raised, clicked or opened
 
-| Dialog script for | Calls of the front-window check | Position of the first call |
-| --- | --- | --- |
-| window id 5822 | seven: one before each of the three keystrokes, one inside each of the two waits, one before the confirming click, one after the file dialog appeared | after the wait for the file dialog (which contains none), before the first `keystroke` |
-| `window 1` (no targeting flag) | none | (none) |
+##### Example: nothing is raised
+
+| When the worker looks, for tab 2 of a window that was found by its URL | It ends with error number |
+| --- | --- |
+| the window is gone | 9002 |
+| the window has one tab | 9003 |
+| tab 1 is current | 9001 |
+| tab 2 shows another page | 9001 |
+
+##### Example: the comparison of the worker
+
+- **GIVEN** each URL flag, with and without `--first-match`, and a window with and without an id, and addresses with and without a part behind `#`, with other letter case, with another query, and of more than 2,000 characters
+- **WHEN** the worker and the AppleScript of the tab switch compare the same page
+- **THEN** both give the same answer
+
+##### Example: the error
+
+- **GIVEN** a worker that ended with 9001, 9002, 9003, or an error of System Events
+- **WHEN** the command words it
+- **THEN** it is the target-changed error of a check after the tab script, the document-not-found error, the same, or that error as it is
+
+#### Scenario: The window or the tab is gone before the file dialog opens
+
+- **WHEN** the window of a native upload has closed when the worker starts, or has no tab any more at the position that was found
+- **THEN** the command fails with the document-not-found error, and nothing was raised, clicked or opened
+
+#### Scenario: Native upload holds one window
+
+- **WHEN** the order of the windows changes after the window of a native upload was found, with or without `--profile`
+- **THEN** every later step is for the window that was found
+
+##### Example: the order of the windows changes
+
+- **GIVEN** window id 41 of the profile `Personal` in front and window id 42 of the profile `Work` behind it, and an order that changes after each step
+- **WHEN** a file is uploaded with `--profile Work`, alone, with `--url` or with `--window 1`
+- **THEN** the worker is for window id 42
+
+##### Example: Safari does not say which window it is
+
+- **GIVEN** a Safari that gives no id for window 2
+- **WHEN** a file is uploaded with `--window 2`
+- **THEN** no tab is switched and no file dialog opened, and the error names `--window-id`; when there is no window 2, the error says that
 
 ---
 ### Requirement: Upload command preserves 10 MB JS hard cap under targeting flags
@@ -416,3 +544,187 @@ The same holds without `--js`, and the note is written before the first script r
 - **GIVEN** an upload into `input[type=file]` in `iframe.picker` whose chunks are being sent
 - **WHEN** the page is replaced by a fresh copy of itself, or the field by a new one that the same selector matches
 - **THEN** the errors say that the page, or the field, was replaced, and no event is sent
+
+---
+### Requirement: Native upload does not mistake existing selection for completion
+
+The command SHALL preserve the pre-existing input selection while opening the chooser. A cancelled chooser or unchanged pre-existing matching File SHALL NOT establish a new successful upload: the trusted `cancel` event that the browser sends to the field for both SHALL end the wait. A trusted delivery that comes after it SHALL still count. An unobserved new change SHALL fail explicitly without clearing the input or retrying confirmation.
+
+#### Scenario: Cancel with an already matching file
+
+- **WHEN** the original input already contains matching metadata and the chooser is cancelled
+- **THEN** the command SHALL fail for missing new-selection evidence and SHALL preserve the previous selection
+
+---
+### Requirement: Native file timestamp representation is verified with WebKit
+
+The timestamp validator SHALL accept the exact millisecond representation and the measured whole-second truncation representation of a native WebKit File. Names, sizes and fresh-selection evidence SHALL remain required. Tests SHALL exercise real WebKit File objects through an owned public open-panel delegate without displaying a chooser; this SHALL NOT be treated as Safari AX acceptance.
+
+#### Scenario: Native timestamp loses fractional seconds
+
+- **WHEN** a file has modification time 1700000000627 ms and WebKit exposes 1700000000000 ms
+- **THEN** metadata validation SHALL accept that exact whole-second representation
+- **AND** it SHALL reject 1700000001000 ms and 1700000000100 ms for that expected time
+
+#### Scenario: Pre-epoch native timestamp
+
+- **WHEN** a file has modification time -1999 ms and WebKit exposes -1000 ms
+- **THEN** validation SHALL use truncation toward zero and SHALL NOT construct invalid JavaScript by joining two minus signs
+
+---
+### Requirement: Native upload records delivery before page handlers consume the input
+
+The command SHALL capture file count, name, size and modification time on the first trusted input or change event for the original input while its document, URL, selector and file-input mode still match. It SHALL retain the first such snapshot and SHALL NOT replace it with later events. After delivery, same-document URL updates, clearing the input or replacing it SHALL NOT invalidate that snapshot. Completion SHALL still require the original document state in the captured window and tab; it SHALL NOT require that tab to be the current one, nor the chooser to have closed. Untrusted events or ownership changes before delivery SHALL NOT establish success.
+
+#### Scenario: Application consumes the selected file immediately
+
+- **WHEN** a page change handler clears or replaces the original input or updates its same-document URL after receiving the selected file
+- **THEN** verification SHALL use the event-time metadata rather than the subsequent live FileList
+- **AND** it SHALL NOT send another file action
+
+#### Scenario: Input event precedes change
+
+- **WHEN** the page consumes the file in its input handler before change fires
+- **THEN** the earlier trusted input event SHALL preserve the delivery snapshot
+
+#### Scenario: Delivered chooser remains briefly observable
+
+- **WHEN** the original input has delivered matching file metadata and its sheet remains observable during closure
+- **THEN** the command SHALL NOT send another confirmation, and SHALL wait up to about three seconds, within its time, for the sheet to disappear
+- **AND** it SHALL succeed whether or not that is seen
+
+---
+### Requirement: Native upload rejects directory selectors
+Native upload SHALL reject a webkitdirectory file input before opening a chooser and SHALL recheck its mode before further file actions. This command authorizes one regular file, not directory selection.
+
+#### Scenario: Directory attribute is present or added before opening
+
+- **WHEN** the selected input has webkitdirectory initially or gains it before click
+- **THEN** the command SHALL refuse without opening that directory chooser
+
+---
+### Requirement: Native upload proves the selected path before confirmation
+
+The native upload flow SHALL obtain bounded read-only native AX evidence for the exact requested regular-file path before dispatching its named initial confirmation. It SHALL bind the Safari CGWindowID, unique open-panel, explicit selected leaf and resolved file URL. It SHALL support the measured column, list and icon views, enforce time/node/depth/array limits, and reject missing, ambiguous, mismatched or unknown evidence without confirmation or HID fallback. Every authorization read, including the last selected-path read before confirmation, SHALL be followed by full window, tab, page, input, foreground, panel, clipboard and deadline checks unless a verified delivery receipt has moved the transaction into read-only completion. Observed delivery SHALL enter a read-only completion phase without another confirmation.
+
+#### Scenario: Selected file in a supported view
+
+- **WHEN** a single explicitly selected leaf in ColumnView, ListView or IconView has a file-reference URL resolving to the requested hidden Unicode file
+- **THEN** the flow SHALL permit at most one named confirmation after rechecking owner, deadline and clipboard
+
+#### Scenario: Incomplete or conflicting selection evidence
+
+- **WHEN** the AX traversal exceeds a bound, observes an unsupported view, multiple selections, a different file, or changed window/clipboard
+- **THEN** the flow SHALL fail without dispatching confirmation
+
+#### Scenario: Paste already delivered the file
+
+- **WHEN** the trusted input/change snapshot records delivery before the named confirmation
+- **THEN** the flow SHALL perform only read-only completion checks and SHALL NOT confirm again
+
+---
+### Requirement: Native upload worker accepts only a bound request
+
+The internal worker SHALL accept a versioned bounded structured upload request, verify its parent executable and loaded image identity before UI access, and build only the fixed native upload script on the main thread. It SHALL NOT accept arbitrary script source. The parent SHALL retain clipboard ownership and enforce the existing subprocess watchdog and MCP process-group cancellation. Diagnostics and timing SHALL preserve the bounded stderr contract and existing element-not-found and timeout errors.
+
+#### Scenario: Invalid internal request
+
+- **WHEN** direct invocation, image mismatch, expired deadline or invalid request bounds are detected
+- **THEN** the worker SHALL reject the request before it changes the clipboard or asks Safari for anything
+- **AND** an expired deadline SHALL be reported as the timeout of the command, because the start of the worker took all of the time
+
+#### Scenario: Worker completes or fails
+
+- **WHEN** the bounded worker finishes, fails or times out
+- **THEN** the parent SHALL restore its owned clipboard or preserve newer contents and SHALL report the original operation outcome without replay
+
+#### Scenario: The command ends before its worker
+
+- **WHEN** the command is killed or ended with Ctrl-C while the worker runs
+- **THEN** the worker SHALL end at once, wherever it is
+
+---
+### Requirement: Native upload completion rejects page state forgery
+
+After initialization with genuine browser intrinsics, direct changes to the page-visible transaction object, replacement of its global binding, or calls to exposed methods SHALL NOT produce an accepted completion receipt before a trusted matching delivery. The receipt SHALL be a fresh secret distinct from the discoverable state key, retained in a private closure and compared outside the page realm. Metadata observed through the captured native getters that differs from the expected metadata SHALL NOT release it. The receipt SHALL identify this observer's result, not an immutable event payload or byte identity. Earlier page capture listeners can replace the genuine FileList before observation; this case is outside the receipt's integrity guarantee. Query scripts, exposed function source and the caller that a page function can ask for SHALL NOT disclose it. An answer of the page that is none of the known ones SHALL be reported as no valid answer, and its text SHALL NOT be shown. Cleanup SHALL remove temporary state and listeners. This requirement SHALL NOT be interpreted as isolated-world execution against a page that replaced browser intrinsics before initialization.
+
+#### Scenario: Forged state followed by cancellation
+
+- **WHEN** page code changes or replaces the exposed state without a trusted matching delivery and the chooser is cancelled
+- **THEN** the native flow SHALL reject the forged completion, including a plain OK response
+
+#### Scenario: Correct delivery receipt
+
+- **WHEN** the private listener receives a trusted delivery with the exact expected file metadata
+- **THEN** its read function SHALL return the private receipt and the native flow SHALL accept only its exact match
+
+#### Scenario: Wrong file or exposed method inspection
+
+- **WHEN** the observer reads mismatched file metadata or page code inspects exposed function source
+- **THEN** the private receipt SHALL remain unavailable
+
+#### Scenario: Earlier capture listener replaces the genuine FileList
+
+- **WHEN** a page capture listener registered earlier replaces the genuine FileList before the upload observer runs
+- **THEN** the completion receipt SHALL represent the metadata visible to that observer and SHALL NOT be described as proof of the file bytes originally supplied by the browser
+- **AND** native selected-path authorization SHALL remain independent of page receipt data
+
+---
+### Requirement: Native upload waits only on proven pending selection
+
+The native selection reader SHALL distinguish MATCH, PENDING and UNAVAILABLE. PENDING SHALL require a supported native file view whose required bounded structure and selection-collection reads all succeed, at least one successful bounded selected-rows or selected-children collection read, and zero entries across those collections, followed by the existing owner and deadline checks. Missing or unreadable required attributes, selected groups without valid leaf evidence, different files, ambiguous selections, unsupported structure and exceeded bounds SHALL remain UNAVAILABLE and SHALL stop the transaction without confirmation while delivery remains unverified. An explicitly empty readable selection SHALL NOT be treated as evidence of a selected file.
+
+After Paste, the command SHALL inspect its completion receipt or selected path immediately without an unconditional settle delay. It SHALL wait only for a proven PENDING selection or for its existing PENDING completion receipt after the chooser disappears. Each observation SHALL preserve the original ownership, clipboard and monotonic deadline guards. Each wait SHALL request at most 100 ms and at most the original remaining time. The command SHALL NOT reset the deadline or repeat Paste, menu cancellation or confirmation while waiting. The immediate MATCH path SHALL reuse its first selected-path read and SHALL retain the second read before confirmation. Observed delivery SHALL enter the existing read-only completion phase.
+
+#### Scenario: Immediate selected path or completed delivery
+
+- **WHEN** the first post-Paste observation returns MATCH or a valid completed receipt
+- **THEN** the command SHALL continue without a fixed settle sleep
+- **AND** completed delivery SHALL NOT authorize another confirmation
+
+#### Scenario: Empty readable selection becomes ready
+
+- **WHEN** a supported view has an empty readable selection, later returns MATCH, and all ownership guards remain valid
+- **THEN** the command SHALL perform bounded read-only rechecks using the original deadline and SHALL NOT repeat Paste
+
+#### Scenario: Unknown evidence is not pending
+
+- **WHEN** a selection read fails, exceeds a bound, encounters a selected group without a valid leaf, or observes a different or ambiguous file and no valid completion receipt has been observed
+- **THEN** the command SHALL fail without further waiting or confirmation rather than converting UNAVAILABLE to PENDING
+
+#### Scenario: Deadline or ownership expires while pending
+
+- **WHEN** pending persists until the original deadline or the window, page, foreground or clipboard ownership changes
+- **THEN** the command SHALL stop without another file action
+- **AND** it SHALL succeed only when the last question to the page finds the delivery
+
+#### Scenario: Selection changes before confirmation
+
+- **WHEN** an earlier MATCH is followed by a nonmatching second selected-path read or a failed final ownership guard
+- **THEN** the command SHALL refuse confirmation
+
+---
+### Requirement: Native upload rechecks delivery after final selection evidence
+
+After the final native selected-path read, the command SHALL recheck completion ownership and read the transaction receipt before authorizing confirmation. A verified receipt SHALL enter read-only completion without another confirmation or confirmation announcement, including when the delivered input has been consumed, its same-document URL changed, or the former selected-path observation is no longer available. Explicit request-owner, deadline, clipboard or unknown protocol failures SHALL stop every further file action; when a receipt is available by then, the upload SHALL be reported as the success that it is ("Upload file via file dialog"). A pending receipt SHALL require full post-read ownership validation before confirmation. Any other receipt status or failed guard SHALL stop without a file action. This requirement SHALL NOT imply an atomic OS transaction.
+
+#### Scenario: Owner changes during the final read
+
+- **WHEN** tab, page, input or front-window ownership changes during the second selected-path read and delivery remains pending
+- **THEN** post-read validation SHALL refuse confirmation
+
+#### Scenario: Delivery arrives during the final read
+
+- **WHEN** the final selected-path read is followed by a valid receipt and the page consumes its input or changes its same-document URL
+- **THEN** the command SHALL skip confirmation and retain the existing read-only completion checks
+
+#### Scenario: Late delivery metadata is invalid
+
+- **WHEN** the post-read receipt reports a metadata mismatch
+- **THEN** the command SHALL fail without confirmation
+
+#### Scenario: Delivery outlives the selected-path observation
+
+- **WHEN** the final native read reports PENDING or UNAVAILABLE but completion ownership is intact and the fresh private receipt verifies delivery
+- **THEN** the command SHALL enter read-only completion without confirmation
+- **AND** a pending receipt instead SHALL fail without restarting selection waits
