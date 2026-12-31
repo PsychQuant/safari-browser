@@ -80,7 +80,9 @@ final class NativePanelTests: XCTestCase {
 
     /// One that cannot say what it is can be such a panel, and a node without a role can be a list.
     private func checkUnknown() {
-        for (what, change) in [("identifier", { $0.fail = "identifier" }), ("role", { $0.unreadableNodes = [30] })] as [(String, (inout Provider) -> Void)] {
+        for (what, change) in [("identifier", { $0.fail = "identifier" }), ("role", { $0.unreadableNodes = [30] }), ("role, right below the panel", {
+            $0.nodes[10]!.children = [11, 35]; $0.nodes[35] = Node(role: "AXList", children: [36]); $0.nodes[36] = Node(role: "AXButton", title: "Mine"); $0.unreadableNodes = [35]
+        })] as [(String, (inout Provider) -> Void)] {
             var provider = Self.fileChooser(); change(&provider)
             let unknown = provider, probe = BoundedDialogProbe(provider: { unknown })
             let seen = (0..<50).lazy.compactMap { _ -> SafariBridge.BlockingDialog? in if case .present(let dialog) = probe.check(windowKey: .id(42)) { dialog } else { nil } }.first
@@ -203,6 +205,9 @@ final class NativePanelTests: XCTestCase {
         // Any other sheet, and a panel that is not read whole, leave the look as it was: not complete.
         var other = window(Self.print); other.nodes[10]!.identifier = "something"
         var partly = window(Self.print); partly.unreadableNodes = [12]
+        // Then a dialog in the page is still looked for, and shown with it.
+        var both = partly; both.slowRoleOf = nil; both.nodes[2]!.children = [6]; both.nodes[6] = Node(role: "AXGroup", subrole: "AXDialog", children: [])
+        XCTAssertEqual(DialogTreeScanner<Provider>().scan(provider: both, deadline: .now() + 5).candidates.count, 2)
         // What is in front of the page is looked at all the same: a second sheet, and a child that does not say what it is.
         var second = window(Self.print); second.nodes[1]!.children = [2, 10, 40]; second.nodes[40] = Node(role: "AXSheet", children: [41]); second.nodes[41] = Node(role: "AXButton", title: "Replace")
         var child = window(Self.print); child.slowRoleOf = 2
