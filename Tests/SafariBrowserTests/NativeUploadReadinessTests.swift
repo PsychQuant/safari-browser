@@ -146,6 +146,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: file-upload / Safari stops for a moment in the last check / another file in that time
     /// Safari can stop for a moment in the last check, and the person can choose another file in that time. So what was read
     /// is read again when it is older than two seconds. The looks at the panel: two while it waits for the file, then two in each round.
     // spectra-scenario: file-upload / Safari stops for a moment in the last check
@@ -203,6 +204,7 @@ final class NativeUploadReadinessTests: XCTestCase {
 
     /// The dialog builds its list anew after Paste. What is unclear only for that moment is read again; nothing is pressed meanwhile.
     // spectra-scenario: file-upload / Unknown evidence is not pending
+    // spectra-scenario: file-upload / The selection is unclear for a moment / what follows from the answers
     // spectra-scenario: file-upload / The selection is unclear for a moment
     func testAnUnclearSelectionIsReadAgainForAShortTime() async throws {
         for (states, sleeps) in [(["UNAVAILABLE", "MATCH"], 1), (["UNAVAILABLE", "UNAVAILABLE", "PENDING", "UNAVAILABLE", "UNAVAILABLE", "MATCH"], 5)] {
