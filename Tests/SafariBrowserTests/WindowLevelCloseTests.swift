@@ -198,7 +198,7 @@ final class WindowLevelCloseTests: XCTestCase {
         check("return 1", #"return {"A"}"#, "closed")
         check("return 1", #"return {"B"}"#, "changed", polls: 20) // another tab closed, and this one is there
         check("return 1", #"return {"B"}"#, "closed", slot: 1)
-        check("return 1", #"return {"a"}"#, "closed", before: #"{"a","A"}"#) // case counts
+        check("return 1", #"return {"b"}"#, "closed") // case counts
         // One of two with the same address: Safari says no more than that there is one left.
         check("return 1", #"return {"B"}"#, "closed", before: #"{"B","B"}"#)
         check("return 2", #"return {"B","B"}"#, "changed", before: #"{"A","B","B"}"#, polls: 20)
@@ -212,7 +212,7 @@ final class WindowLevelCloseTests: XCTestCase {
         check("return 2", #"return {"C","A"}"#, "closed", before: #"{"A","B","C"}"#)
         check("return 1", #"return {"A"}"#, "closed", before: #"{"A","B","C"}"#)
         // The last tab, with and without its window.
-        check("return 0", "return {}", "closed", before: #"{"A"}"#, slot: 1)
+        check("return 0", "error number -1728", "closed", before: #"{"A"}"#, slot: 1)
         check("return 2", "return {}", "open", polls: 20)
         check("return 3", "return {}", "changed", polls: 20)
         check("if attempts < 3 then return 2\nreturn 1", #"return {"A"}"#, "closed", polls: 3)
