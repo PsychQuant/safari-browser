@@ -2007,7 +2007,7 @@ setup and cleanup perform those explicit actions.
 Native upload acceptance uses owned localhost fixtures and requires an explicit quiet Safari session:
 
 ```bash
-python3 Tests/native-upload-live.py --live-gui --binary .build/debug/safari-browser
+python3 Tests/native-upload-live.py --live-gui --binary .build/debug/safari-browser --profile 個人
 ```
 
-Without `--live-gui`, the harness exits 77 without opening Safari or reading the clipboard. It checks success, cancellation and a short deadline; a chooser that was never observed is a skipped acceptance case. Unknown cancellation or window cleanup is retained for inspection and is never retried automatically. Pure harness checks are part of `make test-all`.
+With more than one Safari profile, name yours with `--profile`; without it, the test window opens in the profile of the window in front, which can be another person's. Without `--live-gui`, the harness exits 77 without opening Safari or reading the clipboard. It checks success, cancellation and a short deadline; a chooser that was never observed is a skipped acceptance case. Unknown cancellation or window cleanup is retained for inspection and is never retried automatically. Pure harness checks are part of `make test-all`.

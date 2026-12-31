@@ -285,6 +285,10 @@ input.addEventListener('{event}', event=>{{
 </script>'''.encode('utf-8')
 
 
+class Incomplete(RuntimeError):
+    """The text is the reason in the report."""
+
+
 class Harness:
     def __init__(self, runner, binary, directory, fingerprint, options):
         self.runner, self.binary, self.directory = runner, binary, directory
@@ -363,10 +367,16 @@ class Harness:
         try:
             before = self.clipboard()
             (self.directory / 'owned-identity.json').write_text(json.dumps({'windowID': None, 'url': self.url, 'marker': self.marker, 'creationAttempted': True}))
-            opened, _ = self.runner.run([str(self.binary), *opening_arguments(self.url, self.options.profile)], 30)
-            if opened['status'] != 'ok' or opened['exitCode'] != 0:
-                raise RuntimeError('own_window_not_opened')
-            created = self.runner.native(creation_script(self.url, self.marker), 17)
+            # The menu way of `open` may take 45 seconds by itself.
+            opened, _ = self.runner.run([str(self.binary), *opening_arguments(self.url, self.options.profile)], 75)
+            if opened['status'] != 'ok':
+                raise Incomplete('opening_did_not_end_a_window_may_be_left_open')
+            if opened['exitCode'] != 0:
+                raise Incomplete('own_window_not_opened_is_the_profile_right')
+            try:
+                created = self.runner.native(creation_script(self.url, self.marker), 17)
+            except Exception:
+                raise Incomplete('own_window_opened_but_not_found_it_is_left_open') from None
             if not created.isdecimal() or int(created) <= 0:
                 raise RuntimeError('created_identity_unknown')
             self.window_id = int(created)
@@ -378,12 +388,15 @@ class Harness:
             command, _ = self.runner.run([str(self.binary), 'upload', '--native', '--timeout', str(seconds),
                                           '--url-exact', self.url, '#fixture-file', str(target)], 45)
             clipboard_equal = before == self.clipboard()
+        except Incomplete as reason:
+            failure = str(reason)
         except Exception:
             failure = 'fixture_operation_incomplete'
         finally:
             if self.observer_thread:
                 self.observer_thread.join(36)
             cleanup, page = self.cleanup()
+            target.unlink(missing_ok=True)
             server.shutdown(); server.server_close()
         report = acceptance(case, command, page, expected, observed_panel=self.observer_result in ('observed', 'cancelled'),
                             observer=self.observer_result, clipboard_equal=clipboard_equal, cleanup=cleanup)
@@ -417,6 +430,8 @@ def main(argv=None):
         print(json.dumps({'status': 'skip', 'reason': 'live_gui_not_requested'})); return 77
     if sys.platform != 'darwin':
         print(json.dumps({'status': 'skip', 'reason': 'macos_required'})); return 77
+    if options.profile is not None and not options.profile.strip():
+        parser.error('--profile must not be empty')
     if options.binary is None or not options.binary.is_file():
         parser.error('--binary must identify an existing test executable')
     if not 1 <= options.size_bytes <= 32 * 1024 * 1024 or not .001 <= options.timeout_seconds <= 10:
@@ -427,6 +442,8 @@ def main(argv=None):
     report = {'schemaVersion': 1, 'cases': [], 'artifacts': str(directory)}
     try:
         runner = Runner(directory)
+        # For every command, so that a preferred profile of the person does not send the upload to another window.
+        runner.env['SAFARI_BROWSER_PROFILE'] = options.profile or ''
         record, output = runner.run([str(options.binary.resolve()), 'dialog', 'list'], 8)
         if record['status'] != 'ok' or output.strip() != b'no blocking dialog found':
             report.update(status='skip', reason='gui_preflight_not_clear')

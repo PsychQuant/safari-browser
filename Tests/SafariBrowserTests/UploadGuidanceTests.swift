@@ -39,7 +39,7 @@ final class UploadGuidanceTests: XCTestCase {
             // How to finish by hand (#548).
             XCTAssertTrue(said.contains("press Cmd+Shift+G in it\nand paste the file's full path (starting with /)"), said)
             // The panel lists the folders above the file first (#596).
-            XCTAssertTrue(said.contains("very many entries") && said.contains("a longer --timeout, or a copy of the file in a small folder"), said)
+            XCTAssertTrue(said.contains("very many entries") && said.contains("a longer --timeout, or a copy of the file in a place that has no such folder above it"), said)
         }
     }
 

@@ -82,6 +82,29 @@ class OwnershipTests(unittest.TestCase):
         self.assertNotIn('--profile', fixture.opening_arguments(self.url, None))
         # It takes the profile of the window in front.
         self.assertNotIn('make new', fixture.creation_script(self.url, self.marker))
+    def testEveryCommandUsesTheProfileOfTheWindow(self):
+        for given, expected in ((['--profile', 'Work'], 'Work'), ([], '')):
+            with tempfile.TemporaryDirectory() as directory, patch.object(fixture, 'Runner') as runner, patch('builtins.print'), \
+                    patch.object(fixture.sys, 'platform', 'darwin'):
+                runner.return_value.env = {}
+                runner.return_value.run.return_value = ({'status': 'error', 'exitCode': 1}, b'')
+                self.assertEqual(fixture.main(['--live-gui', '--binary', __file__, '--directory', directory, *given]), 77)
+                self.assertEqual(runner.return_value.env['SAFARI_BROWSER_PROFILE'], expected)
+        with patch('sys.stderr'), self.assertRaises(SystemExit):
+            fixture.main(['--live-gui', '--binary', __file__, '--profile', ''])
+    def testAWindowThatDidNotOpenIsNamedInTheReport(self):
+        for opened, native, reason in ((('ok', 1), None, 'own_window_not_opened_is_the_profile_right'),
+                                       (('timeout', -9), None, 'opening_did_not_end_a_window_may_be_left_open'),
+                                       (('ok', 0), RuntimeError('none'), 'own_window_opened_but_not_found_it_is_left_open')):
+            class Runner:
+                def run(self, argv, limit):
+                    return ({'status': 'ok', 'exitCode': 0}, b'0' * 64) if len(argv) == 1 else ({'status': opened[0], 'exitCode': opened[1]}, b'')
+                def native(self, *args): raise native
+            with tempfile.TemporaryDirectory() as directory:
+                options = argparse.Namespace(profile='Work', size_bytes=20, page_event='change', after_selection='keep', timeout_seconds=3)
+                report = fixture.Harness(Runner(), Path('/test'), Path(directory), Path('/print'), options).exercise('success')
+                self.assertEqual((report['status'], report['reason']), ('fail', reason))
+                self.assertEqual([p for p in Path(directory).rglob('*.txt')], [])
     def testReservedCancellationCannotDispatchAgain(self):
         source = fixture.cleanup_script(42, self.url, self.marker, True)
         self.assertNotIn('perform action "AXPress"', source)

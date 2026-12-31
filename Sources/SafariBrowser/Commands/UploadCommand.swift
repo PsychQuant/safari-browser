@@ -329,7 +329,7 @@ struct UploadCommand: AsyncParsableCommand {
         Before another try, look at Safari and close the dialog (press Esc), or finish it by hand: press Cmd+Shift+G in it
         and paste the file's full path (starting with /). Look at the page as well: it may have the file already.
         The dialog lists the folders above the file too, and one with very many entries can need more than the time that was
-        given: use a longer --timeout, or a copy of the file in a small folder.
+        given: use a longer --timeout, or a copy of the file in a place that has no such folder above it.
 
         """
 
