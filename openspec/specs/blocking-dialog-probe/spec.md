@@ -25,7 +25,7 @@ No executable check: the sentence added here only points at the other requiremen
 
 ---
 ### Requirement: Bounded complete probing
-The entry probe SHALL bound each caller wait below 100 ms and SHALL share a total 200 ms probe budget across one logical command and SHALL keep at most one AX worker in flight. A busy worker SHALL cause immediate unprobed without queuing. WebArea descendants SHALL be excluded from native UI inspection; a page ARIA dialog MUST NOT be treated as a native blocker. The probe SHALL look at the window and the eight levels below it, as the global scanner does; a node of the eighth level that has children is a truncated branch. It SHALL look at the window and the five levels below it before anything further down, and what is further down takes none of the 128 nodes that one look may read from them. The text and the buttons of a dialog SHALL come from the dialog and the five levels below it. Deadline, failed native-UI reads, and unexamined truncated native-UI branches SHALL produce unprobed, never clear. Window chrome left out under Requirement: Window chrome exclusion is not a truncated branch. Late results MUST NOT modify a timed-out request's gate cache.
+The entry probe SHALL bound each caller wait below 100 ms and SHALL share a total 200 ms probe budget across one logical command and SHALL keep at most one AX worker in flight. A busy worker SHALL cause immediate unprobed without queuing. WebArea descendants SHALL be excluded from native UI inspection, and so SHALL be the group in which Safari shows a PDF (role `AXGroup` with subrole `AXPDFPluginSubrole`, macOS 27.4, #345); a page ARIA dialog MUST NOT be treated as a native blocker. The probe SHALL look at the window and the eight levels below it, as the global scanner does; a node of the eighth level that has children is a truncated branch. It SHALL look at the window and the five levels below it before anything further down, and what is further down takes none of the 128 nodes that one look may read from them. The text and the buttons of a dialog SHALL come from the dialog and the five levels below it. Deadline, failed native-UI reads, and unexamined truncated native-UI branches SHALL produce unprobed, never clear. Window chrome left out under Requirement: Window chrome exclusion is not a truncated branch. Late results MUST NOT modify a timed-out request's gate cache.
 
 #### Scenario: Provider blocks
 - **WHEN** window ID, role, children, text, or button reading stops responding
@@ -57,6 +57,12 @@ The entry probe SHALL bound each caller wait below 100 ms and SHALL share a tota
 - **GIVEN** a window as Safari 27.4 has it: split group, tab group, two groups, scroll area, and in it at level 6 the page and a scroll bar
 - **WHEN** the window is probed
 - **THEN** the answer is clear, also when the page has an ARIA dialog; with a sheet at any level down to the eighth, outside of the page, it is present; and with something below the eighth level it is unprobed
+
+##### Example: a tab that shows a PDF
+
+- **GIVEN** a window in which that group stands at level 5, with the document in it down to level 9
+- **WHEN** the window is probed
+- **THEN** the answer is clear, also when an element of the document reports a dialog subrole; and with the same levels in a group without that subrole it is unprobed
 
 ##### Example: the text of a dialog
 
