@@ -67,7 +67,7 @@ enum UploadTestBoards {
                     for type in source.types {
                         guard let data = source.data(forType: type), item.setData(data, forType: type) else { return false }
                     }
-                } else if let url = object as? NSURL, url.isFileURL {
+                } else if let url = object as? URL, url.isFileURL {
                     guard item.setString(url.absoluteString, forType: .fileURL) else { return false }
                 } else { return false }
                 next.append(item)
