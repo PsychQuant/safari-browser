@@ -8,4 +8,4 @@
 
 ## 2. Whole
 
-- [x] 2.1 The full test suite passes (3713 tests), and the time and the outcome were measured again on a real Safari: 5.65 s at the median against 5.89 s for the version with key presses, six times each in turn, and 22 of 22 cases as expected.
+- [x] 2.1 The full test suite passes (3714 tests), and the time and the outcome were measured again on a real Safari: 5.3 s at the median against 6.2 s for the version with key presses, eight times each in turn with release builds, and all eleven cases as expected.

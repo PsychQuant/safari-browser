@@ -84,6 +84,11 @@ end tell
  if (count ownedWindows) is not 1 then error "owned AX window ambiguous"
  set ownedWindow to item 1 of ownedWindows
  -- Safari shows a small panel without a title in front now and then; it is no window with a page.
+ -- While its file dialog comes up, another window can stand in front of it for a moment in this list.
+ repeat 5 times
+  if (first window whose subrole is "AXStandardWindow") is ownedWindow then exit repeat
+  delay 0.1
+ end repeat
  if (first window whose subrole is "AXStandardWindow") is not ownedWindow then error "owned AX window is not front"
 end tell'''
 
@@ -326,6 +331,8 @@ class Harness:
             try:
                 self.observer_result = self.runner.native(observer_script(self.window_id, self.url, self.marker, case == 'cancel'), 35)
             except Exception:
+                # Beside the report, as for the cleanup: without it nobody knows what was not as expected.
+                (self.directory / 'observer-stderr.txt').write_bytes(getattr(getattr(self.runner, 'local', None), 'stderr', b''))
                 self.observer_result = 'unknown'
         self.observer_thread = threading.Thread(target=operation, daemon=True)
         self.observer_thread.start()
