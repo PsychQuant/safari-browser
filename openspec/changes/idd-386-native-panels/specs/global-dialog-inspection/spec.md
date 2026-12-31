@@ -47,7 +47,7 @@ When one of the three panels is a sheet of the window and was read whole, the sc
 - **WHEN** a button other than the one that cancels is asked for
 - **THEN** nothing is pressed
 
-##### Example: nothing is pressed
+##### Example: a button that is refused
 
 | Panel | `dialog dismiss --button` | Result |
 | ----- | ------------------------- | ------ |

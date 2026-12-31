@@ -145,7 +145,7 @@ final class NativePanelTests: XCTestCase {
         ])
     }
 
-    // spectra-scenario: global-dialog-inspection / A button of a panel that does something / nothing is pressed
+    // spectra-scenario: global-dialog-inspection / A button of a panel that does something / a button that is refused
     func testNoButtonOfAPanelButTheOneThatCancelsIsPressed() throws {
         var save = Self.fileChooser(); save.nodes[10]!.identifier = "save-panel"
         var unknown = Self.fileChooser(); unknown.nodes[17]!.identifier = nil
