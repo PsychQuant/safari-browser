@@ -19,6 +19,7 @@ final class GlobalDialogProbe: @unchecked Sendable {
 
     init<P: DialogProbeProvider>(
         worker: BoundedAXWorker = BoundedAXWorker(),
+        sharedScanNow: @escaping @Sendable () -> DispatchTime = { .now() },
         provider: @escaping @Sendable () -> P
     ) {
         self.worker = worker
@@ -27,7 +28,7 @@ final class GlobalDialogProbe: @unchecked Sendable {
                 provider: provider(), deadline: deadline, targetWindowIDs: windowIDs))
         }
         inspectEach = { deadline, windowIDs in
-            var scanner = DialogTreeScanner<P>()
+            var scanner = DialogTreeScanner<P>(scanNow: sharedScanNow)
             scanner.sharesTimeBetweenWindows = true
             return WindowDialogObservation(snapshot: scanner.scan(
                 provider: provider(), deadline: deadline, targetWindowIDs: windowIDs))

@@ -188,6 +188,13 @@ final class NativePanelTests: XCTestCase {
         }
     }
 
+    private func scanWithSlowPage(_ fixture: Provider) -> DialogTreeSnapshot<Int> {
+        let clock = DialogTreeScannerTests.ReadClock()
+        var provider = fixture
+        provider.readClock = clock
+        return DialogTreeScanner<Provider>(scanNow: { clock.now() }).scan(provider: provider, deadline: .now() + 0.5)
+    }
+
     // spectra-scenario: global-dialog-inspection / A sheet over a page that does not answer / a panel that is read whole
     func testThePageBehindAPanelThatIsReadWholeIsNotAsked() throws {
         // As Safari has it while it prints: the page is below the split group, does not answer, and the sheet is the last child.
@@ -199,7 +206,7 @@ final class NativePanelTests: XCTestCase {
             return provider
         }
         for panel in [Self.print, Self.fileChooser()] {
-            let seen = DialogTreeScanner<Provider>().scan(provider: window(panel), deadline: .now() + 0.5)
+            let seen = scanWithSlowPage(window(panel))
             XCTAssertTrue(seen.isComplete); XCTAssertEqual(seen.candidates.count, 1); XCTAssertEqual(seen.candidates.first?.dialog.cancel?.title, "取消")
         }
         // Any other sheet, and a panel that is not read whole, leave the look as it was: not complete.
@@ -212,7 +219,7 @@ final class NativePanelTests: XCTestCase {
         var second = window(Self.print); second.nodes[1]!.children = [2, 10, 40]; second.nodes[40] = Node(role: "AXSheet", children: [41]); second.nodes[41] = Node(role: "AXButton", title: "Replace")
         var child = window(Self.print); child.slowRoleOf = 2
         for (what, provider, count) in [("another sheet", other, 1), ("a panel in part", partly, 1), ("a child that does not answer", child, 1), ("a second sheet", second, 2)] {
-            let seen = DialogTreeScanner<Provider>().scan(provider: provider, deadline: .now() + 0.5)
+            let seen = scanWithSlowPage(provider)
             XCTAssertEqual(seen.candidates.count, count, what)
             if count == 1 { XCTAssertFalse(seen.isComplete, what) }
         }
@@ -296,10 +303,10 @@ final class NativePanelTests: XCTestCase {
         // The page is in front of the sheet or behind it, and either read of it takes all the time it gets.
         for order in [[2, 10], [10, 2]] {
             var hung = Self.fileChooser(); hung.nodes[1]!.children = order; hung.slowRoleOf = 2
-            XCTAssertEqual(DialogTreeScanner<Provider>().scan(provider: hung, deadline: .now() + 0.5).candidates.map(\.dialog.buttons), [["取消", "上傳"]], "\(order)")
+            XCTAssertEqual(scanWithSlowPage(hung).candidates.map(\.dialog.buttons), [["取消", "上傳"]], "\(order)")
         }
         var slow = Self.fileChooser(); slow.slowSubroleOf = 2
-        let seen = WindowDialogObservation(snapshot: DialogTreeScanner<Provider>().scan(provider: slow, deadline: .now() + 0.5))
+        let seen = WindowDialogObservation(snapshot: scanWithSlowPage(slow))
         XCTAssertTrue(seen.isIncomplete, "the page was not read, so nothing is pressed")
         XCTAssertEqual(seen.seenDialogs.map(\.dialog.message), ["Choose a file to upload"])
         XCTAssertEqual(seen.seenDialogs.map(\.dialog.buttons), [["取消", "上傳"]])

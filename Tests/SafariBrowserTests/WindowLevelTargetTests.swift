@@ -61,8 +61,8 @@ final class WindowLevelTargetTests: XCTestCase {
         error "window 1 has no tabs — nothing to close"
         end if
         set _own to id of window 1
-        if _own is missing value then error "Cannot verify the window id. Nothing was closed."
-        if _own < 1 then error "Cannot verify the window id. Nothing was closed."
+        if _own is missing value then error "Cannot verify the window's identity. Nothing was closed."
+        if _own < 1 then error "Cannot verify the window's identity. Nothing was closed."
         set _before to count of tabs of window 1
         set _slot to (index of current tab of window 1)
         set _place to (_own as text) & "," & _slot
