@@ -1393,8 +1393,8 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 
 Two cases keep the position, and the list is closed:
 
-1. `close`, `pdf`, `screenshot` or `upload` was given no targeting flag and no `--profile`. The command acts on the front window with the scripts it sent before this requirement (safari-browser#287).
-2. No id is available for the window: `--window <n>` stayed a position at command start (the note of "Window number resolved to its id at command start" was written), or the enumeration record of the resolved window carries no window id. The command sends the same scripts, with the same checks, with `window <n>` in place of `window id <id>`, except for these three, a closed list: the native `upload` paths read and click in the tab or the window named by its position without the checks of a step in a named tab below, and their dialog script is the one sent before this requirement; `screenshot` makes the two reads it made before this requirement (an existence probe, then the bounds and the name), and its page steps run in the window that Accessibility found at that position, by its number, which is Safari's id, with the checks of a step in a named tab when the target names a tab; when the enumeration record carries no window id they name the position the resolution found, without those checks; `pdf`'s export script by position has no existence check of its own, so a window that is gone ends it with Safari's own error and not with a document-not-found error.
+1. `close`, `pdf`, `screenshot` or `upload` was given no targeting flag and no `--profile`. The command acts on the front window with the scripts it sent before this requirement (safari-browser#287), apart from the question of `close` whether the tab is gone ("A tab that stays open after close").
+2. No id is available for the window: `--window <n>` stayed a position at command start (the note of "Window number resolved to its id at command start" was written), or the enumeration record of the resolved window carries no window id. The command sends the same scripts, with the same checks, with `window <n>` in place of `window id <id>`, apart from the same question of `close`, and except for these three, a closed list: the native `upload` paths read and click in the tab or the window named by its position without the checks of a step in a named tab below, and their dialog script is the one sent before this requirement; `screenshot` makes the two reads it made before this requirement (an existence probe, then the bounds and the name), and its page steps run in the window that Accessibility found at that position, by its number, which is Safari's id, with the checks of a step in a named tab when the target names a tab; when the enumeration record carries no window id they name the position the resolution found, without those checks; `pdf`'s export script by position has no existence check of its own, so a window that is gone ends it with Safari's own error and not with a document-not-found error.
 
 Every targeting flag counts as a target for each of these commands: `--url`, `--url-exact`, `--url-endswith`, `--url-regex`, `--window`, `--window-id`, `--tab`, `--document`, and `--profile` given alone. A command given any of them SHALL resolve it before it acts or captures anything, and SHALL fail as the resolution fails (no match, several matches, a profile with no open window) without acting on, or capturing, Safari's front window in its place. `screenshot` did not count `--profile` alone, `--url-exact`, `--url-endswith` and `--url-regex` before (safari-browser#233): it captured the front window whatever they named.
 
@@ -1437,7 +1437,7 @@ The Examples below check the AppleScript text each command sends and the order i
 #### Scenario: No targeting flag
 
 - **WHEN** user runs `safari-browser close` with no targeting flag and no `--profile`
-- **THEN** the command sends the scripts it sent before this requirement, which name `window 1`
+- **THEN** the command sends the scripts it sent before this requirement, which name `window 1`, with the question whether the tab is gone
 
 ##### Example: references after the resolution
 
@@ -2010,3 +2010,42 @@ The ids of the windows SHALL be asked for once, before anything else is sent to 
 - **WHEN** `open https://home.example/1` runs, also with `--foreground` or `--new-tab`
 - **THEN** the page is opened in a new tab of a window of `Work`, and nothing is sent to the window of `Home`
 - **AND** when no window belongs to the preferred profile the command fails and opens nothing
+
+---
+### Requirement: A tab that stays open after close
+
+Safari takes the close of a tab whose window has a dialog, and carries it out when the dialog is answered. So `close` SHALL ask Safari, in the same script and for one second at most, whether the window, named by its id, has fewer tabs than before. When it has, or when Safari answers that there is no such window (-1728 or -1719), the command succeeds as before; so it does for a window without an id, which cannot be asked about. When it has not, or when Safari gives no answer or another error, the command SHALL fail: the error SHALL name the tab and the window, SHALL say that it is not known whether the tab was closed, that a dialog can keep it and that it can close later, and SHALL name `dialog list --window-id` with the id of the window (#595). The tab SHALL NOT be closed a second time. The number of tabs is all that is asked, so a tab that the person closes in the same window within that second counts as the one; Safari gives a tab no identity to ask for. The noted position of a tab that was opened behind (non-interference, "What the person is looking at stays") SHALL count as not known from then on when it is that tab or one behind it in the window, so that a command without a target changes nothing until a tab is named.
+
+#### Scenario: A dialog keeps the tab
+
+- **WHEN** `close` was sent and the window has as many tabs as before
+- **THEN** the command fails and says so
+
+##### Example: what close says
+
+- **GIVEN** window 5822 with a dialog, which keeps its tabs
+- **WHEN** `close --window-id 5822`, `close --window-id 5822 --tab-in-window 2` or `close --url work.example/a2` runs
+- **THEN** the error says that it is not known that Safari closed tab 1, or tab 2, of window id 5822, and names `safari-browser dialog list --window-id 5822`
+- **AND** one close was sent
+
+##### Example: how long it is waited for
+
+- **WHEN** the script of `close` is made, for a window named by its id, by its position or as the front window
+- **THEN** it reads the id of the window and the number of its tabs before it closes, and asks 20 times at most, 0.05 seconds apart, by the id
+
+##### Example: what counts as closed
+
+| Tabs before | Answer of Safari | Closed |
+| ----------- | ---------------- | ------ |
+| 2 | 1 tab | yes |
+| 2 | 2 or 3 tabs, for one second | not known |
+| 2 | error -1728 or -1719 | yes |
+| 2 | no answer for one second (error -1712), after which it is not asked again | not known |
+| 2 | error -609, for one second | not known |
+| 2, in a window without an id | it is not asked | yes |
+
+##### Example: the tab that was opened behind
+
+- **GIVEN** a note that tab 1, 2 or 3 of window 5822 was opened last, and one for window 4711
+- **WHEN** `close --window-id 5822 --tab-in-window 2` fails so
+- **THEN** the note keeps tab 1, and for tab 2 and tab 3 it has no position any more; the one for window 4711 stays
