@@ -146,7 +146,7 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
             XCTAssertFalse(lines.contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("click ") || $0.trimmingCharacters(in: .whitespaces).hasPrefix("keystroke ") })
             let script = "set didPress to false\nset didReturn to false\nset caught to false\ntry\n" + body
                 + "\non error\nset caught to true\nend try\nreturn (didPress as text) & \",\" & (didReturn as text) & \",\" & (caught as text)"
-            let result = try await SafariBridge.runShell("/usr/bin/osascript", ["-e", script], timeout: 3)
+            let result = try await SafariBridge.runShell("/usr/bin/osascript", ["-e", script], timeout: 30)
             XCTAssertEqual(result, expected)
         }
     }

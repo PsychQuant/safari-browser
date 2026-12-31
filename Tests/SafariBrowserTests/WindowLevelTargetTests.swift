@@ -61,18 +61,16 @@ final class WindowLevelTargetTests: XCTestCase {
         error "window 1 has no tabs — nothing to close"
         end if
         set _own to id of window 1
-        if _own is missing value then error "Cannot verify the window's identity. Nothing was closed."
-        if _own < 1 then error "Cannot verify the window's identity. Nothing was closed."
-        set _before to count of tabs of window 1
         set _slot to (index of current tab of window 1)
-        set _place to (_own as text) & "," & _slot
-        if _before > 1 then
-        set _urls to URL of every tab of window id _own
-        if (count of _urls) is not _before then error "The tab list changed. Nothing was closed."
-        end if
+        set _urls to URL of every tab of window 1
+        set _before to count of _urls
+        if _before < _slot then error "The tabs of the window changed. Nothing was closed."
+        set _mine to item _slot of _urls
         if (id of window 1) is not _own then error "SB_TARGET_CHANGED" number 9001
         if (index of current tab of window 1) is not _slot then error "SB_TARGET_CHANGED" number 9001
         close current tab of window 1
+        if _own is missing value then return "unasked"
+        set _place to (_own as text) & "," & _slot
         \(SafariBridge.closeObservation)
         end tell
         """

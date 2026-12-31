@@ -240,9 +240,8 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 guard let index = try windowIndex(in: text) else { return false }
                 return order[index].tabs.isEmpty
             }
-            if text == "_before > 1" { return before.count > 1 }
-            if text == "(count of _urls) is not _before", let index = closeWindow { return order[index].tabs.count != before.count }
-            if text == "_own < 1", let index = closeWindow { return order[index].id < 1 }
+            if text == "_before < _slot" { return before.count < closeSlot ?? 1 }
+            if text == "_own is missing value" { return false }
             if text.hasSuffix(" is not _own"), let index = closeWindow { return try window(in: text) != index }
             if text.hasSuffix(" is not _slot"), let index = closeWindow { return order[index].current != closeSlot }
             if text.hasPrefix("(count of tabs of "), let limit = Self.int(after: ") < ", in: text) {
@@ -315,7 +314,7 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 closeWindow = try window(in: line)
                 return
             }
-            if line.hasPrefix("set _before to count of tabs of "), let index = closeWindow {
+            if line.hasPrefix("set _urls to URL of every tab of "), let index = closeWindow {
                 before = order[index].tabs
                 return
             }
@@ -395,14 +394,13 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 return javaScriptResult
             }
             // WindowLevelCloseTests runs the actual observation loop with local AppleScript handlers.
-            // Here compare the effect of the close against the saved target, including its old slot.
+            // Here the rule of that loop is applied to what the close did.
             if line == "repeat 20 times", let index = closeWindow, let slot = closeSlot {
                 if let closeError { throw closeError }
                 if let closeReply { return closeReply }
                 guard before.indices.contains(slot - 1) else { throw Failure(message: "no close target") }
-                let removed = before.remove(at: slot - 1)
-                let after = order[index].tabs
-                let verified = before == after && !after.contains(removed)
+                let mine = before[slot - 1], after = order[index].tabs
+                let verified = after.count < before.count && after.filter { $0 == mine }.count < before.filter { $0 == mine }.count
                 return "\(order[index].id),\(slot)," + (verified ? "closed" : "open")
             }
             if line.hasPrefix("if "), line.hasSuffix(" then") {

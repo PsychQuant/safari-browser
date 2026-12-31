@@ -73,7 +73,7 @@ final class SourceFormDaemonPathTests: XCTestCase {
     }
 
     func testTheStatelessPathAsksOsascriptForSourceForm() {
-        XCTAssertEqual(SafariBridge.sourceFormOsascriptArguments("return {}"), ["-s", "s", "-e", "return {}"])
+        XCTAssertEqual(SafariBridge.sourceFormOsascriptArguments, ["-s", "s", "-"])
     }
 }
 

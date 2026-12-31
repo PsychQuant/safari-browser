@@ -14,7 +14,7 @@ protocol NativeUploadSelectionProvider {
     func canonicalRegularFile(_ url: URL) throws -> String
 }
 
-private enum NativeSelectionReadError: Error { case unavailable }
+enum NativeSelectionReadError: Error { case unavailable }
 
 /// This reader never performs an AX action. The worker owns every AX reference;
 /// an IPC completing after timeout can only produce an abandoned read result.
@@ -175,15 +175,15 @@ private func nativeSelectionWindowID(_ element: AXUIElement, _ id: UnsafeMutable
 
 /// C AX adapter: query counts before copying arrays. Every IPC receives a fresh
 /// remaining timeout; provider instances and their AX nodes stay on the worker.
-private struct NativeSelectionAXProvider: NativeUploadSelectionProvider {
+struct NativeSelectionAXProvider: NativeUploadSelectionProvider {
     let deadline: DispatchTime
     let application: NSRunningApplication
     let root: AXUIElement
 
-    init(deadline: DispatchTime) throws {
+    init(deadline: DispatchTime, mustBeInFront: Bool = true) throws {
         guard GUISession.live.state == .available, AXIsProcessTrusted() else { throw NativeSelectionReadError.unavailable }
         let applications = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari")
-        guard applications.count == 1, let application = applications.first, application.isActive else {
+        guard applications.count == 1, let application = applications.first, application.isActive || !mustBeInFront else {
             throw NativeSelectionReadError.unavailable
         }
         self.deadline = deadline

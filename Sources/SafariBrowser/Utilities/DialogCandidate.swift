@@ -5,7 +5,8 @@ import Foundation
 /// list`, `dismiss`, `is dialog` and the dialog state in `documents` / `tabs`)
 /// keeps its own copy of the dialog test and walks the whole window, chrome
 /// included. A window root with a dialog subrole is a dialog there only when it
-/// is not a browser window: one with a toolbar or a tab bar directly under it (#333).
+/// is not a browser window, one with a toolbar or a tab bar directly under it (#333), and not the Caps Lock indicator
+/// of macOS (#604).
 /// When that could not be told in time, the root stays a candidate, a toolbar or tab
 /// bar directly under it is not entered, and the answer is incomplete.
 enum DialogCandidate {
@@ -35,6 +36,12 @@ enum DialogCandidate {
     /// fix covers, not a named cause.
     static func isWindowChrome(role: String, subrole: String?) -> Bool {
         isChromeRole(role) || chromeBySubrole.contains { $0.role == role && $0.subrole == subrole }
+    }
+
+    /// The group in which Safari shows a PDF (macOS 27.4). It stands where the web area of a page does, and what is in it is
+    /// the document (#345).
+    static func isDocument(role: String, subrole: String?) -> Bool {
+        role == "AXGroup" && subrole == "AXPDFPluginSubrole"
     }
 
     static let tabBar = (role: "AXOpaqueProviderGroup", subrole: "AXOpaqueProviderList")

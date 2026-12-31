@@ -682,14 +682,15 @@ safari-browser upload --js "input[type=file]" file.pdf --frame "iframe[src*=pick
 `upload --native` presses no key (#101). It puts the URL of the file into the clipboard, clicks the file field, chooses Paste in Safari's Edit menu, and presses Open or Upload when the dialog stays open. Until the file is chosen, do not use Safari and do not copy anything.
 
 - **The clipboard** gets back what was in it when the upload has ended, also when it failed or ran out of time. When something else was copied meanwhile, that stays, and stderr says so. Contents of more than 64 MiB, or that cannot be read, are not touched: the upload stops first. When it cannot be put back, stderr says so. A command that is killed or ended with Ctrl-C stops the upload where it is and leaves the file in the clipboard, and macOS has no way to exclude another program that writes at the same moment.
+- **Safari has to come to the front.** macOS can refuse that, for example while it asks for a password. The upload says so after ten seconds, or ends with the timeout when that is shorter, and has clicked nothing.
 - **One at a time.** A second native upload of the same user stops at once, before it touches Safari.
 - **The window and the page** that were found at the start stay the target: a window that moved in the order of the windows is still the one, and a page that changed stops the upload before the file field is clicked.
-- **Before Open is pressed**, the command reads which file is selected in the dialog, in column, list and icon view. When it is another file, more than one, or cannot be read, nothing is pressed. While nothing is selected yet, it looks again until the time is over, and it never pastes or presses twice.
+- **Before Open is pressed**, the command reads which file is selected in the dialog, in column, list and icon view. When it is another file, more than one, or cannot be read, nothing is pressed. The dialog needs a moment to go to the folder of the file, so the command looks again for up to three seconds before it gives up, and until the time is over while nothing is selected yet. It never pastes or presses twice.
 - **Success** means that the page got a new `input` or `change` event with one file of that name, size and time. Before an error is reported, the page is asked for about a second more, so a file that arrived is a success also when you went to another application meanwhile. A page may empty or replace the field afterwards. When the dialog is cancelled, or the field holds that file already, the command fails at once and says so. When the page went to another address as soon as it got the file, the command cannot tell: it fails and says to look at the page before another try. A script of the page that ran earlier can change what the field shows, so this is no proof of the bytes that the page received.
 - **One regular file**, not a folder: a field with `webkitdirectory` is refused. The path is followed as the file system follows it, symbolic links and a `..` behind one included.
 - **Language.** The menu and the buttons are known in English and Traditional Chinese. With Safari in another language the upload stops and says what it did not find.
 
-It was tried on a real Safari on 2026-12-31 (macOS 27.4): with the dialog in the column, list and icon view, with a cancelled dialog, a timeout and a file of 20 MB. Three of the uploads stopped before the file was chosen and pressed nothing: two because the clipboard changed meanwhile, and of the third the message was not kept. Files below a folder with very many entries ran out of time (see `--timeout`). What was measured before is in [`docs/operation-paths.md`](docs/operation-paths.md) and [the readiness report](docs/native-readiness.md).
+It was tried on a real Safari on 2026-12-31 (macOS 27.4): with the dialog in the column, list and icon view, with a cancelled dialog, a timeout and a file of 20 MB. Three of the uploads stopped before the file was chosen and pressed nothing: two because the clipboard changed meanwhile, and of the third the message was not kept. On 2027-01-01, with the questions to System Events gone, more than 50 uploads were tried, these cases among them: every file arrived, in 4.2 to 10.6 seconds each on a busy Mac. In eight runs of each, in turn, the median was 5.3 seconds, and 6.2 seconds for the way with key presses that this one replaced. Files below a folder with very many entries ran out of time (see `--timeout`). What was measured before is in [`docs/operation-paths.md`](docs/operation-paths.md) and [the readiness report](docs/native-readiness.md).
 
 `pdf --overwrite` is a separate opt-in for replacing a destination and still requires `--allow-hid`. Without it, an existing effective path is rejected before GUI interaction; a path created later is preserved by an atomic no-replace operation. A path without an extension receives `.pdf`; an explicit extension (including `.txt`) is kept. A successful command prints the actual published path with terminal control characters escaped.
 
@@ -762,7 +763,8 @@ script asks the person first. There is no option that presses the default button
 `blocking_dialog.window_id` of `documents --json` give, not the index of
 `--window`. Only that window is inspected, so another window that does not
 answer, or that has a dialog of its own, no longer stops the command. The IDs
-of all windows are still read.
+of all windows are still read. When the window cannot be read, all windows are
+looked at once more, for up to 800 ms, only to name a window that is a dialog itself (below).
 
 `--profile P` looks at the windows of that profile only, and `--window N` at the
 N-th window from the front, with `--profile` of that profile. Both are turned
@@ -771,6 +773,14 @@ window that is not there, is an error and not "no dialog". When one of the
 windows cannot be looked at whole, the inspection is incomplete. There is no
 `--url`: Safari exposes the dialog of the tab that a window shows, so `--url`
 could name one tab and find the dialog of another.
+
+While a page asks whether to leave it, Safari shows the question as a window of
+its own, and the window of the page cannot be read. The inspection of that
+window then fails and names the other one by its ID, with the command that reads
+it. Safari does not list it for any profile, so with a preferred profile that
+command begins with `SAFARI_BROWSER_PROFILE=`, and `dialog dismiss` has to as well.
+A tool call to `safari-browser mcp` cannot say that for one call: with a preferred
+profile, answer such a question in a terminal, or start the server without one.
 
 When several dialogs are found, their text is shown only if you said where to
 look, with one of these options or with `--expect-window-id`: without them they
@@ -840,7 +850,7 @@ dialog warning. `2>&1 | tail -1` still selects the last output line; use
 
 The native Accessibility walk uses a stable window ID, never AX array order.
 It stops at the WebArea boundary, so a page's ARIA dialog does not count as a
-native dialog that suspends JavaScript. Failed reads, missing identity,
+native dialog that suspends JavaScript, and at the group in which Safari shows a PDF. Failed reads, missing identity,
 truncated native UI branches, or a busy/timed-out worker produce `unprobed`
 and a warning, not a claim that no dialog exists.
 
@@ -851,7 +861,8 @@ a sheet on the window, so a Safari control there is not reported as a blocking
 dialog. `dialog list`, `dialog dismiss`, `is dialog` and the dialog state in
 `documents` / `tabs` still inspect the whole window, window root included
 (#326); only a browser window itself, which has a toolbar or a tab bar directly
-under it, and that toolbar are not taken for a dialog (#333). When Safari does
+under it, that toolbar (#333) and the Caps Lock indicator that macOS shows at the
+address field (#604) are not taken for a dialog. When Safari does
 not answer in time which of the two a window is, the answer says that it is
 incomplete, and `dialog dismiss` presses nothing; a toolbar and a tab bar directly
 under that window are not looked at, and with a sheet in it `dialog dismiss` says
@@ -908,8 +919,10 @@ says so once rather than staying quiet — no permission means no information,
 not "no dialog". (#126)
 
 A JavaScript `alert` / `confirm` blocks `js`, `get text` and anything else that
-runs script in that document — and it may be on a Space you are not looking at,
-so `dialog list` is often the fastest way to find out why a command hung.
+runs script in that document, and `dialog list` is often the fastest way to find
+out why a command hung. It sees only the windows of the Spaces that are shown
+now: a window on another desktop, or one in full screen behind the desktop, is
+not looked at, also when no dialog was found. Show that Space first (#568).
 
 Dismissal deliberately makes you name the button, or say `--cancel` for the one
 that cancels it, and there is no
@@ -1322,7 +1335,7 @@ in front, whichever it is: `--window 1` (with a preferred profile, the first win
 
 With one window, commands without a flag use `document 1`, its current tab. After `open` that is not the
 page that was opened, so for 30 minutes a command that would change the page in front, `js` among them, stops and says so, unless that page is the one that was opened last (#494). Read-only
-queries (`get url`, `get title`, `get source`, etc.) say on stderr which tab they read, and use document-scoped access, so
+queries (`get url`, `get title`, `get source`, etc.) say on stderr which tab they read, and use document-scoped access (`get title` asks the tab, because Safari puts the profile in front of the name of a window's document), so
 with a target they still return even when the front window has a modal file dialog sheet open (the
 classic `#21` hang).
 
@@ -1455,7 +1468,7 @@ resolved window is still open and is Safari's front window, that it still
 shows the page the file dialog belongs to, that Safari is the frontmost
 application and that the clipboard is still its own; when any of these
 fails it presses nothing further. While the menu is open Safari answers
-nothing, so there the window in front is known by its title.
+nothing, so there the window is known by the id that macOS has for it.
 
 `close` raises nothing and switches no tab: it closes the tab it
 resolved, in one step, and a background tab closes without changing the
@@ -1476,13 +1489,12 @@ change, two that differ only there.
 A dialog in the window can keep a tab open: Safari takes the close and
 carries it out when the dialog is answered. `close` then fails after
 about a second (#595). Look at the window with `dialog list`, and do not
-repeat the close. Safari can still carry out the first request.
+repeat the close: Safari can still carry out the first one.
 
-A missing window confirms closure. In a window that stays, exactly the
-requested tab must be missing from the ordered list of URLs. Safari gives
-tabs no stable id. Duplicate or unreadable URLs and unrelated changes can
-therefore cause an unconfirmed result even after a real close. Without a
-usable window id at the time of the action the command stops before closing.
+The tab counts as closed when its window is gone, or has fewer tabs and
+the address of the tab is there less often than before. Safari has no id
+for a tab, so another tab with the same address that closes at the same
+moment counts as well.
 
 For manual testing in an isolated Safari session, see
 [the close acceptance script](Tests/close-modal-live.py). It opens a fresh

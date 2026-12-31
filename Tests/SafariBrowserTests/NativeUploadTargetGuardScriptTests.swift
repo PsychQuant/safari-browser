@@ -11,7 +11,7 @@ final class NativeUploadTargetGuardScriptTests: XCTestCase {
             nonce: "fixture", windowID: 42, tabIndex: tab, deadlineUptime: 999999999,
             targetCheckRequired: true)
         let begin = try XCTUnwrap(source.range(of: "set uploadEndTime to "))
-        let end = try XCTUnwrap(source.range(of: "try\n    repeat", range: begin.upperBound..<source.endIndex))
+        let end = try XCTUnwrap(source.range(of: "try\n    my waitForUploadFront()", range: begin.upperBound..<source.endIndex))
         return String(source[begin.lowerBound..<end.lowerBound])
     }
 

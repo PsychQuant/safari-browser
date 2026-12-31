@@ -33,9 +33,10 @@ struct TabStaysOpen: LocalizedError, Equatable {
 extension SafariBridge {
     /// The lenient TabPlace decoder also accepts the replies of open and tab new.
     /// A place alone is only a pre-close observation, never proof of closure.
-    static func confirmedClose(_ answer: String, windowID: Int?, tab: Int?) throws -> TabPlace {
-        let fields = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: ",", omittingEmptySubsequences: false)
+    static func confirmedClose(_ answer: String, windowID: Int?, tab: Int?) throws -> TabPlace? {
+        let answer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if windowID == nil, answer == closeNotAsked { return nil }
+        let fields = answer.split(separator: ",", omittingEmptySubsequences: false)
         guard fields.count == 3,
               let id = Int(fields[0]), id > 0, String(id) == fields[0],
               let slot = Int(fields[1]), slot > 0, String(slot) == fields[1],

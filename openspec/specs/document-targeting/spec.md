@@ -187,7 +187,7 @@ code:
 ---
 ### Requirement: Read-only query bypasses window-level modal blocks
 
-The system SHALL route read-only document queries (getting URL, title, text, source, executing JavaScript) through document-scoped AppleScript references (`document N`), not window-scoped references (`current tab of front window`). This bypass SHALL remain effective even when Safari's front window has an active modal file dialog sheet that blocks window-scoped AppleScript dispatch.
+The system SHALL route read-only document queries (getting URL, text, source, executing JavaScript) through document-scoped AppleScript references (`document N`), not window-scoped references (`current tab of front window`). The title is the one exception (#599): for a window, Safari names the document as it names the window, with the profile in front of the title, so the title SHALL be asked of the tab: of the current one for a target that names a window only. `get title` SHALL answer the title without the profile for every target. This bypass SHALL remain effective even when Safari's front window has an active modal file dialog sheet that blocks window-scoped AppleScript dispatch.
 
 #### Scenario: Get URL succeeds while front window shows modal sheet
 
@@ -202,12 +202,23 @@ The system SHALL route read-only document queries (getting URL, title, text, sou
 - **AND** user runs `safari-browser get --document 2 url`
 - **THEN** the command returns document 2's URL without waiting for the modal
 
+#### Scenario: The title is the page's own
 
-<!-- @trace
-source: multi-document-targeting
-updated: 2026-04-13
-code:
--->
+- **WHEN** a page titled `hello` is the current tab of window 101, which belongs to the profile `Work`
+- **THEN** `get title` SHALL answer `hello` for each of these
+
+##### Example: each target
+
+| Target | Asked |
+|--------|-------|
+| `--window-id 101` | the name of the current tab of window 101 |
+| `--window 1`, `--profile Work`, no target | the name of the current tab of that window |
+| `--window-id 101 --tab-in-window 1`, `--url` | the name of that tab |
+
+#### Scenario: Get title succeeds while a file panel or a question is open
+
+- **WHEN** a window shows a file panel, or a page shows an `alert`
+- **THEN** `get title --window-id` SHALL answer the title without waiting for it to be closed
 
 ---
 ### Requirement: Document not found surfaces discoverable error
@@ -2013,11 +2024,7 @@ The ids of the windows SHALL be asked for once, before anything else is sent to 
 ---
 ### Requirement: A tab that stays open after close
 
-Safari may accept a close while a dialog keeps the tab open (#595). Before sending a close the script SHALL obtain a positive window id or stop. It SHALL send at most one close, keep the existing target checks, and observe only that window by id. It SHALL NOT switch tabs, respond to a panel or repeat the close.
-
-The command SHALL require an explicit confirmation for the same target. A missing window confirms closure. For a surviving window, exactly one tab must be gone, the remaining URLs must be in their original order with the target removed, and the target URL must no longer occur. Comparison is case sensitive and stays in the script. Safari supplies no stable tab id. Unreadable addresses, indistinguishable duplicates or concurrent changes can leave a close unconfirmed.
-
-The script SHALL ask up to 20 times, 0.05 seconds apart, with a one-second timeout on each observation. A timeout, a malformed reply or an unconfirmed change SHALL NOT count as success. The error SHALL name the known target, warn that the close can still occur after a dialog is answered and advise against repeating it. When the window id is known the error SHALL give the scoped dialog list command. An uncertain close invalidates the affected background positions, limited to the known window when the tab position is unknown.
+Safari takes the close of a tab whose window has a dialog, and carries it out when the dialog is answered. So `close` SHALL ask Safari, in the same script and for one second at most, whether the window, named by its id, has fewer tabs than before. When it has, or when Safari answers that there is no such window (-1728 or -1719), the command succeeds as before; so it does for a window without an id, which cannot be asked about. When it has not, or when Safari gives no answer or another error, the command SHALL fail: the error SHALL name the tab and the window, SHALL say that it is not known whether the tab was closed, that a dialog can keep it and that it can close later, and SHALL name `dialog list --window-id` with the id of the window (#595). The tab SHALL NOT be closed a second time. The number of tabs is all that is asked, so a tab that the person closes in the same window within that second counts as the one; Safari gives a tab no identity to ask for. The noted position of a tab that was opened behind (non-interference, "What the person is looking at stays") SHALL count as not known from then on when it is that tab or one behind it in the window, so that a command without a target changes nothing until a tab is named.
 
 #### Scenario: A dialog keeps the tab
 
@@ -2040,18 +2047,45 @@ The script SHALL ask up to 20 times, 0.05 seconds apart, with a one-second timeo
 
 | Tabs before | Answer of Safari | Closed |
 | ----------- | ---------------- | ------ |
-| 2 | only the other tab remains at its original URL | yes |
-| 2 | the target remains, or the two addresses were identical | not known |
-| 1 | zero tabs but the window still exists | not known |
-| 2 | a URL read fails with -1719 or -1728 | not known |
+| 2 | 1 tab | yes |
 | 2 | 2 or 3 tabs, for one second | not known |
-| 2 | the window count query reports a missing window (-1728 or -1719) | yes |
+| 2 | error -1728 or -1719 | yes |
 | 2 | no answer for one second (error -1712), after which it is not asked again | not known |
-| 2 | error -609 | not known |
-| 2, in a window without an id | no close sent | no |
+| 2 | error -609, for one second | not known |
+| 2, in a window without an id | it is not asked | yes |
 
 ##### Example: the tab that was opened behind
 
 - **GIVEN** a note that tab 1, 2 or 3 of window 5822 was opened last, and one for window 4711
 - **WHEN** `close --window-id 5822 --tab-in-window 2` fails so
 - **THEN** the note keeps tab 1, and for tab 2 and tab 3 it has no position any more; the one for window 4711 stays
+
+---
+### Requirement: No script in the arguments of a process
+
+The arguments of a process can be read by the other programs of the same person while it runs. A script can hold the address of a tab, with a token in it, the code that was given to `js`, or the path of a file. So a script that is not the same for everybody SHALL be given to `osascript` on its standard input, and SHALL NOT be in its arguments (#590). The request of `upload --native` to its worker process, which has the address of the tab, the selector and the path of the file, SHALL be given on standard input as well, and only a worker that was started by this program SHALL read it. A script with a NUL character SHALL be refused. What the script answers, its errors and its time limit SHALL be the same as before. A script may be longer than the arguments of a process can be.
+
+Only these scripts MAY be arguments, because they hold nothing of the person: the name and the size of the front window for `screenshot`, whether System Events answers, and whether a tab is the current one of its window. This is a closed list. What was typed on the command line, and a step of `exec` or `script run` that runs as a command of its own, is in the arguments of that command, and this requirement does not change it.
+
+#### Scenario: The list of processes while a script runs
+
+- **WHEN** a command runs a script without the daemon
+- **THEN** the arguments of `osascript` have nothing of the script
+
+##### Example: each way to run a script
+
+- **GIVEN** a script that asks for the arguments of the process that runs it
+- **WHEN** it is run as an ordinary script, as one that lists the windows, and as one of a file dialog
+- **THEN** the arguments are `/usr/bin/osascript -`, with `-s s` before the `-` for the second
+
+##### Example: the worker of an upload
+
+- **GIVEN** a request with the address `x?token=SECRET`
+- **WHEN** the worker is started
+- **THEN** its arguments are its name and the identity of the program, and it reads the request from standard input
+
+##### Example: what comes back
+
+- **GIVEN** a script that returns a text with blanks at its end, with accents in both forms, or of 3,000,000 characters
+- **WHEN** it is run
+- **THEN** the text comes back as it is, and an error of a script comes back with its text and its number

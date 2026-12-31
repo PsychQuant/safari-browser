@@ -9,12 +9,13 @@ import XCTest
 /// another one, so a check that is left out lets something be clicked or pressed.
 final class NativeUploadGuardTests: XCTestCase {
     private static let handlers = ["checkUploadDeadline", "checkUploadClipboard", "verifyUploadNativeTarget", "verifyUploadOwner", "verifyUploadState",
-                                   "verifyUploadCompletionTarget", "verifyUploadAXOwner", "verifyUploadAXPanel", "verifyUploadPanel", "verifyUploadMenuState"]
+                                   "verifyUploadCompletionTarget", "verifyUploadAXOwner", "verifyUploadAXPanel", "verifyUploadPanel", "verifyUploadMenuState", "verifyFreshUploadMenuState",
+                                   "lookAt", "waitForUploadFront", "verifyUploadFrontmost", "uploadSheetCount"]
     private let source = NativeUploadScript.make(selector: "#file", path: "/tmp/owned.txt", fileSize: 5, modificationTimeMilliseconds: 1000,
         clipboardChangeCount: 42, timeout: 8, nonce: "guards", windowID: 901, deadlineUptime: 100)
 
     private func handler(_ name: String) throws -> String {
-        let begin = try XCTUnwrap(source.range(of: "on \(name)()")), end = try XCTUnwrap(source.range(of: "end \(name)", range: begin.lowerBound..<source.endIndex))
+        let begin = try XCTUnwrap(source.range(of: "on \(name)(")), end = try XCTUnwrap(source.range(of: "end \(name)", range: begin.lowerBound..<source.endIndex))
         return String(source[begin.lowerBound..<end.upperBound])
     }
 
@@ -36,28 +37,30 @@ final class NativeUploadGuardTests: XCTestCase {
             ("(current application's NSProcessInfo's processInfo()'s systemUptime()) as real", "uptime"),
             ("(current application's NSPasteboard's generalPasteboard()'s changeCount()) as integer", "clipboardCount"),
             ("(exists window id uploadWindowID)", "windowIsThere"), ("index of current tab of window id uploadWindowID", "currentTab"),
-            ("URL of current tab of window id uploadWindowID", "currentURL"), ("id of front window", "frontID"), ("name of front window", "frontName"),
-            ("(count of sheets of front window)", "sheetCount"), ("exists sheet 1 of sheet 1 of front window", "nested"),
-            ("exists sheet 1 of front window", "(sheetCount > 0)"), ("if not frontmost then", "if not isFrontmost then"),
+            ("URL of current tab of window id uploadWindowID", "currentURL"), ("id of front window", "frontID"), ("(current application's SBNativeUploadBridge's lookAt:uploadQuestion) as text", "my seen(uploadQuestion)"),
+            ("(current application's SBNativeUploadBridge's lookAfterwardsAt:\"sheets\") as text", "my seen(\"sheets\")"),
         ] { text = text.replacingOccurrences(of: asked, with: answer) }
         for left in ["tell application", "do JavaScript", "current application", "window id", "front window", "perform action"] {
             XCTAssertFalse(text.contains(left), "\(left) is not replaced: \(text)")
         }
-        var state = ["windowIsThere": "true", "currentTab": "2", "currentURL": "\"https://a.example/Up\"", "frontID": "901", "frontName": "\"Title\"", "ownerAnswer": "\"OK\"",
-                     "isFrontmost": "true", "sheetCount": "1", "nested": "false", "uptime": "1", "clipboardCount": "42", "answer": "\"OK\""]
+        var state = ["windowIsThere": "true", "currentTab": "2", "currentURL": "\"https://a.example/Up\"", "frontID": "901", "isFirst": "true", "ownerAnswer": "\"OK\"",
+                     "isFrontmost": "true", "sheetCount": "1", "nested": "false", "unreadable": "\"\"", "silentLooks": "1000", "lateLook": "0", "frontAtLook": "0", "slowTimes": "0", "uptime": "1", "clipboardCount": "42", "answer": "\"OK\""]
         for (name, value) in answers { XCTAssertNotNil(state[name], name); state[name] = value }
         let isolated = """
         property uploadWindowID : 901
         property uploadPageURL : "https://a.example/Up"
         property uploadTabIndex : 2
         property uploadEndTime : 100
-        property uploadAXWindowName : "Title"
         property uploadOpened : false
         property uploadPasted : false
         property uploadInitialized : false
         property uploadMenuTracking : false
         property uploadEditItem : missing value
+        \(source.components(separatedBy: "\n").filter { $0.contains("property uploadFrontLimit :") || $0.contains("property uploadFreshLimit :") }.joined(separator: "\n"))
+        property slowSheets : 0
+        property frontLooks : 0
         property prepared : 0
+        property asked : 0
         property clicks : 0
         \(state.map { "property \($0.key) : \($0.value)" }.sorted().joined(separator: "\n"))
         on prepare()
@@ -65,6 +68,32 @@ final class NativeUploadGuardTests: XCTestCase {
         \(afterPreparing.map { "    set \($0.key) to \($0.value)" }.joined(separator: "\n"))
             return answer
         end prepare
+        on seen(question)
+            if question is unreadable then
+                set asked to asked + 1
+                if asked > silentLooks then set unreadable to ""
+                if asked is lateLook then set uptime to 100
+                if unreadable is not "" then return "UNKNOWN"
+            end if
+            if question is "sheets" then
+                set slowSheets to slowSheets + 1
+                if slowSheets <= slowTimes then set uptime to uptime + 2.5
+                return sheetCount as text
+            end if
+            set answer to missing value
+            if question is "front" then
+                set answer to isFrontmost
+                set frontLooks to frontLooks + 1
+                if frontAtLook > 0 then
+                    set answer to frontLooks is frontAtLook
+                    set uptime to uptime + 4
+                end if
+            end if
+            if question is "first" then set answer to isFirst
+            if question is "nested" then set answer to nested
+            if answer then return "YES"
+            return "NO"
+        end seen
         on clickField()
             set clicks to clicks + 1
             return "OK"
@@ -88,18 +117,53 @@ final class NativeUploadGuardTests: XCTestCase {
                      ("currentURL", "\"https://a.example/up\"", "target page changed"), ("frontID", "902", "target window changed"), ("ownerAnswer", "\"OWNER_CHANGED\"", "document or input changed"),
                      ("isFrontmost", "false", "lost focus"), ("sheetCount", "0", "file dialog is unavailable"), ("sheetCount", "2", "file dialog is unavailable"), ("nested", "true", "Nested sheet"),
                      ("uptime", "100", "deadline expired"), ("clipboardCount", "43", "Clipboard changed")]
-        let menu = panel.filter { ["isFrontmost", "sheetCount", "nested", "uptime", "clipboardCount"].contains($0.0) } + [("frontName", "\"Other\"", "or its title, changed")]
-        let completion = panel.filter { ["windowIsThere", "currentTab", "frontID", "isFrontmost", "uptime", "clipboardCount"].contains($0.0) }
-        for (check, faults, ignored) in [("verifyUploadPanel", panel, ["frontName": "\"Other\""]),
+            + ["front", "sheets", "nested"].map { ("unreadable", "\"\($0)\"", "could not be read") }
+        let menu = panel.filter { ["isFrontmost", "sheetCount", "nested", "unreadable", "uptime", "clipboardCount"].contains($0.0) }
+            + [("isFirst", "false", "window in front changed"), ("unreadable", "\"first\"", "could not be read")]
+        let completion = panel.filter { ["windowIsThere", "currentTab", "frontID", "isFrontmost", "uptime", "clipboardCount"].contains($0.0) || $0.1 == "\"front\"" }
+        for (check, faults, ignored) in [("verifyUploadPanel", panel, ["isFirst": "false"]),
                                          // Safari answers nothing while its menu is open.
                                          ("verifyUploadMenuState", menu, ["frontID": "902", "currentURL": "\"x\"", "ownerAnswer": "\"x\""]),
                                          // The page may have used the file already.
-                                         ("verifyUploadCompletionTarget", completion, ["currentURL": "\"x\"", "ownerAnswer": "\"x\"", "sheetCount": "0", "frontName": "\"Other\""])] {
+                                         ("verifyUploadCompletionTarget", completion, ["currentURL": "\"x\"", "ownerAnswer": "\"x\"", "sheetCount": "0", "isFirst": "false"])] {
             let fine = try await run("my \(check)()", ignored, result: "0")
             XCTAssertEqual(fine, "passed|0", check)
             for (name, value, says) in faults {
                 let outcome = try await run("my \(check)()", [name: value], result: "0")
                 XCTAssertTrue(outcome.contains(says), "\(check), \(name) = \(value): \(outcome)")
+            }
+        }
+    }
+
+    /// macOS can keep Safari from the front, for example while it asks for a password: that is said, before anything is clicked.
+    // spectra-scenario: file-upload / Safari does not come to the front
+    func testSafariThatDoesNotComeToTheFrontIsNotWaitedForToTheEnd() async throws {
+        for (answers, expected) in [(["frontAtLook": "2"], "passed|2"), (["frontAtLook": "99"], "|3"), (["isFrontmost": "false", "uptime": "100"], "deadline expired|0"), (["clipboardCount": "43"], "|0")] {
+            let outcome = try await run("my waitForUploadFront()", answers, result: "frontLooks")
+            XCTAssertTrue(outcome.hasSuffix(expected), outcome)
+            XCTAssertEqual(outcome.contains("did not come to the front, so nothing was clicked"), answers["frontAtLook"] == "99", outcome)
+        }
+    }
+
+    /// Nothing is pasted on what was seen more than two seconds before.
+    // spectra-scenario: file-upload / Safari stops for a moment in the last check
+    func testWhatWasSeenBeforePasteIsNotOld() async throws {
+        for (slow, expected) in [("0", "passed|1"), ("1", "passed|2"), ("4", "passed|5"), ("5", "nothing was pasted|5")] {
+            let outcome = try await run("my verifyFreshUploadMenuState()", ["slowTimes": slow], result: "slowSheets")
+            XCTAssertTrue(outcome.hasSuffix(expected), "\(slow): \(outcome)")
+        }
+        let paste = try part(from: "set pasteItem to item 1 of pasteItems", to: "perform action \"AXPress\" of pasteItem")
+        XCTAssertTrue(paste.contains("my verifyFreshUploadMenuState()"), paste)
+        for line in ["property uploadFrontLimit : 10\n", "property uploadUnclearLimit : 3\n", "property uploadFreshLimit : 2.0\n", "property uploadLookLimit : 0.75\n"] { XCTAssertTrue(source.contains(line), line) }
+    }
+
+    /// Safari can be busy for a moment: it is asked again. What stays unread stops the script, and the time that is over is said as that.
+    // spectra-scenario: file-upload / The window and its dialog are read / Safari is busy for a moment
+    func testABusySafariIsAskedAgain() async throws {
+        for (question, check) in [("front", "verifyUploadPanel"), ("sheets", "verifyUploadPanel"), ("nested", "verifyUploadPanel"), ("first", "verifyUploadMenuState")] {
+            for (answers, expected) in [(["silentLooks": "2"], "passed|3"), ([:], "could not be read; no further file action was sent|5"), (["lateLook": "2"], "deadline expired|2")] as [([String: String], String)] {
+                let outcome = try await run("my \(check)()", ["unreadable": "\"\(question)\""].merging(answers) { $1 }, result: "asked")
+                XCTAssertTrue(outcome.hasSuffix(expected), "\(question) \(answers): \(outcome)")
             }
         }
     }
@@ -130,7 +194,7 @@ final class NativeUploadGuardTests: XCTestCase {
     // spectra-scenario: file-upload / The file dialog is cancelled
     func testTheWaitForTheFileDialog() async throws {
         let body = try part(from: "my verifyUploadState()\n        -- The person can have cancelled it", to: "        delay 0.1\n    end repeat")
-            .replacingOccurrences(of: "(count sheets of front window)", with: "sheetCount").replacingOccurrences(of: "delay 0.1", with: "error \"waits\"")
+            .replacingOccurrences(of: "delay 0.1", with: "error \"waits\"")
         for (answers, page, expected) in [
             ([:], "PENDING", "passed"), (["sheetCount": "0"], "PENDING", "waits"), (["sheetCount": "2"], "PENDING", "Multiple native upload sheets"),
             (["ownerAnswer": "\"OWNER_CHANGED\""], "PENDING", "document or input changed"), (["isFrontmost": "false"], "PENDING", "lost focus"),
@@ -151,8 +215,8 @@ final class NativeUploadGuardTests: XCTestCase {
 
     /// What is not seen is not said to be closed.
     func testWhatIsSeenOfTheDialog() async throws {
-        for (answers, expected) in [([:], "open"), (["sheetCount": "0"], "none"), (["frontID": "902"], "unknown")] as [([String: String], String)] {
-            let text = try handler("uploadSheetState").replacingOccurrences(of: "count of sheets of front window", with: "sheetCount")
+        for (answers, expected) in [([:], "open"), (["sheetCount": "0"], "none"), (["frontID": "902"], "unknown"), (["unreadable": "\"sheets\""], "unknown")] as [([String: String], String)] {
+            let text = try handler("uploadSheetState")
             let outcome = try await run("return 0", answers, helpers: text, result: "my uploadSheetState()")
             XCTAssertEqual(outcome, "passed|\(expected)", "\(answers)")
         }
@@ -236,27 +300,13 @@ final class NativeUploadGuardTests: XCTestCase {
         }
     }
 
-    /// The button of the dialog: one, by its exact name, that can be pressed, in the dialog itself or in a split group of it.
-    func testTheButtonIsFoundByItsName() async throws {
-        let body = try part(from: "set fileButtons to buttons of sheet 1 of front window", to: "set confirmationTitle to title of confirmationButton\n")
-            .replacingOccurrences(of: "buttons of sheet 1 of front window", with: "direct")
-            .replacingOccurrences(of: "splitter groups of sheet 1 of front window", with: "groups")
-            .replacingOccurrences(of: "buttons of panelGroup", with: "|buttons| of panelGroup")
-            .replacingOccurrences(of: "title of", with: "|title| of").replacingOccurrences(of: "enabled of", with: "|enabled| of")
-        func buttons(_ list: [(String, Bool)]) -> String { "{" + list.map { "{|title|:\"\($0.0)\", |enabled|:\($0.1)}" }.joined(separator: ", ") + "}" }
-        func found(_ direct: [(String, Bool)], _ inAGroup: [(String, Bool)] = []) async throws -> String {
-            try await run(body + "return confirmationTitle", helpers: "property direct : \(buttons(direct))\nproperty groups : {{|buttons|:\(buttons(inAGroup))}}", result: "0")
-                .replacingOccurrences(of: "passed|0", with: "found")
-        }
-        let cancel = ("Cancel", true)
-        for name in ["Open", "Upload", "打開", "開啟", "上傳"] {
-            let direct = try await found([cancel, (name, true)]), inAGroup = try await found([cancel], [(name, true)])
-            XCTAssertEqual(direct, "found", name); XCTAssertEqual(inAGroup, "found", name)
-        }
-        for (list, says) in [([cancel], "unique named"), ([cancel, ("open", true)], "unique named"), ([("Open", true), ("Upload", true)], "unique named"), ([cancel, ("Save", true)], "unique named"),
-                             ([cancel, ("Open", false)], "is disabled")] {
-            let refused = try await found(list)
-            XCTAssertTrue(refused.contains(says), "\(list): \(refused)")
+    /// Which button it is, is read by `NativeUploadPanelReader`. Without one that can be pressed the script stops.
+    // spectra-scenario: file-upload / The button of the file dialog / no button
+    func testWithoutAButtonTheScriptStops() async throws {
+        let body = try part(from: "set confirmationTitle to my lookAt(\"button\")", to: "\n        -- Safari can stop for a moment", included: false)
+        for (seen, expected) in [("上傳", "passed|"), ("NONE", "A unique named Open/Upload button is unavailable"), ("DISABLED", "The named upload confirmation button is disabled")] {
+            let outcome = try await run(body.replacingOccurrences(of: "my lookAt(\"button\")", with: "\"\(seen)\""), result: "\"\"")
+            XCTAssertTrue(outcome.hasPrefix(expected), outcome)
         }
     }
 

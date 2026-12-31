@@ -144,7 +144,7 @@ final class WindowLevelCloseTests: XCTestCase {
     func testTheCloseScriptAsksWhetherTheTabIsGone() throws {
         for (reference, tab) in [("window id 5822", nil), ("window id 5822", 2), ("window 2", nil), ("front window", 1)] as [(String, Int?)] {
             let script = SafariBridge.closeTabScript(windowReference: reference, tab: tab, guardClause: nil)
-            let own = try XCTUnwrap(script.range(of: "set _own to id of \(reference)")), before = try XCTUnwrap(script.range(of: "set _before to count of tabs of \(reference)"))
+            let own = try XCTUnwrap(script.range(of: "set _own to id of \(reference)")), before = try XCTUnwrap(script.range(of: "set _urls to URL of every tab of \(reference)"))
             let close = try XCTUnwrap(script.range(of: tab == nil ? "close current tab of" : "close _t")), asks = try XCTUnwrap(script.range(of: "repeat 20 times"))
             XCTAssertTrue(own.lowerBound < close.lowerBound && before.lowerBound < close.lowerBound && close.lowerBound < asks.lowerBound, script)
             let mutations = script.split(separator: "\n").filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("close ") }
@@ -165,30 +165,25 @@ final class WindowLevelCloseTests: XCTestCase {
         let asks = SafariBridge.closeObservation
             .replacingOccurrences(of: "count of tabs of window id _own", with: "my asked()")
             .replacingOccurrences(of: "URL of every tab of window id _own", with: "my remainingURLs()")
-            .replacingOccurrences(of: "exists window id _own", with: "my stillExists()")
             .replacingOccurrences(of: "delay 0.05", with: "")
         XCTAssertFalse(asks.contains("window id"))
         XCTAssertEqual(asks.components(separatedBy: "with timeout of 1 second").count, 3)
-        func check(_ count: String, _ urls: String, _ closed: Bool, before: String = #"{"A","B"}"#,
-                   slot: Int = 2, exists: Bool = true, polls: Int = 1, changed: Bool = true, line: UInt = #line) {
+        func check(_ count: String, _ urls: String, _ said: String, before: String = #"{"A","B"}"#,
+                   slot: Int = 2, polls: Int = 1, line: UInt = #line) {
             let source = """
                 property attempts : 0
                 on asked()
                 set attempts to attempts + 1
-                if attempts > \(polls) then error "extra read" number -1728
                 \(count)
                 end asked
                 on remainingURLs()
                 \(urls)
                 end remainingURLs
-                on stillExists()
-                return \(exists)
-                end stillExists
                 on observeClose()
                 set _place to "5822,\(slot)"
                 set _urls to \(before)
                 set _before to count of _urls
-                set _slot to \(slot)
+                set _mine to item \(slot) of _urls
                 \(asks)
                 end observeClose
                 on run
@@ -198,31 +193,39 @@ final class WindowLevelCloseTests: XCTestCase {
                 """
             var problem: NSDictionary?
             let answer = NSAppleScript(source: source)?.runOfflineFixture(&problem).stringValue
-            XCTAssertEqual(answer, "5822,\(slot),\(closed ? "closed" : (changed ? "changed" : "open")),\(polls)",
-                           "\(count), \(urls): \(String(describing: problem))", line: line)
+            XCTAssertEqual(answer, "5822,\(slot),\(said),\(polls)", "\(count), \(urls): \(String(describing: problem))", line: line)
         }
-        check("return 1", #"return {"A"}"#, true)
-        check("return 1", #"return {"B"}"#, false)  // a different tab closed
-        check("return 1", #"return {"a"}"#, false)
-        check("return 1", #"return {"B"}"#, false, before: #"{"B","B"}"#)
-        check("return 1", #"return {"A"}"#, false, before: #"{"A",missing value}"#)
-        check("return 1", "return {}", false)
-        check("return 2", #"return {"A","C"}"#, true, before: #"{"A","B","C"}"#)
-        check("return 2", #"return {"C","A"}"#, false, before: #"{"A","B","C"}"#)
-        check("return 1", #"return {"A"}"#, false, before: #"{"A","B","C"}"#)
-        check("return 1", #"return {"B"}"#, true, slot: 1)
-        check("return 0", "return {}", false, before: #"{"A"}"#, slot: 1, polls: 20)
-        check("return 0", "return {}", true, before: #"{"A"}"#, slot: 1, exists: false)
-        check("return 2", "return {}", false, polls: 20, changed: false)
-        check("return 3", "return {}", false, polls: 20)
-        check("if attempts < 3 then return 2\nreturn 1", #"return {"A"}"#, true, polls: 3)
-        for code in [-1719, -1728, -1712, -609, -1743] {
-            let failure = "error \"read failed\" number \(code)"
-            check(failure, "return {}", code == -1719 || code == -1728, changed: false)
-            check("return 1", failure, false) // a missing tab during a URL read is not a missing window
+        check("return 1", #"return {"A"}"#, "closed")
+        check("return 1", #"return {"B"}"#, "changed", polls: 20) // another tab closed, and this one is there
+        check("return 1", #"return {"B"}"#, "closed", slot: 1)
+        check("return 1", #"return {"a"}"#, "closed", before: #"{"a","A"}"#) // case counts
+        // One of two with the same address: Safari says no more than that there is one left.
+        check("return 1", #"return {"B"}"#, "closed", before: #"{"B","B"}"#)
+        check("return 2", #"return {"B","B"}"#, "changed", before: #"{"A","B","B"}"#, polls: 20)
+        // Tabs without an address, this one or another.
+        check("return 1", #"return {missing value}"#, "closed", before: #"{missing value,"B"}"#)
+        check("return 1", #"return {"A"}"#, "closed", before: #"{"A",missing value}"#)
+        check("return 1", #"return {"A"}"#, "closed", before: #"{"A",""}"#)
+        check("return 1", #"return {missing value}"#, "changed", before: #"{"A",missing value}"#, polls: 20)
+        // What the others do meanwhile says nothing about this one.
+        check("return 1", #"return {"A2"}"#, "closed")
+        check("return 2", #"return {"C","A"}"#, "closed", before: #"{"A","B","C"}"#)
+        check("return 1", #"return {"A"}"#, "closed", before: #"{"A","B","C"}"#)
+        // The last tab, with and without its window.
+        check("return 0", "return {}", "closed", before: #"{"A"}"#, slot: 1)
+        check("return 2", "return {}", "open", polls: 20)
+        check("return 3", "return {}", "changed", polls: 20)
+        check("if attempts < 3 then return 2\nreturn 1", #"return {"A"}"#, "closed", polls: 3)
+        for (code, said, polls) in [(-1719, "closed", 1), (-1728, "closed", 1), (-1712, "open", 1), (-609, "open", 20), (-1743, "open", 20)] {
+            check("error \"read failed\" number \(code)", "return {}", said, polls: polls)
+        }
+        // A tab that is missing while the addresses are read is not a missing window.
+        for (code, polls) in [(-1719, 20), (-1728, 20), (-609, 20), (-1712, 1)] {
+            check("return 1", "error \"read failed\" number \(code)", "changed", polls: polls)
         }
     }
 
+    // spectra-scenario: document-targeting / A dialog keeps the tab / an answer that proves nothing
     func testNoUnverifiedReplyBecomesSuccessOrASecondClose() async throws {
         for reply in ["", "OK", "5822,2", "4711,2,closed", "5822,1,closed", "5822,2,open"] {
             let fake = Fake()
@@ -254,12 +257,22 @@ final class WindowLevelCloseTests: XCTestCase {
         }
     }
 
-    func testMissingIDStopsBeforeSendingClose() throws {
+    /// It is closed as before, and nobody can say what became of it.
+    func testAWindowWithoutAnIDIsNotAskedAbout() throws {
         let script = SafariBridge.closeTabScript(windowReference: "window 1", tab: nil, guardClause: nil)
-        let guardID = try XCTUnwrap(script.range(of: "if _own is missing value then error"))
-        let close = try XCTUnwrap(script.range(of: "close current tab"))
-        XCTAssertLessThan(guardID.lowerBound, close.lowerBound)
-        XCTAssertFalse(script.contains("missing value then return _place"))
+        let close = try XCTUnwrap(script.range(of: "\nclose current tab")), out = try XCTUnwrap(script.range(of: "if _own is missing value then return \"unasked\""))
+        XCTAssertLessThan(close.lowerBound, out.lowerBound)
+        XCTAssertLessThan(out.lowerBound, try XCTUnwrap(script.range(of: "repeat 20 times")).lowerBound)
+        XCTAssertNil(try SafariBridge.confirmedClose("unasked\n", windowID: nil, tab: 2))
+        XCTAssertThrowsError(try SafariBridge.confirmedClose("unasked", windowID: 5822, tab: 2))
+    }
+
+    /// One of two tabs with the same address, which `--first-match` is for.
+    func testOneOfTwoTabsWithTheSameAddressIsClosed() async {
+        var windows = Fake.threeWindows; windows[1].tabs = ["https://work.example/a", "https://work.example/a"]
+        let fake = Fake(windows: windows)
+        let error = await fake.run(CloseCommand.self, ["--url", "work.example/a", "--first-match"])
+        XCTAssertNil(error, fake.transcript); XCTAssertEqual(fake.closed.count, 1); XCTAssertEqual(fake.window(id: 5822)?.tabs.count, 1)
     }
 
     // spectra-scenario: document-targeting / A dialog keeps the tab / the tab that was opened behind
@@ -278,6 +291,7 @@ final class WindowLevelCloseTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: document-targeting / A dialog keeps the tab / which notes are lost
     func testAChangedListCanInvalidateAnEarlierNoteOnlyInThatWindow() async {
         let file = NSTemporaryDirectory() + "sb-tabs-\(UUID().uuidString).json"
         defer { for path in [file, file + ".lock"] { try? FileManager.default.removeItem(atPath: path) } }
