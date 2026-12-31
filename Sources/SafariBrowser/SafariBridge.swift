@@ -1771,8 +1771,23 @@ enum SafariBridge {
         return TabPlace(answer: answer)
     }
 
+    /// Two windows that are new say nothing about which one is ours: the person may have opened the other. The window that
+    /// was in front stays where it is when it is closed by now, or minimized: `set index` would bring that one back (#509).
     static func openURLInNewWindowScript(_ url: String, foreground: Bool) -> String {
-        """
+        let putBack = """
+            if _front is not 0 then
+                    try
+                        if miniaturized of window id _front then
+                            set _left to ",front"
+                        else
+                            set index of window id _front to 1
+                        end if
+                    on error
+                        set _left to ",front"
+                    end try
+                end if
+            """
+        return """
         tell application "Safari"
             set _before to id of every window
             set _front to 0
@@ -1787,11 +1802,16 @@ enum SafariBridge {
             end if
             make new document with properties {URL:"\(url.escapedForAppleScript)"}
             set _new to 0
-            repeat with _w in (id of every window)
+            set _made to 0
+            repeat with _w in (get id of every window)
                 set _id to contents of _w
-                if _id is not missing value and _before does not contain _id then set _new to _id
+                if _id is not missing value and _before does not contain _id then
+                    set _new to _id
+                    set _made to _made + 1
+                end if
             end repeat
-            \(foreground ? "activate" : "if _front is not 0 then set index of window id _front to 1")
+            if _made > 1 then set _new to 0
+            \(foreground ? "activate" : putBack)
             return (_new as text) & ",1" & _left
         end tell
         """
@@ -5658,8 +5678,7 @@ enum SafariBridge {
             if let fileDialogStandIn { return try await fileDialogStandIn(script) }
             let writer = FileDialogDiagnostics.writer(warnWriter)
             do {
-                return try await runShell("/usr/bin/osascript", ["-e", script], timeout: timeout,
-                                          stderrWriter: { raw in
+                return try await osascript(["-"], input: script, timeout: timeout, stderrWriter: { raw in
                     if let line = FileDialogDiagnostics.trace(raw) { writer(line) }
                     if let line = FileDialogDiagnostics.lostClipboard(raw) { writer(line) }
                 })
@@ -6137,9 +6156,7 @@ enum SafariBridge {
                 )
             },
             statelessFn: { src in
-                try await runProcessWithTimeout(
-                    "/usr/bin/osascript", ["-e", src], timeout: timeout
-                )
+                try await osascript(["-"], input: src, timeout: timeout)
             },
             warnWriter: { msg in
                 StandardError.say(msg)
@@ -6148,9 +6165,7 @@ enum SafariBridge {
     }
 
     /// Arguments that make `osascript` print a result in AppleScript source form (#355).
-    static func sourceFormOsascriptArguments(_ script: String) -> [String] {
-        ["-s", "s", "-e", script]
-    }
+    static let sourceFormOsascriptArguments = ["-s", "s", "-"]
 
     /// Run a script whose result is read as AppleScript source form (#355): the text
     /// `osascript -s s` prints, which `AppleScriptSourceForm.parse` reads back. Used for the
@@ -6188,9 +6203,7 @@ enum SafariBridge {
                 )
             },
             statelessFn: { src in
-                try await runProcessWithTimeout(
-                    "/usr/bin/osascript", sourceFormOsascriptArguments(src), timeout: timeout
-                )
+                try await osascript(sourceFormOsascriptArguments, input: src, timeout: timeout)
             },
             warnWriter: warnWriter ?? { msg in
                 StandardError.say(msg)

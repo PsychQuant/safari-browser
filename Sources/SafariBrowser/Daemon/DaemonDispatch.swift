@@ -158,7 +158,7 @@ enum DaemonDispatch {
         /// `applescript.execute({"source": "<AppleScript source>"})`
         ///
         /// Compiles (cached) + executes the source via the shared CompileCache,
-        /// mirroring what the stateless `osascript -e ...` subprocess does.
+        /// mirroring what the stateless `osascript` subprocess does.
         /// Returns a structured payload so AppleScript compile/execute errors
         /// propagate to the client without being mislabelled as protocol or
         /// transport failures (which would trigger fallback — AppleScript

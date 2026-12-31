@@ -109,7 +109,7 @@ extension SafariBridge {
     // MARK: - The URL check before acting
 
     /// How many characters of a URL the comparison with the URL that was read looks at. A `data:` URL can be megabytes long, and
-    /// the script that carries it is one `osascript` argument.
+    /// the comparison is part of every script.
     static let tabGuardURLPrefixLength = 2_000
 
     /// AppleScript lines that stop a script, before it acts on the tab bound to `_t`, when that tab is no longer
