@@ -11,7 +11,10 @@ protocol NativeUploadPanelProvider {
     func string(_ node: Node, _ attribute: String) throws -> String?
     func flag(_ node: Node, _ attribute: String) throws -> Bool?
     func elements(_ node: Node, _ attribute: String, limit: Int) throws -> [Node]
-    func press(_ node: Node) throws
+    /// Throws when it is too late, or not possible, to press.
+    func prepareToPress(_ node: Node) throws
+    /// false when it is certain that nothing was pressed.
+    func press(_ node: Node) -> Bool
 }
 
 /// What the script of the upload asks about Safari's window (#169). It used to ask System Events, which took 70 to 160
@@ -50,8 +53,8 @@ enum NativeUploadPanelReader {
     /// Presses the button with the title that "button" answered, after `isAllowed` said so right before it. A press that
     /// Safari does not confirm may have been taken, so it counts as one and is never repeated: the page says what came of it.
     static func press<P: NativeUploadPanelProvider>(_ title: String, provider: P, windowID: Int, isAllowed: () -> Bool) -> String {
-        guard case .one(let node, title)? = try? button(provider, windowID), isAllowed() else { return "REFUSED" }
-        try? provider.press(node)
+        guard case .one(let node, title)? = try? button(provider, windowID), (try? provider.prepareToPress(node)) != nil,
+              isAllowed(), provider.press(node) else { return "REFUSED" }
         return "PRESSED"
     }
 
@@ -109,13 +112,14 @@ extension NativeUploadPanelReader {
 
 extension NativeSelectionAXProvider: NativeUploadPanelProvider {
     /// Asked of Safari itself: what `NSRunningApplication` says is as old as the last turn of the run loop.
-    func isFrontmost() throws -> Bool? { try flag(root, "AXFrontmost") }
+    func isFrontmost() throws -> Bool? { try flag(root, kAXFrontmostAttribute) }
     func flag(_ node: AXUIElement, _ attribute: String) throws -> Bool? {
         guard let value = try value(node, attribute) else { return nil }
         return CFGetTypeID(value) == CFBooleanGetTypeID() ? CFEqual(value, kCFBooleanTrue) : nil
     }
-    func press(_ node: AXUIElement) throws {
-        try prepare(node)
-        guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else { throw NativeSelectionReadError.unavailable }
+    func prepareToPress(_ node: AXUIElement) throws { try prepare(node) }
+    func press(_ node: AXUIElement) -> Bool {
+        let status = AXUIElementPerformAction(node, kAXPressAction as CFString)
+        return status == .success || status == .cannotComplete // the second one is also said of a press that was taken
     }
 }

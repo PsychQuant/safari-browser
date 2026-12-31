@@ -240,7 +240,7 @@ final class NativeUploadScriptTests: XCTestCase {
     /// The last questions are short, go to the tab by its place, and the page is cleaned up because it was prepared.
     func testTheLastLookIsShort() throws {
         let source = script()
-        for (name, asks) in [("lastLookAtUpload", "in tab uploadTabIndex of window id uploadWindowID"), ("uploadSheetState", "my uploadSheetCount()"), ("cleanupUploadPage", "in tab uploadTabIndex of window id uploadWindowID")] {
+        for (name, asks) in [("lastLookAtUpload", "in tab uploadTabIndex of window id uploadWindowID"), ("uploadSheetState", "lookAfterwardsAt:"), ("cleanupUploadPage", "in tab uploadTabIndex of window id uploadWindowID")] {
             let begin = try XCTUnwrap(source.range(of: "on \(name)()")), end = try XCTUnwrap(source.range(of: "end \(name)", range: begin.lowerBound..<source.endIndex))
             let body = String(source[begin.lowerBound..<end.lowerBound])
             let limit = try XCTUnwrap(body.range(of: "with timeout of 1 second\n")), ask = try XCTUnwrap(body.range(of: asks)), over = try XCTUnwrap(body.range(of: "end timeout"))

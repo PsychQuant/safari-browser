@@ -38,12 +38,13 @@ final class NativeUploadGuardTests: XCTestCase {
             ("(current application's NSPasteboard's generalPasteboard()'s changeCount()) as integer", "clipboardCount"),
             ("(exists window id uploadWindowID)", "windowIsThere"), ("index of current tab of window id uploadWindowID", "currentTab"),
             ("URL of current tab of window id uploadWindowID", "currentURL"), ("id of front window", "frontID"), ("(current application's SBNativeUploadBridge's lookAt:uploadQuestion) as text", "my seen(uploadQuestion)"),
+            ("(current application's SBNativeUploadBridge's lookAfterwardsAt:\"sheets\") as text", "my seen(\"sheets\")"),
         ] { text = text.replacingOccurrences(of: asked, with: answer) }
         for left in ["tell application", "do JavaScript", "current application", "window id", "front window", "perform action"] {
             XCTAssertFalse(text.contains(left), "\(left) is not replaced: \(text)")
         }
         var state = ["windowIsThere": "true", "currentTab": "2", "currentURL": "\"https://a.example/Up\"", "frontID": "901", "isFirst": "true", "ownerAnswer": "\"OK\"",
-                     "isFrontmost": "true", "sheetCount": "1", "nested": "false", "unreadable": "\"\"", "uptime": "1", "clipboardCount": "42", "answer": "\"OK\""]
+                     "isFrontmost": "true", "sheetCount": "1", "nested": "false", "unreadable": "\"\"", "silentLooks": "1000", "lateLook": "0", "uptime": "1", "clipboardCount": "42", "answer": "\"OK\""]
         for (name, value) in answers { XCTAssertNotNil(state[name], name); state[name] = value }
         let isolated = """
         property uploadWindowID : 901
@@ -56,6 +57,7 @@ final class NativeUploadGuardTests: XCTestCase {
         property uploadMenuTracking : false
         property uploadEditItem : missing value
         property prepared : 0
+        property asked : 0
         property clicks : 0
         \(state.map { "property \($0.key) : \($0.value)" }.sorted().joined(separator: "\n"))
         on prepare()
@@ -64,7 +66,12 @@ final class NativeUploadGuardTests: XCTestCase {
             return answer
         end prepare
         on seen(question)
-            if question is unreadable then return "UNKNOWN"
+            if question is unreadable then
+                set asked to asked + 1
+                if asked > silentLooks then set unreadable to ""
+                if asked is lateLook then set uptime to 100
+                if unreadable is not "" then return "UNKNOWN"
+            end if
             if question is "sheets" then return sheetCount as text
             set answer to missing value
             if question is "front" then set answer to isFrontmost
@@ -110,6 +117,17 @@ final class NativeUploadGuardTests: XCTestCase {
             for (name, value, says) in faults {
                 let outcome = try await run("my \(check)()", [name: value], result: "0")
                 XCTAssertTrue(outcome.contains(says), "\(check), \(name) = \(value): \(outcome)")
+            }
+        }
+    }
+
+    /// Safari can be busy for a moment: it is asked again. What stays unread stops the script, and the time that is over is said as that.
+    // spectra-scenario: file-upload / The window and its dialog are read / Safari is busy for a moment
+    func testABusySafariIsAskedAgain() async throws {
+        for (question, check) in [("front", "verifyUploadPanel"), ("sheets", "verifyUploadPanel"), ("nested", "verifyUploadPanel"), ("first", "verifyUploadMenuState")] {
+            for (answers, expected) in [(["silentLooks": "2"], "passed|3"), ([:], "could not be read; no further file action was sent|5"), (["lateLook": "2"], "deadline expired|2")] as [([String: String], String)] {
+                let outcome = try await run("my \(check)()", ["unreadable": "\"\(question)\""].merging(answers) { $1 }, result: "asked")
+                XCTAssertTrue(outcome.hasSuffix(expected), "\(question) \(answers): \(outcome)")
             }
         }
     }

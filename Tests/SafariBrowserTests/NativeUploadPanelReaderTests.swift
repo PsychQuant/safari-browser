@@ -6,7 +6,7 @@ final class NativeUploadPanelReaderTests: XCTestCase {
     final class Provider: NativeUploadPanelProvider {
         struct Failed: Error {}
         struct Element { var role = "AXGroup", children: [Int] = [], id = 0, title: String?, enabled: Bool? = true }
-        typealias Node = Int; var nodes: [Int: Element], order = [2, 1], front: Bool? = true, pressed: [Int] = [], fails: Set<String> = [], pressFails = false
+        typealias Node = Int; var nodes: [Int: Element], order = [2, 1], front: Bool? = true, pressed: [Int] = [], fails: Set<String> = [], isTaken = true
         /// Window 901 is node 1, behind window 902: a page and the file dialog, which has its buttons in a split group.
         init() {
             nodes = [
@@ -25,7 +25,8 @@ final class NativeUploadPanelReaderTests: XCTestCase {
         }
         func flag(_ node: Int, _ attribute: String) throws -> Bool? { if fails.contains("\(attribute) \(node)") { throw Failed() }; return nodes[node]!.enabled }
         func elements(_ node: Int, _ attribute: String, limit: Int) throws -> [Int] { if fails.contains("children \(node)") { throw Failed() }; return nodes[node]!.children }
-        func press(_ node: Int) throws { pressed.append(node); if pressFails { throw Failed() } }
+        func prepareToPress(_ node: Int) throws { if fails.contains("prepare") { throw Failed() } }
+        func press(_ node: Int) -> Bool { pressed.append(node); return isTaken }
     }
 
     private func ask(_ question: String, _ change: (Provider) -> Void = { _ in }, window: Int = 901) -> String {
@@ -83,8 +84,10 @@ final class NativeUploadPanelReaderTests: XCTestCase {
             return (answer, provider.pressed, asked)
         }
         XCTAssertTrue(press() == ("PRESSED", [15], 1))
-        // Safari does not always say that a press was taken. It may have been, so it is not made again.
-        XCTAssertTrue(press("上傳", { $0.pressFails = true }) == ("PRESSED", [15], 1))
+        // It is certain that it was not taken: that is said, and it is not made again.
+        XCTAssertTrue(press("上傳", { $0.isTaken = false }) == ("REFUSED", [15], 1))
+        // Too late, before anybody is asked.
+        XCTAssertTrue(press("上傳", { $0.fails = ["prepare"] }) == ("REFUSED", [], 0))
         XCTAssertTrue(press("上傳", allow: false) == ("REFUSED", [], 1))
         // Another button than the one that was read, or none: nobody is asked, and nothing is pressed.
         XCTAssertTrue(press("Open") == ("REFUSED", [], 0)); XCTAssertTrue(press("取消") == ("REFUSED", [], 0)); XCTAssertTrue(press("NONE") == ("REFUSED", [], 0))

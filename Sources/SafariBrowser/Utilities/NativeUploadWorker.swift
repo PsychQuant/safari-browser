@@ -121,6 +121,15 @@ enum NativeUploadWorkerContext {
         return now() < request.deadlineUptime && clipboardCount() == request.clipboardChangeCount
     }
 
+    /// The press asks `authorizeConfirmation` after it has found the button, right before it presses.
+    static func press(_ title: String, request: NativeUploadRequest, now: @escaping () -> Double, clipboardCount: @escaping () -> Int,
+                      write: @escaping (String) throws -> Void,
+                      press: (String, Int, Double, () -> Bool) -> String) -> String {
+        press(title, request.windowID, request.deadlineUptime) {
+            authorizeConfirmation(title: title, request: request, now: now, clipboardCount: clipboardCount, write: write)
+        }
+    }
+
     static func confirmationLine(_ title: String) -> String? {
         guard ["Open", "Upload", "打開", "開啟", "上傳"].contains(title) else { return nil }
         return "confirming file dialog: pressing named button \"\(title)\"\n"
@@ -149,7 +158,18 @@ final class SBNativeUploadBridge: NSObject {
     static func pressButton(_ title: String) -> NSString {
         MainActor.preconditionIsolated()
         guard let request = NativeUploadWorkerContext.request else { return "REFUSED" }
-        return NativeUploadPanelReader.press(title, windowID: request.windowID, deadlineUptime: request.deadlineUptime) { logConfirmation(title) } as NSString
+        return NativeUploadWorkerContext.press(title, request: request, now: { ProcessInfo.processInfo.systemUptime },
+            clipboardCount: { NSPasteboard.general.changeCount },
+            write: { try FileHandle.standardError.write(contentsOf: Data($0.utf8)) }, press: NativeUploadPanelReader.press) as NSString
+    }
+
+    /// For what is only told, after the last action: its time does not end with that of the upload.
+    @objc(lookAfterwardsAt:)
+    static func lookAfterwardsAt(_ question: String) -> NSString {
+        MainActor.preconditionIsolated()
+        guard let request = NativeUploadWorkerContext.request else { return NativeUploadPanelReader.unknown as NSString }
+        return NativeUploadPanelReader.answer(question, windowID: request.windowID,
+            deadlineUptime: ProcessInfo.processInfo.systemUptime + NativeUploadPanelReader.limit) as NSString
     }
 
     @objc(targetMatchesWindow:urlString:)
@@ -160,14 +180,6 @@ final class SBNativeUploadBridge: NSObject {
             clipboardCount: { NSPasteboard.general.changeCount })
     }
 
-    @objc(logConfirmation:)
-    static func logConfirmation(_ title: String) -> Bool {
-        MainActor.preconditionIsolated()
-        return NativeUploadWorkerContext.authorizeConfirmation(title: title, request: NativeUploadWorkerContext.request,
-            now: { ProcessInfo.processInfo.systemUptime },
-            clipboardCount: { NSPasteboard.general.changeCount },
-            write: { try FileHandle.standardError.write(contentsOf: Data($0.utf8)) })
-    }
 }
 
 /// Runtime script failures must not render ArgumentParser's usage footer: the

@@ -4,7 +4,7 @@
 
 Once a native upload has started its worker, whether Safari is the frontmost application, which of its windows is in front, how many dialogs the window has, whether one of them has a dialog of its own, and which button confirms SHALL be read by the accessibility API, and not by questions to System Events (#169): each of those took 70 to 160 ms on the Mac where it was measured, and an upload asks some fifty. The window SHALL be the one with the id of the target, wherever it stands. System Events SHALL be used for Safari's "Edit" menu only.
 
-What cannot be read SHALL be no answer: the worker SHALL then stop and do nothing further, as for a check that failed. It SHALL leave out none of the checks that "Upload command accepts full TargetOptions on all execution paths" asks for.
+Safari can be busy for a moment, so what cannot be read SHALL be asked for again, five times in all. What still cannot be read SHALL be no answer: the worker SHALL then stop and do nothing further, as for a check that failed, and when the time of the upload is over by then, the error SHALL be the timeout. Only after the button was pressed, and when an error is worded, SHALL a dialog that cannot be read count as not known and stop nothing. It SHALL leave out none of the checks that "Upload command accepts full TargetOptions on all execution paths" asks for.
 
 #### Scenario: The window and its dialog are read
 
@@ -22,7 +22,15 @@ What cannot be read SHALL be no answer: the worker SHALL then stop and do nothin
 
 - **GIVEN** a list of windows, a part of the window or a part of the dialog that gives no answer, no window with that id, or two
 - **WHEN** the worker asks a question that needs it
-- **THEN** there is no answer, and the worker stops
+- **THEN** there is no answer
+
+##### Example: Safari is busy for a moment
+
+| Answers to the same question | The worker |
+| ---------------------------- | ---------- |
+| none, none, "one dialog" | goes on |
+| none, five times | stops, and says that the window could not be read |
+| none, and then the time is over | stops with the timeout |
 
 #### Scenario: The button of the file dialog
 
@@ -48,7 +56,7 @@ What cannot be read SHALL be no answer: the worker SHALL then stop and do nothin
 - **WHEN** the button is about to be pressed
 - **THEN** it is looked for again by the name that was read, and the time and the clipboard are looked at once more right before the press
 - **AND** when it is another button by then, or one of these says no, nothing is pressed
-- **AND** a press that Safari does not confirm counts as made, and is not repeated; the page says whether it got the file
+- **AND** a press that Safari does not confirm counts as made, unless it is certain that it was not, and is never repeated; the page says whether it got the file
 
 ## MODIFIED Requirements
 

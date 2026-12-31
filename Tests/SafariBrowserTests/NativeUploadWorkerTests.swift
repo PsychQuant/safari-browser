@@ -188,22 +188,31 @@ extension NativeUploadWorkerTests {
         XCTAssertEqual(writes, 3)
     }
 
+    /// The names of the bridge are looked up by AppleScript while it runs. Without a request, or after its time, nothing is
+    /// asked of Safari.
     @MainActor
-    func testConfirmationBridgeReturnsFalseForAbsentOrExpiredContext() throws {
-        let script = try XCTUnwrap(NSAppleScript(source: """
-        use framework "Foundation"
-        return (current application's SBNativeUploadBridge's logConfirmation:"Open") as boolean
-        """))
-        var error: NSDictionary?
-        let absent = script.executeAndReturnError(&error)
-        XCTAssertNil(error, "A refused confirmation must return false, not a missing value")
-        XCTAssertFalse(absent.booleanValue)
-        var expired = request(); expired.deadlineUptime = 0
-        let result = NativeUploadWorkerContext.$request.withValue(expired) {
-            script.executeAndReturnError(&error)
+    func testTheBridgeAnswersNothingWithoutARequestOrTime() throws {
+        for (call, answer, isTimed) in [("lookAt:\"front\"", "UNKNOWN", true), ("pressButton:\"Open\"", "REFUSED", true), ("lookAfterwardsAt:\"anything\"", "UNKNOWN", false)] {
+            let script = try XCTUnwrap(NSAppleScript(source: "use framework \"Foundation\"\nreturn (current application's SBNativeUploadBridge's \(call)) as text"))
+            var error: NSDictionary?, expired = request(); expired.deadlineUptime = 0
+            XCTAssertEqual(script.executeAndReturnError(&error).stringValue, answer, call); XCTAssertNil(error)
+            guard isTimed else { continue }
+            let late = NativeUploadWorkerContext.$request.withValue(expired) { script.executeAndReturnError(&error).stringValue }
+            XCTAssertEqual(late, answer, call); XCTAssertNil(error)
         }
-        XCTAssertNil(error)
-        XCTAssertFalse(result.booleanValue)
+    }
+
+    /// Right before the press the time and the clipboard are looked at once more, and the press is announced.
+    func testThePressAsksOnceMore() {
+        var writes: [String] = []
+        func press(now: Double = 100, count: Int = 42) -> String {
+            NativeUploadWorkerContext.press("上傳", request: request(), now: { now }, clipboardCount: { count }, write: { writes.append($0) }) { title, window, deadline, isAllowed in
+                XCTAssertEqual(title, "上傳"); XCTAssertEqual(window, self.request().windowID); XCTAssertEqual(deadline, self.request().deadlineUptime)
+                return isAllowed() ? "PRESSED" : "REFUSED"
+            }
+        }
+        XCTAssertEqual(press(count: 43), "REFUSED"); XCTAssertEqual(press(now: 107), "REFUSED"); XCTAssertEqual(writes, [])
+        XCTAssertEqual(press(), "PRESSED"); XCTAssertEqual(writes, ["confirming file dialog: pressing named button \"上傳\"\n"])
     }
 
     func testActualWorkerEntryRejectsUnrelatedParentBeforeUI() async throws {

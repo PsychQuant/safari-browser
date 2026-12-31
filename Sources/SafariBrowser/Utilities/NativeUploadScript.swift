@@ -211,11 +211,16 @@ enum NativeUploadScript {
         end checkUploadClipboard
 
         -- Safari's window and its file dialog, by the accessibility API and not by System Events, which is some
-        -- hundred times slower (#169). What cannot be read is no answer, and then nothing more is done.
+        -- hundred times slower (#169). Safari can be busy for a moment, or its dialog be changing, so it is asked five
+        -- times. What still cannot be read is no answer, and then nothing more is done.
         on lookAt(uploadQuestion)
-            set uploadAnswer to (current application's SBNativeUploadBridge's lookAt:uploadQuestion) as text
-            if uploadAnswer is "UNKNOWN" then error "Safari's window could not be read; no further file action was sent"
-            return uploadAnswer
+            repeat with uploadLook from 1 to 5
+                set uploadAnswer to (current application's SBNativeUploadBridge's lookAt:uploadQuestion) as text
+                if uploadAnswer is not "UNKNOWN" then return uploadAnswer
+                my checkUploadDeadline()
+                if uploadLook < 5 then delay 0.1
+            end repeat
+            error "Safari's window could not be read; no further file action was sent"
         end lookAt
 
         on verifyUploadFrontmost()
@@ -253,10 +258,11 @@ enum NativeUploadScript {
                 with timeout of 1 second
                     tell application "Safari" to set frontID to id of front window
                     if frontID is not uploadWindowID then return "unknown"
-                    set sheetCount to my uploadSheetCount()
+                    -- With a time of its own: this is also asked when that of the upload is over.
+                    set sheetAnswer to (current application's SBNativeUploadBridge's lookAfterwardsAt:"sheets") as text
                 end timeout
-                if sheetCount is 0 then return "none"
-                return "open"
+                if sheetAnswer is "0" then return "none"
+                if sheetAnswer is not "UNKNOWN" then return "open"
             end try
             return "unknown"
         end uploadSheetState
