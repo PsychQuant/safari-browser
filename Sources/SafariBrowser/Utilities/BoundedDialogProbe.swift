@@ -21,6 +21,8 @@ protocol DialogProbeProvider: Sendable {
     /// The button that a dialog itself names as the one that cancels it, nil when it names none. The print panel gives
     /// it while its own buttons cannot be read (#339).
     func cancelButton(_ node: Node, timeout: Float) throws -> Node?
+    /// `AXIdentifier`, which is the same in every language.
+    func identifier(_ node: Node, timeout: Float) throws -> String?
 }
 
 enum DialogProbeReadError: Error { case unavailable, accessibilityDenied }
@@ -141,7 +143,9 @@ final class BoundedDialogProbe: @unchecked Sendable {
                         // What is deeper takes no room from the first levels.
                         let room = max(0, maxNodes - inspected - pending.count - (isDeeper ? deeper.count : 0))
                         if children.count > room { incomplete = true }
-                        let next = children.prefix(room).reversed().map { ($0, depth + 1, path) }
+                        let kept = Array(children.prefix(room))
+                        let ordered = depth == 0 ? NativePanel.sheetsFirst(kept, remaining: budget.remaining) { try? provider.role($0, timeout: $1) } : kept
+                        let next = ordered.reversed().map { ($0, depth + 1, path) }
                         if isDeeper { deeper += next } else { pending += next }
                     }
                 } catch {
@@ -159,6 +163,12 @@ final class BoundedDialogProbe: @unchecked Sendable {
     private static func details<P: DialogProbeProvider>(
         of dialog: P.Node, provider: P, budget: Budget, maxNodes: Int
     ) -> SafariBridge.BlockingDialog {
+        // One whose identifier cannot be read may have the person's files in it.
+        var hasLists = true
+        do {
+            let identifier = try provider.identifier(dialog, timeout: budget.remaining() / 4)
+            hasLists = identifier.flatMap(NativePanel.init(rawValue:))?.hasLists == true
+        } catch {}
         var pending: [(P.Node, Int)] = [(dialog, 0)]
         var next = 0
         var messages: [String] = []
@@ -167,8 +177,9 @@ final class BoundedDialogProbe: @unchecked Sendable {
             let (node, depth) = pending[next]
             next += 1
             // A confirmed dialog remains present if optional details fail.
+            let isDeep = hasLists && depth > NativePanel.textDepth
             if let role = try? provider.role(node, timeout: budget.remaining()) {
-                if role == "AXWebArea" { continue }
+                if role == "AXWebArea" || (hasLists && NativePanel.lists.contains(role)) { continue }
                 // Chrome below the match is not part of the dialog (#328). A tab
                 // bar or tab whose subrole cannot be read is left out too: its
                 // titles would otherwise be reported as the dialog's text. One
@@ -179,14 +190,16 @@ final class BoundedDialogProbe: @unchecked Sendable {
                     do { subrole = try provider.subrole(node, timeout: budget.remaining()) } catch { continue }
                     if DialogCandidate.isWindowChrome(role: role, subrole: subrole) { continue }
                 }
-                if let text = try? DialogMessageText.read(
+                if !isDeep, let text = try? DialogMessageText.read(
                     node, role: role, provider: provider, remainingTimeout: budget.remaining), !text.isEmpty {
                     messages.append(text)
                 }
-                if role == "AXButton",
+                if role == "AXButton", !isDeep,
                    let title = try? provider.buttonTitle(node, timeout: budget.remaining()), !title.isEmpty {
                     buttons.append(title)
                 }
+            } else if hasLists {
+                continue // it may be a list of the person's files
             }
             if depth < maxDetailDepth,
                let children = try? provider.children(node, timeout: budget.remaining()) {
@@ -282,6 +295,10 @@ struct AXDialogProbeProvider: CurrentWindowDialogProvider {
 
     func buttonTitle(_ node: AXUIElement, timeout: Float) throws -> String? {
         try string(node, attribute: kAXTitleAttribute as CFString, timeout: timeout)
+    }
+
+    func identifier(_ node: AXUIElement, timeout: Float) throws -> String? {
+        try string(node, attribute: kAXIdentifierAttribute as CFString, timeout: timeout)
     }
 
     func cancelButton(_ node: AXUIElement, timeout: Float) throws -> AXUIElement? {

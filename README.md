@@ -740,22 +740,22 @@ existing maximum one-second termination grace, without requiring AX permission.
 
 When the inspection is incomplete, `dialog list` looks once more, for up to 800 ms, with a share of the time for each window. It prints the dialogs that it saw and the window of each, says that there may be one and that the inspection is incomplete, and still ends with an error. The error names the windows that could not be read whole; `--window-id` looks at one of them only. Without a scope, the text of several dialogs, or of a window that may be a page, is not shown. Nothing can be pressed until an inspection is complete.
 
-Some panels are drawn by macOS and not by Safari, and nothing in them can be read. Of such a sheet `dialog list` says that it may be the panel that saves a file. Answer it in Safari yourself: safari-browser does not press or type there.
+The panels that choose a file, save one or print are drawn by macOS and not by Safari. `dialog list` shows their text and buttons, and leaves out your folders and files. What is selected, the name, the folder and the printer are not read, so `dialog dismiss` presses only the button that cancels them; press "Upload", "Save" or "Print" yourself. Sometimes nothing in such a sheet can be read: `dialog list` then says that it may be the panel that saves a file.
 
 Dialog messages include Safari’s read-only alert body as well as its source heading. Editable prompt fields are excluded; unreadable or incomplete AX details can still limit the message. Text output escapes control characters and marks truncation.
 
 ```bash
 safari-browser dialog list                     # show the dialog's text and buttons
 safari-browser dialog dismiss --button "取消"   # press the button you named
-safari-browser dialog dismiss --cancel         # press the button that the dialog names as cancelling it
+safari-browser dialog dismiss --cancel         # press the button that cancels the dialog
 safari-browser dialog list --window-id 2838    # look at one window only
 safari-browser dialog dismiss --window-id 2838 --button "取消"
 safari-browser dialog list --profile Work      # look at the windows of one profile only
 ```
 
-`--cancel` is for a panel that shows no buttons but still says which one cancels
-it, as the panel that prints does. When the dialog names none, nothing is
-pressed. Cancelling can use up a download that a site offers only once, so a
+`--cancel` presses the button that the dialog names as cancelling it, also when
+it shows no buttons, and in a panel that chooses or saves a file the one that
+macOS marks as such. When there is none, nothing is pressed. Cancelling can use up a download that a site offers only once, so a
 script asks the person first. There is no option that presses the default button.
 
 `--window-id` takes Safari's stable window ID, which the warning below and
@@ -912,7 +912,7 @@ runs script in that document — and it may be on a Space you are not looking at
 so `dialog list` is often the fastest way to find out why a command hung.
 
 Dismissal deliberately makes you name the button, or say `--cancel` for the one
-that the dialog itself names as cancelling it, and there is no
+that cancels it, and there is no
 press-the-default shortcut: clicking an unread dialog can confirm an action you
 never saw. The dialog's full text is printed before the press so your log records
 what was dismissed. A title that matches nothing presses nothing and lists the
@@ -1472,6 +1472,11 @@ something else behind the `#` of its address until the file dialog of
 `--first-match` or `--url-regex`, the whole address has to stay. Two tabs
 with the same address cannot be told apart, nor, where that part may
 change, two that differ only there.
+
+A dialog in the window can keep a tab open: Safari takes the close and
+carries it out when the dialog is answered. `close` then fails after
+about a second (#595). Look at the window with `dialog list`, and do not
+repeat the close.
 
 `screenshot` deliberately does **not** tab-switch — it observes without
 interfering. A `--url` that resolves to a background tab is refused,

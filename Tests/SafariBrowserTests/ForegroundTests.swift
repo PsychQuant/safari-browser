@@ -509,7 +509,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             ("a page was shown in the other window", [open + ["--profile", "Work"], open + ["--new-tab", "--foreground"], reload + ["--profile", "Work"]], [], "--window-id 202 --tab-in-window 2"),
             ("a tab to its left was closed", [open, ["close", "--url", "own.example/2"], reload], [], "--window-id 101 --tab-in-window 2"),
             ("a tab to its left was closed, and its old place is shown", [open, ["close", "--url", "own.example/2"], reload], [1, 1, 3], "--window-id 101 --tab-in-window 2"),
-            ("it was closed", [open, ["close", "--url", "//n.example"], reload], [], "has been closed"),
+            ("it was closed", [open, ["close", "--url", "//n.example"], reload], [], "has been closed, or its position is no longer known"),
             ("it was closed, and the tab at its place is shown", [open, ["close", "--url", "//n.example"], reload], [1, 1, 3], "has been closed"),
         ]
         // The tab in front has the same position as the one that was opened, in another window.

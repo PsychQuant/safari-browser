@@ -127,6 +127,7 @@ enum DialogPressExecutor {
         guard let button = decide(current.dialog) else { return .refused(current: current.dialog) }
         let element: Node
         switch button {
+        case .at where current.dialog.isPanel: return .refused(current: current.dialog)
         case .at(let index) where current.buttons.indices.contains(index): element = current.buttons[index].element
         case .at: return .indexOutOfRange(buttonCount: current.buttons.count)
         case .cancel:

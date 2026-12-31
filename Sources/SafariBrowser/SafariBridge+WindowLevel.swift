@@ -293,6 +293,9 @@ extension SafariBridge {
     /// without, the window's current tab. It answers where the closed tab was (`TabPlace`), read before it closes.
     ///
     /// No statement makes a tab current: closing a background tab leaves the visible tab alone (#348).
+    ///
+    /// Safari takes the close of a window that has a dialog and carries it out when the dialog is answered (#595). So it is
+    /// asked for a second (two at most, when it stops answering) whether the window has fewer tabs, and `,open` is added to the answer when it has not.
     static func closeTabScript(windowReference ref: String, tab: Int?, guardClause: String?) -> String {
         var lines = [
             "tell application \"Safari\"",
@@ -310,8 +313,25 @@ extension SafariBridge {
         }
         lines += [
             "set _place to (id of \(ref) as text) & \",\" & \(tab.map(String.init) ?? "(index of current tab of \(ref))")",
+            "set _own to id of \(ref)",
+            "set _before to count of tabs of \(ref)",
             tab == nil ? "close current tab of \(ref)" : "close _t",
-            "return _place",
+            // A window without an id cannot be asked about.
+            "if _own is missing value then return _place",
+            "repeat 20 times",
+            "try",
+            // Safari can stop answering altogether. That is said after a second, and not when the script is stopped.
+            "with timeout of 1 second",
+            "if (count of tabs of window id _own) < _before then return _place",
+            "end timeout",
+            // Only these two say that the window is gone. Any other failure says nothing about the tab.
+            "on error number _n",
+            "if _n is -1728 or _n is -1719 then return _place",
+            "if _n is -1712 then exit repeat",
+            "end try",
+            "delay 0.05",
+            "end repeat",
+            "return _place & \",open\"",
             "end tell",
         ]
         return lines.joined(separator: "\n")
@@ -331,7 +351,10 @@ extension SafariBridge {
             tab: resolved.anchorTabIndex,
             guardClause: tabGuardClause(for: resolved, named: named, firstMatch: firstMatch))
         return try await translatingWindowLevelMarkers(target: target, profile: profile) {
-            TabPlace(answer: try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true))
+            let answer = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard answer.hasSuffix(",open") else { return TabPlace(answer: answer) }
+            throw TabStaysOpen(place: TabPlace(answer: String(answer.dropLast(",open".count))))
         }
     }
 

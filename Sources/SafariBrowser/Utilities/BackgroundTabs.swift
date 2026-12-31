@@ -22,7 +22,7 @@ enum PageUse: Sendable {
 enum BackgroundTabs {
     struct Entry: Codable, Equatable, Sendable {
         let window: Int
-        /// nil when `close` closed it.
+        /// nil when `close` closed it, or when it is not known where it is after a close that Safari has not carried out.
         var tab: Int?
         let time: TimeInterval
         /// true after a command chose what the front window shows: the note then counts with `--profile` only.
@@ -86,6 +86,18 @@ enum BackgroundTabs {
         }
     }
 
+    /// This tab can still close (#595), so where the noted tabs from it on will be is not known; without a place that is so for
+    /// all of them. A command without a target then changes nothing until a tab is named.
+    static func unsure(_ place: SafariBridge.TabPlace?) {
+        guard !entries().isEmpty else { return }
+        _ = change { all in
+            all.map { entry in
+                if let place, entry.window != place.window || (entry.tab ?? 0) < place.tab { return entry }
+                return Entry(window: entry.window, tab: nil, time: entry.time, past: entry.past)
+            }
+        }
+    }
+
     /// Reads, changes and writes while no other command does: two that end at the same moment would else lose one of
     /// their notes. A lock that is held for a second is not waited for any longer.
     private static func change(_ new: ([Entry]) -> [Entry]) -> Bool {
@@ -138,13 +150,13 @@ enum BackgroundTabs {
 
 /// #494: a page was opened in the background, and a command that names no tab would act on the one in front.
 struct BackgroundTabNotNamed: LocalizedError, CustomStringConvertible, Equatable {
-    /// nil when it has been closed since.
+    /// nil when it has been closed since, or it is not known where it is (`BackgroundTabs.unsure`).
     let place: SafariBridge.TabPlace?
     let use: PageUse
 
     var message: String {
         let which = place.map { "The page that was opened last is in the background: add `\($0.flags)` (or --url with a part of its address) to use it" }
-            ?? "The page that was opened last has been closed; `safari-browser documents` lists the others"
+            ?? "The page that was opened last has been closed, or its position is no longer known; `safari-browser documents` lists the others"
         return use == .changes
             ? """
             This command names no tab, so it would act on the tab that is in front now, which someone may be using. \
