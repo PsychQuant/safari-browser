@@ -7,7 +7,7 @@ Allow explicit native dialog inspection and dismissal within one Safari window, 
 ## Requirements
 
 ### Requirement: Stable scoped inspection
-Dialog list and dismiss SHALL accept a positive `--window-id`, `--window` and `--profile`, and no option that names a tab. Before they ask Safari for anything they SHALL refuse a `--window-id` or `--window` that is not positive, the two together, and a `--profile` that is empty, blank or holds control characters. `--profile` alone SHALL select the windows of that profile, and with `--window N` the N-th of them. Without `--profile` the preferred profile counts, when there is one (capability `preferred-profile`, #554). The command SHALL look the windows up once and use their IDs from then on: each scan it makes, the one that the press is decided on included, SHALL be confined to these IDs. When no window is found for the options the command SHALL fail, SHALL NOT answer that there is no dialog, SHALL NOT name any other window, page or profile, and SHALL NOT advise an option that it does not have. When it has to ask Safari for the windows (`--window` or `--profile`), it SHALL report a locked or unavailable session first. Paired dismissal expectations SHALL select the window they name, which has to be in the scope of the options; conflicting IDs SHALL fail. The scanner SHALL completely enumerate bounded unique positive window IDs before traversing only the selected windows, and SHALL be incomplete when one of them is not among those it enumerated. Missing, duplicate, unreadable or changed target identity SHALL remain incomplete. It SHALL NOT fall back to another window or a positional index.
+Dialog list and dismiss SHALL accept a positive `--window-id`, `--window` and `--profile`, and no option that names a tab. Before they ask Safari for anything they SHALL refuse a `--window-id` or `--window` that is not positive, the two together, and a `--profile` that is empty, blank or holds control characters. `--profile` alone SHALL select the windows of that profile, and with `--window N` the N-th of them. Without `--profile` the preferred profile counts, when there is one (capability `preferred-profile`, #554). The command SHALL look the windows up once and use their IDs from then on: each scan it makes, the one that the press is decided on included, SHALL be confined to these IDs. One look at all windows is the only exception: it comes after the windows of the scope could not be read, and only ids of windows are taken from it ("A dialog that is a window of its own"). When no window is found for the options the command SHALL fail, SHALL NOT answer that there is no dialog, SHALL NOT name any other window, page or profile, and SHALL NOT advise an option that it does not have. When it has to ask Safari for the windows (`--window` or `--profile`), it SHALL report a locked or unavailable session first. Paired dismissal expectations SHALL select the window they name, which has to be in the scope of the options; conflicting IDs SHALL fail. The scanner SHALL completely enumerate bounded unique positive window IDs before traversing only the selected windows, and SHALL be incomplete when one of them is not among those it enumerated. Missing, duplicate, unreadable or changed target identity SHALL remain incomplete. It SHALL NOT fall back to another window or a positional index.
 
 #### Scenario: Unrelated window traversal fails
 - **WHEN** window 42 has a complete native confirm and window 99 has unreadable descendants or an unrelated AXDialog
@@ -35,7 +35,7 @@ Dialog list and dismiss SHALL accept a positive `--window-id`, `--window` and `-
 
 #### Scenario: The command confines the scan
 - **WHEN** window 42 has a complete native confirm, window 99 cannot be read, and a command is given window 42
-- **THEN** each scan that the command makes is confined to window 42
+- **THEN** each scan of the command that a dialog is printed from, or a press is decided on, is confined to window 42
 
 ##### Example: list with and without the option
 
@@ -208,6 +208,7 @@ Each of them says after it that only dialogs that Safari exposes can be found an
 | none | profile Work | "inspection scope: the windows of profile "Work"", and "pressed; no dialog remains" |
 | an incomplete answer | none | "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press." |
 | an incomplete answer | window 42, or profile Work | the scope, and the same line |
+| window 42 is no more in the list of all windows, which could be read whole | window 42 | the scope, and "pressed; the window of the dialog is gone" |
 | a locked or missing session, or no Accessibility any more | profile Work | the scope, and "pressed; could not re-check" with the reason |
 
 Without a dialog, and after an incomplete answer, standard error says that Safari does not expose every dialog.
@@ -231,3 +232,46 @@ Without a dialog, and after an incomplete answer, standard error says that Safar
 | `dialog list --window-id 42` | the scope and "no blocking dialog found", and the note on standard error |
 | `dialog dismiss --button OK` | fails with "no blocking dialog found." and the note |
 | `dialog dismiss --button OK --window-id 42` | fails with "no blocking dialog found in Safari window id 42." and the note |
+
+---
+### Requirement: A dialog that is a window of its own
+
+While a page asks whether to leave it (`beforeunload`), Safari shows the question as a window of its own, and the window of the page cannot be read (#600). When `dialog list` or `dialog dismiss` could not read the windows of its scope, it SHALL look at all windows once more, for this only, and SHALL name on standard error, before the error, each window that is a dialog itself, was read whole and has a button, except those of the scope. This SHALL hold for each read of the command: the first one, the one that the press is decided on, and the one after the press. It SHALL name them by their ids and SHALL NOT show their text: such a dialog can be about a page of another profile. It SHALL say that the window it belongs to is not known, and SHALL press nothing more. A window that was not read whole SHALL NOT be named: a page window can look like a dialog then.
+
+The line SHALL give the command that reads the dialog, and SHALL say that it takes no `--profile`. Safari does not list this window among those of a profile, so when a preferred profile applies, the command SHALL be given without it: `SAFARI_BROWSER_PROFILE= safari-browser dialog list --window-id <id>`. The warning about a script that did not answer SHALL give the same command when the first window that it names is such a dialog. When `dialog list` runs with the preferred profile switched off in this way, each command that it suggests SHALL begin in the same way.
+
+#### Scenario: The question stands in a window of its own
+
+- **WHEN** window 99 cannot be read, and window 77 is a dialog with the text `Leave this page?` and the buttons `Stay` and `Leave`
+
+##### Example: both commands point at it
+
+- **GIVEN** the scope is window 99, or the windows 99 and 88 of a profile, and of 88 only a part can be read
+- **WHEN** `dialog list` runs, or `dialog dismiss --window-id 99 --button Leave`
+- **THEN** standard error names window 77 and the command that reads it, and neither window 88 nor the text of the question
+- **AND** nothing is pressed, and the command fails because its scope could not be read
+
+##### Example: a script that did not answer
+
+- **GIVEN** a script in window 99 did not answer in time
+- **WHEN** the preferred profile is `Work`, or there is none
+- **THEN** the warning ends with `SAFARI_BROWSER_PROFILE= safari-browser dialog list --window-id 77` for the first, and with `safari-browser dialog list --window-id 77` for the second
+
+##### Example: it is answered
+
+- **GIVEN** `dialog dismiss --window-id 77 --button Leave` pressed the button
+- **WHEN** all windows can be read afterwards and 77 is not among them, or not all of them can be read
+- **THEN** it says that the window of the dialog is gone in the first case, and that it could not check again in the second
+- **AND** in the first case, when another window has a dialog then, it names that window by its id
+
+##### Example: it opens before the press
+
+- **GIVEN** `dialog dismiss --window-id 42 --button Continue` found a confirm in window 42
+- **WHEN** the read for the press cannot read window 42, and window 77 is such a dialog
+- **THEN** nothing is pressed, and standard error names window 77
+
+##### Example: the next command
+
+- **GIVEN** `SAFARI_BROWSER_PROFILE= safari-browser dialog list --window-id 77` runs
+- **WHEN** it prints the question
+- **THEN** the command that it suggests begins with `SAFARI_BROWSER_PROFILE= safari-browser dialog dismiss --window-id 77`
