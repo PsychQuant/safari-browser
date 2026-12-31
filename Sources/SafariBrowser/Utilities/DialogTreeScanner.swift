@@ -259,6 +259,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 // The toolbar of a listed window is no dialog, whatever subrole either of them has: it is not asked.
                 let toolbar = depth == 1 && DialogCandidate.isChromeRole(role)
                 let subrole = toolbar ? nil : try reads.subrole(node, timeout: remaining(deadline))
+                if DialogCandidate.isDocument(role: role, subrole: subrole) { continue }
                 var dialog = !toolbar && isDialog(role: role, subrole: subrole)
                 if dialog, depth == 0 {
                     let window = isBrowserWindow(node, reads: reads, deadline: deadline)

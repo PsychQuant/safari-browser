@@ -37,6 +37,12 @@ enum DialogCandidate {
         isChromeRole(role) || chromeBySubrole.contains { $0.role == role && $0.subrole == subrole }
     }
 
+    /// The group in which Safari shows a PDF (macOS 27.4). It stands where the web area of a page does, and what is in it is
+    /// the document (#345).
+    static func isDocument(role: String, subrole: String?) -> Bool {
+        role == "AXGroup" && subrole == "AXPDFPluginSubrole"
+    }
+
     static let tabBar = (role: "AXOpaqueProviderGroup", subrole: "AXOpaqueProviderList")
 
     /// The tab bar and a tab: chrome only with exactly this subrole. One list,

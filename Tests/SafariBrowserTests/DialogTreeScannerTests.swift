@@ -255,6 +255,30 @@ final class DialogTreeScannerTests: XCTestCase {
         XCTAssertTrue(result.isComplete)
         XCTAssertEqual(result.candidates.first?.dialog.message, "Source Body")
     }
+    /// A window of Safari 27.4 whose tab shows a PDF, as it was read from it (#345): there is no web area, and the text of
+    /// the document is as deep as this look goes.
+    private static func pdfWindow(subrole: String? = "AXPDFPluginSubrole") -> Provider {
+        Provider(nodes: [
+            1: Node(role: "AXWindow", subrole: "AXStandardWindow", children: [2, 11], id: 42), 2: Node(role: "AXSplitGroup", children: [3]),
+            3: Node(role: "AXTabGroup", children: [4]), 4: Node(children: [5]), 5: Node(children: [6]),
+            6: Node(subrole: subrole, children: [7]), 7: Node(role: "AXPage", children: [8]), 8: Node(children: [9]), 9: Node(children: [10]),
+            10: Node(role: "AXStaticText", text: "Text of the document"), 11: Node(role: "AXToolbar"),
+        ])
+    }
+    // spectra-scenario: global-dialog-inspection / A tab that shows a PDF / the document is not looked into
+    func testADocumentInATabIsNotLookedInto() {
+        XCTAssertTrue(scan(Self.pdfWindow()).isComplete)
+        XCTAssertTrue(scan(Self.pdfWindow()).candidates.isEmpty)
+        XCTAssertFalse(scan(Self.pdfWindow(subrole: nil)).isComplete)   // the same levels of anything else are native UI
+        // A sheet over the window is found, and what the document calls a dialog is not one.
+        var p = Self.pdfWindow()
+        p.nodes[7]!.subrole = "AXDialog"
+        XCTAssertTrue(scan(p).candidates.isEmpty)
+        p.nodes[1]!.children.append(20)
+        p.nodes[20] = Node(role: "AXSheet", children: [21]); p.nodes[21] = Node(role: "AXButton", title: "OK")
+        XCTAssertTrue(scan(p).isComplete)
+        XCTAssertEqual(scan(p).candidates.map(\.dialog.buttons), [["OK"]])
+    }
     func testAbsentOptionalTextAndUnnamedButtonsDoNotShiftNamedButtonElements() {
         var p = Self.dialog
         p.nodes[3]!.text = nil

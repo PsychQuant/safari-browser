@@ -840,7 +840,7 @@ dialog warning. `2>&1 | tail -1` still selects the last output line; use
 
 The native Accessibility walk uses a stable window ID, never AX array order.
 It stops at the WebArea boundary, so a page's ARIA dialog does not count as a
-native dialog that suspends JavaScript. Failed reads, missing identity,
+native dialog that suspends JavaScript, and at the group in which Safari shows a PDF. Failed reads, missing identity,
 truncated native UI branches, or a busy/timed-out worker produce `unprobed`
 and a warning, not a claim that no dialog exists.
 

@@ -447,6 +447,18 @@ final class BoundedDialogProbeTests: XCTestCase {
         20: Node(role: "AXButton"),
     ]
 
+    // spectra-scenario: blocking-dialog-probe / A window without a dialog / a tab that shows a PDF
+    func testADocumentInATabIsNotLookedInto() {
+        var nodes = Self.safariWindow
+        // The group of the document stands where the scroll area of a page does; its text is further down than the look goes (#345).
+        nodes[6] = Node(subrole: "AXPDFPluginSubrole", children: [30])
+        nodes[30] = Node(role: "AXPage", subrole: "AXDialog", children: [31]); nodes[31] = Node(children: [32]); nodes[32] = Node(children: [33])
+        nodes[33] = Node(role: "AXStaticText")
+        XCTAssertEqual(verdict(nodes: nodes).state, .clear)
+        nodes[30]!.subrole = nil; nodes[6]!.subrole = nil
+        XCTAssertEqual(verdict(nodes: nodes).state, .unprobed)
+    }
+
     // spectra-scenario: blocking-dialog-probe / A window without a dialog / the levels of a plain window
     func testAPlainWindowIsReadWholeAndADialogBesideThePageIsFound() {
         XCTAssertEqual(verdict(nodes: Self.safariWindow).state, .clear, "the dialog in the page is none of Safari")
