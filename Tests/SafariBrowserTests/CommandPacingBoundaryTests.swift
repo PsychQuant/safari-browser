@@ -124,16 +124,16 @@ final class CommandPacingBoundaryTests: XCTestCase, @unchecked Sendable {
     }
 
     func testNativeUploadWorkerDoesNotAddParentCommandPacing() async throws {
-        // Decoding rejects this owned invalid request before identity lookup,
+        // It was not started by this program, so it stops before it reads a request, and before
         // clipboard access, AppleScript construction or any native operation.
-        let worker = try NativeUploadWorkerCommand.parse(["!invalid-base64!", "owned-image"])
+        let worker = try NativeUploadWorkerCommand.parse(["owned-image"])
         for environment in [enabled, ["SAFARI_BROWSER_PACING": "invalid-owned-policy"]] {
             var sleeps = 0
             do {
                 try await CLIExecution.runParsed(worker, environment: environment, sleep: { _ in sleeps += 1 })
-                XCTFail("the worker must reject its invalid request")
+                XCTFail("the worker must reject this parent")
             } catch {
-                XCTAssertTrue(SafariBrowser.message(for: error).contains("Invalid native upload request encoding or size"))
+                XCTAssertTrue(SafariBrowser.message(for: error).contains("requires its matching parent executable"))
                 XCTAssertFalse(SafariBrowser.message(for: error).contains("SAFARI_BROWSER_PACING"))
             }
             XCTAssertEqual(sleeps, 0, "the parent upload command owns pacing, not its internal worker")
