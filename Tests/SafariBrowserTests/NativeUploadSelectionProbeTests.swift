@@ -228,7 +228,7 @@ final class NativeUploadSelectionProbeTests: XCTestCase {
                      URL(fileURLWithPath: "/var/tmp"), URL(fileURLWithPath: "/private/var/tmp"),
                      FileManager.default.temporaryDirectory,
                      URL(fileURLWithPath: try filesystemRealPath(FileManager.default.temporaryDirectory))]
-        let board = NSPasteboard.withUniqueName()
+        let board = UploadTestBoards.make()
         defer { board.releaseGlobally() }
         for root in roots {
             let name = "native-path-oracle-" + UUID().uuidString
@@ -278,7 +278,7 @@ final class NativeUploadSelectionProbeTests: XCTestCase {
         try Data("original".utf8).write(to: original)
         try Data("different".utf8).write(to: other)
         let initialOracle = try filesystemRealPath(original)
-        let board = NSPasteboard.withUniqueName()
+        let board = UploadTestBoards.make()
         defer { board.releaseGlobally() }
         let uploaded = try await NativeUploadRun.of(file: original, board: board)
         let captured = try XCTUnwrap(uploaded.requests.first).path

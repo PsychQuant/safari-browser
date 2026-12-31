@@ -411,11 +411,11 @@ struct UploadCommand: AsyncParsableCommand {
     struct FileDialog: Sendable {
         let prepare: @Sendable () async throws -> Void
         let run: @Sendable (NativeUploadRequest) async throws -> Void
-        let pasteboard: @Sendable @MainActor () -> NSPasteboard
+        let pasteboard: @Sendable @MainActor () -> any UploadPasteboard
 
         static func standard(inATest: Bool) -> FileDialog {
             guard inATest else {
-                return FileDialog(prepare: { try await SafariBridge.ensureSystemEventsLive() }, run: { try await NativeUploadRunner.run($0) }, pasteboard: { .general })
+                return FileDialog(prepare: { try await SafariBridge.ensureSystemEventsLive() }, run: { try await NativeUploadRunner.run($0) }, pasteboard: { NSPasteboard.general })
             }
             return FileDialog(prepare: {}, run: { _ in throw SafariBridge.FileDialogInATest() },
                               pasteboard: { NSPasteboard(name: .init("safari-browser-test-\(ProcessInfo.processInfo.processIdentifier)")) })

@@ -12,6 +12,8 @@ final class NativeUploadRun: @unchecked Sendable {
 
     static let board = NSPasteboard.Name("safari-browser-native-upload-tests-\(ProcessInfo.processInfo.processIdentifier)")
 
+    @MainActor static let sharedBoard = UploadTestBoards.make(name: board)
+
     static func plan(windowID: Int = 8128, tab: Int? = nil, constraint: NativeUploadTargetConstraint? = nil) -> UploadCommand.NativeUploadPlan {
         .init(window: .id(windowID), windowID: windowID, jsTarget: .windowID(windowID), stepChecks: nil,
               missTarget: .windowID(windowID), profile: nil, tab: tab, constraint: constraint)
@@ -28,18 +30,18 @@ final class NativeUploadRun: @unchecked Sendable {
 
     /// For a run of the whole command: the worker is `run`, and the clipboard is the private one.
     static func dialog(_ run: @escaping @Sendable (NativeUploadRequest) async throws -> Void) -> UploadCommand.FileDialog {
-        .init(prepare: {}, run: run, pasteboard: { NSPasteboard(name: Self.board) })
+        .init(prepare: {}, run: run, pasteboard: { Self.sharedBoard })
     }
 
     @MainActor
-    static func of(_ command: UploadCommand, _ plan: UploadCommand.NativeUploadPlan, file: URL? = nil, board: NSPasteboard? = nil,
+    static func of(_ command: UploadCommand, _ plan: UploadCommand.NativeUploadPlan, file: URL? = nil, board: (any UploadTestPasteboard)? = nil,
                    prepare: @MainActor () async throws -> Void = {}, warned: @MainActor (String) -> Void = { _ in },
                    worker: @MainActor (NativeUploadRequest) async throws -> Void = { _ in }) async -> NativeUploadRun {
         let run = NativeUploadRun()
         do {
             let given = try file ?? Self.file()
             defer { if file == nil { try? FileManager.default.removeItem(at: given.deletingLastPathComponent()) } }
-            let turn = try FileURLClipboard.reserve(board ?? NSPasteboard(name: Self.board))
+            let turn = try FileURLClipboard.reserve(board ?? Self.sharedBoard)
             defer { turn.release() }
             // After a timeout the windows are looked at. A test that says nothing of them gets none, and not the real ones (#544).
             let context = DaemonRequestContext.current ?? DaemonRequestContext(probe: { _ in .clear }, environment: [:])
@@ -60,7 +62,7 @@ final class NativeUploadRun: @unchecked Sendable {
 
     /// The same for one field, without a command line.
     @MainActor
-    static func of(_ selector: String = "#file", timeout: Double = 4, file: URL, board: NSPasteboard, plan: UploadCommand.NativeUploadPlan = plan(),
+    static func of(_ selector: String = "#file", timeout: Double = 4, file: URL, board: any UploadTestPasteboard, plan: UploadCommand.NativeUploadPlan = plan(),
                    prepare: @MainActor () async throws -> Void = {}, warned: @MainActor (String) -> Void = { _ in },
                    worker: @MainActor (NativeUploadRequest) async throws -> Void = { _ in }) async throws -> NativeUploadRun {
         await of(try UploadCommand.parse(["--native", selector, file.path, "--timeout", String(timeout)]), plan,

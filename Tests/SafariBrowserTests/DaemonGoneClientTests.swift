@@ -124,7 +124,9 @@ final class DaemonGoneClientTests: XCTestCase {
                 return client
             }
             // None of these scripts names Safari. The first one holds the main thread.
-            let first = try send("delay 1.5\nreturn 1", id: 1)
+            // AppleScript delay can fail immediately with -600 outside a GUI login.
+            // Block the same script for the full interval, even on a background runner.
+            let first = try send("do shell script \"/bin/sleep 1.5\"\nreturn 1", id: 1)
             defer { close(first) }
             try await Task.sleep(for: .milliseconds(300))
             let second = try send("do shell script \"touch \(mark.path)\"", id: 2)
@@ -188,7 +190,7 @@ final class DaemonGoneClientTests: XCTestCase {
                 try TestUnixSocket.writeLine(fd: client, line: #"{"method":"applescript.execute","params":\#(text),"requestId":\#(id)}"#)
                 return client
             }
-            let first = try send(["source": "delay 1.5\nreturn 1"], id: 1)
+            let first = try send(["source": "do shell script \"/bin/sleep 1.5\"\nreturn 1"], id: 1)
             defer { close(first) }
             try await Task.sleep(for: .milliseconds(300))
             let second = try send(["source": "do shell script \"touch \(mark.path)\"", "cleanup": true], id: 2)
@@ -321,7 +323,7 @@ final class DaemonGoneClientTests: XCTestCase {
             await server.register("fixture.step") { _ in
                 entered.fulfill()
                 do {
-                    let first = try await cache.execute(source: "delay 1\nreturn 5")
+                    let first = try await cache.execute(source: "do shell script \"/bin/sleep 1\"\nreturn 5")
                     finished.set("first \(first.int32Value)")
                     _ = try await cache.execute(source: "do shell script \"touch \(mark.path)\"")
                     finished.set("both")
