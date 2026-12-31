@@ -14,7 +14,7 @@ enum NativePanel: String {
     /// A panel that chooses or saves a file does not name the button that cancels it; the button has this identifier.
     static let cancelButton = "CancelButton"
 
-    /// How many levels below such a panel its own text is. Further down it can be the name of a file.
+    /// How many levels below such a panel its own text is. Further down it, or the title of a button, can be the name of a file.
     static let textDepth = 2
 
     /// What of a panel is in no answer of safari-browser. So it presses only the button that cancels one.
@@ -33,6 +33,12 @@ enum NativePanel: String {
         }
         return sheets.isEmpty ? nodes : nodes.filter(sheets.contains) + nodes.filter { !sheets.contains($0) }
     }
+}
+
+/// The button that cancels a panel could not be read. Any other is refused, so there is nothing to press.
+struct PanelCancelUnknown: LocalizedError, Equatable {
+    static let note = "The button that cancels this panel could not be read, and safari-browser presses no other in it. The person at the Mac has to answer it."
+    var errorDescription: String? { "Nothing was pressed. " + Self.note }
 }
 
 /// A button of a panel that would choose, save or print something, and nothing was pressed.

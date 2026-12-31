@@ -308,8 +308,12 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         // A read that does not answer may not use up the time of the rest.
         func brief() throws -> Float { min(try remaining(deadline) / 4, 0.1) }
         // When this is not known, the dialog can be a panel whose button nobody may press, so the look is not complete.
-        var panel: NativePanel?
-        do { panel = try reads.provider.identifier(element, timeout: brief()).flatMap(NativePanel.init(rawValue:)) } catch { complete = false }
+        // Until it is known, it is read as one that has the person's files in it: what is seen is shown all the same.
+        var panel: NativePanel?, hasLists = true
+        do {
+            panel = try reads.provider.identifier(element, timeout: brief()).flatMap(NativePanel.init(rawValue:))
+            hasLists = panel?.hasLists == true
+        } catch { complete = false }
         while !pending.isEmpty && inspected < max(0, maxDetailNodes) {
             let (node, depth) = pending.removeLast()
             inspected += 1
@@ -325,7 +329,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 // of what may be its toolbar goes into the candidate. A toolbar or a tab bar can still turn up among the
                 // children that were not judged: beyond `maxNodes`, or after the time for judging had ended.
                 let role = try reads.role(node, timeout: remaining(deadline))
-                if role == "AXWebArea" || (panel?.hasLists == true && NativePanel.lists.contains(role)) { continue }
+                if role == "AXWebArea" || (hasLists && NativePanel.lists.contains(role)) { continue }
                 if isWindow, depth == 1, DialogCandidate.isChromeRole(role) {
                     (complete, browser) = (false, true)
                     continue
@@ -348,13 +352,13 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                             dialog: .init(message: "", buttons: []), buttons: []))
                     continue
                 }
-                let isDeep = panel?.hasLists == true && depth > NativePanel.textDepth
+                let isDeep = hasLists && depth > NativePanel.textDepth
                 let message = isDeep ? nil : try DialogMessageText.read(
                     node, role: role, provider: reads.provider, remainingTimeout: { try remaining(deadline) })
                 if let message, !message.isEmpty { messages.append(message) }
                 // A text area without a text of its own is one to write in (`DialogMessageText`).
                 if message == nil, ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) { hasField = true }
-                if role == "AXButton",
+                if role == "AXButton", !isDeep,
                     let title = try reads.provider.buttonTitle(node, timeout: remaining(deadline)), !title.isEmpty
                 {
                     buttons.append((node, title))

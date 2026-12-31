@@ -1459,6 +1459,11 @@ something else behind the `#` of its address until the file dialog of
 with the same address cannot be told apart, nor, where that part may
 change, two that differ only there.
 
+A dialog in the window can keep a tab open: Safari takes the close and
+carries it out when the dialog is answered. `close` then fails after
+about a second (#595). Look at the window with `dialog list`, and do not
+repeat the close.
+
 `screenshot` deliberately does **not** tab-switch — it observes without
 interfering. A `--url` that resolves to a background tab is refused,
 because a window screenshot shows only the tab that is visible. Switch

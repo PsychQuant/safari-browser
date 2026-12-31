@@ -295,7 +295,7 @@ extension SafariBridge {
     /// No statement makes a tab current: closing a background tab leaves the visible tab alone (#348).
     ///
     /// Safari takes the close of a window that has a dialog and carries it out when the dialog is answered (#595). So it is
-    /// asked for a second whether the window has fewer tabs, and `,open` is added to the answer when it has not.
+    /// asked for a second (two at most, when it stops answering) whether the window has fewer tabs, and `,open` is added to the answer when it has not.
     static func closeTabScript(windowReference ref: String, tab: Int?, guardClause: String?) -> String {
         var lines = [
             "tell application \"Safari\"",
@@ -320,10 +320,14 @@ extension SafariBridge {
             "if _own is missing value then return _place",
             "repeat 20 times",
             "try",
+            // Safari can stop answering altogether. That is said after a second, and not when the script is stopped.
+            "with timeout of 1 second",
             "if (count of tabs of window id _own) < _before then return _place",
+            "end timeout",
             // Only these two say that the window is gone. Any other failure says nothing about the tab.
             "on error number _n",
             "if _n is -1728 or _n is -1719 then return _place",
+            "if _n is -1712 then exit repeat",
             "end try",
             "delay 0.05",
             "end repeat",

@@ -177,9 +177,8 @@ final class BoundedDialogProbe: @unchecked Sendable {
             let (node, depth) = pending[next]
             next += 1
             // A confirmed dialog remains present if optional details fail.
-            // What a node is that does not say it is not known, so what is below it is not read as the dialog's.
-            guard let role = try? provider.role(node, timeout: budget.remaining()) else { continue }
-            do {
+            let isDeep = hasLists && depth > NativePanel.textDepth
+            if let role = try? provider.role(node, timeout: budget.remaining()) {
                 if role == "AXWebArea" || (hasLists && NativePanel.lists.contains(role)) { continue }
                 // Chrome below the match is not part of the dialog (#328). A tab
                 // bar or tab whose subrole cannot be read is left out too: its
@@ -191,14 +190,16 @@ final class BoundedDialogProbe: @unchecked Sendable {
                     do { subrole = try provider.subrole(node, timeout: budget.remaining()) } catch { continue }
                     if DialogCandidate.isWindowChrome(role: role, subrole: subrole) { continue }
                 }
-                if !hasLists || depth <= NativePanel.textDepth, let text = try? DialogMessageText.read(
+                if !isDeep, let text = try? DialogMessageText.read(
                     node, role: role, provider: provider, remainingTimeout: budget.remaining), !text.isEmpty {
                     messages.append(text)
                 }
-                if role == "AXButton",
+                if role == "AXButton", !isDeep,
                    let title = try? provider.buttonTitle(node, timeout: budget.remaining()), !title.isEmpty {
                     buttons.append(title)
                 }
+            } else if hasLists {
+                continue // it may be a list of the person's files
             }
             if depth < maxDetailDepth,
                let children = try? provider.children(node, timeout: budget.remaining()) {

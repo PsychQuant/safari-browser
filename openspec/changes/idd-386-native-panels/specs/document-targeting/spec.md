@@ -2,7 +2,7 @@
 
 ### Requirement: A tab that stays open after close
 
-Safari takes the close of a tab whose window has a dialog, and carries it out when the dialog is answered. So `close` SHALL ask Safari, in the same script and for one second at most, whether the window, named by its id, has fewer tabs than before. When it has, or when Safari answers that there is no such window (-1728 or -1719), the command succeeds as before; so it does for a window without an id, which cannot be asked about. When it has not, or when Safari gives no answer or another error, the command SHALL fail: the error SHALL name the tab and the window, SHALL say that it is not known whether the tab was closed, that a dialog can keep it and that it can close later, and SHALL name `dialog list --window-id` with the id of the window (#595). The tab SHALL NOT be closed a second time. The noted position of a tab that was opened behind (non-interference, "What the person is looking at stays") SHALL count as not known from then on when it is that tab or one behind it in the window, so that a command without a target changes nothing until a tab is named.
+Safari takes the close of a tab whose window has a dialog, and carries it out when the dialog is answered. So `close` SHALL ask Safari, in the same script and for one second at most, whether the window, named by its id, has fewer tabs than before. When it has, or when Safari answers that there is no such window (-1728 or -1719), the command succeeds as before; so it does for a window without an id, which cannot be asked about. When it has not, or when Safari gives no answer or another error, the command SHALL fail: the error SHALL name the tab and the window, SHALL say that it is not known whether the tab was closed, that a dialog can keep it and that it can close later, and SHALL name `dialog list --window-id` with the id of the window (#595). The tab SHALL NOT be closed a second time. The number of tabs is all that is asked, so a tab that the person closes in the same window within that second counts as the one; Safari gives a tab no identity to ask for. The noted position of a tab that was opened behind (non-interference, "What the person is looking at stays") SHALL count as not known from then on when it is that tab or one behind it in the window, so that a command without a target changes nothing until a tab is named.
 
 #### Scenario: A dialog keeps the tab
 
@@ -28,7 +28,8 @@ Safari takes the close of a tab whose window has a dialog, and carries it out wh
 | 2 | 1 tab | yes |
 | 2 | 2 or 3 tabs, for one second | not known |
 | 2 | error -1728 or -1719 | yes |
-| 2 | error -1712 or -609, for one second | not known |
+| 2 | no answer for one second (error -1712), after which it is not asked again | not known |
+| 2 | error -609, for one second | not known |
 | 2, in a window without an id | it is not asked | yes |
 
 ##### Example: the tab that was opened behind

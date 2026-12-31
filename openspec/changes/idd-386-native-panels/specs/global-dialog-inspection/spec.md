@@ -4,13 +4,13 @@
 
 A dialog with the identifier `open-panel`, `save-panel` or `PDPrintPanel`, a closed list, is a panel that macOS draws for Safari: it chooses a file, saves one, or prints (#386). That holds for a sheet and for a window of its own.
 
-A panel that chooses or saves a file SHALL be read without the lists in it: a node with the role `AXOutline`, `AXTable`, `AXBrowser`, `AXList` or `AXGrid`, a closed list, SHALL NOT be entered, and leaving it out SHALL NOT make the look incomplete. Of its text only what is at most two levels below the panel SHALL be read. So the names of folders and files SHALL be in no message, neither that of `dialog list` and `dialog dismiss` nor the warning of another command. A list in any other dialog SHALL be read as before, because it can be what the dialog asks about. When the identifier of a dialog cannot be read, the look SHALL be incomplete, and the warning of another command SHALL be as for such a panel.
+A panel that chooses or saves a file SHALL be read without the lists in it: a node with the role `AXOutline`, `AXTable`, `AXBrowser`, `AXList` or `AXGrid`, a closed list, SHALL NOT be entered, and leaving it out SHALL NOT make the look incomplete. Of its text and buttons only what is at most two levels below the panel SHALL be read. So the names of folders and files SHALL be in no message, neither that of `dialog list` and `dialog dismiss` nor the warning of another command. A list in any other dialog SHALL be read as before, because it can be what the dialog asks about. When the identifier of a dialog cannot be read, the look SHALL be incomplete, and what was seen of it, in the listing as in the warning of another command, SHALL be as for such a panel.
 
-Of a panel only the button that cancels it SHALL be pressed, whether it was asked for by `--cancel` or by its title, and only when the panel at the press is the same one as before and not only one with the same words. For any other button nothing SHALL be pressed, and the error SHALL say that safari-browser does not see which file is selected, the name, the folder and the printer, and that the person has to press it. The listing of a panel SHALL say the same, and SHALL name `--cancel` alone.
+Of a panel only the button that cancels it SHALL be pressed, whether it was asked for by `--cancel` or by its title, and only when the panel at the press is the same one as before and not only one with the same words. For any other button nothing SHALL be pressed, and the error SHALL say that safari-browser does not see which file is selected, the name, the folder and the printer, and that the person has to press it. The listing of a panel SHALL say the same and that what is behind the panel was not looked at, and SHALL name `--cancel` alone. When the button that cancels it is not known, the listing and the error SHALL say that the person has to answer it, and SHALL name neither option; a panel in which nothing can be read keeps the note of the requirement "A panel that cannot be read".
 
 The sheets of a window SHALL be looked at before its other children, by the scanner and by the look of each command, because a page that waits for the answer to a sheet may not answer itself. At most a quarter of the time SHALL go to finding them. What was read of the sheet is then reported also when the time ends in the page; the look stays incomplete, and nothing is pressed.
 
-When one of the three panels is a sheet of the window and was read whole, the scanner SHALL NOT ask anything below the other children of the window: the panel has to be answered before what is behind it, and while Safari prints the page does not answer at all. The children of the window themselves SHALL still be looked at, so that a second sheet is found, and one of them that does not say its role SHALL leave the look incomplete. This holds for no other sheet, and for no panel that was read in part.
+When one of the three panels is a sheet of the window and was read whole, the scanner SHALL NOT ask anything below the other children of the window: the panel has to be answered before what is behind it, and while Safari prints the page does not answer at all. The children of the window themselves SHALL still be looked at, so that a second sheet is found, and one of them that does not say its role SHALL leave the look incomplete. This holds for no other sheet, and for no panel that was read in part. A dialog further down in the window is then not found until the panel is answered; the look after the press finds it.
 
 #### Scenario: A panel that chooses a file
 
@@ -23,6 +23,18 @@ When one of the three panels is a sheet of the window and was read whole, the sc
 - **WHEN** the scanner runs
 - **THEN** the answer is one dialog with that text and the buttons "取消" and "上傳", and it is complete, whichever of the five roles the lists have
 - **AND** in a dialog with another identifier, or with none, the same lists are read, so the look is incomplete, and with a short list it has the text and the button of the list
+
+##### Example: one that may be a panel
+
+- **GIVEN** the same panel, with a button "Thesis of mine" three levels below it, and an identifier that can or cannot be read
+- **WHEN** `dialog list --window-id 42` prints what it saw
+- **THEN** it has that text and the buttons "取消" and "上傳", and no name of a folder or a file, in both cases
+
+##### Example: any other dialog in the warning
+
+- **GIVEN** a sheet that is no panel, with a group that does not say its role, and in it "Sure?" and "OK"
+- **WHEN** another command looks for a dialog
+- **THEN** its warning has "Sure?" and "OK"
 
 ##### Example: the warning of a command
 
@@ -45,6 +57,12 @@ When one of the three panels is a sheet of the window and was read whole, the sc
 | chooses a file, and which button cancels is not known | 取消 | nothing is pressed |
 | chooses a file; at the press it is another panel with the same words | 取消 | nothing is pressed |
 
+##### Example: the button that cancels is not known
+
+- **GIVEN** a panel that chooses a file whose button "取消" has no identifier, or a panel that saves a file of which only the frame can be read
+- **WHEN** `dialog list` or `dialog dismiss --cancel` runs, or the button is not known any more at the press
+- **THEN** nothing is pressed, and the text says that the person has to answer it, without `--cancel` and `--button`
+
 ##### Example: a panel that is a window of its own
 
 - **GIVEN** a window that is a dialog and has one of the three identifiers
@@ -66,6 +84,12 @@ When one of the three panels is a sheet of the window and was read whole, the sc
 - **GIVEN** the same window, and a page part in front of the panel or behind it that does not say its role or its subrole
 - **WHEN** the scanner runs
 - **THEN** the look is incomplete, and the panel with its text and its two buttons is among what was seen
+
+##### Example: the time for finding sheets
+
+- **GIVEN** a window with 100 children that do not answer, and 0.8 seconds
+- **WHEN** the sheets are looked for
+- **THEN** each child gets at most a sixteenth of the time, and all of them together a quarter
 
 ##### Example: a panel that is read whole
 

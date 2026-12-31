@@ -3,7 +3,13 @@ import ArgumentParser
 struct CloseCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "close",
-        abstract: "Close a tab: the tab a targeting flag names, or the current tab"
+        abstract: "Close a tab: the tab a targeting flag names, or the current tab",
+        discussion: """
+            A dialog in the window can keep the tab open. Safari then takes the
+            close and carries it out when the dialog is answered. The command
+            fails after about a second and names the window: look at it with
+            `dialog list`, and do not repeat the close.
+            """
     )
 
     /// #26: close accepts the full TargetOptions (`--url`, `--tab`, `--document`, `--window`, …).

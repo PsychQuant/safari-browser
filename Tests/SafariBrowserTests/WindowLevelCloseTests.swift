@@ -158,6 +158,10 @@ final class WindowLevelCloseTests: XCTestCase {
     func testWhatTheCloseScriptTakesForClosed() throws {
         let lines = SafariBridge.closeTabScript(windowReference: "window id 5822", tab: 2, guardClause: nil).components(separatedBy: "\n")
         let start = try XCTUnwrap(lines.firstIndex(of: "if _own is missing value then return _place")), end = try XCTUnwrap(lines.firstIndex(of: "return _place & \",open\""))
+        // Every question has a time of its own, and one that is not answered in it is the last one.
+        let question = try XCTUnwrap(lines.firstIndex { $0.contains("count of tabs of window id _own") })
+        XCTAssertEqual([lines[question - 1], lines[question + 1]], ["with timeout of 1 second", "end timeout"])
+        XCTAssertTrue(lines.contains("if _n is -1712 then exit repeat"))
         // The very lines, with a question of our own in place of the one to Safari.
         let asks = lines[start...end].joined(separator: "\n").replacingOccurrences(of: "(count of tabs of window id _own)", with: "(my asked())").replacingOccurrences(of: "delay 0.05", with: "")
         for (own, answer, closed) in [("1", "return 1", true), ("1", "return 2", false), ("1", "return 3", false), ("1", "error \"gone\" number -1728", true), ("1", "error \"gone\" number -1719", true),

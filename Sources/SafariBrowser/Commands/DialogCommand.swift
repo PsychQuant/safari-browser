@@ -44,9 +44,10 @@ struct DialogListCommand: AsyncParsableCommand {
         let identity = windowID.map { "\n  window: Safari window id \($0)" } ?? ""
         let name = "To dismiss it, name the button:\n  safari-browser dialog dismiss\(target) --button \"<title>\""
         var next = [name]
-        if dialog.isPanel {
-            next = ["Not shown, because it was not read: \(NativePanel.notShown). So only the button that cancels this panel can be pressed, "
-                + "when the person at the Mac wants that (\(cancelRisk)); the person has to press any other.\n  safari-browser dialog dismiss\(target) --cancel"]
+        if dialog.isPanel, !dialog.isEmptySheet {
+            next = ["Not shown, because it was not read: \(NativePanel.notShown), and what is behind this panel. "
+                + (dialog.cancel == nil ? PanelCancelUnknown.note : "So only the button that cancels this panel can be pressed, "
+                + "when the person at the Mac wants that (\(cancelRisk)); the person has to press any other.\n  safari-browser dialog dismiss\(target) --cancel")]
         } else if let cancel = dialog.cancel, !cancel.isListed {
             next = (dialog.buttons.isEmpty ? [] : [name])
                 + ["To cancel it, when the person at the Mac wants that (\(cancelRisk)):\n  safari-browser dialog dismiss\(target) --cancel"]
@@ -348,6 +349,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
         // Nil for `--cancel`: `validate` lets through one of the two only.
         let title = cancel ? nil : button
         if title == nil, dialog.cancel == nil {
+            if dialog.isPanel, !dialog.isEmptySheet { throw PanelCancelUnknown() }
             throw SafariBrowserError.dialogCancelNotFound(available: dialog.buttons, isEmptySheet: dialog.isEmptySheet)
         }
         switch title.map({ DialogDismissCommand.selectButton(titled: $0, from: dialog.buttons) }) {
@@ -433,6 +435,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
                 case .refuseButtonGone(let available):
                     throw SafariBrowserError.dialogButtonNotFound(titled: title ?? "", available: available)
                 case .refuseCancelGone:
+                    if current.isPanel { throw PanelCancelUnknown() }
                     throw SafariBrowserError.dialogCancelNotFound(available: current.buttons, isEmptySheet: false)
                 case .refuseAmbiguous(let title, let count):
                     throw SafariBrowserError.dialogButtonAmbiguous(titled: title, count: count)

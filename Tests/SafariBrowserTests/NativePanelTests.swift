@@ -213,12 +213,75 @@ final class NativePanelTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: global-dialog-inspection / A panel that chooses a file / one that may be a panel
+    func testNoNamesAreShownWhenItIsNotKnownWhetherItIsAPanel() {
+        var unknown = Self.fileChooser(folders: 3, files: 3); unknown.fail = "identifier"
+        // Below the panel's own level, and in none of the lists: the title of a button can be a name as well.
+        unknown.nodes[19]!.children = [31, 34]; unknown.nodes[34] = Node(role: "AXButton", title: "Thesis of mine")
+        var known = unknown; known.fail = nil
+        for provider in [unknown, known] {
+            let seen = observe(provider)
+            XCTAssertEqual(seen.isIncomplete, provider.fail != nil)
+            let text = DialogListCommand.describe(seen: seen.seenDialogs, scope: .window(42))
+            XCTAssertTrue(text.contains("Choose a file to upload") && text.contains("\"取消\", \"上傳\""), text)
+            for name in ["folder", "file 0", "private.pdf", "tag of mine", "退出", "Thesis"] { XCTAssertFalse(text.contains(name), "\(name): \(text)") }
+            let probe = BoundedDialogProbe(provider: { provider })
+            let warned = (0..<50).lazy.compactMap { _ -> SafariBridge.BlockingDialog? in if case .present(let dialog) = probe.check(windowKey: .id(42)) { dialog } else { nil } }.first
+            XCTAssertEqual(warned?.buttons, ["取消", "上傳"])
+        }
+    }
+
+    // spectra-scenario: global-dialog-inspection / A panel that chooses a file / any other dialog in the warning
+    func testAnotherDialogKeepsWhatIsBelowANodeThatDoesNotSayItsRole() {
+        let provider = Provider(nodes: [
+            1: Node(role: "AXWindow", children: [10], id: 42), 10: Node(role: "AXSheet", children: [11]), 11: Node(children: [12, 13]),
+            12: Node(role: "AXStaticText", text: "Sure?"), 13: Node(role: "AXButton", title: "OK"),
+        ], unreadableNodes: [11])
+        let probe = BoundedDialogProbe(provider: { provider })
+        let warned = (0..<50).lazy.compactMap { _ -> SafariBridge.BlockingDialog? in if case .present(let dialog) = probe.check(windowKey: .id(42)) { dialog } else { nil } }.first
+        XCTAssertEqual(warned?.message, "Sure?"); XCTAssertEqual(warned?.buttons, ["OK"])
+    }
+
+    // spectra-scenario: global-dialog-inspection / A button of a panel that does something / the button that cancels is not known
+    func testAPanelWithoutAKnownCancelButtonIsLeftToThePerson() throws {
+        var full = Self.fileChooser(); full.nodes[17]!.identifier = nil
+        var frame = Self.print; frame.nodes[10]!.identifier = "save-panel"; frame.nodes[10]!.children = []; frame.nodes[10]!.cancel = nil
+        let cancel = try DialogDismissCommand.parse(["--cancel", "--window-id", "42"])
+        for (panel, note) in [(full, PanelCancelUnknown.note), (frame, DialogListCommand.emptySheetNote)] {
+            guard case .one(let dialog) = observe(panel).scanResult else { return XCTFail(note) }
+            let text = DialogListCommand.describe(dialog, windowID: 42)
+            XCTAssertTrue(text.hasSuffix(note) && !text.contains("--cancel") && !text.contains("--button"), text)
+            XCTAssertThrowsError(try cancel.execute(in: .window(42), inspect: { _ in observe(panel) }, press: { _, _, _ in XCTFail("pressed"); return .pressed })) {
+                let said = ($0 as? LocalizedError)?.errorDescription ?? ""
+                XCTAssertTrue(said.contains(note) && !said.contains("--button"), said)
+            }
+        }
+        // It was known, and is not any more at the press.
+        XCTAssertThrowsError(try cancel.execute(in: .window(42), inspect: { _ in observe(Self.fileChooser()) }, press: { _, _, decide in
+            guard case .one(let now) = observe(full).scanResult else { return .noDialogFound }
+            XCTAssertNil(decide(now)); return .refused(current: now)
+        })) { XCTAssertEqual($0 as? PanelCancelUnknown, PanelCancelUnknown()) }
+    }
+
+    // spectra-scenario: global-dialog-inspection / A sheet over a page that does not answer / the time for finding sheets
+    func testFindingTheSheetsTakesAQuarterOfTheTimeAtMost() {
+        var asked: [Int] = []
+        let start = DispatchTime.now().uptimeNanoseconds
+        let sorted = NativePanel.sheetsFirst(Array(0..<100), remaining: { 0.8 }) { node, time in
+            asked.append(node); Thread.sleep(forTimeInterval: Double(time)); return node == 1 ? "AXSheet" : nil
+        }
+        // Each gets a sixteenth, 0.05 s, so four of them use up the quarter. The limit leaves room for a busy machine.
+        XCTAssertTrue((1...5).contains(asked.count), "\(asked)")
+        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000, 5)
+        XCTAssertEqual(sorted.count, 100); if asked.count > 1 { XCTAssertEqual(sorted.first, 1) }
+    }
+
     // spectra-scenario: global-dialog-inspection / A button of a panel that does something / what the listing says
     func testTheListingOfAPanelSaysWhatIsNotShown() throws {
         for panel in [Self.fileChooser(), Self.print] {
             guard case .one(let dialog) = observe(panel).scanResult else { return XCTFail() }
             let text = DialogListCommand.describe(dialog, windowID: 42)
-            XCTAssertTrue(text.contains("Not shown, because it was not read: which file is selected, the name, the folder and the printer."), text)
+            XCTAssertTrue(text.contains("Not shown, because it was not read: which file is selected, the name, the folder and the printer, and what is behind this panel."), text)
             XCTAssertTrue(text.hasSuffix("safari-browser dialog dismiss --window-id 42 --cancel") && !text.contains("--button"), text)
         }
     }
