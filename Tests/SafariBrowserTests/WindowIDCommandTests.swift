@@ -143,6 +143,26 @@ final class WindowIDCommandTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(dispatches.allSatisfy { $0.contains("window id 202") && !$0.contains("front window") }, transcript(fake))
     }
 
+    // spectra-scenario: document-targeting / The title is the page's own / each target
+    // spectra-scenario: page-info / Get title by window index
+    // spectra-scenario: page-info / Get title with default target
+    /// #599: Safari puts the profile in front of the name of a window's document. The current tab has the title alone.
+    func testTheTitleIsAskedOfATab() async throws {
+        for (args, reference) in [(["--window-id", "101"], "current tab of window id 101"), (["--window-id", "101", "--profile", "個人"], "current tab of window id 101"),
+                                  (["--window-id", "101", "--tab-in-window", "2"], "tab 2 of window id 101"), (["--url", "own.example/3"], "tab 3 of window id 101"),
+                                  (["--window", "2"], "current tab of window 2"), ([], "current tab of window 1"), (["--profile", "Work"], "current tab of window id 202")] {
+            let fake = TwoProfileFake()
+            try await run(GetTitle.self, args, on: fake)
+            let reads = fake.scripts.filter { $0.contains("get name of") && !$0.contains("windowCount") }
+            XCTAssertEqual(reads.count, 1, "\(args): \(transcript(fake))")
+            XCTAssertTrue(reads.allSatisfy { $0.contains("get name of \(reference)\n") && !$0.contains("document") }, "\(args): \(transcript(fake))")
+        }
+        XCTAssertEqual(SafariBridge.titleReference("document of front window"), "current tab of front window")
+        XCTAssertEqual(SafariBridge.titleReference("document of window 2"), "current tab of window 2")
+        XCTAssertEqual(SafariBridge.titleReference("tab 3 of window id 101"), "tab 3 of window id 101")
+        XCTAssertEqual(SafariBridge.titleReference("document 2"), "document 2")
+    }
+
     /// `tabs` built its own target from `--window` and would have dropped `--window-id`, listing
     /// the front window's tabs instead.
     func testTabsListsTheWindowByIDAndFailsClosedForAMissingID() async throws {

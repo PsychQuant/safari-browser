@@ -7,13 +7,15 @@ enum NativeUploadRunner {
                     warnWriter: (@Sendable (String) -> Void)? = nil) async throws {
         try await PerformanceTrace.spanAsync(.fileDialog) {
             let executable = try program ?? MCPWorkerContext.executableURL().path
-            let arguments = ["__native-upload", try request.encodedArgument(), try MCPWorkerContext.currentImageIdentifier()]
+            // The request has the address of the tab and the path of the file, and other programs can read arguments (#590).
+            let arguments = ["__native-upload", try MCPWorkerContext.currentImageIdentifier()]
+            let input = Data(try request.encoded().utf8)
             let writer = FileDialogDiagnostics.writer(warnWriter)
             do {
-                _ = try await SafariBridge.runShell(executable, arguments, timeout: request.timeout,
+                _ = try await SafariBridge.runProcessWithTimeout(executable, arguments, timeout: request.timeout,
                     stderrWriter: { raw in
                         if let line = FileDialogDiagnostics.trace(raw) { writer(line) }
-                    }, importOwnTiming: true)
+                    }, importOwnTiming: true, input: input)
             } catch SafariBrowserError.subprocessFailed(_, let message) {
                 // Keep the established upload sentinel mapping and original error.
                 throw SafariBrowserError.appleScriptFailed(message)
