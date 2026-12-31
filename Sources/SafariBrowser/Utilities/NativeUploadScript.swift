@@ -594,7 +594,6 @@ enum NativeUploadScript {
                     if lastRound is 5 then
                         -- The time that is over, or a dialog that is gone, is the reason then.
                         my verifyUploadPanel()
-                        my checkUploadDeadline()
                         error "Safari answered too slowly to be sure of the selected file; no confirmation was sent"
                     end if
                 end repeat
