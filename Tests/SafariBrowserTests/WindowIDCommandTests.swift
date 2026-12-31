@@ -144,6 +144,8 @@ final class WindowIDCommandTests: XCTestCase, @unchecked Sendable {
     }
 
     // spectra-scenario: document-targeting / The title is the page's own / each target
+    // spectra-scenario: page-info / Get title by window index
+    // spectra-scenario: page-info / Get title with default target
     /// #599: Safari puts the profile in front of the name of a window's document. The current tab has the title alone.
     func testTheTitleIsAskedOfATab() async throws {
         for (args, reference) in [(["--window-id", "101"], "current tab of window id 101"), (["--window-id", "101", "--profile", "個人"], "current tab of window id 101"),
