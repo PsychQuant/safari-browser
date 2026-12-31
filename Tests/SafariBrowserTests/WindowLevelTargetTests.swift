@@ -50,7 +50,8 @@ final class WindowLevelTargetTests: XCTestCase {
 
     // MARK: cases that keep the position
 
-    /// The close script sent before #353 for the front window, kept here as text so a change to it shows.
+    /// The close script for the front window, kept here as text so a change to it shows. It is the one sent before #353, with
+    /// the question whether the tab is gone (#595).
     private static let closeFrontWindowScript = """
         tell application "Safari"
         if (count of windows) = 0 then
@@ -60,8 +61,22 @@ final class WindowLevelTargetTests: XCTestCase {
         error "window 1 has no tabs — nothing to close"
         end if
         set _place to (id of window 1 as text) & "," & (index of current tab of window 1)
+        set _own to id of window 1
+        set _before to count of tabs of window 1
         close current tab of window 1
-        return _place
+        if _own is missing value then return _place
+        repeat 20 times
+        try
+        with timeout of 1 second
+        if (count of tabs of window id _own) < _before then return _place
+        end timeout
+        on error number _n
+        if _n is -1728 or _n is -1719 then return _place
+        if _n is -1712 then exit repeat
+        end try
+        delay 0.05
+        end repeat
+        return _place & ",open"
         end tell
         """
 
@@ -132,7 +147,7 @@ final class WindowLevelTargetTests: XCTestCase {
         XCTAssertEqual(unread.diagnostics.count, 1, "\(unread.diagnostics)")
         XCTAssertTrue(unread.diagnostics.first?.contains("--window 2 is looked up by its position") == true, "\(unread.diagnostics)")
         XCTAssertTrue(unread.scripts.last?.contains("close current tab of window 2") == true, unread.transcript)
-        XCTAssertFalse(unread.scripts.last?.contains("window id") == true, unread.transcript)
+        XCTAssertFalse(unread.scripts.last?.replacingOccurrences(of: "window id _own", with: "").contains("window id") == true, unread.transcript)
         XCTAssertEqual(unread.closed, [.closed(windowID: 5822, tab: 1, url: "https://work.example/a1")])
 
         // `close --window 5` with three windows: the note, then the miss it gave before.

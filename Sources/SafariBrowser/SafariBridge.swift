@@ -5188,6 +5188,9 @@ enum SafariBridge {
         /// Without a text and without buttons two dialogs are equal, so a press of `cancel` goes by this too. Not part of
         /// equality, because a dialog that Safari puts up anew with the same words may be pressed by name.
         let identity: Identity?
+        /// Whether it is a panel that macOS draws, of which only the button that cancels it may be pressed (#386). Not part of
+        /// equality: who presses goes by `identity` then.
+        let isPanel: Bool
         /// The element itself. A hash would not do: two elements can share one, and it is this that keeps `--cancel` from
         /// another panel. Whoever has this can compare it, which asks Safari nothing, and cannot get at the element: the
         /// elements themselves stay with the worker that read them.
@@ -5198,7 +5201,7 @@ enum SafariBridge {
 
         init(
             message: String, buttons: [String], path: [String] = [], parts: [String] = [], hasField: Bool = false,
-            cancel: Cancel? = nil, isEmptySheet: Bool = false, identity: Identity? = nil
+            cancel: Cancel? = nil, isEmptySheet: Bool = false, identity: Identity? = nil, isPanel: Bool = false
         ) {
             self.message = message
             self.buttons = buttons
@@ -5208,6 +5211,7 @@ enum SafariBridge {
             self.cancel = cancel
             self.isEmptySheet = isEmptySheet
             self.identity = identity
+            self.isPanel = isPanel
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {

@@ -114,12 +114,12 @@ final class ScopedDialogInspectionTests: XCTestCase {
         var p = twoWindows()
         p.nodes[1]!.children.append(10)
         p.nodes[10] = Node(role: "AXSheet")
-        XCTAssertEqual(scan(p).scanResult, .many(messages: ["Source Body", ""]))
+        XCTAssertEqual(scan(p).scanResult, .many(messages: ["", "Source Body"]), "the sheet is in front")
         XCTAssertEqual(DialogPressExecutor.perform(snapshot: scan(p), deadline: .now() + 1,
             session: .init { [:] }, expectedWindowID: 42,
             decide: { _ in XCTFail("two dialogs: nothing may be decided"); return 0 },
             press: { _, _ in XCTFail("two dialogs: nothing may be pressed"); return .pressed }),
-            .ambiguous(messages: ["Source Body", ""]))
+            .ambiguous(messages: ["", "Source Body"]))
         p = twoWindows()
         p.nodes[4]!.subrole = "AXDialog"
         XCTAssertEqual(scan(p).scanResult, .many(messages: ["Source", ""]))

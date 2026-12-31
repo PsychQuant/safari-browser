@@ -59,6 +59,8 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
     private var afterScript: [Int: (inout [Window]) -> Void] = [:]
     /// The anchor read `pinWindowAtStart` makes does not answer.
     var anchorDoesNotAnswer = false
+    /// A dialog in the window: Safari takes a close and does not carry it out (#595).
+    var keepsTabs = false
     /// What a `do JavaScript` returns.
     var javaScriptResult = "OK"
     /// Where each `do JavaScript` ran: the window's id and the tab.
@@ -232,6 +234,7 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 guard let index = try windowIndex(in: text) else { return false }
                 return order[index].tabs.isEmpty
             }
+            if text == "(count of tabs of window id _own) < _before" { return !keepsTabs }
             if text.hasPrefix("(count of tabs of "), let limit = Self.int(after: ") < ", in: text) {
                 guard let index = try window(in: String(text[..<text.range(of: ") < ")!.lowerBound]) + ")") else { return false }
                 return order[index].tabs.count < limit
@@ -264,12 +267,14 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 if text.contains("does not start with") { return !url.hasPrefix(wanted) }
                 throw Failure(message: "a URL check this fake does not know: \(text)")
             }
+            if ["_n is -1728 or _n is -1719", "_n is -1712"].contains(text) { return false } // no question of this fake fails
             if text.hasSuffix(" is missing value") { return false } // this Safari gives every window an id and a name
             // AppleScript would do one or the other; a fake that passes over the condition hides what it is for (#395).
             throw Failure(message: "a condition this fake does not know: \(text)")
         }
 
         func close(window index: Int, tab: Int) {
+            if keepsTabs { return }
             let url = order[index].tabs.remove(at: tab - 1)
             done.append(.closed(windowID: order[index].id, tab: tab, url: url))
             if tab < order[index].current { order[index].current -= 1 }
@@ -295,6 +300,11 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
             if let name = ["uploadPageURL", "pdfPageURL"].first(where: { line == "set \($0) to URL of _t" }) {
                 guard let bound else { throw Failure(message: "URL of _t with no tab bound:\n\(script)") }
                 variables[name] = order[bound.window].tabs[bound.tab - 1]
+                return
+            }
+            if line == "return _place & \",open\"" {
+                let index = order.firstIndex { script.contains("window id \($0.id)") } ?? 0
+                result = "\(order[index].id),\(bound?.tab ?? order[index].current),open"
                 return
             }
             if line == "close _t" {
@@ -375,6 +385,7 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
             }
             if line.hasPrefix("if "), let then = line.range(of: " then ") {
                 if try condition(String(line[line.index(line.startIndex, offsetBy: 3)..<then.lowerBound])) {
+                    if line.hasSuffix(" then return _place") { return result }
                     try execute(String(line[then.upperBound...]))
                 }
                 continue

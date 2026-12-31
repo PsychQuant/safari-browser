@@ -34,6 +34,13 @@ private final class ReadOnce<P: DialogProbeProvider> {
     func role(_ node: P.Node, timeout: @autoclosure () throws -> Float) throws -> String {
         try once(node, in: &roles, timeout: timeout) { try provider.role(node, timeout: $0) }
     }
+    /// The role, when it is known or comes within this short time. That it did not is no answer, so it is not kept.
+    func quickRole(_ node: P.Node, timeout: Float) -> String? {
+        if let answer = roles[node] { return try? answer.get() }
+        guard let role = try? provider.role(node, timeout: timeout) else { return nil }
+        roles[node] = .success(role)
+        return role
+    }
     func subrole(_ node: P.Node, timeout: @autoclosure () throws -> Float) throws -> String? {
         try once(node, in: &subroles, timeout: timeout) { try provider.subrole(node, timeout: $0) }
     }
@@ -231,9 +238,13 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         }
         var pending: [(P.Node, Int)] = [(window, 0)]
         var inspected = 0
+        // A panel over the window, read whole, has to be answered before anything behind it. So the page is not asked then:
+        // while Safari prints, it does not answer (#386). The children of the window still are, for a second sheet.
+        var isBehindPanel = false
         while !pending.isEmpty && inspected < max(0, maxNodes) {
             let (node, depth) = pending.removeLast()
             inspected += 1
+            if isBehindPanel && depth > 1 { continue }
             guard visited.insert(node).inserted else {
                 snapshot.isComplete = false
                 continue
@@ -266,15 +277,19 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                         }
                     }
                     snapshot.isComplete = snapshot.isComplete && detail.complete
+                    if depth == 1, role == "AXSheet", detail.complete, detail.candidate.dialog.isPanel { isBehindPanel = true }
                     continue
                 }
+                if isBehindPanel { continue }
                 let children = try reads.children(node, timeout: remaining(deadline))
                 if depth >= max(0, maxDepth) {
                     if !children.isEmpty { snapshot.isComplete = false }
                 } else {
                     let room = max(0, maxNodes - inspected - pending.count)
                     if children.count > room { snapshot.isComplete = false }
-                    pending.append(contentsOf: children.prefix(room).reversed().map { ($0, depth + 1) })
+                    var next = Array(children.prefix(room))
+                    if depth == 0 { next = NativePanel.sheetsFirst(next, remaining: { try remaining(deadline) }, role: reads.quickRole) }
+                    pending.append(contentsOf: next.reversed().map { ($0, depth + 1) })
                 }
             } catch { snapshot.isComplete = false }
         }
@@ -290,6 +305,15 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         var nested: [CapturedDialog<P.Node>] = []
         var messages: [String] = [], hasField = false
         var buttons: [(element: P.Node, title: String)] = []
+        // A read that does not answer may not use up the time of the rest.
+        func brief() throws -> Float { min(try remaining(deadline) / 4, 0.1) }
+        // When this is not known, the dialog can be a panel whose button nobody may press, so the look is not complete.
+        // Until it is known, it is read as one that has the person's files in it: what is seen is shown all the same.
+        var panel: NativePanel?, hasLists = true
+        do {
+            panel = try reads.provider.identifier(element, timeout: brief()).flatMap(NativePanel.init(rawValue:))
+            hasLists = panel?.hasLists == true
+        } catch { complete = false }
         while !pending.isEmpty && inspected < max(0, maxDetailNodes) {
             let (node, depth) = pending.removeLast()
             inspected += 1
@@ -305,7 +329,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 // of what may be its toolbar goes into the candidate. A toolbar or a tab bar can still turn up among the
                 // children that were not judged: beyond `maxNodes`, or after the time for judging had ended.
                 let role = try reads.role(node, timeout: remaining(deadline))
-                if role == "AXWebArea" { continue }
+                if role == "AXWebArea" || (hasLists && NativePanel.lists.contains(role)) { continue }
                 if isWindow, depth == 1, DialogCandidate.isChromeRole(role) {
                     (complete, browser) = (false, true)
                     continue
@@ -328,12 +352,13 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                             dialog: .init(message: "", buttons: []), buttons: []))
                     continue
                 }
-                let message = try DialogMessageText.read(
+                let isDeep = hasLists && depth > NativePanel.textDepth
+                let message = isDeep ? nil : try DialogMessageText.read(
                     node, role: role, provider: reads.provider, remainingTimeout: { try remaining(deadline) })
                 if let message, !message.isEmpty { messages.append(message) }
                 // A text area without a text of its own is one to write in (`DialogMessageText`).
                 if message == nil, ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) { hasField = true }
-                if role == "AXButton",
+                if role == "AXButton", !isDeep,
                     let title = try reads.provider.buttonTitle(node, timeout: remaining(deadline)), !title.isEmpty
                 {
                     buttons.append((node, title))
@@ -350,14 +375,16 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         }
         if !pending.isEmpty { complete = false }
         // One that cannot be read is as good as none: `--cancel` then has nothing to press, and `--button` does not need it.
-        // So a read that does not answer may not use up the time of the rest.
-        func brief() throws -> Float { min(try remaining(deadline) / 4, 0.1) }
         // That it could not be read is not the same as that there is none, for what is said of an empty sheet.
         var cancel: P.Node?, cancelIsKnown = true
         if !browser {
             do {
                 if let button = try reads.provider.cancelButton(element, timeout: brief()),
                     try reads.provider.role(button, timeout: brief()) == "AXButton" { cancel = button }
+                if cancel == nil, panel?.hasLists == true {
+                    let marked = try buttons.filter { try reads.provider.identifier($0.element, timeout: brief()) == NativePanel.cancelButton }
+                    if marked.count == 1 { cancel = marked[0].element }
+                }
             } catch { cancelIsKnown = false }
         }
         let cancelTitle = cancel.flatMap { try? reads.provider.buttonTitle($0, timeout: brief()) } ?? ""
@@ -368,7 +395,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             buttons: buttons.map(\.title), parts: messages, hasField: hasField,
             cancel: cancel.map { node in .init(title: cancelTitle, isListed: buttons.contains { $0.element == node }) },
             isEmptySheet: isEmpty && (try? reads.role(element, timeout: remaining(deadline))) == "AXSheet",
-            identity: .init(element))
+            identity: .init(element), isPanel: panel != nil)
         return (CapturedDialog(windowID: id, element: element, dialog: dialog, buttons: buttons, cancel: cancel, isWindow: isWindow), nested, complete, browser)
     }
 }
