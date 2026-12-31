@@ -62,10 +62,13 @@ final class WindowLevelTargetTests: XCTestCase {
         end if
         set _own to id of window 1
         set _slot to (index of current tab of window 1)
+        set _before to count of tabs of window 1
+        set _listed to false
+        try
         set _urls to URL of every tab of window 1
-        set _before to count of _urls
-        if _before < _slot then error "The tabs of the window changed. Nothing was closed."
         set _mine to item _slot of _urls
+        set _listed to (count of _urls) is _before
+        end try
         if (id of window 1) is not _own then error "SB_TARGET_CHANGED" number 9001
         if (index of current tab of window 1) is not _slot then error "SB_TARGET_CHANGED" number 9001
         close current tab of window 1

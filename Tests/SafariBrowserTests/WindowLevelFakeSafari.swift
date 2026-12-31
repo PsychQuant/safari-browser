@@ -240,7 +240,6 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 guard let index = try windowIndex(in: text) else { return false }
                 return order[index].tabs.isEmpty
             }
-            if text == "_before < _slot" { return before.count < closeSlot ?? 1 }
             if text == "_own is missing value" { return false }
             if text.hasSuffix(" is not _own"), let index = closeWindow { return try window(in: text) != index }
             if text.hasSuffix(" is not _slot"), let index = closeWindow { return order[index].current != closeSlot }
@@ -310,8 +309,8 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 variables[name] = order[bound.window].tabs[bound.tab - 1]
                 return
             }
-            if line.hasPrefix("set _own to id of ") {
-                closeWindow = try window(in: line)
+            if line.hasPrefix("set _own to ") {
+                closeWindow = try Int(line.dropFirst("set _own to ".count)).flatMap { id in order.firstIndex { $0.id == id } } ?? window(in: line)
                 return
             }
             if line.hasPrefix("set _urls to URL of every tab of "), let index = closeWindow {

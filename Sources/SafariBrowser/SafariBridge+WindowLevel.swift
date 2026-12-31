@@ -303,16 +303,21 @@ extension SafariBridge {
             "if (count of tabs of \(ref)) = 0 then",
             "error \"\(ref) has no tabs — nothing to close\"",
             "end if",
-            "set _own to id of \(ref)",
+            // An id that was given is not asked for: the tab is looked for by it later.
+            "set _own to \(ref.hasPrefix("window id ") ? String(ref.dropFirst("window id ".count)) : "id of \(ref)")",
         ]
         if let tab { lines += [tabGoneCheck(windowReference: ref, tab: tab), "set _t to tab \(tab) of \(ref)"] }
         lines += [
             "set _slot to \(tab.map(String.init) ?? "(index of current tab of \(ref))")",
             // The addresses stay in the script: they are those of other pages of the person too.
+            // A tab that loads can make this fail, or the list shorter. Then the number of tabs alone decides.
+            "set _before to count of tabs of \(ref)",
+            "set _listed to false",
+            "try",
             "set _urls to URL of every tab of \(ref)",
-            "set _before to count of _urls",
-            "if _before < _slot then error \"The tabs of the window changed. Nothing was closed.\"",
             "set _mine to item _slot of _urls",
+            "set _listed to (count of _urls) is _before",
+            "end try",
         ]
         if !ref.hasPrefix("window id ") {
             lines.append("if (id of \(ref)) is not _own then error \"SB_TARGET_CHANGED\" number 9001")
@@ -351,7 +356,7 @@ extension SafariBridge {
         end timeout
         if _left is not _before then set _outcome to ",changed"
         if _left < _before then
-        if _left is 0 then return _place & ",closed"
+        if _left is 0 or not _listed then return _place & ",closed"
         with timeout of 1 second
         try
         set _now to URL of every tab of window id _own

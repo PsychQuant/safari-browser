@@ -144,7 +144,7 @@ final class WindowLevelCloseTests: XCTestCase {
     func testTheCloseScriptAsksWhetherTheTabIsGone() throws {
         for (reference, tab) in [("window id 5822", nil), ("window id 5822", 2), ("window 2", nil), ("front window", 1)] as [(String, Int?)] {
             let script = SafariBridge.closeTabScript(windowReference: reference, tab: tab, guardClause: nil)
-            let own = try XCTUnwrap(script.range(of: "set _own to id of \(reference)")), before = try XCTUnwrap(script.range(of: "set _urls to URL of every tab of \(reference)"))
+            let own = try XCTUnwrap(script.range(of: "set _own to " + (reference == "window id 5822" ? "5822\n" : "id of \(reference)\n"))), before = try XCTUnwrap(script.range(of: "set _urls to URL of every tab of \(reference)"))
             let close = try XCTUnwrap(script.range(of: tab == nil ? "close current tab of" : "close _t")), asks = try XCTUnwrap(script.range(of: "repeat 20 times"))
             XCTAssertTrue(own.lowerBound < close.lowerBound && before.lowerBound < close.lowerBound && close.lowerBound < asks.lowerBound, script)
             let mutations = script.split(separator: "\n").filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("close ") }
@@ -168,7 +168,7 @@ final class WindowLevelCloseTests: XCTestCase {
             .replacingOccurrences(of: "delay 0.05", with: "")
         XCTAssertFalse(asks.contains("window id"))
         XCTAssertEqual(asks.components(separatedBy: "with timeout of 1 second").count, 3)
-        func check(_ count: String, _ urls: String, _ said: String, before: String = #"{"A","B"}"#,
+        func check(_ count: String, _ urls: String, _ said: String, before: String = #"{"A","B"}"#, listed: Bool = true,
                    slot: Int = 2, polls: Int = 1, line: UInt = #line) {
             let source = """
                 property attempts : 0
@@ -184,6 +184,7 @@ final class WindowLevelCloseTests: XCTestCase {
                 set _urls to \(before)
                 set _before to count of _urls
                 set _mine to item \(slot) of _urls
+                set _listed to \(listed)
                 \(asks)
                 end observeClose
                 on run
@@ -211,6 +212,9 @@ final class WindowLevelCloseTests: XCTestCase {
         check("return 1", #"return {"A2"}"#, "closed")
         check("return 2", #"return {"C","A"}"#, "closed", before: #"{"A","B","C"}"#)
         check("return 1", #"return {"A"}"#, "closed", before: #"{"A","B","C"}"#)
+        // The addresses could not be read before: only the number of tabs is left.
+        check("return 1", #"return {"B"}"#, "closed", listed: false)
+        check("return 2", "return {}", "open", listed: false, polls: 20)
         // The last tab, with and without its window.
         check("return 0", "error number -1728", "closed", before: #"{"A"}"#, slot: 1)
         check("return 2", "return {}", "open", polls: 20)
@@ -265,6 +269,19 @@ final class WindowLevelCloseTests: XCTestCase {
         XCTAssertLessThan(out.lowerBound, try XCTUnwrap(script.range(of: "repeat 20 times")).lowerBound)
         XCTAssertNil(try SafariBridge.confirmedClose("unasked\n", windowID: nil, tab: 2))
         XCTAssertThrowsError(try SafariBridge.confirmedClose("unasked", windowID: 5822, tab: 2))
+    }
+
+    /// What is read of the addresses, run on a list in their place.
+    @MainActor
+    func testAnAddressThatCannotBeReadDoesNotStopTheClose() throws {
+        let script = SafariBridge.closeTabScript(windowReference: "window id 5822", tab: 2, guardClause: nil)
+        let start = try XCTUnwrap(script.range(of: "set _listed to false")), end = try XCTUnwrap(script.range(of: "\nclose _t"))
+        for (urls, listed) in [(#"{"A","B"}"#, true), (#"{"A",missing value}"#, true), (#"{"A"}"#, false), (#"{"A","B","C"}"#, false), ("my fails()", false)] {
+            let source = "on fails()\nerror number -1728\nend fails\non run\nset _slot to 2\nset _before to 2\n"
+                + script[start.lowerBound..<end.lowerBound].replacingOccurrences(of: "URL of every tab of window id 5822", with: urls) + "\nreturn _listed\nend run"
+            var problem: NSDictionary?
+            XCTAssertEqual(NSAppleScript(source: source)?.runOfflineFixture(&problem).booleanValue, listed, "\(urls) \(String(describing: problem))")
+        }
     }
 
     /// One of two tabs with the same address, which `--first-match` is for.
