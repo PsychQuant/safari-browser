@@ -205,7 +205,11 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         import os,signal,sys,time,pathlib
         def finish(sig,frame):
             pathlib.Path(sys.argv[1]).write_text('received')
-            time.sleep(.1)
+            # A coalesced sleep can consume the whole 150 ms TERM grace.
+            # Do 100 ms of work on the monotonic clock in this fixture only.
+            until = time.monotonic() + .1
+            while time.monotonic() < until:
+                pass
             pathlib.Path(sys.argv[1]).write_text('completed')
             signal.signal(signal.SIGTERM,signal.SIG_DFL)
             os.kill(os.getpid(),signal.SIGTERM)
@@ -248,13 +252,14 @@ final class MCPProcessRunnerTests: XCTestCase, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: directory) }
         var codes: [String] = []
         repeat {
-            let (result, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in
-                let result = await runWithASlowEnd(timeout: timeout, in: directory, lifecycle: .init()).result
-                return (result, !result.stdout.isEmpty, result.failure)
+            let (run, _) = await runUntilStarted(timeouts: [0.4, 1, 5, mcpStartupBudget]) { timeout in
+                let attempt = await runWithASlowEnd(timeout: timeout, in: directory, lifecycle: .init())
+                return (attempt, !attempt.result.stdout.isEmpty, attempt.result.failure)
             }
+            let result = run.result
             XCTAssertEqual(result.stdout, Data("ready\n".utf8))
             XCTAssertTrue(result.failure?.contains("timed out") == true)
-            codes.append(result.exitCode.map { "\($0)" } ?? "none")
+            codes.append(result.exitCode.map { "\($0)" } ?? "none (\(run.said ?? "no marker"))")
         } while codes.last != "143" && codes.count < 10
         XCTAssertEqual(codes.last, "143", "No run got the status of its worker through: \(codes)")
     }
