@@ -156,7 +156,11 @@ with timeout of 15 seconds
   tell application "System Events" to tell process "Safari" to set remainingAX to count (windows whose name contains "{marker}")
   tell application "Safari"
    set remainingWindow to exists window id {window_id}
-   if remainingWindow then set remainingWindow to ((count tabs of window id {window_id}) is not 0 or visible of window id {window_id})
+   try
+    if remainingWindow then set remainingWindow to ((count tabs of window id {window_id}) is not 0 or visible of window id {window_id})
+   on error number -1728
+    set remainingWindow to false -- it went away between the two questions
+   end try
   end tell
   if not remainingWindow and remainingAX is 0 then return "closed" & linefeed & pageResult
   delay 0.1
