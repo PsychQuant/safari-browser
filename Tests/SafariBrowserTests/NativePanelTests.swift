@@ -186,6 +186,33 @@ final class NativePanelTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: global-dialog-inspection / A sheet over a page that does not answer / a panel that is read whole
+    func testThePageBehindAPanelThatIsReadWholeIsNotAsked() throws {
+        // As Safari has it while it prints: the page is below the split group, does not answer, and the sheet is the last child.
+        func window(_ sheet: Provider) -> Provider {
+            var provider = sheet
+            provider.nodes[1]!.children = [2, 5, 10]
+            provider.nodes[2] = Node(role: "AXSplitGroup", children: [3]); provider.nodes[3] = Node(role: "AXWebArea"); provider.nodes[5] = Node(role: "AXButton", title: "x")
+            provider.slowRoleOf = 3
+            return provider
+        }
+        for panel in [Self.print, Self.fileChooser()] {
+            let seen = DialogTreeScanner<Provider>().scan(provider: window(panel), deadline: .now() + 0.5)
+            XCTAssertTrue(seen.isComplete); XCTAssertEqual(seen.candidates.count, 1); XCTAssertEqual(seen.candidates.first?.dialog.cancel?.title, "取消")
+        }
+        // Any other sheet, and a panel that is not read whole, leave the look as it was: not complete.
+        var other = window(Self.print); other.nodes[10]!.identifier = "something"
+        var partly = window(Self.print); partly.unreadableNodes = [12]
+        // What is in front of the page is looked at all the same: a second sheet, and a child that does not say what it is.
+        var second = window(Self.print); second.nodes[1]!.children = [2, 10, 40]; second.nodes[40] = Node(role: "AXSheet", children: [41]); second.nodes[41] = Node(role: "AXButton", title: "Replace")
+        var child = window(Self.print); child.slowRoleOf = 2
+        for (what, provider, count) in [("another sheet", other, 1), ("a panel in part", partly, 1), ("a child that does not answer", child, 1), ("a second sheet", second, 2)] {
+            let seen = DialogTreeScanner<Provider>().scan(provider: provider, deadline: .now() + 0.5)
+            XCTAssertEqual(seen.candidates.count, count, what)
+            if count == 1 { XCTAssertFalse(seen.isComplete, what) }
+        }
+    }
+
     // spectra-scenario: global-dialog-inspection / A button of a panel that does something / what the listing says
     func testTheListingOfAPanelSaysWhatIsNotShown() throws {
         for panel in [Self.fileChooser(), Self.print] {

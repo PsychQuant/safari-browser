@@ -238,9 +238,13 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         }
         var pending: [(P.Node, Int)] = [(window, 0)]
         var inspected = 0
+        // A panel over the window, read whole, has to be answered before anything behind it. So the page is not asked then:
+        // while Safari prints, it does not answer (#386). The children of the window still are, for a second sheet.
+        var isBehindPanel = false
         while !pending.isEmpty && inspected < max(0, maxNodes) {
             let (node, depth) = pending.removeLast()
             inspected += 1
+            if isBehindPanel && depth > 1 { continue }
             guard visited.insert(node).inserted else {
                 snapshot.isComplete = false
                 continue
@@ -273,8 +277,10 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                         }
                     }
                     snapshot.isComplete = snapshot.isComplete && detail.complete
+                    if depth == 1, role == "AXSheet", detail.complete, detail.candidate.dialog.isPanel { isBehindPanel = true }
                     continue
                 }
+                if isBehindPanel { continue }
                 let children = try reads.children(node, timeout: remaining(deadline))
                 if depth >= max(0, maxDepth) {
                     if !children.isEmpty { snapshot.isComplete = false }

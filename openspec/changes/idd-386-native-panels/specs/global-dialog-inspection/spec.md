@@ -10,6 +10,8 @@ Of a panel only the button that cancels it SHALL be pressed, whether it was aske
 
 The sheets of a window SHALL be looked at before its other children, by the scanner and by the look of each command, because a page that waits for the answer to a sheet may not answer itself. At most a quarter of the time SHALL go to finding them. What was read of the sheet is then reported also when the time ends in the page; the look stays incomplete, and nothing is pressed.
 
+When one of the three panels is a sheet of the window and was read whole, the scanner SHALL NOT ask anything below the other children of the window: the panel has to be answered before what is behind it, and while Safari prints the page does not answer at all. The children of the window themselves SHALL still be looked at, so that a second sheet is found, and one of them that does not say its role SHALL leave the look incomplete. This holds for no other sheet, and for no panel that was read in part.
+
 #### Scenario: A panel that chooses a file
 
 - **WHEN** a window has a panel that chooses a file, with more folders and files than are looked at
@@ -64,6 +66,16 @@ The sheets of a window SHALL be looked at before its other children, by the scan
 - **GIVEN** the same window, and a page part in front of the panel or behind it that does not say its role or its subrole
 - **WHEN** the scanner runs
 - **THEN** the look is incomplete, and the panel with its text and its two buttons is among what was seen
+
+##### Example: a panel that is read whole
+
+| Sheet of the window | Behind it | Look |
+| ------------------- | --------- | ---- |
+| the panel that prints, or the one that chooses a file | a page, below a child of the window, that does not answer | complete, one dialog, and "取消" cancels it |
+| a sheet with another identifier | the same page | incomplete |
+| the panel that prints, of which one node cannot be read | the same page | incomplete |
+| the panel that prints | a child of the window that does not answer | incomplete |
+| the panel that prints, and a second sheet | the same page | two dialogs |
 
 ##### Example: the warning
 

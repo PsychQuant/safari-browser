@@ -7,6 +7,7 @@
 ## What Changes
 
 - The lists in a panel that chooses or saves a file are not entered. Such a panel is read whole, and no name of a folder or a file is printed.
+- When such a panel was read whole, the page behind it is not asked any more. While Safari prints, the page does not answer, and the look ran out of time there.
 - Of these panels and the one that prints only the button that cancels is pressed. They can be read whole now, but not what is selected in them, so any other button is left to the person.
 - The button that cancels a panel that chooses or saves a file is known by its identifier, because these panels do not name it.
 - A sheet is looked at before the page below it.
