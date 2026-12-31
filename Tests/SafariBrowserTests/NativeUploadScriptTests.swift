@@ -263,7 +263,7 @@ final class NativeUploadScriptTests: XCTestCase {
     }
 
     /// What an error says of the dialog and of the page is what was seen last.
-    // spectra-scenario: file-upload / The upload stops with its file dialog open
+    // spectra-scenario: file-upload / The upload stops with its file dialog open / what was seen last
     // spectra-scenario: file-upload / The page changes when it gets the file
     func testAnErrorSaysWhatWasSeenLast() async throws {
         let dialog = NativeUploadScript.dialogMayBeOpen, page = NativeUploadScript.pageMayHaveTheFile
