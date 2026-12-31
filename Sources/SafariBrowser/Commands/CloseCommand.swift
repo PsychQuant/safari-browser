@@ -26,11 +26,11 @@ struct CloseCommand: AsyncParsableCommand {
         let resolved = try await SafariBridge.resolveWindowLevelTarget(
             named: named, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
         do {
-            if let place = try await SafariBridge.closeResolvedTab(resolved, named: named, firstMatch: target.firstMatch, profile: profile) {
-                BackgroundTabs.closed(place)
-            }
+            let place = try await SafariBridge.closeResolvedTab(
+                resolved, named: named, firstMatch: target.firstMatch, profile: profile)
+            BackgroundTabs.closed(place)
         } catch let error as TabStaysOpen {
-            BackgroundTabs.unsure(error.place)
+            BackgroundTabs.unsure(error.positionsMayHaveShifted ? nil : error.place, windowID: error.windowID)
             throw error
         }
     }

@@ -33,7 +33,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             }
             if script.contains("set _id to id of window 2") { return "202\u{1D}1" }
             if script.hasSuffix("to get id of window 1") { return "101" }
-            if script.contains("return _place") { return "\(script.contains("window id 202") || script.contains("of window 2") ? 202 : 101),\(Fake.int(after: "& \",\" & ", in: script) ?? 1)\n" }
+            if script.contains("return _place") { return "\(script.contains("window id 202") || script.contains("of window 2") ? 202 : 101),\(Fake.int(after: "set _slot to ", in: script) ?? 1),closed\n" }
             if let id = Fake.int(after: "get index of window id ", in: script) { return "\((fake.windows.firstIndex { $0.id == id } ?? -1) + 1)" }
             guard script.contains("make new ") else { return reply }
             if fake.windows.isEmpty || (unnamed && !script.contains("make new tab")) { return "0,1\n" } // Safari made it and gives its window no id
@@ -293,7 +293,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                 scripts.all.append(script)
-                return script.contains("set windowCount to count of windows") ? #"{{1, 101, "w", 3, {"https://a.example/", "https://b.example/"}, {"a", "b"}}}"# : "101,1\n"
+                return script.contains("set windowCount to count of windows") ? #"{{1, 101, "w", 3, {"https://a.example/", "https://b.example/"}, {"a", "b"}}}"# : "101,1,closed\n"
             }) { try await CloseCommand.parse(["--window-id", "101", "--tab-in-window", "1"]).run() }
         }
         XCTAssertEqual(scripts.all.filter { $0.contains("set _t to tab 1 of window id 101\n") && $0.contains("\nclose _t\n") }.count, 1, "\(scripts.all)")

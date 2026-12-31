@@ -147,6 +147,10 @@ final class WindowLevelCloseTests: XCTestCase {
             let own = try XCTUnwrap(script.range(of: "set _own to id of \(reference)")), before = try XCTUnwrap(script.range(of: "set _before to count of tabs of \(reference)"))
             let close = try XCTUnwrap(script.range(of: tab == nil ? "close current tab of" : "close _t")), asks = try XCTUnwrap(script.range(of: "repeat 20 times"))
             XCTAssertTrue(own.lowerBound < close.lowerBound && before.lowerBound < close.lowerBound && close.lowerBound < asks.lowerBound, script)
+            let mutations = script.split(separator: "\n").filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("close ") }
+            XCTAssertEqual(mutations.count, 1)
+            XCTAssertTrue(script.contains(SafariBridge.closeObservation))
+            XCTAssertFalse(script.contains("System Events") || script.contains("AXPress") || script.contains("keystroke"))
             // By its id: when the window has closed, another one is at its position.
             XCTAssertFalse(script[asks.lowerBound...].contains(reference), script)
             var problem: NSDictionary?
@@ -155,21 +159,107 @@ final class WindowLevelCloseTests: XCTestCase {
     }
 
     // spectra-scenario: document-targeting / A dialog keeps the tab / what counts as closed
+    @MainActor
     func testWhatTheCloseScriptTakesForClosed() throws {
-        let lines = SafariBridge.closeTabScript(windowReference: "window id 5822", tab: 2, guardClause: nil).components(separatedBy: "\n")
-        let start = try XCTUnwrap(lines.firstIndex(of: "if _own is missing value then return _place")), end = try XCTUnwrap(lines.firstIndex(of: "return _place & \",open\""))
-        // Every question has a time of its own, and one that is not answered in it is the last one.
-        let question = try XCTUnwrap(lines.firstIndex { $0.contains("count of tabs of window id _own") })
-        XCTAssertEqual([lines[question - 1], lines[question + 1]], ["with timeout of 1 second", "end timeout"])
-        XCTAssertTrue(lines.contains("if _n is -1712 then exit repeat"))
-        // The very lines, with a question of our own in place of the one to Safari.
-        let asks = lines[start...end].joined(separator: "\n").replacingOccurrences(of: "(count of tabs of window id _own)", with: "(my asked())").replacingOccurrences(of: "delay 0.05", with: "")
-        for (own, answer, closed) in [("1", "return 1", true), ("1", "return 2", false), ("1", "return 3", false), ("1", "error \"gone\" number -1728", true), ("1", "error \"gone\" number -1719", true),
-                                      ("1", "error \"busy\" number -1712", false), ("1", "error \"no connection\" number -609", false), ("missing value", "error \"never asked\" number -1", true)] {
+        // Exercise the production loop without Safari, real delays or interaction with a panel.
+        let asks = SafariBridge.closeObservation
+            .replacingOccurrences(of: "count of tabs of window id _own", with: "my asked()")
+            .replacingOccurrences(of: "URL of every tab of window id _own", with: "my remainingURLs()")
+            .replacingOccurrences(of: "exists window id _own", with: "my stillExists()")
+            .replacingOccurrences(of: "delay 0.05", with: "")
+        XCTAssertFalse(asks.contains("window id"))
+        XCTAssertEqual(asks.components(separatedBy: "with timeout of 1 second").count, 3)
+        func check(_ count: String, _ urls: String, _ closed: Bool, before: String = #"{"A","B"}"#,
+                   slot: Int = 2, exists: Bool = true, polls: Int = 1, changed: Bool = true, line: UInt = #line) {
+            let source = """
+                property attempts : 0
+                on asked()
+                set attempts to attempts + 1
+                if attempts > \(polls) then error "extra read" number -1728
+                \(count)
+                end asked
+                on remainingURLs()
+                \(urls)
+                end remainingURLs
+                on stillExists()
+                return \(exists)
+                end stillExists
+                on observeClose()
+                set _place to "5822,\(slot)"
+                set _urls to \(before)
+                set _before to count of _urls
+                set _slot to \(slot)
+                \(asks)
+                end observeClose
+                on run
+                set replyText to my observeClose()
+                return replyText & "," & attempts
+                end run
+                """
             var problem: NSDictionary?
-            let script = NSAppleScript(source: "on asked()\n\(answer)\nend asked\non run\nset _place to \"5822,2\"\nset _own to \(own)\nset _before to 2\n\(asks)\nend run")
-            XCTAssertEqual(script?.executeAndReturnError(&problem).stringValue, closed ? "5822,2" : "5822,2,open", "\(own), \(answer): \(String(describing: problem))")
+            let answer = NSAppleScript(source: source)?.executeAndReturnError(&problem).stringValue
+            XCTAssertEqual(answer, "5822,\(slot),\(closed ? "closed" : (changed ? "changed" : "open")),\(polls)",
+                           "\(count), \(urls): \(String(describing: problem))", line: line)
         }
+        check("return 1", #"return {"A"}"#, true)
+        check("return 1", #"return {"B"}"#, false)  // a different tab closed
+        check("return 1", #"return {"a"}"#, false)
+        check("return 1", #"return {"B"}"#, false, before: #"{"B","B"}"#)
+        check("return 1", #"return {"A"}"#, false, before: #"{"A",missing value}"#)
+        check("return 1", "return {}", false)
+        check("return 2", #"return {"A","C"}"#, true, before: #"{"A","B","C"}"#)
+        check("return 2", #"return {"C","A"}"#, false, before: #"{"A","B","C"}"#)
+        check("return 1", #"return {"A"}"#, false, before: #"{"A","B","C"}"#)
+        check("return 1", #"return {"B"}"#, true, slot: 1)
+        check("return 0", "return {}", false, before: #"{"A"}"#, slot: 1, polls: 20)
+        check("return 0", "return {}", true, before: #"{"A"}"#, slot: 1, exists: false)
+        check("return 2", "return {}", false, polls: 20, changed: false)
+        check("return 3", "return {}", false, polls: 20)
+        check("if attempts < 3 then return 2\nreturn 1", #"return {"A"}"#, true, polls: 3)
+        for code in [-1719, -1728, -1712, -609, -1743] {
+            let failure = "error \"read failed\" number \(code)"
+            check(failure, "return {}", code == -1719 || code == -1728, changed: false)
+            check("return 1", failure, false) // a missing tab during a URL read is not a missing window
+        }
+    }
+
+    func testNoUnverifiedReplyBecomesSuccessOrASecondClose() async throws {
+        for reply in ["", "OK", "5822,2", "4711,2,closed", "5822,1,closed", "5822,2,open"] {
+            let fake = Fake()
+            fake.closeReply = reply
+            let error = await fake.run(CloseCommand.self, ["--url", "work.example/a2"])
+            let failure = try XCTUnwrap(error as? TabStaysOpen, reply)
+            XCTAssertNotEqual(CloseCommand.exitCode(for: failure).rawValue, 0)
+            XCTAssertEqual(failure.place, .init(window: 5822, tab: 2))
+            XCTAssertEqual(fake.closed.count, 1)
+            XCTAssertEqual(fake.scripts.count, 2, fake.transcript)
+            XCTAssertFalse(fake.transcript.contains("System Events") || fake.transcript.contains("AXPress"))
+        }
+    }
+
+    func testLostCloseResponsesRemainUnconfirmed() async throws {
+        let failures: [any Error] = [
+            SafariBrowserError.processTimedOut(command: "osascript", seconds: 30),
+            SafariBrowserError.appleScriptFailed("timeout (-1712)"),
+            SafariBrowserError.appleScriptFailed("lost connection (-609)"),
+            DaemonClient.Error.requestOutcomeUnknown("lost response"),
+        ]
+        for failure in failures {
+            let fake = Fake()
+            fake.closeError = failure
+            let error = await fake.run(CloseCommand.self, ["--url", "work.example/a2"])
+            XCTAssertEqual((error as? TabStaysOpen)?.place, .init(window: 5822, tab: 2))
+            XCTAssertEqual(fake.closed.count, 1)
+            XCTAssertEqual(fake.scripts.count, 2)
+        }
+    }
+
+    func testMissingIDStopsBeforeSendingClose() throws {
+        let script = SafariBridge.closeTabScript(windowReference: "window 1", tab: nil, guardClause: nil)
+        let guardID = try XCTUnwrap(script.range(of: "if _own is missing value then error"))
+        let close = try XCTUnwrap(script.range(of: "close current tab"))
+        XCTAssertLessThan(guardID.lowerBound, close.lowerBound)
+        XCTAssertFalse(script.contains("missing value then return _place"))
     }
 
     // spectra-scenario: document-targeting / A dialog keeps the tab / the tab that was opened behind
@@ -185,6 +275,20 @@ final class WindowLevelCloseTests: XCTestCase {
                 BackgroundTabs.unsure(nil)
                 XCTAssertEqual(BackgroundTabs.entries().map(\.tab), [nil, nil], "it is not known which tab it was")
             }
+        }
+    }
+
+    func testAChangedListCanInvalidateAnEarlierNoteOnlyInThatWindow() async {
+        let file = NSTemporaryDirectory() + "sb-tabs-\(UUID().uuidString).json"
+        defer { for path in [file, file + ".lock"] { try? FileManager.default.removeItem(atPath: path) } }
+        await BackgroundTabs.$file.withValue(file) {
+            _ = BackgroundTabs.add(.init(window: 4711, tab: 3))
+            _ = BackgroundTabs.add(.init(window: 5822, tab: 1))
+            let fake = Fake()
+            fake.closeReply = "5822,2,changed"
+            let error = await fake.run(CloseCommand.self, ["--window-id", "5822", "--tab-in-window", "2"])
+            XCTAssertEqual((error as? TabStaysOpen)?.place, .init(window: 5822, tab: 2))
+            XCTAssertEqual(BackgroundTabs.entries().map(\.tab), [3, nil])
         }
     }
 

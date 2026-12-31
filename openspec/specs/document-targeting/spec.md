@@ -2013,7 +2013,11 @@ The ids of the windows SHALL be asked for once, before anything else is sent to 
 ---
 ### Requirement: A tab that stays open after close
 
-Safari takes the close of a tab whose window has a dialog, and carries it out when the dialog is answered. So `close` SHALL ask Safari, in the same script and for one second at most, whether the window, named by its id, has fewer tabs than before. When it has, or when Safari answers that there is no such window (-1728 or -1719), the command succeeds as before; so it does for a window without an id, which cannot be asked about. When it has not, or when Safari gives no answer or another error, the command SHALL fail: the error SHALL name the tab and the window, SHALL say that it is not known whether the tab was closed, that a dialog can keep it and that it can close later, and SHALL name `dialog list --window-id` with the id of the window (#595). The tab SHALL NOT be closed a second time. The number of tabs is all that is asked, so a tab that the person closes in the same window within that second counts as the one; Safari gives a tab no identity to ask for. The noted position of a tab that was opened behind (non-interference, "What the person is looking at stays") SHALL count as not known from then on when it is that tab or one behind it in the window, so that a command without a target changes nothing until a tab is named.
+Safari may accept a close while a dialog keeps the tab open (#595). Before sending a close the script SHALL obtain a positive window id or stop. It SHALL send at most one close, keep the existing target checks, and observe only that window by id. It SHALL NOT switch tabs, respond to a panel or repeat the close.
+
+The command SHALL require an explicit confirmation for the same target. A missing window confirms closure. For a surviving window, exactly one tab must be gone, the remaining URLs must be in their original order with the target removed, and the target URL must no longer occur. Comparison is case sensitive and stays in the script. Safari supplies no stable tab id. Unreadable addresses, indistinguishable duplicates or concurrent changes can leave a close unconfirmed.
+
+The script SHALL ask up to 20 times, 0.05 seconds apart, with a one-second timeout on each observation. A timeout, a malformed reply or an unconfirmed change SHALL NOT count as success. The error SHALL name the known target, warn that the close can still occur after a dialog is answered and advise against repeating it. When the window id is known the error SHALL give the scoped dialog list command. An uncertain close invalidates the affected background positions, limited to the known window when the tab position is unknown.
 
 #### Scenario: A dialog keeps the tab
 
@@ -2036,12 +2040,15 @@ Safari takes the close of a tab whose window has a dialog, and carries it out wh
 
 | Tabs before | Answer of Safari | Closed |
 | ----------- | ---------------- | ------ |
-| 2 | 1 tab | yes |
+| 2 | only the other tab remains at its original URL | yes |
+| 2 | the target remains, or the two addresses were identical | not known |
+| 1 | zero tabs but the window still exists | not known |
+| 2 | a URL read fails with -1719 or -1728 | not known |
 | 2 | 2 or 3 tabs, for one second | not known |
-| 2 | error -1728 or -1719 | yes |
+| 2 | the window count query reports a missing window (-1728 or -1719) | yes |
 | 2 | no answer for one second (error -1712), after which it is not asked again | not known |
-| 2 | error -609, for one second | not known |
-| 2, in a window without an id | it is not asked | yes |
+| 2 | error -609 | not known |
+| 2, in a window without an id | no close sent | no |
 
 ##### Example: the tab that was opened behind
 

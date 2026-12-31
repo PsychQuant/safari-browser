@@ -1476,7 +1476,19 @@ change, two that differ only there.
 A dialog in the window can keep a tab open: Safari takes the close and
 carries it out when the dialog is answered. `close` then fails after
 about a second (#595). Look at the window with `dialog list`, and do not
-repeat the close.
+repeat the close. Safari can still carry out the first request.
+
+A missing window confirms closure. In a window that stays, exactly the
+requested tab must be missing from the ordered list of URLs. Safari gives
+tabs no stable id. Duplicate or unreadable URLs and unrelated changes can
+therefore cause an unconfirmed result even after a real close. Without a
+usable window id at the time of the action the command stops before closing.
+
+For manual testing in an isolated Safari session, see
+[the close acceptance script](Tests/close-modal-live.py). It opens a fresh
+fixture for each case (ordinary, file chooser or print panel). The operator
+opens any panel and explicitly confirms the fixture id. The script sends one
+close and never presses a button or cleans up a window.
 
 `screenshot` deliberately does **not** tab-switch — it observes without
 interfering. A `--url` that resolves to a background tab is refused,
