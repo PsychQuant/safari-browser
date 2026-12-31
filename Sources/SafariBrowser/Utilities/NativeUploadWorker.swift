@@ -208,11 +208,9 @@ struct NativeUploadWorkerCommand: AsyncParsableCommand {
         }
     }
 
-    /// One byte more than a request can have is enough to see that it is too long.
+    /// To the end of the pipe. One byte more than a request can have is enough to see that it is too long.
     static func readRequest(from handle: FileHandle) throws -> String {
-        var data = Data()
-        while data.count <= NativeUploadRequest.maximumEncodedBytes,
-              let more = try handle.read(upToCount: NativeUploadRequest.maximumEncodedBytes + 1 - data.count), !more.isEmpty { data += more }
+        let data = try handle.read(upToCount: NativeUploadRequest.maximumEncodedBytes + 1) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
 
