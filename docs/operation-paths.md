@@ -373,8 +373,9 @@ and choosing the file that the input holds already, both send a trusted `cancel`
 event (tested with a real WebKit view), which ends the wait.
 
 While the Edit menu tracks, Safari does not answer an AppleEvent, so the window in
-front is compared by its title there, which was read just before. A page that
-changes its title in that moment stops the upload; the menu is closed all the same.
+front is known there by the id that the accessibility API gives (#169). The window,
+its dialog and the button are read by that API at every step: a question to System
+Events took 70 to 160 ms, and only the Edit menu still goes through it.
 A page that goes to another document as soon as it gets the file takes the receipt
 with it: the outcome is unknown, and the error says so.
 

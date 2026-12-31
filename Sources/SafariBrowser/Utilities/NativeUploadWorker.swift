@@ -19,9 +19,10 @@ struct NativeUploadRequest: Codable, Sendable, Equatable {
     var targetConstraint: NativeUploadTargetConstraint? = nil
 
     static let maximumBytes = 128 * 1024
+    static let maximumEncodedBytes = ((maximumBytes + 2) / 3) * 4
     static let maximumSelectorBytes = 65_536
 
-    func encodedArgument() throws -> String {
+    func encoded() throws -> String {
         let data = try JSONEncoder().encode(self)
         guard data.count <= Self.maximumBytes else {
             throw ValidationError("Native upload request exceeds its size limit")
@@ -30,7 +31,7 @@ struct NativeUploadRequest: Codable, Sendable, Equatable {
     }
 
     static func decode(_ encoded: String) throws -> Self {
-        guard encoded.utf8.count <= ((maximumBytes + 2) / 3) * 4,
+        guard encoded.utf8.count <= maximumEncodedBytes,
               let data = Data(base64Encoded: encoded), data.count <= maximumBytes else {
             throw ValidationError("Invalid native upload request encoding or size")
         }
@@ -52,14 +53,19 @@ struct NativeUploadRequest: Codable, Sendable, Equatable {
 }
 
 enum NativeUploadWorkerValidation {
-    static func validate(_ request: NativeUploadRequest, expectedImage: String, currentImage: String,
-                         parentExecutable: String?, executable: String, now: Double) throws {
+    /// Before anything is read: who started this process.
+    static func validateParent(expectedImage: String, currentImage: String, parentExecutable: String?, executable: String) throws {
         guard expectedImage.utf8.count == 32,
               expectedImage.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               expectedImage == currentImage,
               let parentExecutable, parentExecutable == executable, executable.hasPrefix("/") else {
             throw ValidationError("Native upload worker requires its matching parent executable")
         }
+    }
+
+    static func validate(_ request: NativeUploadRequest, expectedImage: String, currentImage: String,
+                         parentExecutable: String?, executable: String, now: Double) throws {
+        try validateParent(expectedImage: expectedImage, currentImage: currentImage, parentExecutable: parentExecutable, executable: executable)
         let safeInteger: Int64 = 9_007_199_254_740_991
         guard request.version == 1,
               !request.selector.isEmpty, request.selector.utf8.count <= NativeUploadRequest.maximumSelectorBytes,
@@ -121,6 +127,28 @@ enum NativeUploadWorkerContext {
         return now() < request.deadlineUptime && clipboardCount() == request.clipboardChangeCount
     }
 
+    static func lookAfterwards(_ question: String, request: NativeUploadRequest, now: Double, answer: (String, Int, Double) -> String) -> String {
+        answer(question, request.windowID, now + NativeUploadPanelReader.limit)
+    }
+
+    /// The press asks `authorizeConfirmation` after it has found the button, right before it presses.
+    /// "OLD" when the selection was read too long ago by then: finding the button can take its time as well.
+    static func press(_ title: String, readAt: Double, request: NativeUploadRequest, now: @escaping () -> Double, clipboardCount: @escaping () -> Int,
+                      write: @escaping (String) throws -> Void,
+                      press: (String, Int, Double, () -> Bool) -> String) -> String {
+        var isOld = false
+        let answer = press(title, request.windowID, request.deadlineUptime) {
+            isOld = now() - readAt > freshLimit
+            guard !isOld, authorizeConfirmation(title: title, request: request, now: now, clipboardCount: clipboardCount, write: write) else { return false }
+            isOld = now() - readAt > freshLimit   // writing to stderr can block
+            return !isOld
+        }
+        return isOld ? "OLD" : answer
+    }
+
+    /// What was read before Paste or before the press counts for this long, in seconds.
+    static let freshLimit = 2.0
+
     static func confirmationLine(_ title: String) -> String? {
         guard ["Open", "Upload", "打開", "開啟", "上傳"].contains(title) else { return nil }
         return "confirming file dialog: pressing named button \"\(title)\"\n"
@@ -138,6 +166,31 @@ final class SBNativeUploadBridge: NSObject {
             clipboardCount: { NSPasteboard.general.changeCount }, probe: NativeUploadSelectionProbe.check) as NSString
     }
 
+    @objc(lookAt:)
+    static func lookAt(_ question: String) -> NSString {
+        MainActor.preconditionIsolated()
+        guard let request = NativeUploadWorkerContext.request else { return NativeUploadPanelReader.unknown as NSString }
+        return NativeUploadPanelReader.answer(question, windowID: request.windowID, deadlineUptime: request.deadlineUptime) as NSString
+    }
+
+    @objc(pressButton:readAt:)
+    static func pressButton(_ title: String, readAt: Double) -> NSString {
+        MainActor.preconditionIsolated()
+        guard let request = NativeUploadWorkerContext.request else { return "REFUSED" }
+        return NativeUploadWorkerContext.press(title, readAt: readAt, request: request, now: { ProcessInfo.processInfo.systemUptime },
+            clipboardCount: { NSPasteboard.general.changeCount },
+            write: { try FileHandle.standardError.write(contentsOf: Data($0.utf8)) }, press: NativeUploadPanelReader.press) as NSString
+    }
+
+    /// For what is only told, after the last action: its time does not end with that of the upload.
+    @objc(lookAfterwardsAt:)
+    static func lookAfterwardsAt(_ question: String) -> NSString {
+        MainActor.preconditionIsolated()
+        guard let request = NativeUploadWorkerContext.request else { return NativeUploadPanelReader.unknown as NSString }
+        return NativeUploadWorkerContext.lookAfterwards(question, request: request, now: ProcessInfo.processInfo.systemUptime,
+            answer: NativeUploadPanelReader.answer) as NSString
+    }
+
     @objc(targetMatchesWindow:urlString:)
     static func targetMatchesWindow(_ windowID: Int, urlString: String) -> Bool {
         MainActor.preconditionIsolated()
@@ -146,14 +199,6 @@ final class SBNativeUploadBridge: NSObject {
             clipboardCount: { NSPasteboard.general.changeCount })
     }
 
-    @objc(logConfirmation:)
-    static func logConfirmation(_ title: String) -> Bool {
-        MainActor.preconditionIsolated()
-        return NativeUploadWorkerContext.authorizeConfirmation(title: title, request: NativeUploadWorkerContext.request,
-            now: { ProcessInfo.processInfo.systemUptime },
-            clipboardCount: { NSPasteboard.general.changeCount },
-            write: { try FileHandle.standardError.write(contentsOf: Data($0.utf8)) })
-    }
 }
 
 /// Runtime script failures must not render ArgumentParser's usage footer: the
@@ -165,11 +210,9 @@ struct NativeUploadWorkerRuntimeError: LocalizedError {
 
 struct NativeUploadWorkerCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "__native-upload", shouldDisplay: false)
-    @Argument var encodedRequest: String
     @Argument var expectedImageIdentifier: String
 
     mutating func run() async throws {
-        let request = try NativeUploadRequest.decode(encodedRequest)
         let currentImage = try MCPWorkerContext.currentImageIdentifier()
         let executable = Self.real(try MCPWorkerContext.executableURL().path)
         let parentPID = getppid()
@@ -183,6 +226,10 @@ struct NativeUploadWorkerCommand: AsyncParsableCommand {
         let parentWatch = Self.whenItEnds(parentPID) { _exit(1) }
         defer { parentWatch.cancel() }
         guard getppid() == parentPID else { throw ValidationError("Native upload worker parent changed") }
+        try NativeUploadWorkerValidation.validateParent(expectedImage: expectedImageIdentifier, currentImage: currentImage,
+            parentExecutable: parentExecutable, executable: executable)
+        // Only this program as the parent gets here, and it writes the request and closes its end.
+        let request = try NativeUploadRequest.decode(Self.readRequest(from: .standardInput))
         try NativeUploadWorkerValidation.validate(request, expectedImage: expectedImageIdentifier,
             currentImage: currentImage, parentExecutable: parentExecutable, executable: executable,
             now: ProcessInfo.processInfo.systemUptime)
@@ -198,6 +245,12 @@ struct NativeUploadWorkerCommand: AsyncParsableCommand {
                 if let details { throw Self.runtimeError(details) }
             }
         }
+    }
+
+    /// To the end of the pipe. One byte more than a request can have is enough to see that it is too long.
+    static func readRequest(from handle: FileHandle) throws -> String {
+        let data = try handle.read(upToCount: NativeUploadRequest.maximumEncodedBytes + 1) ?? Data()
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// The path as the kernel gives it for a process: `resolvingSymlinksInPath` leaves out `/private`.
