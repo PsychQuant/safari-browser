@@ -115,7 +115,10 @@ final class NativePanelTests: XCTestCase {
         XCTAssertNil(cancel(two))
         var unread = Self.fileChooser(); unread.fail = "identifier"
         XCTAssertNil(cancel(unread))
-        XCTAssertTrue(observe(unread).isIncomplete, "it can be a panel of which most buttons may not be pressed")
+        // It can be a panel of which most buttons may not be pressed. The one that prints has nothing else that cannot be read.
+        XCTAssertFalse(observe(Self.print).isIncomplete)
+        var printing = Self.print; printing.fail = "identifier"
+        XCTAssertTrue(observe(printing).isIncomplete)
     }
 
     // spectra-scenario: global-dialog-inspection / The button that cancels / a panel that chooses or saves a file
@@ -164,6 +167,23 @@ final class NativePanelTests: XCTestCase {
             guard case .one(let now) = observe(next).scanResult else { return .noDialogFound }
             XCTAssertNil(decide(now)); return .refused(current: now)
         }))
+    }
+
+    // spectra-scenario: global-dialog-inspection / A button of a panel that does something / a panel that is a window of its own
+    func testAPanelThatIsAWindowOfItsOwnIsAPanelToo() throws {
+        for identifier in ["open-panel", "save-panel", "PDPrintPanel"] {
+            var provider = Self.fileChooser(folders: 3, files: 3)
+            provider.nodes[10]!.identifier = nil
+            provider.nodes[1] = Node(role: "AXWindow", subrole: "AXDialog", children: [11], id: 42, identifier: identifier)
+            if identifier == "PDPrintPanel" { provider.nodes[1]!.cancel = 17 }
+            guard case .one(let dialog) = observe(provider).scanResult else { return XCTFail(identifier) }
+            XCTAssertTrue(dialog.isPanel, identifier); XCTAssertEqual(dialog.cancel?.title, "取消", identifier)
+            if identifier != "PDPrintPanel" { XCTAssertEqual(dialog.message, "Choose a file to upload"); XCTAssertEqual(dialog.buttons, ["取消", "上傳"]) }
+            let command = try DialogDismissCommand.parse(["--button", "上傳", "--window-id", "42"])
+            XCTAssertThrowsError(try command.execute(in: .window(42), inspect: { _ in observe(provider) }, press: { _, _, _ in XCTFail("pressed"); return .pressed })) {
+                XCTAssertTrue($0 is PanelButtonRefused, "\(identifier): \($0)")
+            }
+        }
     }
 
     // spectra-scenario: global-dialog-inspection / A button of a panel that does something / what the listing says

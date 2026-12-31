@@ -303,9 +303,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
         func brief() throws -> Float { min(try remaining(deadline) / 4, 0.1) }
         // When this is not known, the dialog can be a panel whose button nobody may press, so the look is not complete.
         var panel: NativePanel?
-        if !isWindow {
-            do { panel = try reads.provider.identifier(element, timeout: brief()).flatMap(NativePanel.init(rawValue:)) } catch { complete = false }
-        }
+        do { panel = try reads.provider.identifier(element, timeout: brief()).flatMap(NativePanel.init(rawValue:)) } catch { complete = false }
         while !pending.isEmpty && inspected < max(0, maxDetailNodes) {
             let (node, depth) = pending.removeLast()
             inspected += 1

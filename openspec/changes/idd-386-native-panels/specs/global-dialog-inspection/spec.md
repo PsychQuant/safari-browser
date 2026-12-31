@@ -2,7 +2,7 @@
 
 ### Requirement: The panels that macOS draws for Safari
 
-A dialog with the identifier `open-panel`, `save-panel` or `PDPrintPanel`, a closed list, is a panel that macOS draws for Safari: it chooses a file, saves one, or prints (#386).
+A dialog with the identifier `open-panel`, `save-panel` or `PDPrintPanel`, a closed list, is a panel that macOS draws for Safari: it chooses a file, saves one, or prints (#386). That holds for a sheet and for a window of its own.
 
 A panel that chooses or saves a file SHALL be read without the lists in it: a node with the role `AXOutline`, `AXTable`, `AXBrowser`, `AXList` or `AXGrid`, a closed list, SHALL NOT be entered, and leaving it out SHALL NOT make the look incomplete. Of its text only what is at most two levels below the panel SHALL be read. So the names of folders and files SHALL be in no message, neither that of `dialog list` and `dialog dismiss` nor the warning of another command. A list in any other dialog SHALL be read as before, because it can be what the dialog asks about. When the identifier of a dialog cannot be read, the look SHALL be incomplete, and the warning of another command SHALL be as for such a panel.
 
@@ -42,6 +42,12 @@ The sheets of a window SHALL be looked at before its other children, by the scan
 | prints, "取消" and "列印" | 列印 | nothing is pressed |
 | chooses a file, and which button cancels is not known | 取消 | nothing is pressed |
 | chooses a file; at the press it is another panel with the same words | 取消 | nothing is pressed |
+
+##### Example: a panel that is a window of its own
+
+- **GIVEN** a window that is a dialog and has one of the three identifiers
+- **WHEN** its button "上傳" is asked for
+- **THEN** nothing is pressed, and its lists are left out as in a sheet
 
 ##### Example: what the listing says
 
