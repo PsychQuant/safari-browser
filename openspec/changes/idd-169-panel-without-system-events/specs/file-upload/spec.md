@@ -58,6 +58,13 @@ Safari can be busy for a moment, so what cannot be read SHALL be asked for again
 - **AND** when it is another button by then, or one of these says no, nothing is pressed
 - **AND** a press that Safari does not confirm counts as made, unless it is certain that it was not, and is never repeated; the page says whether it got the file
 
+#### Scenario: Safari does not come to the front
+
+- **GIVEN** macOS keeps another program in front, for example while it asks for a password
+- **WHEN** Safari is not in front 10 seconds after it was asked to come there
+- **THEN** the upload stops before the file field is clicked, and says that Safari did not come to the front, that nothing was clicked, and what to look for
+- **AND** when the time of the upload is over before that, the error is the timeout
+
 ## MODIFIED Requirements
 
 ### Requirement: Upload command accepts full TargetOptions on all execution paths
@@ -163,3 +170,49 @@ Safari's windows, front to back: window 1 has id 4711 and tabs `https://home.exa
 - **GIVEN** a Safari that gives no id for window 2
 - **WHEN** a file is uploaded with `--window 2`
 - **THEN** no tab is switched and no file dialog opened, and the error names `--window-id`; when there is no window 2, the error says that
+
+### Requirement: Native upload waits only on proven pending selection
+
+The native selection reader SHALL distinguish MATCH, PENDING and UNAVAILABLE. PENDING SHALL require a supported native file view whose required bounded structure and selection-collection reads all succeed, at least one successful bounded selected-rows or selected-children collection read, and zero entries across those collections, followed by the existing owner and deadline checks. Missing or unreadable required attributes, selected groups without valid leaf evidence, different files, ambiguous selections, unsupported structure and exceeded bounds SHALL remain UNAVAILABLE, SHALL never lead to a confirmation, and SHALL stop the transaction when they last for 3 seconds while delivery remains unverified: the file dialog goes to the folder of the file and builds its list anew after Paste, and in that moment its selection cannot be read or is still the old one. An explicitly empty readable selection SHALL NOT be treated as evidence of a selected file.
+
+After Paste, the command SHALL inspect its completion receipt or selected path immediately without an unconditional settle delay. It SHALL wait only for a proven PENDING selection, for an UNAVAILABLE one for at most 3 seconds without a PENDING one between, or for its existing PENDING completion receipt after the chooser disappears. Each observation SHALL preserve the original ownership, clipboard and monotonic deadline guards. Each wait SHALL request at most 100 ms and at most the original remaining time. The command SHALL NOT reset the deadline or repeat Paste, menu cancellation or confirmation while waiting. The immediate MATCH path SHALL reuse its first selected-path read and SHALL retain the second read before confirmation. Observed delivery SHALL enter the existing read-only completion phase.
+
+#### Scenario: Immediate selected path or completed delivery
+
+- **WHEN** the first post-Paste observation returns MATCH or a valid completed receipt
+- **THEN** the command SHALL continue without a fixed settle sleep
+- **AND** completed delivery SHALL NOT authorize another confirmation
+
+#### Scenario: Empty readable selection becomes ready
+
+- **WHEN** a supported view has an empty readable selection, later returns MATCH, and all ownership guards remain valid
+- **THEN** the command SHALL perform bounded read-only rechecks using the original deadline and SHALL NOT repeat Paste
+
+#### Scenario: Unknown evidence is not pending
+
+- **WHEN** a selection read fails, exceeds a bound, encounters a selected group without a valid leaf, or observes a different or ambiguous file and no valid completion receipt has been observed
+- **THEN** the command SHALL press nothing, and SHALL fail when that has lasted for 3 seconds, or with the timeout when the original deadline comes first, rather than converting UNAVAILABLE to PENDING
+
+#### Scenario: The selection is unclear for a moment
+
+- **WHEN** the selection is UNAVAILABLE right after Paste and MATCH less than 3 seconds later, and all ownership guards remain valid
+- **THEN** the command SHALL go on, with the second read before the confirmation as for any other MATCH, and SHALL NOT repeat Paste
+
+##### Example: what follows from the answers
+
+| Answers, one after another | The command |
+| -------------------------- | ----------- |
+| UNAVAILABLE, MATCH, and MATCH before the press | presses the button |
+| UNAVAILABLE for 3 seconds | fails; nothing was pressed |
+| MATCH, and UNAVAILABLE before the press | fails; nothing was pressed |
+
+#### Scenario: Deadline or ownership expires while pending
+
+- **WHEN** pending persists until the original deadline or the window, page, foreground or clipboard ownership changes
+- **THEN** the command SHALL stop without another file action
+- **AND** it SHALL succeed only when the last question to the page finds the delivery
+
+#### Scenario: Selection changes before confirmation
+
+- **WHEN** an earlier MATCH is followed by a nonmatching second selected-path read or a failed final ownership guard
+- **THEN** the command SHALL refuse confirmation

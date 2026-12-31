@@ -8,6 +8,9 @@ A native upload without keystrokes took 10.0 s at the median, and the one with k
 - The button of the dialog is found and pressed the same way. It is looked for again right before the press.
 - While the "Edit" menu is open, the window is known by its id. It was known by its title, so a page that changed its title in that moment stopped the upload.
 
+- A selection that cannot be read is read again for up to 3 seconds. The slow questions had hidden that the file dialog builds its list anew after Paste; without them the first real upload stopped there.
+- When Safari does not come to the front, the upload says so after 10 seconds, before anything is clicked. It waited for its whole time and then spoke of a file dialog that was never opened.
+
 ## Non-Goals
 
 - The "Edit" menu is still opened and pressed by System Events.

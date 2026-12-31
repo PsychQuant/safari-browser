@@ -201,6 +201,8 @@ enum NativeUploadScript {
         property uploadOpened : false
         property uploadPasted : false
         property uploadResultKnown : false
+        property uploadFrontLimit : 10
+        property uploadUnclearLimit : 3
 
         on checkUploadDeadline()
             if ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) >= uploadEndTime then error "Native upload deadline expired" number \(deadlineOver)
@@ -223,6 +225,17 @@ enum NativeUploadScript {
             error "Safari's window could not be read; no further file action was sent"
         end lookAt
 
+        -- macOS can refuse to bring Safari to the front, for example while it asks for a password.
+        on waitForUploadFront()
+            set uploadFrontEnd to ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) + uploadFrontLimit
+            repeat
+                my checkUploadDeadline()
+                my checkUploadClipboard()
+                if my lookAt("front") is "YES" then return
+                if ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) >= uploadFrontEnd then error "Safari did not come to the front, so nothing was clicked. Look for a window of macOS that asks for something, such as a password, and answer or close it before another try"
+                delay 0.05
+            end repeat
+        end waitForUploadFront
         on verifyUploadFrontmost()
             if my lookAt("front") is not "YES" then error "Safari lost focus during native upload"
         end verifyUploadFrontmost
@@ -429,12 +442,7 @@ enum NativeUploadScript {
             activate
         end tell
         try
-            repeat
-                my checkUploadDeadline()
-                my checkUploadClipboard()
-                if my lookAt("front") is "YES" then exit repeat
-                delay 0.05
-            end repeat
+            my waitForUploadFront()
             my verifyUploadNativeTarget()
             tell application "Safari"
                 if id of front window is not uploadWindowID then error "Native upload target window changed before opening"
@@ -505,7 +513,10 @@ enum NativeUploadScript {
             my closeOwnedUploadMenu()
 
             -- Paste can accept directly or leave an initial confirmation.
-            -- Observe first; only a positively identified pending state waits.
+            -- Observe first. The dialog goes to the folder of the file and builds its list anew, and in that moment the
+            -- selection cannot be read, or is still the old one. That is given a short time of its own (#169): nothing
+            -- is pressed for it, and right before the press the selection must be the file.
+            set uploadUnclearEnd to missing value
             repeat
                 my verifyUploadCompletionTarget()
                 set selectionResult to my readUploadCompletion()
@@ -516,7 +527,13 @@ enum NativeUploadScript {
                     set nativeSelection to my readUploadSelection()
                     my verifyUploadPanel()
                     if nativeSelection is "MATCH" then exit repeat
-                    if nativeSelection is not "PENDING" then error "Native file selection is unavailable, ambiguous or does not match the requested file; no confirmation was sent"
+                    if nativeSelection is "PENDING" then
+                        set uploadUnclearEnd to missing value
+                    else if uploadUnclearEnd is missing value then
+                        set uploadUnclearEnd to ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) + uploadUnclearLimit
+                    else if ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real) >= uploadUnclearEnd then
+                        error "Native file selection is unavailable, ambiguous or does not match the requested file; no confirmation was sent"
+                    end if
                 end if
                 my checkUploadDeadline()
                 set selectionPause to uploadEndTime - ((current application's NSProcessInfo's processInfo()'s systemUptime()) as real)

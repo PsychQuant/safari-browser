@@ -45,6 +45,7 @@ final class NativeUploadReadinessTests: XCTestCase {
         let isolated = """
         property mockTime : 0.0
         property uploadEndTime : \(timeout)
+        property uploadUnclearLimit : 0.25
         property fixturePanel : \(panel ? "true" : "false")
         property nativeStates : {\(literals)}
         property selections : 0
@@ -152,15 +153,29 @@ final class NativeUploadReadinessTests: XCTestCase {
         XCTAssertEqual(result.waitedMilliseconds, 100)
     }
 
-    // spectra-scenario: file-upload / Unknown evidence is not pending
     // spectra-scenario: file-upload / Selection changes before confirmation
-    func testUnknownAndChangedFinalSelectionRefuseWithoutWaiting() async throws {
-        for states in [["UNAVAILABLE"], ["MATCH", "UNAVAILABLE"], ["MATCH", "PENDING"]] {
+    func testAChangedFinalSelectionRefusesWithoutWaiting() async throws {
+        for states in [["MATCH", "UNAVAILABLE"], ["MATCH", "PENDING"]] {
             let result = try await runFixture(states: states)
             XCTAssertNotEqual(result.status, "ok")
             XCTAssertEqual(result.confirmations, 0)
             XCTAssertEqual(result.sleeps, 0)
         }
+    }
+
+    /// The dialog builds its list anew after Paste. What is unclear only for that moment is read again; nothing is pressed meanwhile.
+    // spectra-scenario: file-upload / Unknown evidence is not pending
+    // spectra-scenario: file-upload / The selection is unclear for a moment
+    func testAnUnclearSelectionIsReadAgainForAShortTime() async throws {
+        for (states, sleeps) in [(["UNAVAILABLE", "MATCH"], 1), (["UNAVAILABLE", "UNAVAILABLE", "PENDING", "UNAVAILABLE", "UNAVAILABLE", "MATCH"], 5)] {
+            let result = try await runFixture(states: states, timeout: 2)
+            XCTAssertEqual(result.status, "ok", "\(states)"); XCTAssertEqual(result.confirmations, 1); XCTAssertEqual(result.sleeps, sleeps)
+        }
+        let never = try await runFixture(states: ["UNAVAILABLE"], timeout: 2)
+        XCTAssertTrue(never.status.contains("does not match the requested file"), never.status)
+        XCTAssertEqual(never.confirmations, 0); XCTAssertEqual(never.sleeps, 3)
+        let late = try await runFixture(states: ["UNAVAILABLE"])
+        XCTAssertEqual(late.status, "deadline"); XCTAssertEqual(late.confirmations, 0)
     }
 
     // spectra-scenario: file-upload / Owner changes during the final read

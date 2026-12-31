@@ -10,7 +10,7 @@ import XCTest
 final class NativeUploadGuardTests: XCTestCase {
     private static let handlers = ["checkUploadDeadline", "checkUploadClipboard", "verifyUploadNativeTarget", "verifyUploadOwner", "verifyUploadState",
                                    "verifyUploadCompletionTarget", "verifyUploadAXOwner", "verifyUploadAXPanel", "verifyUploadPanel", "verifyUploadMenuState",
-                                   "lookAt", "verifyUploadFrontmost", "uploadSheetCount"]
+                                   "lookAt", "waitForUploadFront", "verifyUploadFrontmost", "uploadSheetCount"]
     private let source = NativeUploadScript.make(selector: "#file", path: "/tmp/owned.txt", fileSize: 5, modificationTimeMilliseconds: 1000,
         clipboardChangeCount: 42, timeout: 8, nonce: "guards", windowID: 901, deadlineUptime: 100)
 
@@ -44,7 +44,7 @@ final class NativeUploadGuardTests: XCTestCase {
             XCTAssertFalse(text.contains(left), "\(left) is not replaced: \(text)")
         }
         var state = ["windowIsThere": "true", "currentTab": "2", "currentURL": "\"https://a.example/Up\"", "frontID": "901", "isFirst": "true", "ownerAnswer": "\"OK\"",
-                     "isFrontmost": "true", "sheetCount": "1", "nested": "false", "unreadable": "\"\"", "silentLooks": "1000", "lateLook": "0", "uptime": "1", "clipboardCount": "42", "answer": "\"OK\""]
+                     "isFrontmost": "true", "sheetCount": "1", "nested": "false", "unreadable": "\"\"", "silentLooks": "1000", "lateLook": "0", "frontAtLook": "0", "uptime": "1", "clipboardCount": "42", "answer": "\"OK\""]
         for (name, value) in answers { XCTAssertNotNil(state[name], name); state[name] = value }
         let isolated = """
         property uploadWindowID : 901
@@ -56,6 +56,8 @@ final class NativeUploadGuardTests: XCTestCase {
         property uploadInitialized : false
         property uploadMenuTracking : false
         property uploadEditItem : missing value
+        property uploadFrontLimit : 10
+        property frontLooks : 0
         property prepared : 0
         property asked : 0
         property clicks : 0
@@ -74,7 +76,14 @@ final class NativeUploadGuardTests: XCTestCase {
             end if
             if question is "sheets" then return sheetCount as text
             set answer to missing value
-            if question is "front" then set answer to isFrontmost
+            if question is "front" then
+                set answer to isFrontmost
+                set frontLooks to frontLooks + 1
+                if frontAtLook > 0 then
+                    set answer to frontLooks is frontAtLook
+                    set uptime to uptime + 4
+                end if
+            end if
             if question is "first" then set answer to isFirst
             if question is "nested" then set answer to nested
             if answer then return "YES"
@@ -118,6 +127,16 @@ final class NativeUploadGuardTests: XCTestCase {
                 let outcome = try await run("my \(check)()", [name: value], result: "0")
                 XCTAssertTrue(outcome.contains(says), "\(check), \(name) = \(value): \(outcome)")
             }
+        }
+    }
+
+    /// macOS can keep Safari from the front, for example while it asks for a password: that is said, before anything is clicked.
+    // spectra-scenario: file-upload / Safari does not come to the front
+    func testSafariThatDoesNotComeToTheFrontIsNotWaitedForToTheEnd() async throws {
+        for (answers, expected) in [(["frontAtLook": "2"], "passed|2"), (["frontAtLook": "99"], "|3"), (["isFrontmost": "false", "uptime": "100"], "deadline expired|0"), (["clipboardCount": "43"], "|0")] {
+            let outcome = try await run("my waitForUploadFront()", answers, result: "frontLooks")
+            XCTAssertTrue(outcome.hasSuffix(expected), outcome)
+            XCTAssertEqual(outcome.contains("did not come to the front, so nothing was clicked"), answers["frontAtLook"] == "99", outcome)
         }
     }
 
