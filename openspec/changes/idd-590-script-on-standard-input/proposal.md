@@ -6,18 +6,19 @@ Each command without the daemon started `osascript` with its script as an argume
 
 ## What Changes
 
-- Scripts are given to `osascript` on its standard input.
+- Scripts are given to `osascript` on its standard input, and the request of `upload --native` to its worker.
 
 ## Non-Goals
 
+- What was typed on the command line, and the steps of `exec` that run as commands of their own, stay in the arguments of these commands.
 - The log of the daemon is not changed: it shortens addresses already (#230).
 - Scripts that are the same for everybody stay arguments.
 
 ## Impact
 
-- Affected specs: `document-targeting`
+- Affected specs: `document-targeting`, `save-pdf`, `js-execution`
 - Affected code:
   - New: Tests/SafariBrowserTests/ScriptOnStandardInputTests.swift
-  - Modified: Sources/SafariBrowser/SafariBridge.swift, Sources/SafariBrowser/Scripts/ScriptSecrets.swift, Tests/SafariBrowserTests/SourceFormDaemonPathTests.swift, CLAUDE.md, CHANGELOG.md
+  - Modified: Sources/SafariBrowser/SafariBridge.swift, Sources/SafariBrowser/Scripts/ScriptSecrets.swift, Sources/SafariBrowser/Utilities/NativeUploadRunner.swift, Sources/SafariBrowser/Utilities/NativeUploadWorker.swift, Tests/SafariBrowserTests/NativeUploadRunnerTests.swift, Tests/SafariBrowserTests/NativeUploadWorkerTests.swift, Tests/SafariBrowserTests/SourceFormDaemonPathTests.swift, CLAUDE.md, CHANGELOG.md
 
 Refs #590

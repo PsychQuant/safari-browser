@@ -29,7 +29,7 @@ final class ScriptOnStandardInputTests: XCTestCase {
         let long = String(repeating: "x", count: 3_000_000)   // longer than all arguments of a process together may be
         for text in ["a  ", "e\u{301} é 😀", long] {
             let said = try await SafariBridge.runAppleScript("return \"\(text)\"")
-            XCTAssertTrue(said == text + "\n" || said == text, String(said.prefix(40)))
+            XCTAssertEqual(said.utf8.count, text.utf8.count)
             XCTAssertTrue(said.unicodeScalars.starts(with: text.unicodeScalars))
         }
         for run in [{ try await SafariBridge.runAppleScript($0) }, { try await Self.fileDialog($0) }, { try await SafariBridge.runAppleScriptSourceForm($0) }] as [(String) async throws -> String] {
@@ -39,13 +39,23 @@ final class ScriptOnStandardInputTests: XCTestCase {
         }
     }
 
-    /// Only scripts that are the same for everybody are given as an argument.
+    func testAScriptWithANulIsRefused() async throws {
+        do { _ = try await SafariBridge.runAppleScript("return \"a\0b\""); XCTFail("it ran") } catch { XCTAssertTrue("\(error)".contains("NUL"), "\(error)") }
+    }
+
+    /// Only scripts that are the same for everybody are given as an argument: each of the places, and what is put into it.
     func testNoOtherPlaceGivesAScriptAsAnArgument() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         var found: [String: Int] = [:]
         for case let file as URL in FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)! where file.pathExtension == "swift" {
             let count = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\"-e\"").count - 1
             if count > 0 { found[file.lastPathComponent] = count }
+            // What a script of `screenshot` is made of: numbers, and the four that it read itself.
+            if file.lastPathComponent == "ScreenshotCommand.swift" {
+                let text = try String(contentsOf: file, encoding: .utf8)
+                let put = text.components(separatedBy: "\"-e\", \"\"\"").dropFirst().flatMap { $0.components(separatedBy: "\"\"\"")[0].components(separatedBy: "\\(").dropFirst().map { $0.prefix { $0 != ")" } } }
+                XCTAssertEqual(put, ["targetW", "targetH", "asBoundsRaw"])
+            }
         }
         // The name of the front window and the check of System Events; whether a tab is the current one; the size of the window.
         XCTAssertEqual(found, ["SafariBridge.swift": 2, "BackgroundTabDiagnostics.swift": 1, "ScreenshotCommand.swift": 3])

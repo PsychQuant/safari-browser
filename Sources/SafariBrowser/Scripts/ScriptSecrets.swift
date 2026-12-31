@@ -210,7 +210,9 @@ extension SafariBridge {
     static func osascript(
         _ arguments: [String], input: String, timeout: TimeInterval? = nil, stderrWriter: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
-        try await runProcessWithTimeout("/usr/bin/osascript", arguments, timeout: timeout ?? scriptTimeLimit ?? defaultProcessTimeout,
+        // As for an argument: what comes after a NUL may not arrive.
+        guard !input.utf8.contains(0) else { throw SafariBrowserError.appleScriptFailed("The script has a NUL character in it, so it was not run") }
+        return try await runProcessWithTimeout("/usr/bin/osascript", arguments, timeout: timeout ?? scriptTimeLimit ?? defaultProcessTimeout,
                                         stderrWriter: stderrWriter, input: Data(input.utf8))
     }
 }

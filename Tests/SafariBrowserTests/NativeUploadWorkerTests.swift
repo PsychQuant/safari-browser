@@ -75,7 +75,7 @@ final class NativeUploadWorkerTests: XCTestCase {
 
     func testBoundedFixedSchemaRoundTrip() throws {
         let value = request()
-        XCTAssertEqual(try NativeUploadRequest.decode(value.encodedArgument()), value)
+        XCTAssertEqual(try NativeUploadRequest.decode(value.encoded()), value)
         XCTAssertThrowsError(try NativeUploadRequest.decode("not base64"))
         XCTAssertThrowsError(try NativeUploadRequest.decode(String(repeating: "A", count: 200_000)))
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
@@ -206,10 +206,25 @@ extension NativeUploadWorkerTests {
         XCTAssertFalse(result.booleanValue)
     }
 
+    /// It comes in pieces through a pipe, and one that is too long is not read to its end.
+    func testTheRequestIsReadFromAPipe() throws {
+        var value = request(); value.selector = String(repeating: "é", count: 32_000)
+        let whole = try value.encoded()
+        for (sent, isWhole) in [(whole, true), (String(repeating: "A", count: 400_000), false)] {
+            let pipe = Pipe(), writer = pipe.fileHandleForWriting
+            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+            DispatchQueue.global().async { try? writer.write(contentsOf: Data(sent.utf8)); try? writer.close() }
+            let read = try NativeUploadWorkerCommand.readRequest(from: pipe.fileHandleForReading)
+            try pipe.fileHandleForReading.close()
+            if isWhole { XCTAssertEqual(try NativeUploadRequest.decode(read), value) } else {
+                XCTAssertEqual(read.utf8.count, NativeUploadRequest.maximumEncodedBytes + 1)
+                XCTAssertThrowsError(try NativeUploadRequest.decode(read))
+            }
+        }
+    }
+
     func testActualWorkerEntryRejectsUnrelatedParentBeforeUI() async throws {
-        var value = request()
-        value.deadlineUptime = ProcessInfo.processInfo.systemUptime + 5
-        var command = try NativeUploadWorkerCommand.parse([value.encodedArgument(), MCPWorkerContext.currentImageIdentifier()])
+        var command = try NativeUploadWorkerCommand.parse([MCPWorkerContext.currentImageIdentifier()])
         do {
             try await command.run()
             XCTFail("An XCTest worker must not authorize its unrelated launcher")
@@ -226,7 +241,7 @@ extension NativeUploadWorkerTests {
 
     func testTargetConstraintSurvivesClosedRequestRoundTrip() throws {
         let value = try constrainedRequest()
-        XCTAssertEqual(try NativeUploadRequest.decode(value.encodedArgument()), value)
+        XCTAssertEqual(try NativeUploadRequest.decode(value.encoded()), value)
         XCTAssertTrue(value.makeScript().contains("my verifyUploadRequestedTarget()"))
         XCTAssertFalse(request().makeScript().contains("my verifyUploadRequestedTarget()"))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
