@@ -763,7 +763,8 @@ script asks the person first. There is no option that presses the default button
 `blocking_dialog.window_id` of `documents --json` give, not the index of
 `--window`. Only that window is inspected, so another window that does not
 answer, or that has a dialog of its own, no longer stops the command. The IDs
-of all windows are still read.
+of all windows are still read. When the window cannot be read, all windows are
+looked at once more, for up to 800 ms, only to name a window that is a dialog itself (below).
 
 `--profile P` looks at the windows of that profile only, and `--window N` at the
 N-th window from the front, with `--profile` of that profile. Both are turned
@@ -772,6 +773,14 @@ window that is not there, is an error and not "no dialog". When one of the
 windows cannot be looked at whole, the inspection is incomplete. There is no
 `--url`: Safari exposes the dialog of the tab that a window shows, so `--url`
 could name one tab and find the dialog of another.
+
+While a page asks whether to leave it, Safari shows the question as a window of
+its own, and the window of the page cannot be read. The inspection of that
+window then fails and names the other one by its ID, with the command that reads
+it. Safari does not list it for any profile, so with a preferred profile that
+command begins with `SAFARI_BROWSER_PROFILE=`, and `dialog dismiss` has to as well.
+A tool call to `safari-browser mcp` cannot say that for one call: with a preferred
+profile, answer such a question in a terminal, or start the server without one.
 
 When several dialogs are found, their text is shown only if you said where to
 look, with one of these options or with `--expect-window-id`: without them they
