@@ -45,6 +45,23 @@ enum BlockingDialogWarning {
         return "safari-browser dialog list --window-id \(id)"
     }
 
+    /// The same for a window that is a dialog itself (#600). Safari does not say which profile it belongs to, so it is not
+    /// found among the windows of the preferred one: the command has to be run without that.
+    static func listCommand(ofDialogWindow id: Int) -> String {
+        (PreferredProfile.current == nil && !PreferredProfile.isSwitchedOff ? "" : PreferredProfile.withoutIt) + listCommand(.id(id))
+    }
+
+    /// #600: the window that was asked for could not be read, and a dialog stands in a window of its own. Its id only: it can
+    /// be about a page of another profile. Nil when there is none.
+    /// One of the scope is left out: that it could not be read is what was said already.
+    static func ownWindowLine(_ observation: WindowDialogObservation, besides scope: Set<Int>, afterPress: Bool = false) -> String? {
+        let ids = observation.dialogWindowIDs.filter { !scope.contains($0) }
+        guard let first = ids.first else { return nil }
+        return "⚠ Safari shows a dialog as a window of its own, " + ids.map { "window id \($0)" }.joined(separator: " and ")
+            + ". The question whether to leave a page is shown so, and the window of that page cannot be read then."
+            + " Which window it belongs to is not known. Nothing \(afterPress ? "else " : "")was pressed. Read it, without --profile, with: \(listCommand(ofDialogWindow: first))"
+    }
+
     static func probeUnavailableLine() -> String {
         // #401: the pane is named both ways; macOS 27 no longer calls it Accessibility.
         "⚠ dialog probe unavailable (\(SetupCommand.accessibilityPaneName) not granted) — a blocking dialog would go unnoticed;"
@@ -81,7 +98,7 @@ enum BlockingDialogWarning {
         if case .id(let own) = windowKey, ids.contains(own) { first = own } // the likeliest cause
         return "⚠ \(windowKey?.humanDescription ?? "the script") did not answer, and \(seen): a dialog keeps the page of its own window from answering,"
             + " and can keep the pages of all other Safari windows from it too. Nothing was pressed. Read it with:"
-            + " \(first.map { listCommand(.id($0)) } ?? listCommand(.front))"
+            + " \(first.map { observation.dialogWindowIDs.contains($0) ? listCommand(ofDialogWindow: $0) : listCommand(.id($0)) } ?? listCommand(.front))"
     }
 
     /// Quoted dialog text, or an explicit stand-in. Saying nothing about an

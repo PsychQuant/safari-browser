@@ -193,7 +193,7 @@ struct SecretStepDispatcher: StepDispatcher {
         defer { context.diagnostics.forEach(write) }
         let value = try await CommandPacing(environment: environment.merging(CommandPacing.variables) { $1 }).perform {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ try await osascript(["-"], $0) }) {
-                try await DaemonRequestContext.$appleScriptSourceFormRunner.withValue({ try await osascript(["-s", "s", "-"], $0) }) {
+                try await DaemonRequestContext.$appleScriptSourceFormRunner.withValue({ try await osascript(SafariBridge.sourceFormOsascriptArguments, $0) }) {
                     try await DaemonRequestContext.$current.withValue(context) {
                         try await here.dispatch(cmd: step.cmd, args: step.args, text: step.text, sharedTargetArgs: sharedTargetArgs)
                     }
@@ -206,8 +206,13 @@ struct SecretStepDispatcher: StepDispatcher {
 
 extension SafariBridge {
     /// Runs a script that `osascript` reads from its standard input (`-`), so that nothing of it is in an argument of a
-    /// process or in the message of a timeout (#493). It ends when the caller of `runAppleScript` wants the script to end.
-    static func osascript(_ arguments: [String], input: String, timeout: TimeInterval? = nil) async throws -> String {
-        try await runProcessWithTimeout("/usr/bin/osascript", arguments, timeout: timeout ?? scriptTimeLimit ?? defaultProcessTimeout, input: Data(input.utf8))
+    /// process, which the other programs of the person can read (#493, #590). An address can have a token in it. It ends when the caller of `runAppleScript` wants the script to end.
+    static func osascript(
+        _ arguments: [String], input: String, timeout: TimeInterval? = nil, stderrWriter: (@Sendable (String) -> Void)? = nil
+    ) async throws -> String {
+        // As for an argument: what comes after a NUL may not arrive.
+        guard !input.utf8.contains(0) else { throw SafariBrowserError.appleScriptFailed("The script has a NUL character in it, so it was not run") }
+        return try await runProcessWithTimeout("/usr/bin/osascript", arguments, timeout: timeout ?? scriptTimeLimit ?? defaultProcessTimeout,
+                                        stderrWriter: stderrWriter, input: Data(input.utf8))
     }
 }

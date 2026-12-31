@@ -31,6 +31,11 @@ struct PreferredProfile: Equatable, Sendable {
     /// of the person, and the daemon and the MCP server do not put what they were started with on the commands of others.
     @TaskLocal static var setting: Setting = .none
 
+    /// Whether this command was told to go without a preferred profile. A command that it gives for the next step says so too.
+    @TaskLocal static var isSwitchedOff = ProcessInfo.processInfo.processName != "xctest" && ProcessInfo.processInfo.environment[key] == ""
+    /// What a command begins with that has to run without the preferred profile.
+    static let withoutIt = "\(key)= "
+
     static var current: PreferredProfile? {
         if case .named(let preferred) = setting { return preferred }
         return nil
