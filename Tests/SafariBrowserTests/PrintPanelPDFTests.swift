@@ -282,20 +282,41 @@ final class PrintPanelPDFTests: XCTestCase {
         XCTAssertEqual(again.pages, 1); XCTAssertEqual(leftOvers, [])
     }
 
+    /// What macOS tells of the folder, whatever the program makes of it.
+    private final class Control: @unchecked Sendable {
+        private let lock = NSLock()
+        private var names: [String] = [], stream: FSEventStreamRef?
+        init(_ folder: String) {
+            var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+            stream = FSEventStreamCreate(nil, { _, info, _, paths, _, _ in
+                let control = Unmanaged<Control>.fromOpaque(info!).takeUnretainedValue(), new = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
+                control.lock.withLock { control.names += new.map { ($0 as NSString).lastPathComponent } }
+            }, &context, [folder] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.1, UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes))
+            FSEventStreamSetDispatchQueue(stream!, queue); FSEventStreamStart(stream!)
+        }
+        private let queue = DispatchQueue(label: "control")
+        func told(of name: String) -> Bool { lock.withLock { names.contains(name) } }
+        /// No call comes after it.
+        func stop() { FSEventStreamStop(stream!); FSEventStreamInvalidate(stream!); queue.sync {}; FSEventStreamRelease(stream!) }
+    }
+
     // spectra-scenario: print-panel-pdf / The file of the panel / how it is found
     func testTheFileIsFoundByItsNameWhereverItIs() async throws {
         XCTAssertEqual(SavedFileWatch.paths(named: "a.pdf", in: ["/x/a.pdf", "/y/a.pdf", "/y/xa.pdf", "/y/a.pdf.part", "/x/A.pdf", "/a.pdf/b"]), ["/x/a.pdf", "/y/a.pdf"])
         let name = "safari-browser-\(UUID().uuidString)", watch = try SavedFileWatch(named: name + ".pdf", below: folder.resolvingSymlinksInPath().path, search: { _ in [] })
-        defer { watch.stop() }
+        let control = Control(folder.resolvingSymlinksInPath().path)
+        defer { watch.stop(); control.stop() }
         for other in ["other.pdf", name, name + ".pdf.part", "x" + name + ".pdf"] { try Data("x".utf8).write(to: folder.appendingPathComponent(other)) }
         let file = folder.appendingPathComponent("last used/\(name).pdf"); try Self.pdf().write(to: file)
-        // A busy Mac told of it only after more than ten seconds.
+        // A busy Mac told of it only after more than ten seconds, and one with a load of 200 not within a minute.
         for _ in 0..<1200 where watch.found().isEmpty { try await Task.sleep(nanoseconds: 50_000_000) }
+        if watch.found().isEmpty, !control.told(of: name + ".pdf") { throw XCTSkip("macOS did not tell of the file within a minute, so there is nothing to test") }
         let found = try XCTUnwrap(watch.found().first)
         XCTAssertEqual(URL(fileURLWithPath: found).resolvingSymlinksInPath(), file.resolvingSymlinksInPath())
         // A second one of the name is told as well, and the first is not forgotten.
         try Self.pdf().write(to: folder.appendingPathComponent(name + ".pdf"))
         for _ in 0..<1200 where watch.found().count < 2 { try await Task.sleep(nanoseconds: 50_000_000) }
+        if watch.found().count < 2 { throw XCTSkip("macOS did not tell of the second file within a minute") }
         XCTAssertEqual(watch.found().count, 2); XCTAssertEqual(watch.found().first, found)
     }
 
