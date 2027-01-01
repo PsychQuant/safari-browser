@@ -160,6 +160,9 @@ final class SetupCommandTests: XCTestCase {
             let text = String(describing: $0)
             for part in ["Nothing was done", "Safari alone", "setup --check"] { XCTAssertTrue(text.contains(part), "\(part) is missing in: \(text)") }
         }
+        XCTAssertThrowsError(try AccessibilityTrust.requireFilePanels(hint: " Another way.", safari: { true }, filePanels: { false })) {
+            XCTAssertTrue(String(describing: $0).contains("who has what. Another way."), String(describing: $0))
+        }
         XCTAssertNoThrow(try AccessibilityTrust.requireFilePanels(safari: { true }, filePanels: { true }))
         XCTAssertTrue(AccessibilityTrust.unreadPanelNote(isForSafariAlone: true).contains("Safari alone"))
         XCTAssertEqual(AccessibilityTrust.unreadPanelNote(isForSafariAlone: false), "")

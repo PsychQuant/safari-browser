@@ -6,6 +6,7 @@
 - A request for Safari alone is refused by a rule of the service, for a bare program and for an app, and raises no dialog either.
 - After a request, "+" in System Settings lists safari-browser under "Recently Requested". There, Accessibility can be given for Safari alone.
 - With Accessibility for Safari alone, what stays in Safari's own windows works: pages, screenshots, the dialogs of a page, and the panel that prints. The dialog that chooses or saves a file belongs to a process of macOS: `dialog save-pdf` failed there in two of two runs, and left that dialog open; with Accessibility for the whole Mac it worked in two of two.
+- A file chooser that a page opened is reported as a dialog that could not be read, and not as no dialog.
 - With Accessibility for one application, the question for all applications is also answered with yes, whichever that application is.
 
 ## What Changes
