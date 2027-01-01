@@ -71,8 +71,8 @@ build-debug:
 # But an ad-hoc signature is not merely "weaker" — its designated requirement
 # IS the content hash (`designated => cdhash H"..."`), so EVERY rebuild
 # invalidates any Full Disk Access grant this binary was given, silently. For
-# `history` / `bookmarks` / `cloud-tabs` / `downloads` use `install-signed`
-# instead. (#119)
+# `history` / `bookmarks` / `cloud-tabs` / `downloads` / `settings show --host`
+# use `install-signed` instead. (#119)
 #
 # Installs through a temporary file and lands it with `mv`. Two reasons, both
 # learned the hard way:
@@ -110,7 +110,7 @@ install: build
 	 echo "✓ Installed $(BINARY_NAME) to $(INSTALL_DIR)/$(BINARY_NAME) (ad-hoc)"; \
 	 true
 	@echo "  ⚠ A Full Disk Access grant on this binary will NOT survive the next"
-	@echo "    rebuild. For history / bookmarks / cloud-tabs / downloads, use:"
+	@echo "    rebuild. For history / bookmarks / cloud-tabs / downloads / settings show --host, use:"
 	@echo "      DEVELOPER_ID=<cert-sha1> make install-signed"
 	@echo "  Next: $(BINARY_NAME) setup   # grant Accessibility / Screen Recording"
 
