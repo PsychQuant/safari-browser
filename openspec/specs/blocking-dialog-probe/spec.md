@@ -212,7 +212,7 @@ macOS answers a permission check for the process it holds responsible, usually t
 - the signature of the running code: its team and identifier, or that it is ad hoc, and its code hash;
 - the processes that started it, nearest first, each with its name and process id, as far as macOS tells. When the list ends before process 1, the output SHALL say so. When process 1 itself is what started it, the output SHALL say that a starter which has ended may be missing.
 
-It SHALL NOT print the arguments of any process. A name SHALL be printed with its control characters escaped. No private interface of macOS SHALL be used: which of the listed processes macOS holds responsible is not claimed. The exit status SHALL NOT depend on this output.
+It SHALL NOT print the arguments of any process. A name SHALL be printed with its control characters escaped. Which process macOS holds responsible is named only when macOS tells it (permission-attribution). The exit status SHALL NOT depend on this output.
 
 #### Scenario: setup --check says which process it checked
 
