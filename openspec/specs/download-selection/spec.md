@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-637-download-selection'. Update Purpose after archive.
+Select the newest eligible downloads for a requested limit while retaining validation diagnostics for the entire history.
 
 ## Requirements
 
