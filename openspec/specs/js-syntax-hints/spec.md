@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-647-single-js-hint'. Update Purpose after archive.
+Choose JavaScript wrapper forms without executing the submitted source and keep the evidence used for navigation handling consistent with that choice.
 
 ## Requirements
 
