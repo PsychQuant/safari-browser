@@ -213,12 +213,21 @@ final class PDFExportTests: XCTestCase {
     }
 
     // spectra-scenario: non-interference / Initial press has an uncertain result
+    // spectra-scenario: file-dialog-confirmations / Uncertain press
     func testSaveIsPressedOnceWhateverComesOfIt() async throws {
         let menu = Menu()
         do { try await export(menu, file: false); XCTFail("no file came") } catch {
             XCTAssertEqual(error as? PrintPanelFailure, .notFound(name: Self.name + ".pdf"))
         }
         XCTAssertEqual(menu.log.filter { $0 == "press OKButton" }.count, 1)
+    }
+
+    /// What the inventory says about a panel is a measurement of one version of macOS, and not what these tests show.
+    // spectra-scenario: file-dialog-confirmations / Evidence boundary
+    func testTheInventoryNamesTheVersionThatWasMeasured() throws {
+        let rows = try String(contentsOfFile: "docs/operation-paths.md", encoding: .utf8).split(separator: "\n").filter { $0.hasPrefix("| ") && $0.contains("PDF") && $0.contains("(#102)") }
+        XCTAssertEqual(rows.count, 2)
+        for row in rows { XCTAssertTrue(row.contains("measured on macOS 27.4"), String(row)) }
     }
 
     func testWhatTheScriptAnswersIsReadWhole() {
