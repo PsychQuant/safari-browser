@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-641-local-validation'. Update Purpose after archive.
+Validate required strings and representable dates from local Safari records consistently across time zones.
 
 ## Requirements
 
