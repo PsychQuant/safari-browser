@@ -20,20 +20,25 @@ enum LocalDataOutput {
 
     /// Emits either the JSON array or the text rows, with the legend on stderr.
     ///
-    /// `jsonData` is a closure rather than a value so callers do not pay for
-    /// encoding output that the text path will never print.
+    /// Defer both representations. Row formatting can include dates and field escaping.
     static func emit(
         json: Bool,
         jsonData: () throws -> Data,
-        textRows: [String],
+        textRows: @autoclosure () -> [String],
         legend: String
     ) throws {
         if json {
-            let data = try jsonData()
-            print(String(data: data, encoding: .utf8) ?? "[]")
-            return
+            try writeJSON(jsonData())
+        } else {
+            writeText(textRows(), legend: legend)
         }
+    }
 
+    static func writeJSON(_ data: Data) {
+        print(String(data: data, encoding: .utf8) ?? "[]")
+    }
+
+    static func writeText(_ textRows: [String], legend: String) {
         // Legend first and only when there is something to label — a legend
         // above zero rows is noise, and on stderr it cannot be filtered by
         // the usual stdout pipeline.

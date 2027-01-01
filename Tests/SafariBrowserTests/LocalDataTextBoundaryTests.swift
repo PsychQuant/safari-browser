@@ -2,6 +2,41 @@ import XCTest
 @testable import SafariBrowser
 
 final class LocalDataTextBoundaryTests: XCTestCase {
+    // spectra-scenario: local-data-query / Lazy listing presentation / Lazy listing presentation
+    func testOnlyTheSelectedListingIsBuilt() throws {
+        for json in [false, true] {
+            var built = [String]()
+            func rows() -> [String] {
+                built.append("text")
+                return []
+            }
+            let out = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO)
+            let err = JSCommandRoundTripTests.FDCapture(STDERR_FILENO)
+            out.start(); err.start()
+            do {
+                try LocalDataOutput.emit(json: json, jsonData: {
+                    built.append("json")
+                    return Data("[]".utf8)
+                }, textRows: rows(), legend: "unused")
+            } catch { _ = err.stop(); _ = out.stop(); throw error }
+            let errors = err.stop(), output = out.stop()
+            XCTAssertEqual(built, [json ? "json" : "text"])
+            XCTAssertEqual(output, json ? "[]\n" : "")
+            XCTAssertEqual(errors, "")
+        }
+    }
+
+    func testJSONFailureDoesNotBuildTextRows() {
+        struct Expected: Error {}
+        var built = false
+        func rows() -> [String] { built = true; return [] }
+        XCTAssertThrowsError(try LocalDataOutput.emit(json: true, jsonData: { throw Expected() },
+                                                       textRows: rows(), legend: "unused")) {
+            XCTAssertTrue($0 is Expected)
+        }
+        XCTAssertFalse(built)
+    }
+
     private let attack = "頁面\u{1B}[2A\u{1B}]52;c;YQ==\u{7}\r\n\t\u{7F}\u{85}\u{2028}\u{2029}\u{202E}\"\\ — forged"
     private let utc = TimeZone(secondsFromGMT: 0)!
 
