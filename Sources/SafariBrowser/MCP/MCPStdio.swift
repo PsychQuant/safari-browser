@@ -221,7 +221,12 @@ private final class ReadState: @unchecked Sendable {
                 return true
             }
             let frame = Data(buffer[..<newline])
-            buffer = Data(buffer[buffer.index(after: newline)...])
+            // Advance the slice without copying the rest of a burst for every LF.
+            if size + 1 == buffer.count {
+                buffer = Data()
+            } else {
+                buffer.removeFirst(size + 1)
+            }
             scannedBytes = 0
             let continuation = pending
             pending = nil
@@ -243,6 +248,9 @@ private final class ReadState: @unchecked Sendable {
     private func drain() {
         guard pending != nil, terminal == nil else { return }
         if deliverBufferedFrame() { return }
+        // Rebase a partial frame only before refilling. A long stream of
+        // overlapping reads must not retain an ever-growing consumed prefix.
+        if buffer.startIndex != 0 { buffer = Data(buffer) }
         while pending != nil {
             // One extra byte distinguishes an exact-limit frame followed by LF
             // from an oversized frame without waiting for a delimiter or EOF.

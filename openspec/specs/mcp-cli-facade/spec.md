@@ -85,3 +85,21 @@ Verification SHALL cover every public tool's schema/argv mapping and safe help r
 #### Scenario: Runtime constraints remain
 - **WHEN** a shape-valid call supplies mutually exclusive target options or an invalid CLI value
 - **THEN** the existing CLI validation rejects it, a tool error is returned, and later requests remain usable.
+
+---
+### Requirement: Coalesced input consumption
+
+The reader SHALL consume coalesced frames in order without rebuilding the unread tail per frame.
+
+#### Scenario: Coalesced input consumption
+
+- **WHEN** a burst contains many tiny frames and a split final frame
+- **THEN** the caller retains independent data and the size limit still applies to each frame.
+
+<!-- @trace
+source: idd-628-stdio-buffer
+updated: 2027-01-02
+code:
+  - Tests/SafariBrowserTests/MCPStdioTests.swift
+  - Sources/SafariBrowser/MCP/MCPStdio.swift
+-->
