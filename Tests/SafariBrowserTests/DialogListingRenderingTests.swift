@@ -3,6 +3,24 @@ import XCTest
 @testable import SafariBrowser
 
 final class DialogListingRenderingTests: XCTestCase {
+    // spectra-scenario: document-listing / Reuse repeated listing fields / Reuse repeated listing fields
+    func testAdjacentAndInterleavedWindowsKeepProfileBytesAndDialogState() {
+        let names = ["é", "e\u{301}", "e\u{301}", "長名稱", "é"]
+        let ids: [Int?] = [72, 72, 71, nil, 72]
+        let docs = names.indices.map { index in
+            document(index: index + 1, window: index + 1, profile: names[index], id: ids[index])
+        }
+        let first = DocumentsCommand.formatText(docs, observation: observation(message: "first"))
+        let second = DocumentsCommand.formatText(docs, observation: observation(message: "second"))
+        for i in names.indices {
+            let prefix = "[\(i + 1)] * w\(i + 1).t1  [\(names[i])]"
+            XCTAssertTrue(first[i].utf8.starts(with: prefix.utf8))
+            XCTAssertEqual(first[i].contains("first"), ids[i] == 72)
+            XCTAssertEqual(second[i].contains("second"), ids[i] == 72)
+            XCTAssertFalse(second[i].contains("first"))
+        }
+    }
+
     private func observation(message: String = "請確認") -> WindowDialogObservation {
         var snapshot = DialogTreeSnapshot<Int>()
         snapshot.observedWindowIDs = [71, 72]
