@@ -54,7 +54,7 @@ final class PrintPanelPDFTests: XCTestCase {
     }
 
     /// Files appear where the panel would put them, in a folder that the command is not told.
-    private var folder: URL!, destination = "", elapsed = 0.0
+    private var folder: URL!, destination = "", elapsed = 0.0, warned = ""
     private static let name = "safari-browser-3F2504E0"
     override func setUpWithError() throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("print-panel-\(UUID().uuidString)")
@@ -77,7 +77,7 @@ final class PrintPanelPDFTests: XCTestCase {
     }
 
     /// Runs the steps with a clock of its own: a wait costs no time.
-    private func save(_ panel: Panel, window: Int = 42, force: Bool = false, file: Data? = pdf(), copies: [String] = [], onWait: @escaping (Int) -> Void = { _ in }) async throws -> PDFCacheOutput.Result {
+    private func save(_ panel: Panel, window: Int = 42, force: Bool = false, file: Data? = pdf(), copies: [String] = [], onWait: @escaping (Int) throws -> Void = { _ in }) async throws -> PDFCacheOutput.Result {
         let watch = Watch(), saved = folder.appendingPathComponent("last used/\(Self.name).pdf")
         let before = panel.saves
         panel.saves = { name in
@@ -85,8 +85,9 @@ final class PrintPanelPDFTests: XCTestCase {
             if let file { try! file.write(to: saved); watch.paths = [saved.path] + copies }
         }
         var clock = 0.0, waits = 0
+        warned = ""
         defer { elapsed = clock }
-        let steps = PrintPanelPDF(windowID: window, name: Self.name, now: { clock }, wait: { clock += $0; waits += 1; onWait(waits) }, controls: { _ in panel })
+        let steps = PrintPanelPDF(windowID: window, name: Self.name, now: { clock }, wait: { clock += $0; waits += 1; try onWait(waits) }, warn: { self.warned += $0 }, controls: { _ in panel })
         return try await steps.save(to: destination, force: force, watch: watch)
     }
     private var leftOvers: [String] { (try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("last used").path)) ?? [] }
@@ -96,7 +97,7 @@ final class PrintPanelPDFTests: XCTestCase {
         let panel = Panel(), result = try await save(panel)
         XCTAssertEqual(panel.log, ["press PDF", "press doSaveAsPDF:", "name", "press OKButton"])
         XCTAssertEqual(result.pages, 1); XCTAssertTrue(FileManager.default.fileExists(atPath: destination))
-        XCTAssertEqual(leftOvers, [], "the file in the folder that was used last is gone")
+        XCTAssertEqual(leftOvers, [], "the file in the folder that was used last is gone"); XCTAssertEqual(warned, "")
     }
 
     // spectra-scenario: print-panel-pdf / A page that printed itself / a look without an answer
@@ -155,6 +156,14 @@ final class PrintPanelPDFTests: XCTestCase {
         let late = Panel(); late.ignores = ["doSaveAsPDF:"]; late.onCancelMenu = { late.nodes[10]!.children.append(30) }
         await assertFails(late, .noSavePanel)
         XCTAssertEqual(late.log.last, "press CancelButton")
+        let later = Panel(); later.ignores = ["doSaveAsPDF:"]
+        do { _ = try await save(later, onWait: { if $0 == 115 { later.nodes[10]!.children.append(30) } }); XCTFail() } catch { XCTAssertEqual(error as? PrintPanelFailure, .noSavePanel) }
+        XCTAssertEqual(later.log.last, "press CancelButton"); XCTAssertEqual(later.nodes[10]!.children, [11])
+        // A command that was stopped closes the menu all the same.
+        let stopped = Panel(); stopped.nodes[22]!.identifier = "other"
+        do { _ = try await save(stopped, onWait: { _ in throw CancellationError() }); XCTFail() } catch { XCTAssertEqual(error as? PrintPanelFailure, nil) }
+        XCTAssertEqual(stopped.log, ["press PDF", "cancel AXMenu"])
+        for failure in [PrintPanelFailure.panelOverIt, .noMenu.leftOpen] { XCTAssertTrue(failure.errorDescription?.contains("by the person at the Mac") == true) }
         // When the person closed both in the meantime, nothing is open.
         let gone = Panel(); gone.keepsName = true; gone.onPress = { if $0 == "CancelButton" { gone.nodes[1]!.children = [2] } }
         await assertFails(gone, .noName)
@@ -183,6 +192,7 @@ final class PrintPanelPDFTests: XCTestCase {
         XCTAssertEqual(elapsed, 60, accuracy: 2)
         let text = PrintPanelFailure.notFound(name: "a.pdf").errorDescription ?? ""
         XCTAssertTrue(text.contains("a.pdf") && text.contains("Nothing was printed") && !text.contains("Nothing was saved"), text)
+        XCTAssertTrue(text.contains("can still be open") && text.contains("dialog list") && !text.contains("onfirmed"), text)
     }
 
     // spectra-scenario: print-panel-pdf / The file of the panel / one that is still being written
@@ -215,8 +225,40 @@ final class PrintPanelPDFTests: XCTestCase {
     func testAFileThatKeepsGrowingIsNamed() async throws {
         let file = folder.appendingPathComponent("last used/\(Self.name).pdf"), half = Self.pdf().prefix(200)
         do { _ = try await save(Panel(), file: half, onWait: { try! (half + Data(repeating: 32, count: $0)).write(to: file) }); XCTFail() }
-        catch { XCTAssertEqual(error as? PrintPanelFailure, .kept(path: file.path, why: "It was still being written.")) }
+        catch { XCTAssertEqual(error as? PrintPanelFailure, .kept(path: file.path, why: "It was not seen to be whole in time.")) }
         XCTAssertEqual(elapsed, 60, accuracy: 2); XCTAssertEqual(leftOvers, [file.lastPathComponent])
+        // One that was saved when the command was stopped.
+        let panel = Panel()
+        do { _ = try await save(panel, file: half, onWait: { _ in if panel.log.last == "press OKButton" { throw CancellationError() } }); XCTFail() }
+        catch { XCTAssertEqual(error as? PrintPanelFailure, .kept(path: file.path, why: "The command was stopped before it was copied.")) }
+    }
+
+    private final class Changing: SavedFileWatching, @unchecked Sendable {
+        let path: String, change: () -> [String]
+        private var looks = 0
+        init(_ path: String, _ change: @escaping () -> [String]) { (self.path, self.change) = (path, change) }
+        /// The third look is the one after the copy.
+        func found() -> [String] { looks += 1; return looks < 3 ? [path] : change() }
+    }
+
+    // spectra-scenario: print-panel-pdf / The file of the panel / one that changes after it was copied
+    func testAFileThatWasChangedOrMovedMeanwhile() async throws {
+        let file = folder.appendingPathComponent("last used/\(Self.name).pdf"), moved = folder.appendingPathComponent("\(Self.name).pdf"), fm = FileManager.default
+        for (what, change, left) in [
+            ("changed", { try! Self.pdf(pages: 5).write(to: file, options: []); return [file.path] }, [file]),
+            ("the same size", { try! fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 9)], ofItemAtPath: file.path); return [file.path] }, [file]),
+            ("another file", { try! fm.removeItem(at: file); try! Self.pdf().write(to: file); return [file.path] }, [file]),
+            ("moved", { try! fm.moveItem(at: file, to: moved); return [file.path, moved.path] }, []),
+            ("removed", { try! fm.removeItem(at: file); return [file.path] }, []),
+        ] as [(String, () -> [String], [URL])] {
+            try Self.pdf().write(to: file); warned = ""
+            let panel = Panel(), steps = PrintPanelPDF(windowID: 42, name: Self.name, wait: { _ in }, warn: { self.warned += $0 }, controls: { _ in panel })
+            let result = try await steps.save(to: destination, force: true, watch: Changing(file.path, change))
+            XCTAssertEqual(result.pages, 1, what)
+            XCTAssertEqual([file, moved].filter { fm.fileExists(atPath: $0.path) }, left, what)
+            XCTAssertEqual(warned.split(separator: "\n").dropFirst().map(String.init), left.map { "  " + $0.path }, what)
+            left.forEach { try? fm.removeItem(at: $0) }
+        }
     }
 
     // spectra-scenario: print-panel-pdf / The file of the panel / another file of that name
@@ -226,6 +268,7 @@ final class PrintPanelPDFTests: XCTestCase {
         let result = try await save(panel, copies: [copy.path])
         XCTAssertEqual(result.pages, 1, "the one that came first")
         XCTAssertEqual(leftOvers, ["\(Self.name).pdf"]); XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertTrue(warned.contains("\n  \(copy.path)\n") && warned.contains("last used/\(Self.name).pdf\n"), warned)
         // One that is gone again is no file, and another name of the same file is the same one.
         try FileManager.default.removeItem(atPath: destination); try FileManager.default.removeItem(at: copy)
         let again = try await save(Panel(), copies: ["/nowhere/\(Self.name).pdf", folder.path + "/./last used/\(Self.name).pdf"])
@@ -243,6 +286,10 @@ final class PrintPanelPDFTests: XCTestCase {
         for _ in 0..<1200 where watch.found().isEmpty { try await Task.sleep(nanoseconds: 50_000_000) }
         let found = try XCTUnwrap(watch.found().first)
         XCTAssertEqual(URL(fileURLWithPath: found).resolvingSymlinksInPath(), file.resolvingSymlinksInPath())
+        // A second one of the name is told as well, and the first is not forgotten.
+        try Self.pdf().write(to: folder.appendingPathComponent(name + ".pdf"))
+        for _ in 0..<1200 where watch.found().count < 2 { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(watch.found().count, 2); XCTAssertEqual(watch.found().first, found)
     }
 
     // spectra-scenario: print-panel-pdf / The printer / what is read
@@ -275,7 +322,7 @@ final class PrintPanelPDFTests: XCTestCase {
         let command = try DialogSavePDFCommand.parse(["/tmp/a.pdf", "--window-id", "42", "--force", "--json"])
         XCTAssertEqual(command.path, "/tmp/a.pdf"); XCTAssertEqual(command.scope.windowID, 42); XCTAssertTrue(command.force && command.json)
         XCTAssertThrowsError(try DialogSavePDFCommand.parse([])); XCTAssertThrowsError(try DialogSavePDFCommand.parse([""]))
-        for said in ["synced to a cloud", "the owner of the", "print nothing"] { XCTAssertTrue((DialogSavePDFCommand.configuration.abstract + DialogSavePDFCommand.configuration.discussion).contains(said), said) }
+        for said in ["synced to a cloud", "the owner of the", "print nothing", "stopped with Control-C can leave the menu"] { XCTAssertTrue((DialogSavePDFCommand.configuration.abstract + DialogSavePDFCommand.configuration.discussion).contains(said), said) }
         let json = try JSONSerialization.jsonObject(with: DialogSavePDFCommand.json(.init(path: "/tmp/a.pdf", size: 9, pages: 2), windowID: 42)) as? [String: Any]
         XCTAssertEqual(json?["path"] as? String, "/tmp/a.pdf"); XCTAssertEqual(json?["pages"] as? Int, 2); XCTAssertEqual(json?["window_id"] as? Int, 42); XCTAssertEqual(json?["source"] as? String, "print-panel")
     }

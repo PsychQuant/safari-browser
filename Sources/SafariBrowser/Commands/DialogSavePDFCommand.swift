@@ -10,7 +10,8 @@ struct DialogSavePDFCommand: AsyncParsableCommand {
         discussion: """
             For a page that opens the panel that prints by itself. It uses the "PDF" menu of the panel, which closes the panel \
             when the file is saved. When a step does not work, the panel is put back as it was, or the error says what may be open \
-            still. A command that is stopped with Control-C can leave the menu or the panel open.
+            still. Let the command end by itself: one that is stopped with Control-C can leave the menu or the panel open, and once a \
+            page was sent to the printer after a program ended with that menu open.
 
             Safari's panel first saves the file under a name of its own, such as safari-browser-3F2504E0.pdf, in the folder \
             that was used last in Safari; the command moves it from there to <path>. If that folder is synced to a cloud \

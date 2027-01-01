@@ -314,6 +314,9 @@ final class NativePanelTests: XCTestCase {
         // Over any other dialog, and any other sheet over the panel that prints, is a decision of its own, as before.
         var other = both, alert = both; other.nodes[50]!.identifier = nil; alert.nodes[10]!.identifier = nil
         for provider in [other, alert] { XCTAssertEqual(observe(provider).seenDialogs.count, 2); guard case .one = observe(provider).scanResult else { continue }; XCTFail("one of two") }
+        let alerted = alert, under = BoundedDialogProbe(provider: { alerted })
+        let warnedOf = (0..<50).lazy.compactMap { _ -> SafariBridge.BlockingDialog? in if case .present(let dialog) = under.check(windowKey: .id(42)) { dialog } else { nil } }.first
+        XCTAssertEqual(warnedOf?.buttons, ["Cancel printing", "列印"], "the panel below, not the alert")
     }
 
     // spectra-scenario: global-dialog-inspection / A button of a panel that does something / what the listing says
