@@ -27,6 +27,8 @@ enum CaptureWriteFailure: Sendable, Equatable {
 
 enum SafariBrowserError: LocalizedError {
     case appleScriptFailed(String)
+    /// What the command of a step of a script said of its own error (#244). It names the cause, so nothing is put in front.
+    case stepCommandFailed(String)
     case subprocessFailed(executable: String, message: String)
     case fileNotFound(String)
     case invalidTabIndex(Int)
@@ -162,6 +164,8 @@ enum SafariBrowserError: LocalizedError {
         switch self {
         case .appleScriptFailed(let message):
             return "AppleScript error: \(message)"
+        case .stepCommandFailed(let message):
+            return message
         case .subprocessFailed(let executable, let message):
             // #73: the executable is named because the category used to be a
             // lie — a screencapture failure reading "AppleScript error" points
