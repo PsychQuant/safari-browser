@@ -211,7 +211,20 @@ Each of them says after it that only dialogs that Safari exposes can be found an
 | window 42 is no more in the list of all windows, which could be read whole | window 42 | the scope, and "pressed; the window of the dialog is gone" |
 | a locked or missing session, or no Accessibility any more | profile Work | the scope, and "pressed; could not re-check" with the reason |
 
-Without a dialog, and after an incomplete answer, standard error says that Safari does not expose every dialog.
+Without a dialog, and after an incomplete answer, standard error says that Safari does not expose every dialog, and that one of a tab that is not the current tab of its window is not seen either.
+
+##### Example: a dialog that fades out
+
+Safari keeps a dialog in its tree for about 0.4 s after the press (macOS 27.4, #240). While the dialog that was pressed is still seen, or the answer is incomplete, the command looks again, up to ten times and for about a second, and the look that is under way then is finished. It goes by the element and not by its words.
+
+| The looks after the press | Said |
+| ------------------------- | ---- |
+| the same dialog twice, then none | "pressed; no dialog remains" |
+| incomplete, the same dialog, incomplete, then none | "pressed; no dialog remains" |
+| the same dialog and the next one beside it, then the next one alone | "pressed; a dialog is still present", with the text of the next one |
+| the same dialog, then another one with the same words | "pressed; a dialog is still present", at once |
+| the same dialog each time | "pressed; a dialog is still present", after the last look |
+| incomplete each time | "pressed; could not re-check the inspection scope", after the last look |
 
 ##### Example: another window of the profile
 
@@ -222,7 +235,7 @@ Without a dialog, and after an incomplete answer, standard error says that Safar
 
 #### Scenario: Nothing is found
 - **WHEN** a complete scan finds no dialog
-- **THEN** the answer names the scope when there is one, and says that Safari does not expose every dialog
+- **THEN** the answer names the scope when there is one, and says that Safari does not expose every dialog, nor one of a tab that is not the current tab of its window
 
 ##### Example: list and dismiss
 
