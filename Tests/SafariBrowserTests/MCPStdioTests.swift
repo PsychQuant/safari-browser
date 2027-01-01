@@ -4,6 +4,27 @@ import XCTest
 @testable import SafariBrowser
 
 final class MCPStdioTests: XCTestCase, @unchecked Sendable {
+    // spectra-scenario: mcp-cli-facade / Coalesced input consumption / Coalesced input consumption
+    func testManyShortFramesFollowedBySplitExactLimitFrame() async throws {
+        let pipe = try Pipe()
+        let reader = try MCPStdioReader(fileDescriptor: pipe.readFD, maximumFrameBytes: 4096)
+        let rows = (0..<700).map { $0 % 5 == 0 ? "" : String($0) }
+        pipe.put(rows.joined(separator: "\n") + "\ntail")
+        var received = [Data]()
+        for _ in rows { received.append(try await reader.next() ?? Data([255])) }
+        pipe.put(String(repeating: "a", count: 4092) + "\nend\n")
+        pipe.closeWrite()
+        let last = try await reader.next()
+        let end = try await reader.next()
+        let eof = try await reader.next()
+        XCTAssertEqual(last, Data(("tail" + String(repeating: "a", count: 4092)).utf8))
+        XCTAssertEqual(end, Data("end".utf8))
+        XCTAssertNil(eof)
+        XCTAssertEqual(received, rows.map { Data($0.utf8) })
+        XCTAssertTrue(received.allSatisfy { $0.startIndex == 0 })
+        await reader.close()
+    }
+
     private final class Pipe: @unchecked Sendable {
         var readFD: Int32
         var writeFD: Int32
