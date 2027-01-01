@@ -53,36 +53,78 @@ struct DownloadsCommand: ParsableCommand {
                 path: sourceURL.path, detail: "expected a '\(historyKey)' array at the root")
         }
         var diagnostics = SchemaDiagnostics(sourceURL: sourceURL, context: "downloads")
-        var results: [(index: Int, entry: DownloadEntry)] = []
+        var full: [(index: Int, entry: DownloadEntry)] = []
+        var shortlist: [(index: Int, entry: Candidate)] = []
+        func earlier(_ lhs: (index: Int, entry: Candidate), _ rhs: (index: Int, entry: Candidate)) -> Bool {
+            isEarlier(lhs.index, lhs.entry.date, rhs.index, rhs.entry.date)
+        }
+        func isEarlier(_ i: Int, _ left: Date?, _ j: Int, _ right: Date?) -> Bool {
+            switch (left, right) {
+            case let (l?, r?) where l != r: return l > r
+            case (nil, _?): return false
+            case (_?, nil): return true
+            default: return i < j
+            }
+        }
+        // Sorting 4 batches at a time amortizes the work while bounding retained
+        // dictionaries. Larger limits use eager entries and one in-place sort.
+        // The division guard also keeps limit * 4 in range, even for Int.max.
+        let prune = limit <= rawEntries.count / 4
+        var cutoff: (index: Int, entry: Candidate)?
         for (index, raw) in rawEntries.enumerated() {
             guard let raw = raw as? [String: Any] else {
                 diagnostics.invalid(at: "DownloadHistory[\(index)]", field: "dictionary")
                 continue
             }
-            guard let entry = parse(raw) else {
+            guard let entry = Candidate(raw) else {
                 diagnostics.invalid(at: "DownloadHistory[\(index)]", field: pathKey)
                 continue
             }
             diagnostics.valid()
-            results.append((index, entry))
+            if !prune {
+                full.append((index, entry.download))
+                continue
+            }
+            // A discarded row cannot overtake the best limit rows seen so far.
+            if let cutoff, !earlier((index, entry), cutoff) { continue }
+            shortlist.append((index, entry))
+            if shortlist.count == limit * 4 {
+                shortlist.sort(by: earlier)
+                shortlist.removeSubrange(limit...)
+                cutoff = shortlist.last
+            }
         }
         try diagnostics.finish()
-        return results.sorted { lhs, rhs in
-            switch (lhs.entry.date, rhs.entry.date) {
-            case let (l?, r?) where l != r: return l > r
-            case (nil, _?): return false
-            case (_?, nil): return true
-            default: return lhs.index < rhs.index
-            }
-        }.prefix(limit).map(\.entry)
+        if !prune {
+            full.sort { lhs, rhs in isEarlier(lhs.index, lhs.entry.date, rhs.index, rhs.entry.date) }
+            return full.prefix(limit).map(\.entry)
+        }
+        shortlist.sort(by: earlier)
+        return shortlist.prefix(limit).map { $0.entry.download }
+    }
+
+    // Validate every row for diagnostics, but defer path and URL conversion
+    // until the date ordering and --limit have selected a row.
+    private struct Candidate {
+        let path: String
+        let date: Date?
+        let raw: [String: Any]
+
+        init?(_ raw: [String: Any]) {
+            guard let path = SchemaDiagnostics.requiredString(raw[pathKey]) else { return nil }
+            self.path = path
+            self.date = SchemaDiagnostics.representableDate(raw[dateAddedKey] as? Date)
+            self.raw = raw
+        }
+
+        var download: DownloadEntry {
+            DownloadEntry(filename: (path as NSString).lastPathComponent,
+                          sourceURL: raw[urlKey] as? String ?? "", date: date)
+        }
     }
 
     static func parse(_ raw: [String: Any]) -> DownloadEntry? {
-        guard let path = SchemaDiagnostics.requiredString(raw[pathKey]) else { return nil }
-        return DownloadEntry(
-            filename: (path as NSString).lastPathComponent,
-            sourceURL: raw[urlKey] as? String ?? "",
-            date: SchemaDiagnostics.representableDate(raw[dateAddedKey] as? Date))
+        Candidate(raw)?.download
     }
 
     // MARK: - Formatting
