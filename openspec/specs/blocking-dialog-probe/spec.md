@@ -84,7 +84,7 @@ The entry probe SHALL NOT enter window chrome, neither while looking for a dialo
 
 The entry probe SHALL NOT treat its target window itself as the blocking dialog, whatever role or subrole the window reports; only nodes below it can be. The target is a browser window, and on Safari 27.2 a JavaScript dialog appears below it (in the tab content), never as the window itself. #326 recorded an unrelated web page window reporting subrole `AXDialog`; reading such a window as a dialog collects chrome text and buttons.
 
-The list was measured on Safari 27.2 (2026-11-01, #328). The cause of the reported false positive is not known: the node was not reproduced, and the tree at the moment of the report (two of the four buttons appear only while the pointer is over the address field) was never measured. This requirement covers two shapes that would produce a dialog made of chrome: a dialog-like node inside the toolbar, tab bar or a tab, and the target window itself reporting a dialog subrole. Neither is confirmed; reading a whole multi-tab window as a dialog would collect every tab's title, not the single title reported. Known limits: (1) a dialog-like node below the window that contains both the tab bar and the toolbar is not covered — the probe still reports it as present with empty text and JavaScript commands still refuse; the debug line names its path, so a recurrence of that shape can be identified; (2) a blocking sheet that a future Safari attached under the toolbar would go unreported by the entry gate (`dialog list` still sees it); (3) prompts Safari anchors in the address field (site permissions, downloads — see #240) are not inspected by the entry probe if they sit under the toolbar; they do not suspend JavaScript (not measured); (4) a genuine sheet's own tab view or toolbar is left out of the warning's text.
+The list was measured on Safari 27.2 (2026-11-01, #328). The cause of the reported false positive is not known: the node was not reproduced, and the tree at the moment of the report (two of the four buttons appear only while the pointer is over the address field) was never measured. This requirement covers two shapes that would produce a dialog made of chrome: a dialog-like node inside the toolbar, tab bar or a tab, and the target window itself reporting a dialog subrole. Neither is confirmed; reading a whole multi-tab window as a dialog would collect every tab's title, not the single title reported. Known limits: (1) a dialog-like node below the window that contains both the tab bar and the toolbar is not covered — the probe still reports it as present with empty text and JavaScript commands still refuse; the debug line names its path, so a recurrence of that shape can be identified; (2) a blocking sheet that a future Safari attached under the toolbar would go unreported by the entry gate (`dialog list` still sees it); (3) a prompt that Safari anchored in the toolbar would not be inspected by the entry probe. The question whether a site may download is no such prompt: on macOS 27.4 it is an `AXGroup` / `AXDialog` in the tab content, where the dialogs of a page are, so the probe and `dialog list` find it, and the page under it still runs JavaScript (measured 2027-01-01, #240). Other questions of Safari about a site were not measured; (4) a genuine sheet's own tab view or toolbar is left out of the warning's text.
 
 #### Scenario: Dialog-like node in the chrome
 - **WHEN** a node with a dialog role or subrole is inside the toolbar, the tab bar or a tab button, and nothing else in the window is a dialog
@@ -139,7 +139,14 @@ Targeted native operations SHALL invoke the gate after target resolution and bef
 
 - **GIVEN** an `upload --native` that ran out of time and left its file dialog open
 - **WHEN** a command stops because of that dialog
-- **THEN** the error says that it is a dialog of the page or one of Safari itself, and names `upload --native`
+- **THEN** the error says that it can be a panel that prints, saves or chooses a file, such as one that an `upload --native` left open, and how to cancel it
+
+##### Example: a question of Safari about the site
+
+- **GIVEN** a page that began a download, and Safari asks whether the site may download
+- **WHEN** a command stops because of that question
+- **THEN** the error says that it can be a question of Safari itself, that what was done on the page is not to be repeated, and that to allow a download changes a setting of Safari, which is for the person to decide
+- **AND** it does not say that JavaScript cannot run under it
 
 #### Scenario: open does not navigate a page under a dialog
 

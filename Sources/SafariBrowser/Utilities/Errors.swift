@@ -322,11 +322,14 @@ enum SafariBrowserError: LocalizedError {
             return """
                 A dialog is open and blocking this tab: \(quoted)
                 \(buttonLine)
-                It is a JavaScript dialog of the page, or one of Safari itself: an `upload --native` that
-                ran out of time can have left its file dialog open. Cancel that one, with Esc or with
-                `safari-browser dialog dismiss --cancel`: which file is selected in it was not checked.
-                JavaScript in the tab cannot run until someone dismisses it, which is why
-                the failure looked like a timeout, an empty page, or a System Events fault.
+                It can be a JavaScript dialog of the page, a question of Safari itself, such as whether the site may download,
+                or a panel that prints, saves or chooses a file, such as one that an `upload --native` left open when it ran out of time.
+                - A dialog of the page: its JavaScript does not run until someone dismisses it, which is why
+                  the failure looked like a timeout, an empty page, or a System Events fault.
+                - A question of Safari: what you asked for waits for the answer, so do not repeat what you did on the page.
+                  To allow a download changes a setting of Safari for the site, so that is for the person to decide.
+                - A panel: cancel it, with Esc or with `safari-browser dialog dismiss --cancel`:
+                  which file is selected in it was not checked. `dialog list` says more about it.
                 The dialog may be on a Safari window in another Space — check every Space,
                 or `safari-browser documents` to see which windows exist.
                 safari-browser will not dismiss it for you: clicking an unread dialog can
