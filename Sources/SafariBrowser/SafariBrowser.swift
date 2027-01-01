@@ -71,6 +71,7 @@ struct SafariBrowser: AsyncParsableCommand {
             NativeUploadWorkerCommand.self,
             MCPSupervisorCommand.self,
             MCPPersistentWorkerCommand.self,
+            PermissionReaderCommand.self,
         ]
     )
 
@@ -83,6 +84,7 @@ struct SafariBrowser: AsyncParsableCommand {
                 Foundation.exit(64)
             }
         }
+        OwnGrant.apply()
         let code = await CLIExecution.execute()
         Foundation.exit(code)
     }

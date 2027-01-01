@@ -319,6 +319,7 @@ struct UploadCommand: AsyncParsableCommand {
         let file = try NativeUploadFile(path: expandedPath)
         let turn = try FileURLClipboard.reserve(Self.fileDialog.pasteboard())
         defer { turn.release() }
+        try Self.fileDialog.allowed()
         try await runNativeUpload(nativeUploadPlan(expandedPath: expandedPath), file: file, turn: turn)
     }
 
@@ -412,10 +413,15 @@ struct UploadCommand: AsyncParsableCommand {
         let prepare: @Sendable () async throws -> Void
         let run: @Sendable (NativeUploadRequest) async throws -> Void
         let pasteboard: @Sendable @MainActor () -> any UploadPasteboard
+        /// Whether macOS lets this run control System Events, looked at before the page or its tab is touched (#400).
+        var allowed: @Sendable () throws -> Void = {}
 
         static func standard(inATest: Bool) -> FileDialog {
             guard inATest else {
-                return FileDialog(prepare: { try await SafariBridge.ensureSystemEventsLive() }, run: { try await NativeUploadRunner.run($0) }, pasteboard: { NSPasteboard.general })
+                return FileDialog(prepare: { try await SafariBridge.ensureSystemEventsLive() }, run: { try await NativeUploadRunner.run($0) }, pasteboard: { NSPasteboard.general }, allowed: {
+                    try AccessibilityTrust.requireFilePanels(hint: " `upload` without --native does without that dialog, for files up to 10 MB.")
+                    try OwnGrant.checkSystemEvents()
+                })
             }
             return FileDialog(prepare: {}, run: { _ in throw SafariBridge.FileDialogInATest() },
                               pasteboard: { DisabledBoard() })

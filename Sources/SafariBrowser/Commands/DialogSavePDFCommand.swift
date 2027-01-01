@@ -40,6 +40,7 @@ struct DialogSavePDFCommand: AsyncParsableCommand {
 
     func run() async throws {
         try PDFCacheOutput.refuseExistingDestination(path, force: force)
+        try AccessibilityTrust.requireFilePanels()
         let name = "safari-browser-\(UUID().uuidString)", scope = try await self.scope.resolve()
         let windowID = try Self.window(in: scope, of: SafariBridge.observeBlockingDialogs(windowIDs: scope?.windowIDs)) {
             SafariBridge.observeBlockingDialogs(sharingTime: true)

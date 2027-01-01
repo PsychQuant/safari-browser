@@ -963,7 +963,7 @@ enum SafariBridge {
     ///
     /// Without it the Spaces of the window are not known, and the policy takes the window for one in this Space (Layer 3).
     static func spaces(ofWindowAt windowIndex: Int) -> Set<UInt64>? {
-        guard AXIsProcessTrusted() else { return nil }
+        guard AccessibilityTrust.coversSafari() else { return nil }
         guard let safari = NSWorkspace.shared.runningApplications
             .first(where: { $0.bundleIdentifier == "com.apple.Safari" })
         else { return nil }
@@ -4834,7 +4834,7 @@ enum SafariBridge {
         missTarget: TargetDocument? = nil,
         profile: String? = nil,
         session: GUISession = .live,
-        trusted: Bool = AXIsProcessTrusted(),
+        trusted: Bool = AccessibilityTrust.coversSafari(),
         resolve: ((ActingWindow?) async throws -> (cgID: String, axWindow: AXUIElement?))? = nil
     ) async throws -> (cgID: String, axWindow: AXUIElement?) {
         try session.requireAvailable()
@@ -5114,7 +5114,7 @@ enum SafariBridge {
     /// removes it: when main-window attribute can't disambiguate AND
     /// multiple candidates are visible, throw instead of guess.
     private static func getFrontWindowIDViaAX() throws -> (cgID: String, axWindow: AXUIElement?) {
-        guard AXIsProcessTrusted() else {
+        guard AccessibilityTrust.coversSafari() else {
             throw SafariBrowserError.accessibilityNotGranted
         }
         let axApp = try safariAXApplication()
@@ -5867,7 +5867,7 @@ enum SafariBridge {
 
     /// Check if the current process has Accessibility (System Events) permission.
     static func isAccessibilityPermitted() -> Bool {
-        AXIsProcessTrusted()
+        AccessibilityTrust.coversSafari()
     }
 
     // MARK: - System Events Liveness (#20)

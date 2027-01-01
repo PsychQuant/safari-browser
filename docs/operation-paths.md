@@ -115,7 +115,8 @@ rule in §3 is correctly vacuous over them.
 
 The `Permission` column exists because the obvious inference from this document
 is wrong. **`AXPress` and synthetic keystrokes go through the same System Events
-channel and require the same Accessibility grant.** Moving an operation from the
+channel and require the same Accessibility grant.** (#400: from macOS 27.3 on it can be given
+for Safari alone, which does not cover the dialogs that choose or save a file.) Moving an operation from the
 HID column to the non-HID column does not lower the privilege it asks of the
 user, and a reader who cannot take the non-HID path could not have taken the HID
 path either.
@@ -124,8 +125,8 @@ Three prerequisites appear in the column, and one deliberately does not:
 
 - **Accessibility** — every System Events operation, `AXPress` and keystroke
   alike, *and* the direct `AXUIElement` SPI that `screenshot` uses to read window
-  bounds without System Events at all. `safari-browser setup` (#98) reports and
-  requests it; the user-facing account is in [`README.md`](../README.md) under
+  bounds without System Events at all. `safari-browser setup` (#98) reports it and
+  requests it for `safari-browser` itself, which a run uses when what started it has none (#400); the user-facing account is in [`README.md`](../README.md) under
   *Permissions*.
 - **Screen Recording** — the pixel capture in `screenshot`, and nothing else.
 - **JS-from-Apple-Events** — Safari's *Develop → Allow JavaScript from Apple

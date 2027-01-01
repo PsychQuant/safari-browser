@@ -181,7 +181,7 @@ struct NativeSelectionAXProvider: NativeUploadSelectionProvider {
     let root: AXUIElement
 
     init(deadline: DispatchTime, mustBeInFront: Bool = true) throws {
-        guard GUISession.live.state == .available, AXIsProcessTrusted() else { throw NativeSelectionReadError.unavailable }
+        guard GUISession.live.state == .available, AccessibilityTrust.coversSafari() else { throw NativeSelectionReadError.unavailable }
         let applications = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari")
         guard applications.count == 1, let application = applications.first, application.isActive || !mustBeInFront else {
             throw NativeSelectionReadError.unavailable

@@ -406,6 +406,7 @@ enum SafariBrowserError: LocalizedError {
             return "Dialog inspection could not inspect its scope completely or establish a unique stable window identity within its budget. "
                 + (unread.isEmpty ? "" : "Not read whole: Safari window id " + unread.prefix(8).map(String.init).joined(separator: ", ")
                     + (unread.count > 8 ? " and \(unread.count - 8) more" : "") + ". ")
+                + AccessibilityTrust.unreadPanelNote()
                 + "No button was authorized by this inspection. When all windows or those of a profile were looked at, use `safari-browser dialog list --window-id <stable-id>` "
                 + "with the intended blocking_dialog.window_id from `safari-browser documents --json` (not a window index; null is not a usable ID), and with the same `--profile` in both commands if one was given. "
                 + "A window in a Space that is not shown now, as one in full screen can be, cannot be read until that Space is shown. "
@@ -578,8 +579,9 @@ enum SafariBrowserError: LocalizedError {
                 sensitive and only supports the AX path.
 
                 Grant permission:
-                  System Settings → Privacy & Security → Accessibility → enable
-                  Terminal (or your shell) and re-run the command.
+                  System Settings → Privacy & Security → Accessibility → add the app that
+                  starts your runs, or safari-browser itself. `safari-browser setup`, run by
+                  a person in a terminal, names the steps; `setup --check` shows who has it.
 
                 \(alternative)
                 """
@@ -790,8 +792,9 @@ enum SafariBrowserError: LocalizedError {
                 modes that bedevil bounds- and title-based matching (#23 verify R1-R5).
 
                 Grant permission:
-                  System Settings → Privacy & Security → Accessibility → enable
-                  Terminal (or your shell) and re-run the command.
+                  System Settings → Privacy & Security → Accessibility → add the app that
+                  starts your runs, or safari-browser itself. `safari-browser setup`, run by
+                  a person in a terminal, names the steps; `setup --check` shows who has it.
 
                 Without permission, a `screenshot` that has none of these flags, and
                 neither `--element` nor `--content-only`, still works

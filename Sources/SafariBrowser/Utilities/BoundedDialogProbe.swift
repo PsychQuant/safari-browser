@@ -229,7 +229,7 @@ struct AXDialogProbeProvider: CurrentWindowDialogProvider {
     var session: GUISession = .live
     func currentWindow(deadline: DispatchTime) throws -> CurrentDialogWindow<AXUIElement> {
         guard session.state == .available else { throw DialogProbeReadError.unavailable }
-        guard AXIsProcessTrusted() else { throw DialogProbeReadError.accessibilityDenied }
+        guard AccessibilityTrust.coversSafari() else { throw DialogProbeReadError.accessibilityDenied }
         let applications = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari")
         guard applications.count == 1, let safari = applications.first else {
             throw DialogProbeReadError.unavailable
@@ -259,7 +259,7 @@ struct AXDialogProbeProvider: CurrentWindowDialogProvider {
 
     func windows(timeout: Float) throws -> [AXUIElement] {
         guard session.state == .available else { throw DialogProbeReadError.unavailable }
-        guard AXIsProcessTrusted() else { throw DialogProbeReadError.accessibilityDenied }
+        guard AccessibilityTrust.coversSafari() else { throw DialogProbeReadError.accessibilityDenied }
         guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first
         else { return [] }
         let app = AXUIElementCreateApplication(safari.processIdentifier)

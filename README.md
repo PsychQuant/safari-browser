@@ -673,11 +673,11 @@ safari-browser upload --native <sel> <file>  # native file dialog, any size; bri
 safari-browser upload --js "input[type=file]" file.pdf --frame "iframe[src*=picker]"  # a field inside a same-origin frame
 ```
 
-`upload` puts the file into the page through JavaScript, whatever permissions it has, so it takes neither the front nor the keyboard (#494). That way ends at 10 MB. `--native` (or `--allow-hid`) uses Safari's file dialog for a file of any size: it needs the Accessibility permission, brings Safari to the front and uses the clipboard, so an agent should ask the person first. `--js` is still accepted and names the default; together with `--native` or `--allow-hid` it is an error.
+`upload` puts the file into the page through JavaScript, whatever permissions it has, so it takes neither the front nor the keyboard (#494). That way ends at 10 MB. `--native` (or `--allow-hid`) uses Safari's file dialog for a file of any size: it needs the Accessibility permission, from macOS 27.3 on for the whole Mac, brings Safari to the front and uses the clipboard, so an agent should ask the person first. `--js` is still accepted and names the default; together with `--native` or `--allow-hid` it is an error.
 
 `--frame <css>` (only with `--js`) looks the file input up inside a frame of the page, for a picker that keeps its field in an iframe. The frame must be of the page's own origin, and each selector must match exactly one element; anything else is an error that names what was found, before the file is sent. One level only: a frame inside a frame is not reached. The file is made by the frame's own constructors, and `input` and `change` are sent; a page that takes the file and empties the field is not a failure. A line on stderr says which file was given to the field; look at the page to see what it did with it. The 10 MB limit of `--js` holds.
 
-`pdf` always requires `--allow-hid`, because Safari takes "Export as PDF…" only while it is in front (#102). It comes to the front for that one press, and then what was there comes back: 0.12 to 0.15 seconds in five exports on macOS 27.4. The panel that saves opens and is answered behind it. No key is pressed, the clipboard is not used, and the menu and the panel are found by identifiers, not by their titles. It needs the Accessibility permission, and the tab becomes the current one of its window. When the window shows a dialog, or another `pdf` or native upload of yours runs, the command stops before Safari moves. A window in a Space that is not shown cannot be read: when Safari has other windows on your desktop, macOS does not go to a full-screen one, and the export fails with nothing pressed. Let the command end by itself: one that is stopped with Ctrl-C can leave Safari in front, or its panel open.
+`pdf` always requires `--allow-hid`, because Safari takes "Export as PDF…" only while it is in front (#102). It comes to the front for that one press, and then what was there comes back: 0.12 to 0.15 seconds in five exports on macOS 27.4. The panel that saves opens and is answered behind it. No key is pressed, the clipboard is not used, and the menu and the panel are found by identifiers, not by their titles. It needs the Accessibility permission, and the tab becomes the current one of its window. When the window shows a dialog, or another `pdf` or native upload of yours runs, the command stops before Safari moves. A window in a Space that is not shown cannot be read: when Safari has other windows on your desktop, macOS does not go to a full-screen one, and the export fails with nothing pressed. Let the command end by itself: one that is stopped with Ctrl-C can leave Safari in front, or its panel open. It needs Accessibility for the whole Mac (see "Whose permission counts").
 
 `upload --native` presses no key (#101). It puts the URL of the file into the clipboard, clicks the file field, chooses Paste in Safari's Edit menu, and presses Open or Upload when the dialog stays open. Until the file is chosen, do not use Safari and do not copy anything.
 
@@ -741,7 +741,7 @@ existing maximum one-second termination grace, without requiring AX permission.
 
 When the inspection is incomplete, `dialog list` looks once more, for up to 800 ms, with a share of the time for each window. It prints the dialogs that it saw and the window of each, says that there may be one and that the inspection is incomplete, and still ends with an error. The error names the windows that could not be read whole; `--window-id` looks at one of them only. Without a scope, the text of several dialogs, or of a window that may be a page, is not shown. Nothing can be pressed until an inspection is complete.
 
-The panels that choose a file, save one or print are drawn by macOS and not by Safari. `dialog list` shows their text and buttons, and leaves out your folders and files. What is selected, the name, the folder and the printer are not read, so `dialog dismiss` presses only the button that cancels them; press "Upload", "Save" or "Print" yourself. `dialog list --printer` also shows the printer, whose name can have an address of your network in it. Sometimes nothing in such a sheet can be read: `dialog list` then says that it may be the panel that saves a file.
+The panels that choose a file, save one or print are drawn by macOS and not by Safari. `dialog list` shows their text and buttons, and leaves out your folders and files. What is selected, the name, the folder and the printer are not read, so `dialog dismiss` presses only the button that cancels them; press "Upload", "Save" or "Print" yourself. `dialog list --printer` also shows the printer, whose name can have an address of your network in it. Sometimes nothing in such a sheet can be read: `dialog list` then says that it may be the panel that saves a file. With Accessibility for Safari alone, one that chooses or saves a file is reported as a dialog that could not be read, and cannot be cancelled.
 
 `dialog save-pdf <path>` is for a page that opens the panel that prints by itself: it saves the page through the "PDF" menu of that panel and prints nothing. It uses no key, and Safari stays where it is. The panel first saves the file as `safari-browser-<UUID>.pdf` in the folder that was used last in Safari, and the command moves it to `<path>` (when a second file of that name is there, or it was changed meanwhile, it is copied, and standard error names what stays); when that folder is synced to a cloud service, the file can be there for a moment. Like any PDF that macOS makes, it can name the owner of the Mac as its author. When a step does not work, the error names it, and the panel is put back as it was or the error says what may still be open. It was measured on macOS 27.4. To keep a PDF that a tab shows, use `save-pdf`.
 
@@ -1177,23 +1177,58 @@ safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, 
 
 ```bash
 safari-browser setup                  # show status, then request what is missing
-safari-browser setup --check          # status, signature and what started this run; never raises a dialog (exit 1 if incomplete)
+safari-browser setup --check          # both states (below), signature and what started this run; never raises a dialog (exit 1 if incomplete)
 safari-browser setup --open-settings  # also open the relevant System Settings panes
 ```
 
-Three macOS permissions gate part of the CLI:
+**Whose permission counts** (#400): macOS looks at the app that a run was started from. When that
+app has no Accessibility, as in a background session of an agent, a run uses what was given to
+`safari-browser` itself. Run `setup --open-settings` once in a terminal, answer its dialogs, and give
+by hand what macOS has no dialog for: Full Disk Access, and Accessibility from macOS 27.3 on (below).
+Runs from everywhere on this Mac can use that from then on. The app's own permissions stay in use when it has Accessibility, and when
+`safari-browser` itself lacks Accessibility, Automation of Safari, Full Disk Access, or Screen
+Recording that the app has. Full Disk Access is part of it because a file in Documents or
+Downloads would otherwise raise a dialog in the middle of a run.
+
+**What you give away with it:** every program on this Mac that can start `safari-browser` can then
+do what its commands do: run JavaScript in pages where you are signed in, read cookies, take
+screenshots, and read the history. Do it only with a build that is signed with a Developer ID
+(`make install-signed`): another program can load code of its own into an ad hoc build.
+That `safari-browser` may control Safari is noted in `~/.config/safari-browser/may-control-safari`,
+because macOS tells it only while Safari runs.
+`SAFARI_BROWSER_OWN_GRANT=off` keeps a run to the permissions of what started it. It is a
+setting for that run, and no protection: to take the permissions back, switch `safari-browser`
+off in System Settings.
+
+**Accessibility from macOS 27.3 on:** the request raises no dialog, but it puts `safari-browser` in a
+menu of System Settings. Seen on 27.4, in Traditional Chinese (the English names are translated here):
+
+1. Privacy & Security > 覆蓋系統與 App 防護: press "+", and choose `safari-browser` under "Recently Requested" (最近要求).
+2. Press "Choose Apps" (選擇 App), then "+", and add Safari.
+3. Confirm with Touch ID or your password, and press Done. `setup --check` shows the result.
+
+Safari alone covers Safari's own windows, and with them pages, screenshots, and the dialogs of a page. The
+dialogs that choose or save a file are not Safari's own. They need the other button of step 2, 覆蓋系統防護, which
+lets `safari-browser` control the whole Mac. Without it, `upload --native`, `pdf` and `dialog save-pdf` do nothing
+and say so, and `dialog list` and `dialog dismiss` cannot read such a dialog when a page has opened one. `upload`
+without `--native` takes files up to 10 MB. Whether `open --new-window --allow-hid` with a profile works with
+Safari alone was not tried.
+
+These macOS permissions gate the CLI:
 
 | Permission | Needed for | Without it | Handled by `setup`? |
 |---|---|---|---|
-| **Accessibility** (on macOS 27 shown as 覆蓋系統與 App 防護 in Traditional Chinese) | window resolution for `screenshot` / `pdf` / `upload --native`, blocked-dialog detection | those paths refuse; front-window resolution falls back to a heuristic and says so | yes |
+| **Accessibility** (on macOS 27 shown as 覆蓋系統與 App 防護 in Traditional Chinese) | window resolution for `screenshot` / `pdf` / `upload --native`, blocked-dialog detection | those paths refuse; front-window resolution falls back to a heuristic and says so | yes; from macOS 27.3 on it names the steps, and you give it by hand |
 | **Screen Recording** | the pixel capture inside `screenshot` | `screenshot` refuses with guidance | yes |
+| **Automation** of Safari, and of System Events for `upload --native` and `open --new-window --allow-hid` with a profile | every command that asks Safari for something | those commands fail | yes |
 | **Full Disk Access** | reading `~/Library/Safari/` for `history` / `bookmarks` / `cloud-tabs` / `downloads` / `settings show --host`, and Safari's cache folders for `pdf-cache` | those commands refuse with guidance specific to how this binary is signed | **no** — see below |
 
-**Full Disk Access is deliberately not part of `setup`** (#109). It cannot be
-requested programmatically the way Accessibility can — you add the binary by
-hand in System Settings — and it is a far broader grant than the other two, so
-requiring it up front would tax everyone who never runs the four local-data
-commands. Those commands ask for it only when you actually run one.
+**`setup` shows Full Disk Access but does not ask for it** (#109). macOS has no request for it:
+you add the binary by hand in System Settings. It is a far broader grant than the others. It is
+needed for the commands that read local data, which say so when you run one, and for using what
+was given to `safari-browser` itself; `setup` ends with 1 until it is there. If the app that
+starts your runs has Accessibility, `safari-browser` needs no permissions of its own; the commands
+that read local data then need Full Disk Access for that app.
 
 Which subject should hold that grant depends on how the binary is signed, and
 the four commands say which case you are in when they refuse. An ad-hoc build
@@ -1213,11 +1248,9 @@ Three things regularly look like bugs and are not:
 
 - A grant applies at **process start**, so the status printed immediately after
   granting still says NOT granted. Re-run to confirm.
-- The grant attaches to whatever macOS holds responsible for the process, which
-  for a shell-launched CLI is often the terminal app rather than the binary.
-  `setup` prints the binary path so you can check both names in Settings. The path is
-  that of the running executable with symlinks resolved, also when you run it by its bare
-  name through `PATH`.
+- The entry in System Settings is `safari-browser`, and the app that starts a run can have
+  an entry of its own. `setup --check` shows both and says which one is used. It also prints
+  the path of the running executable, with symlinks resolved.
 - macOS offers the Screen Recording prompt **once per app, ever**. If it never
   appears, use `--open-settings` and add the binary with `+`.
 
