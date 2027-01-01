@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-627-stdout-ending'. Update Purpose after archive.
+Decode subprocess output without changing the line endings observed by callers of the Safari bridge.
 
 ## Requirements
 
