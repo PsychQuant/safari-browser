@@ -129,18 +129,8 @@ struct SetupCommand: AsyncParsableCommand {
         if state.safari != .granted { SetupCommand.requestAutomation(of: "Safari", id: "com.apple.Safari") }
         if state.systemEvents != .granted { SetupCommand.requestAutomation(of: "System Events", id: PermissionState.systemEventsID) }
         if !state.accessibility {
-            print("Requesting Accessibility…")
-            print("  A dialog will appear. If it does not, the binary may already be")
-            print("  listed but switched off — use --open-settings and enable it there.")
-            // The prompting variant. AXIsProcessTrusted() (used everywhere
-            // else) is the silent one and never adds the binary to the list.
-            // The constant `kAXTrustedCheckOptionPrompt` is a global `var` in
-            // the SDK, which Swift 6 rejects as shared mutable state. Its value
-            // is this fixed string; pinned by a test so a typo cannot silently
-            // turn the prompt off (an unrecognised key is ignored, not an
-            // error — the call would just quietly stop prompting).
-            let options = [SetupCommand.axPromptOptionKey: true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(options)
+            print(SetupCommand.accessibilityRequest(forSafariOnly: AccessibilityTrust.targetKey != nil))
+            AccessibilityTrust.request()
             print("")
         }
         if !state.screenRecording {
@@ -151,6 +141,26 @@ struct SetupCommand: AsyncParsableCommand {
             print("  \(granted ? "granted" : "not granted — see the note below")")
             print("")
         }
+    }
+
+    /// From macOS 27.3 on the request raises no dialog; it only puts the program in the menu of "+" (measured on 27.4).
+    static func accessibilityRequest(forSafariOnly: Bool) -> String {
+        guard forSafariOnly else {
+            return """
+                Requesting Accessibility…
+                  A dialog will appear. If it does not, the binary may already be
+                  listed but switched off — use --open-settings and enable it there.
+                """
+        }
+        return """
+            Requesting Accessibility…
+              This macOS shows no dialog for it. Give it in System Settings (--open-settings opens the page):
+                1. Press '+' below the list, and choose safari-browser under "Recently Requested" (最近要求).
+                2. Press "Choose Apps" (選擇 App), then '+', and add Safari. That is all it needs:
+                   the other button lets it control the whole Mac.
+                3. Confirm with Touch ID or your password, and press Done.
+              The English names here are translated, so yours may differ a little.
+            """
     }
 
     private static func requestAutomation(of name: String, id: String) {
@@ -231,11 +241,6 @@ struct SetupCommand: AsyncParsableCommand {
           • On macOS 27 the Accessibility pane has a new name (in Traditional Chinese:
             覆蓋系統與 App 防護). --open-settings opens it directly, whatever it is called.
         """
-
-    /// Literal value of `kAXTrustedCheckOptionPrompt`. Passing an unknown key
-    /// to `AXIsProcessTrustedWithOptions` is silently ignored rather than
-    /// rejected, so a typo here would disable prompting with no symptom.
-    static let axPromptOptionKey = "AXTrustedCheckOptionPrompt"
 
     /// Absolute path of the running binary — symlinks resolved, since System
     /// Settings shows the real file and a `~/bin` symlink would send the reader

@@ -784,7 +784,7 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         // The permissions of whoever runs this test are one case only. The other holds because the command does not look.
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/SafariBrowser/Commands/UploadCommand.swift"), encoding: .utf8)
-        for look in ["AXIsProcessTrusted", "isAccessibilityPermitted", "accessibilityProbe"] { XCTAssertFalse(source.contains(look), look) }
+        for look in ["AXIsProcessTrusted", "AccessibilityTrust", "isAccessibilityPermitted", "accessibilityProbe"] { XCTAssertFalse(source.contains(look), look) }
     }
 
     func testTheTwoWaysOfAnUploadExcludeEachOther() {

@@ -23,7 +23,7 @@ struct PermissionState: Codable, Equatable {
     var isSafariRemembered = false
 
     static func read() -> PermissionState {
-        PermissionState(accessibility: AXIsProcessTrusted(), screenRecording: CGPreflightScreenCaptureAccess(),
+        PermissionState(accessibility: AccessibilityTrust.coversSafari(), screenRecording: CGPreflightScreenCaptureAccess(),
                         fullDiskAccess: readsProtectedFiles(), safari: automation(of: "com.apple.Safari", ask: false),
                         systemEvents: automation(of: systemEventsID, ask: false))
     }
@@ -102,7 +102,7 @@ enum OwnGrant {
         own.accessibility && own.safari == .granted && own.fullDiskAccess && (own.screenRecording || !host.screenRecording)
     }
 
-    static func decide(arguments: [String], environment: [String: String], hostIsTrusted: () -> Bool = { AXIsProcessTrusted() },
+    static func decide(arguments: [String], environment: [String: String], hostIsTrusted: () -> Bool = { AccessibilityTrust.coversSafari() },
                        isOwn: () -> Bool? = { isOwnResponsibleProcess() }, host: () -> PermissionState = PermissionState.read,
                        own: () -> PermissionState? = { readOwn() }) -> Decision {
         if needsNone(arguments) { return .keep(.notNeeded) }

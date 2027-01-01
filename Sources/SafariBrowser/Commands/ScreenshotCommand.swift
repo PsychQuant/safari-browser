@@ -146,7 +146,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
     /// the capture resolver is decided here, and nothing is captured before it returns. A test runs it with `resolve`
     /// standing in for Accessibility (#353 verify r1).
     func captureWindow(
-        session: GUISession = .live, trusted: Bool = AXIsProcessTrusted(),
+        session: GUISession = .live, trusted: Bool = AccessibilityTrust.coversSafari(),
         resolve: ((SafariBridge.ActingWindow?) async throws -> (cgID: String, axWindow: AXUIElement?))? = nil
     ) async throws -> (capture: CaptureTarget?, cgID: String, axWindow: AXUIElement?) {
         // #29 / #30: --content-only and --element both hard-fail

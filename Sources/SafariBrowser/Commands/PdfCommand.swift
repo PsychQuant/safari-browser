@@ -137,7 +137,7 @@ struct PdfCommand: AsyncParsableCommand {
     }
 
     private static func requirePanels() throws {
-        guard AXIsProcessTrusted() else { throw PrintPanelFailure.noPermission }
+        guard AccessibilityTrust.coversSafari() else { throw PrintPanelFailure.noPermission }
         do { _ = try PrintPanelAXControls(seconds: 1) } catch { throw PrintPanelFailure.unread }
     }
 

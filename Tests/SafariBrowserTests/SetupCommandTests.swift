@@ -30,10 +30,10 @@ final class SetupCommandTests: XCTestCase {
     func testAXPromptOptionKeyMatchesTheSDKConstant() {
         guard let sdk = sdkPromptKey() else {
             return XCTFail("could not read kAXTrustedCheckOptionPrompt from the SDK — "
-                + "the literal in SetupCommand is then unverified, which is the situation this test exists to prevent")
+                + "the literal in AccessibilityTrust is then unverified, which is the situation this test exists to prevent")
         }
         XCTAssertEqual(
-            SetupCommand.axPromptOptionKey, sdk,
+            AccessibilityTrust.promptKey, sdk,
             "the prompt option key must equal the SDK constant — a mismatch disables prompting silently")
     }
 
@@ -132,5 +132,24 @@ final class SetupCommandTests: XCTestCase {
         // sends the reader looking for something that is not in the list.
         let path = SetupCommand.resolvedBinaryPath()
         XCTAssertTrue(path.hasPrefix("/"), "expected an absolute path, got \(path)")
+    }
+
+    // spectra-scenario: permission-attribution / Accessibility for one application / the name of Safari
+    /// #400: from macOS 27.3 on the question and the request name Safari; before, there is one answer for all.
+    func testAccessibilityIsAskedForSafariOnly() {
+        XCTAssertEqual(AccessibilityTrust.options(ask: true, targetKey: "T") as NSDictionary, ["AXTrustedCheckOptionPrompt": true, "T": "com.apple.Safari"])
+        XCTAssertEqual(AccessibilityTrust.options(ask: false, targetKey: nil) as NSDictionary, ["AXTrustedCheckOptionPrompt": false])
+        if #available(macOS 27.3, *) { XCTAssertNotNil(AccessibilityTrust.targetKey, "the request would be for all applications, and raise no dialog") }
+    }
+
+    // spectra-scenario: permission-attribution / setup says where the person gives Accessibility / no dialog
+    /// #400: measured on macOS 27.4. The request raises no dialog, and the program is then in the menu of "+".
+    func testTheRequestForAccessibilitySaysWhatThePersonSees() {
+        let now = SetupCommand.accessibilityRequest(forSafariOnly: true)
+        XCTAssertFalse(now.contains("A dialog will appear"), now)
+        for part in ["no dialog", "--open-settings", "'+'", "最近要求", "選擇 App", "Safari"] { XCTAssertTrue(now.contains(part), "\(part) is missing in: \(now)") }
+        let before = SetupCommand.accessibilityRequest(forSafariOnly: false)
+        XCTAssertTrue(before.contains("A dialog will appear"), before)
+        XCTAssertFalse(before.contains("最近要求"), before)
     }
 }

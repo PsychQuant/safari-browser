@@ -1183,9 +1183,9 @@ safari-browser setup --open-settings  # also open the relevant System Settings p
 
 **Whose permission counts** (#400): macOS looks at the app that a run was started from. When that
 app has no Accessibility, as in a background session of an agent, a run uses what was given to
-`safari-browser` itself. Run `setup` once in a terminal, answer its dialogs, and add
-`safari-browser` to Full Disk Access by hand; runs from everywhere on this Mac can use that from
-then on. The app's own permissions stay in use when it has Accessibility, and when
+`safari-browser` itself. Run `setup --open-settings` once in a terminal, answer its dialogs, and give
+by hand what macOS has no dialog for: Full Disk Access, and Accessibility from macOS 27.3 on (below).
+Runs from everywhere on this Mac can use that from then on. The app's own permissions stay in use when it has Accessibility, and when
 `safari-browser` itself lacks Accessibility, Automation of Safari, Full Disk Access, or Screen
 Recording that the app has. Full Disk Access is part of it because a file in Documents or
 Downloads would otherwise raise a dialog in the middle of a run.
@@ -1199,6 +1199,14 @@ because macOS tells it only while Safari runs.
 `SAFARI_BROWSER_OWN_GRANT=off` keeps a run to the permissions of what started it. It is a
 setting for that run, and no protection: to take the permissions back, switch `safari-browser`
 off in System Settings.
+
+**Accessibility from macOS 27.3 on:** the request raises no dialog, but it puts `safari-browser` in a
+menu of System Settings. Seen on 27.4, in Traditional Chinese (the English names are translated here):
+
+1. Privacy & Security > 覆蓋系統與 App 防護: press "+", and choose `safari-browser` under "Recently Requested" (最近要求).
+2. Press "Choose Apps" (選擇 App), then "+", and add Safari. Safari is all it needs; the other button,
+   覆蓋系統防護, lets it control the whole Mac.
+3. Confirm with Touch ID or your password, and press Done. `setup --check` shows the result.
 
 These macOS permissions gate the CLI:
 
