@@ -106,7 +106,7 @@ struct DialogListCommand: AsyncParsableCommand {
 
     static let noDialogMessage = "no blocking dialog found"
     static let undetectedDialogGuidance = "Only dialogs that Safari exposes to other programs can be found. "
-        + "A window in a Space that is not shown now is not among them. "
+        + "A window in a Space that is not shown now is not among them, nor is one of a tab that is not the current tab of its window. "
         + "If one is visible, stop automation and handle it manually. "
         + "Do not repeat the page action."
 
@@ -339,13 +339,37 @@ struct DialogDismissCommand: AsyncParsableCommand {
             lookEverywhere: { SafariBridge.observeBlockingDialogs(sharingTime: true) })
     }
 
+    /// The looks after a press (#240). Safari keeps a dialog in its tree while it fades out, 0.4 s on macOS 27.4, and the
+    /// window cannot always be read whole in that time. So the dialog that was pressed, or an incomplete answer, is looked at
+    /// again for a short time, also when the next dialog stands beside it already. Another dialog alone is reported at once,
+    /// also one of the same words: it is another element.
+    struct Fading {
+        var looks = 10
+        var seconds = 1.0
+        var pause: () -> Void = { usleep(100_000) }
+
+        func look(for pressed: SafariBridge.BlockingDialog, _ inspect: () -> WindowDialogObservation) -> WindowDialogObservation {
+            let end = ProcessInfo.processInfo.systemUptime + seconds
+            var seen = inspect()
+            for _ in 0..<looks {
+                let isStillSeen = pressed.identity != nil && seen.seenDialogs.contains { $0.dialog.identity == pressed.identity }
+                if !isStillSeen, seen.scanResult != .inspectionIncomplete { return seen }
+                guard ProcessInfo.processInfo.systemUptime < end else { break }
+                pause()
+                seen = inspect()
+            }
+            return seen
+        }
+    }
+
     /// The same scope is used for observation, synchronous re-read/press and
     /// post-action reporting. Dependencies keep AX operations at the boundary.
     func execute(
         in scope: DialogScope?,
         inspect: (DialogScope?) -> WindowDialogObservation,
         press: (Int, DialogScope?, (SafariBridge.BlockingDialog) -> SafariBridge.DialogButton?) -> SafariBridge.DialogPressOutcome,
-        lookEverywhere: () -> WindowDialogObservation = { .unavailable(reason: "incomplete") }
+        lookEverywhere: () -> WindowDialogObservation = { .unavailable(reason: "incomplete") },
+        fading: Fading = .init()
     ) throws {
         let (dialog, observedWindowID) = try inspect(scope).oneDialog(scope: scope, flag: "dialog dismiss", lookEverywhere: lookEverywhere)
 
@@ -393,7 +417,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
                 // dialog closed — a page that queues several alerts puts the
                 // next one up immediately. Say which happened rather than
                 // letting "pressed" imply "gone".
-                let after = inspect(scope)
+                let after = fading.look(for: dialog) { inspect(scope) }
                 // Several windows can be in it, so the window named above does not say what was looked at.
                 func sayScope() { if let scope { print("inspection scope: \(scope.label)") } }
                 switch after.scanResult {

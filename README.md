@@ -873,6 +873,12 @@ that there are two dialogs. With `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1` the debug
 where a found dialog sits, as a role path (`present at AXWindow/… > …`, roles
 only, never text).
 
+When a page begins a download and its site has not been allowed to download yet, Safari asks in the tab (#240).
+`dialog list` shows the question, and commands that run JavaScript in that tab stop until it is answered. Do not click again on
+the page: the download waits for the answer. To allow it changes a setting of Safari for the site, so let the
+person decide; to cancel it stores nothing. The question is seen only while its tab is the current tab of the
+window. In another tab nothing shows that a download waits.
+
 When the GUI session is locked or unavailable, `dialog list`, `dialog dismiss`,
 and screenshots report that session problem before attempting AX operations.
 Unlock the Mac or run from an active logged-in GUI session, then retry; a locked

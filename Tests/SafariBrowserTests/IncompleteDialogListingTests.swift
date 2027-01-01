@@ -189,7 +189,7 @@ final class IncompleteDialogListingTests: XCTestCase {
                         reads.append(scope)
                         return reads.count == 1 ? WindowDialogObservation(snapshot: DialogTreeScanner<Provider>().scan(provider: first, deadline: .now() + 0.7, targetWindowIDs: scope?.windowIDs))
                             : .unavailable(reason: "incomplete")
-                    }, press: { _, _, _ in .pressed }, lookEverywhere: { self.observation(rest) })
+                    }, press: { _, _, _ in .pressed }, lookEverywhere: { self.observation(rest) }, fading: .init(looks: 0))
                 }
             }
             XCTAssertTrue(output.hasSuffix(said), output)

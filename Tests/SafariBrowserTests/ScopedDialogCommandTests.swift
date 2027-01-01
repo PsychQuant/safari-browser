@@ -47,7 +47,7 @@ final class ScopedDialogCommandTests: XCTestCase {
             try command.execute(in: expectedScope, inspect: { scope in
                 XCTAssertEqual(scope, expectedScope)
                 inspections += 1
-                return observation()
+                return inspections == 1 ? observation() : WindowDialogObservation(snapshot: DialogTreeSnapshot<Int>())
             }, press: { expectedID, scope, decide in
                 XCTAssertEqual(expectedID, 42, "even global dismissal anchors the first observed identity")
                 XCTAssertEqual(scope, expectedScope, "global mode must not silently narrow on the second scan")
@@ -244,12 +244,63 @@ final class ScopedDialogCommandTests: XCTestCase {
             var errors = ""
             let output = try await captured {
                 errors = try await self.captured(STDERR_FILENO) {
-                    try command.execute(in: scope, inspect: { _ in reads += 1; return reads == 1 ? self.observation() : after }, press: { _, _, _ in .pressed })
+                    try command.execute(in: scope, inspect: { _ in reads += 1; return reads == 1 ? self.observation() : after }, press: { _, _, _ in .pressed }, fading: .init(looks: 0))
                 }
             }
             XCTAssertTrue(output.hasSuffix(said), output)
             XCTAssertEqual(errors, noted)
         }
+    }
+
+    /// Safari leaves a dialog in its tree for about 0.4 s after the press, while it fades out (#240, macOS 27.4).
+    // spectra-scenario: scoped-dialog-inspection / After the press / a dialog that fades out
+    func testADialogThatFadesOutIsNotSaidToBeStillPresent() async throws {
+        let gone = WindowDialogObservation(snapshot: DialogTreeSnapshot<Int>())
+        let incomplete = WindowDialogObservation.unavailable(reason: "incomplete")
+        var second = DialogTreeScannerTests.dialog
+        // The same words in another element: the page asked again.
+        second.nodes[1]!.children = second.nodes[1]!.children.map { $0 == 2 ? 20 : $0 }
+        second.nodes[20] = second.nodes.removeValue(forKey: 2)
+        // The next one is there while the first one fades out.
+        var both = DialogTreeScannerTests.dialog
+        both.nodes[1]!.children.append(20)
+        both.nodes[20] = .init(role: "AXSheet")
+        var next = both
+        next.nodes[1]!.children.removeAll { $0 == 2 }
+        next.nodes[2] = nil
+        let still = "pressed; a dialog is still present in Safari window id 42: \"Source Body\"\n"
+        let other = "pressed; a dialog is still present in Safari window id 42: (no readable message)\n"
+        let unread = "pressed; could not re-check the inspection scope. Inspect Safari manually; do not repeat the press.\n"
+        for (looks, said, count) in [
+            ([observation(), observation(), gone], "pressed; no dialog remains\n", 3),
+            ([incomplete, observation(), incomplete, gone], "pressed; no dialog remains\n", 4),
+            ([observation(), observation(second)], still, 2),
+            ([observation(second)], still, 1),
+            ([observation(both), observation(next)], other, 2),
+            ([observation()], still, 4),
+            ([incomplete], unread, 4),
+        ] as [([WindowDialogObservation], String, Int)] {
+            var reads = -1, pauses = 0
+            let command = try DialogDismissCommand.parse(["--button", "Continue", "--window-id", "42"])
+            let output = try await captured {
+                try command.execute(in: .window(42), inspect: { _ in
+                    reads += 1
+                    return reads == 0 ? self.observation() : looks[min(reads, looks.count) - 1]
+                }, press: { _, _, _ in .pressed }, fading: .init(looks: 3, pause: { pauses += 1 }))
+            }
+            XCTAssertTrue(output.hasSuffix(said), output)
+            XCTAssertEqual(reads, count, said)
+            XCTAssertEqual(pauses, count - 1, said)
+        }
+    }
+
+    /// A window that is slow to read does not make the command wait for all the looks.
+    func testTheLooksAfterThePressEndWithTheirTime() throws {
+        var reads = 0
+        let command = try DialogDismissCommand.parse(["--button", "Continue", "--window-id", "42"])
+        try command.execute(in: .window(42), inspect: { _ in reads += 1; return self.observation() },
+            press: { _, _, _ in .pressed }, fading: .init(looks: 1000, seconds: 0.2, pause: { usleep(50_000) }))
+        XCTAssertLessThan(reads, 10)
     }
 
     // spectra-scenario: scoped-dialog-inspection / Nothing is found / list and dismiss
