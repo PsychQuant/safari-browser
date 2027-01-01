@@ -90,3 +90,21 @@ The system SHALL exit with non-zero status when no element matches the find crit
 - **GIVEN** a page that has the element, and says nothing from the search, the look at what covers the element, or the action on
 - **WHEN** `find role x click` or `find role x fill hello` runs
 - **THEN** the command fails and the error says that the page gave no answer, and for the action also that it is not known whether it was done
+
+---
+### Requirement: Validate find actions locally
+
+The command SHALL reject unknown actions and missing fill values before using Safari. An explicitly empty fill value SHALL remain valid.
+
+#### Scenario: Invalid action on a named window
+
+- **WHEN** a user requests an unknown action or omits the fill value with --window 1
+- **THEN** the CLI returns an argument error and sends no AppleScript.
+
+<!-- @trace
+source: idd-617-find-arguments
+updated: 2027-01-02
+code:
+  - Sources/SafariBrowser/Commands/FindCommand.swift
+  - Tests/SafariBrowserTests/FindArgumentTests.swift
+-->

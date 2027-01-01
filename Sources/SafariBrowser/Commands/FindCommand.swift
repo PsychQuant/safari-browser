@@ -77,6 +77,21 @@ struct FindCommand: AsyncParsableCommand {
         func notFound(_ why: String) -> SafariBrowserError { .foundNothing("find \(locator) \(value.singleQuotedForShell): \(why).") }
         guard !value.isEmpty else { throw notFound("an empty \(locator.lowercased()) is in every element, or in none") }
 
+        enum Action {
+            case click
+            case fill(String)
+        }
+        let requested: Action
+        switch action.lowercased() {
+        case "click":
+            requested = .click
+        case "fill":
+            guard let actionText else { throw ValidationError("fill action requires text argument") }
+            requested = .fill(actionText)
+        default:
+            throw ValidationError("Action must be click or fill")
+        }
+
         // #354: --window N becomes the id of that window, once — after the arguments are checked (verify F12),
         // before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .changes)
@@ -95,8 +110,8 @@ struct FindCommand: AsyncParsableCommand {
             guard reply == "GONE" else { return }
             throw notFound("the element was found, but the page or the tab changed before the \(action.lowercased()), which was not done")
         }
-        switch action.lowercased() {
-        case "click":
+        switch requested {
+        case .click:
             // Check if element is visible and not obstructed by an overlay (#8)
             let occlusionResult = try await SafariBridge.answer(to: """
                 (function(){
@@ -124,15 +139,10 @@ struct FindCommand: AsyncParsableCommand {
             try checkItIsThere(try await SafariBridge.act(
                 "(function(){ \(element) el.click(); return 'OK'; })()",
                 target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile))
-        case "fill":
-            guard let text = actionText else {
-                throw ValidationError("fill action requires text argument")
-            }
+        case .fill(let text):
             try checkItIsThere(try await SafariBridge.act(
                 "(function(){ \(element) el.value = '\(text.escapedForJS)'; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return 'OK'; })()",
                 target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile))
-        default:
-            throw ValidationError("Action must be click or fill")
         }
     }
 }
