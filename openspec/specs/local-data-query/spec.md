@@ -253,3 +253,22 @@ All four command bodies SHALL be testable with an injected source URL while prod
 
 - **WHEN** a JSON query succeeds with some malformed entries skipped
 - **THEN** stdout contains only a valid JSON array, stderr contains the warning, and exit status is zero
+
+---
+### Requirement: Lazy listing presentation
+
+JSON output SHALL skip all text row construction. Text output SHALL skip JSON encoding.
+
+#### Scenario: Lazy listing presentation
+
+- **WHEN** a listing is emitted in one format
+- **THEN** only the requested formatter runs and empty text has no legend.
+
+<!-- @trace
+source: idd-625-lazy-listings
+updated: 2027-01-02
+code:
+  - Sources/SafariBrowser/Commands/PDFCacheCommand.swift
+  - Sources/SafariBrowser/Utilities/LocalDataOutput.swift
+  - Tests/SafariBrowserTests/LocalDataTextBoundaryTests.swift
+-->

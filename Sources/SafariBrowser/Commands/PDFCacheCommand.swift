@@ -43,7 +43,7 @@ struct PDFCacheList: ParsableCommand {
     }
 
     func run(paths: PDFCachePaths, timeZone: TimeZone) throws {
-        let rendered: PDFCacheFormat.Rendered
+        let render: () -> PDFCacheFormat.Rendered
         let jsonData: () throws -> Data
         switch source {
         case .cache:
@@ -64,20 +64,25 @@ struct PDFCacheList: ParsableCommand {
                 LocalDataOutput.writeStderr(
                     "pdf-cache: \(scan.skippedFolders) folder(s) under Records/ have names this command does not recognise and were not read.\n")
             }
-            rendered = PDFCacheFormat.cacheListing(scan.pdfs, limit: limit, timeZone: timeZone)
+            render = { PDFCacheFormat.cacheListing(scan.pdfs, limit: limit, timeZone: timeZone) }
             jsonData = { try PDFCacheFormat.cacheListingJSON(scan.pdfs, limit: limit) }
             if scan.pdfs.isEmpty {
                 LocalDataOutput.writeStderr("pdf-cache: no PDF found in the default profile's network cache.\n")
             }
         case .webkitPDFs:
             let listed = try WebKitTemporaryPDFs.scan(temporaryRoot: paths.temporaryRoot)
-            rendered = PDFCacheFormat.temporaryListing(listed, limit: limit, timeZone: timeZone)
+            render = { PDFCacheFormat.temporaryListing(listed, limit: limit, timeZone: timeZone) }
             jsonData = { try PDFCacheFormat.temporaryListingJSON(listed, limit: limit) }
             if listed.isEmpty { LocalDataOutput.writeStderr("pdf-cache: no PDF found in the WebKitPDFs folders.\n") }
         }
         // JSON prints no legend, and an agent reading rows is who the caution is for.
-        if json { LocalDataOutput.writeStderr(PDFCacheFormat.listingCaution(source) + "\n") }
-        try LocalDataOutput.emit(json: json, jsonData: jsonData, textRows: rendered.rows, legend: rendered.legend)
+        if json {
+            LocalDataOutput.writeStderr(PDFCacheFormat.listingCaution(source) + "\n")
+            try LocalDataOutput.writeJSON(jsonData())
+        } else {
+            let rendered = render()
+            LocalDataOutput.writeText(rendered.rows, legend: rendered.legend)
+        }
     }
 }
 
