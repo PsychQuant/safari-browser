@@ -104,6 +104,7 @@ rule in §3 is correctly vacuous over them.
 | Upload a file, no flags | `doJavaScript` DataTransfer, capped at 10 MB, whatever is granted (#494) | same | JS-from-Apple-Events | already non-HID |
 | Dismiss a JavaScript dialog | `dialog dismiss --button` — `AXPress` (#103); optional stable `--window-id` scopes native inspection (#326) | same | Accessibility | already non-HID; Safari 27.2 unexposed-card detection remains unverified ([acceptance notes](dialog-inspection-326.md)) |
 | Cancel a native file or print dialog | `dialog dismiss --button`, or `--cancel` for the button that the dialog names as cancelling it (`AXCancelButton`, or the identifier `CancelButton` of a file or save panel; #339, #386) — same command | same | Accessibility | already non-HID |
+| Save a page that printed itself as a PDF | `dialog save-pdf`: `AXPress` on the "PDF" button, its item and "Save", and the name by `AXValue`; where the file came into being is read from the file events of macOS (#302) — same command | same | Accessibility | already non-HID — measured on macOS 27.4; on 27.2 the item of the menu could not be pressed |
 | Probe a resolved target window before a document/native operation (#133–#138) | Stable window ID → bounded native AX walk; 200 ms total per logical command, no queued work while busy; default screenshot uses its resolved capture ID | same | Accessibility — denied, failed or incomplete reads remain unknown; WebArea contents are outside native-dialog scope | already non-HID — read-only, no `AXPress` |
 | Open a native file dialog | `upload --native` opens it with `doJavaScript` `el.click()` | same | JS-from-Apple-Events for this step; `upload --native` as a whole needs Accessibility for the steps after it | already non-HID |
 | **Choose an arbitrary file in that dialog** | file URL clipboard → AX Paste → named Upload when needed | same, without Go-to-Folder | Accessibility | **proven mechanism** on owned hidden/special paths; CLI completion verification remains under acceptance — see §4.1 |
@@ -530,6 +531,17 @@ This disproves **that candidate**, not all AX destination navigation. A Save
 button that closes its panel proves neither the intended directory nor the
 requested file exists. Native upload's Open-panel selection is a separate
 problem (#101); the direct filename-field failure does not settle it.
+
+**Measured 2027-01-01 on macOS 27.4, and used by `dialog save-pdf` (#302).** The
+panel of a page that calls `window.print()` opens in a window that stays behind.
+`AXPress` on the "PDF" button opens the menu, `AXPress` on `doSaveAsPDF:` the
+save panel, and a name written into `saveAsNameTextField` is taken. An absolute
+path still becomes a name with colons. The folder is not needed: a name that no
+other file has is found by the file events of macOS, and the file is moved from
+there. In more than ten of these measurements the process ended while the menu
+was open, and the print queue had no new job after them, unlike in August; the
+command still closes the menu itself when a step fails. Whether `pdf` can go
+this way, by opening the panel itself, is #102.
 
 The `print ... with properties {...}` experiment remains unperformed: the user
 confirmed on 2026-09-13 that no isolated macOS test host/VM is available. The

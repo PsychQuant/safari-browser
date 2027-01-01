@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`dialog save-pdf` saves a page that printed itself** (#302): some systems give a report only by opening the panel that prints, and an agent could only cancel it. The command uses the "PDF" menu of the panel, without a key and without bringing Safari to the front, and never presses "Print". `dialog list --printer` shows the printer. When the panel that saves is open over the one that prints, it is the one that is listed and cancelled, and the warning of another command no longer names the folders and files in it.
 - **`close` looks at which tab is gone** (#595): another tab that closed at the same moment counted as the one, and so did an answer of Safari that was cut off.
 - **The Caps Lock indicator of macOS is no dialog** (#604): with Caps Lock on and the cursor in the address field, `dialog list` reported a dialog without a text, and `dialog dismiss` found one too many. A window in a Space that is not shown now cannot be read, and the messages say so (#568).
 - **A tab that shows a PDF no longer hides whether there is a dialog** (#345): commands warned that they could not look, and `dialog list` and `documents` said that the inspection is incomplete. The document is left out now, as a page is.

@@ -167,8 +167,14 @@ final class BoundedDialogProbe: @unchecked Sendable {
         var hasLists = true
         do {
             let identifier = try provider.identifier(dialog, timeout: budget.remaining() / 4)
-            hasLists = identifier.flatMap(NativePanel.init(rawValue:))?.hasLists == true
-        } catch {}
+            let panel = identifier.flatMap(NativePanel.init(rawValue:))
+            hasLists = panel?.hasLists == true
+            // The panel that saves a PDF is a sheet of the one that prints, and has the person's files in it (#302).
+            if panel == .print, let over = try provider.children(dialog, timeout: budget.remaining() / 4)
+                .first(where: { try provider.role($0, timeout: budget.remaining() / 4) == "AXSheet" }) {
+                return details(of: over, provider: provider, budget: budget, maxNodes: maxNodes)
+            }
+        } catch { hasLists = true }
         var pending: [(P.Node, Int)] = [(dialog, 0)]
         var next = 0
         var messages: [String] = []

@@ -19,6 +19,7 @@ enum NativePanel: String {
 
     /// What of a panel is in no answer of safari-browser. So it presses only the button that cancels one.
     static let notShown = "which file is selected, the name, the folder and the printer"
+    static let notShownWithPrinter = "which file is selected, the name and the folder"
 
     /// `nodes` with the sheets in front, which are what a person has to answer (#386). A page that waits for the answer may not
     /// answer itself, and would take all the time. At most a quarter of the time goes to this, and little to each node.

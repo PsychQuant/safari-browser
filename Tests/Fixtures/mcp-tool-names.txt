@@ -16,6 +16,7 @@ safari.daemon.stop
 safari.dblclick
 safari.dialog.dismiss
 safari.dialog.list
+safari.dialog.save-pdf
 safari.documents
 safari.downloads
 safari.drag

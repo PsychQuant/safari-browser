@@ -207,11 +207,13 @@ final class DialogCommandTests: XCTestCase {
 
     /// `dialog` must not grow a sibling that presses without naming. Asserted
     /// on the configuration rather than on help, for the same reason.
-    func testDialogHasOnlyListAndDismiss() {
+    /// `save-pdf` dismisses nothing unread: it goes on only in the panel that prints, and presses "Save" in the panel that it
+    /// opened itself, under a name that it gave (#302, `PrintPanelPDFTests`).
+    func testDialogHasOnlyTheKnownSubcommands() {
         let names = DialogCommand.configuration.subcommands.compactMap {
             $0.configuration.commandName
         }.sorted()
-        XCTAssertEqual(names, ["dismiss", "list"],
+        XCTAssertEqual(names, ["dismiss", "list", "save-pdf"],
                        "a new subcommand that dismisses without naming a button would route "
                        + "around every guarantee these tests pin")
     }
