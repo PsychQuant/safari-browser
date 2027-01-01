@@ -230,14 +230,8 @@ struct ScriptInterpreter {
             guard let obj = raw as? [String: Any] else {
                 throw ScriptParseError.invalidStepSchema("step \(index): must be a JSON object")
             }
-            // Re-encode → Decode through ScriptStep's strict Decodable to
-            // benefit from the unknown-key rejection logic, while keeping
-            // the index in the error message for human readability.
             do {
-                let stepData = try JSONSerialization.data(withJSONObject: obj, options: [])
-                let decoder = JSONDecoder()
-                let step = try decoder.decode(ScriptStep.self, from: stepData)
-                steps.append(step)
+                steps.append(try ScriptStep(parsedObject: obj))
             } catch let err as ScriptParseError {
                 let msg = err.message
                 throw ScriptParseError.invalidStepSchema("step \(index): \(msg)")

@@ -72,10 +72,33 @@ extension ScriptStep: Decodable {
         case before, after, dialog
     }
 
+    private static let allowed = Set(CodingKeys.allCases.map(\.rawValue))
+
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode([String: AnyCodable].self)
-        let allowed = Set(CodingKeys.allCases.map { $0.rawValue })
-        let unknown = raw.keys.filter { !allowed.contains($0) }.sorted()
+        try self.init(fields: decoder.singleValueContainer().decode([String: AnyCodable].self))
+    }
+
+    /// The outer JSON parser has already decoded the simple fields. Keep the
+    /// original decoder for nested checks, dialogs and non-text values.
+    init(parsedObject object: [String: Any]) throws {
+        var fields: [String: AnyCodable] = [:]
+        fields.reserveCapacity(object.count)
+        for (key, value) in object {
+            if let text = value as? String {
+                fields[key] = AnyCodable(text: text)
+            } else if let strings = value as? [String] {
+                fields[key] = AnyCodable(strings: strings)
+            } else {
+                let data = try JSONSerialization.data(withJSONObject: object)
+                self = try JSONDecoder().decode(ScriptStep.self, from: data)
+                return
+            }
+        }
+        try self.init(fields: fields)
+    }
+
+    private init(fields raw: [String: AnyCodable]) throws {
+        let unknown = raw.keys.filter { !Self.allowed.contains($0) }.sorted()
         if !unknown.isEmpty {
             throw ScriptParseError.invalidStepSchema(
                 "unknown key(s) \(unknown.map { "'\($0)'" }.joined(separator: ", "))"
@@ -134,6 +157,9 @@ extension ScriptStep: Decodable {
 /// validate step schemas without committing to a specific Swift type per key.
 struct AnyCodable: Decodable {
     let raw: Any
+
+    fileprivate init(text: String) { raw = text }
+    fileprivate init(strings: [String]) { raw = strings.map(AnyCodable.init(text:)) }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
