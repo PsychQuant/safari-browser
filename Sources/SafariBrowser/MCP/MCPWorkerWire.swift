@@ -59,7 +59,7 @@ enum MCPWorkerWire {
         } catch { throw WireError.invalidFrame }
     }
     private static func validateFrame(_ data: Data, limit: Int) throws {
-        guard !data.isEmpty, data.count <= limit, !data.contains(10) else { throw WireError.invalidFrame }
+        guard !data.isEmpty, data.count <= limit, data.firstLineFeedIndex == nil else { throw WireError.invalidFrame }
     }
     private static func validateArguments(_ arguments: [String]) throws {
         guard arguments.count <= maxArgumentCount else { throw WireError.invalidFrame }

@@ -13,6 +13,7 @@ final class MCPRequestStdioTests: XCTestCase {
         build.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
         build.arguments = ["swiftc", "-swift-version", "6", "-parse-as-library", "-o", executable.path] + [
             "Sources/SafariBrowser/MCP/MCPRequestStdio.swift", "Sources/SafariBrowser/MCP/MCPWorkerSupervisor.swift",
+            "Sources/SafariBrowser/Utilities/LineFeed.swift",
             "Sources/SafariBrowser/MCP/MCPWorkerWire.swift", "Tests/Fixtures/MCPRequestStdioFixture.swift"
         ].map { root.appendingPathComponent($0).path }
         let log = directory.appendingPathComponent("build.log")

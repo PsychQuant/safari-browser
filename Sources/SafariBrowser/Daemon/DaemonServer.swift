@@ -60,7 +60,7 @@ enum DaemonServer {
         /// Both adapters use this framing core; only their I/O scheduling differs.
         private mutating func bufferedLine() throws -> Data? {
             let unscanned = pending.index(pending.startIndex, offsetBy: scanned)
-            if let newline = pending[unscanned...].firstIndex(of: 10) {
+            if let newline = pending[unscanned...].firstLineFeedIndex {
                 let length = pending.distance(from: pending.startIndex, to: newline)
                 guard length <= maxBytes else { throw ReadError.lineTooLong }
                 let line = Data(pending[..<newline])

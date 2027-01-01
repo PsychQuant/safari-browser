@@ -13,6 +13,7 @@ final class MCPWorkerSupervisorTests: XCTestCase {
         build.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
         build.arguments = ["swiftc", "-swift-version", "6", "-parse-as-library", "-o", executable.path,
                            root.appendingPathComponent("Sources/SafariBrowser/MCP/MCPWorkerSupervisor.swift").path,
+                           root.appendingPathComponent("Sources/SafariBrowser/Utilities/LineFeed.swift").path,
                            root.appendingPathComponent("Sources/SafariBrowser/MCP/MCPWorkerWire.swift").path,
                            root.appendingPathComponent("Tests/Fixtures/MCPWorkerSupervisorFixture.swift").path]
         let log = directory.appendingPathComponent("build.log")

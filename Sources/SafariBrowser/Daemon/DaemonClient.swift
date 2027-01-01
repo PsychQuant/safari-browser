@@ -445,7 +445,7 @@ enum DaemonClient {
             while true {
                 _ = try deadline.remainingMilliseconds()
                 let unscanned = pending.index(pending.startIndex, offsetBy: scanned)
-                if let newline = pending[unscanned...].firstIndex(of: 10) {
+                if let newline = pending[unscanned...].firstLineFeedIndex {
                     let length = pending.distance(from: pending.startIndex, to: newline)
                     guard length <= maxBytes else {
                         throw Error.ioError("line of \(length) bytes exceeds the \(maxBytes)-byte limit")
