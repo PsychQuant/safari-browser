@@ -3,6 +3,25 @@ import XCTest
 @testable import SafariBrowser
 
 final class StringExtensionsTests: XCTestCase {
+    // spectra-scenario: unit-tests / Literal escaping parity / Mixed Unicode input
+    func testScriptEscapingMatchesLiteralReplacementsByteForByte() {
+        let common = [("\\", "\\\\"), ("\r", "\\r"), ("\n", "\\n")]
+        let js = common + [("\0", "\\0"), ("\u{2028}", "\\u2028"), ("\u{2029}", "\\u2029")]
+        let terms = ["", "\\", "'", "\"", "\r\n", "\t", "\0", "9", "\u{301}", "台灣", "👩‍💻",
+                     "\u{2027}", "\u{2028}", "\u{2029}", "\u{202A}", "€"]
+        for input in terms.flatMap({ a in terms.map { a + $0 } }) + [String(repeating: terms.joined(), count: 128)] {
+            func replace(_ pairs: [(String, String)]) -> String {
+                pairs.reduce(input) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .literal) }
+            }
+            let apple = replace(common + [("\"", "\\\""), ("\t", "\\t")])
+            let single = replace(js + [("'", "\\'")])
+            let double = "\"" + replace(js + [("\"", "\\\"")]) + "\""
+            XCTAssertTrue(input.escapedForAppleScript.utf8.elementsEqual(apple.utf8))
+            XCTAssertTrue(input.escapedForJS.utf8.elementsEqual(single.utf8))
+            XCTAssertTrue(input.jsStringLiteral.utf8.elementsEqual(double.utf8))
+        }
+    }
+
 
     // MARK: - escapedForAppleScript
 
