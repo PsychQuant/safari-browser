@@ -8,7 +8,7 @@ import Foundation
 ///
 /// In-process (only for the argument shapes `runsInProcess` accepts, #220): `js`, `documents`, `get url`, `get title`, `get text`,
 /// `get source`, and, since #219, `click`, `fill`, `type`, `press` and the `storage local|session` subcommands
-/// (`supportedCommands`). `wait` and `snapshot` still run as child processes. Any other command throws
+/// (`supportedCommands`). `wait` and `snapshot` still run as child processes, but for a plain delay (#654). Any other command throws
 /// `unsupportedInExec`, and a supported command with arguments outside those
 /// shapes throws `unsupportedArguments`; the client runs a script containing
 /// either through the subprocess path (`screenshot` / `pdf` / `upload` are
@@ -150,7 +150,8 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// JavaScript call whose script and result handling the CLI command shares with this dispatcher
     /// (`perform` / `StorageScripts`): `click`, `fill`, `type`, `press` and the `storage` subcommands.
     /// `wait` (a polling loop with its own timeout) and `snapshot` (chunked reads and options) are not
-    /// here: a script that has one still runs as one child process per step.
+    /// here: a script that has one still runs as one child process per step, but for a plain delay
+    /// (`SubprocessStepDispatcher.localWait`).
     /// #494: whether a step of this path changes the page, or runs the caller's code in it.
     static func changesThePage(cmd: String, args: [String]) -> Bool {
         let words = cmd.split(separator: " ").map(String.init) + args // `storage local` can have its verb in `args`

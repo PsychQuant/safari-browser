@@ -409,7 +409,7 @@ elif args[:1] == ['mcp']:
 else:
     if args[0] == 'exec':
         steps=json.loads(pathlib.Path(args[args.index('--script')+1]).read_text())
-        assert steps == [{'cmd':'wait','args':['0']}] * 3
+        assert steps == [{'cmd':'wait','args':['--','0']}] * 3
     sys.stderr.write(err)
 '''
 

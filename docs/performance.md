@@ -124,7 +124,9 @@ Daemon status rows measure transport/lifecycle, not compilation or Safari work.
 An exit code of zero alone is insufficient: status output must match the owned
 service's namespace and PID, and that host must still be alive after the call.
 The exec wait batch is not supported by the in-process daemon dispatcher and is
-therefore labelled separately.
+therefore labelled separately. Its steps are `wait -- 0`, not `wait 0`: since #654
+`exec` performs a plain `wait` of a fixed time itself when no trace is on, and this
+row measures one process per step.
 
 p50/p95 use nearest rank over successful samples; failure and skip counts remain
 visible, and an empty success set has null quantiles. Small sample sets are
@@ -420,7 +422,7 @@ Scope (as of #170; #219 moved `click`, `fill`, `type`, `press` and `storage` in-
 
 ## Daemon exec: more steps in-process (#219, 2026-10-02)
 
-What changed: `click`, `fill`, `type`, `press` and the `storage local|session` subcommands run in the daemon's in-process dispatcher (for a closed list of argument shapes), through the same function or script builder as the CLI command. Before, a script with any such step ran as one child process per step; `wait` and `snapshot` still do.
+What changed: `click`, `fill`, `type`, `press` and the `storage local|session` subcommands run in the daemon's in-process dispatcher (for a closed list of argument shapes), through the same function or script builder as the CLI command. Before, a script with any such step ran as one child process per step; `wait` and `snapshot` still do, but for a plain `wait` of a fixed time (#654).
 
 Environment: **Safari with 1 window and 1 tab (the start page)**, not the 41 tabs of the #170 measurement: the target was `--url-exact favorites://`, every step read-only (`get url`, `get title`, `js document.title.length`, `js location.host`, `storage local|session get` of a key that is not set). Developer-ID signed debug builds of `main` cdd3ea0 and of the working tree of this change, each with its own warm daemon, alternating, 5 runs each, wall time of `safari-browser exec`, background load average 49–57. The load is high and the numbers are noisy: read the ratios, not the digits.
 

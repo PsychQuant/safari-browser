@@ -713,7 +713,8 @@ def benchmark(binary, *, samples, warmups, timeout, timing='both', live=False, m
         with tempfile.TemporaryDirectory(prefix='sb-bench-', dir='/tmp') as directory:
             env = isolated_environment(directory, enabled)
             script = Path(directory, 'wait.json')
-            script.write_text(json.dumps([{'cmd': 'wait', 'args': ['0']}] * 3))
+            # `--` keeps each wait a command of its own: exec performs a plain `wait 0` itself (#654).
+            script.write_text(json.dumps([{'cmd': 'wait', 'args': ['--', '0']}] * 3))
             for name, args in [('startup.fresh-process-help', ['--help']),
                                ('wait.fresh-process', ['wait', '0']),
                                ('exec.fresh-process-wait-batch', ['exec', '--script', str(script)])]:
