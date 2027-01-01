@@ -248,7 +248,8 @@ struct SnapshotCommand: AsyncParsableCommand {
                 }
 
                 function walk(el, depth) {
-                    if (isHidden(el)) return;
+                    // Children were checked by their parent before recursion.
+                    if (el === root && isHidden(el)) return;
 
                     for (var i = 0; i < el.childNodes.length; i++) {
                         var node = el.childNodes[i];
