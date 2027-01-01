@@ -25,6 +25,7 @@ final class MCPPersistentRunnerFailureTests: XCTestCase, @unchecked Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
         process.arguments = ["swiftc", "-swift-version", "6", "-parse-as-library", "-o", executable.path] + [
+            "Sources/SafariBrowser/Utilities/LineFeed.swift",
             "Sources/SafariBrowser/MCP/MCPWorkerWire.swift", "Sources/SafariBrowser/MCP/MCPWorkerSupervisor.swift",
             "Tests/Fixtures/MCPPersistentRunnerFixture.swift"
         ].map { root.appendingPathComponent($0).path }

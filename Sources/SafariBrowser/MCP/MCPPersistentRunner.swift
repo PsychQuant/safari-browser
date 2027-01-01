@@ -376,7 +376,7 @@ final class MCPPersistentRunner: MCPCommandRunning, @unchecked Sendable {
                 }
                 if discard { continue }
                 current.buffer.append(contentsOf: bytes.prefix(count))
-                while let newline = current.buffer.firstIndex(of: 10) {
+                while let newline = current.buffer.firstLineFeedIndex {
                     let data = Data(current.buffer[..<newline]); current.buffer.removeSubrange(...newline)
                     let message = try MCPWorkerWire.decodeServer(data)
                     if current.workerPID == nil {

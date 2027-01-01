@@ -94,7 +94,7 @@ final class MCPStdioWriter: @unchecked Sendable {
     /// or followed by another message without corrupting the protocol stream.
     func write(_ frame: Data) async throws {
         guard frame.count <= state.limit else { throw MCPStdioError.frameTooLarge }
-        guard !frame.contains(10) else { throw MCPStdioError.embeddedNewline }
+        guard frame.firstLineFeedIndex == nil else { throw MCPStdioError.embeddedNewline }
         // Reserve before dispatching a closure that retains the payload. Checking
         // only the serial queue's array would leave its incoming closures unbounded.
         guard admission.reserve(bytes: frame.count + 1) else { throw MCPStdioError.writeQueueFull }
@@ -214,7 +214,7 @@ private final class ReadState: @unchecked Sendable {
 
     private func deliverBufferedFrame() -> Bool {
         let unscanned = buffer.index(buffer.startIndex, offsetBy: scannedBytes)..<buffer.endIndex
-        if let newline = buffer[unscanned].firstIndex(of: 10) {
+        if let newline = buffer[unscanned].firstLineFeedIndex {
             let size = buffer.distance(from: buffer.startIndex, to: newline)
             guard size <= limit else {
                 finish(.failure(MCPStdioError.frameTooLarge))
