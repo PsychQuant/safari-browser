@@ -418,7 +418,10 @@ struct UploadCommand: AsyncParsableCommand {
 
         static func standard(inATest: Bool) -> FileDialog {
             guard inATest else {
-                return FileDialog(prepare: { try await SafariBridge.ensureSystemEventsLive() }, run: { try await NativeUploadRunner.run($0) }, pasteboard: { NSPasteboard.general }, allowed: { try OwnGrant.checkSystemEvents() })
+                return FileDialog(prepare: { try await SafariBridge.ensureSystemEventsLive() }, run: { try await NativeUploadRunner.run($0) }, pasteboard: { NSPasteboard.general }, allowed: {
+                    try AccessibilityTrust.requireFilePanels()
+                    try OwnGrant.checkSystemEvents()
+                })
             }
             return FileDialog(prepare: {}, run: { _ in throw SafariBridge.FileDialogInATest() },
                               pasteboard: { DisabledBoard() })

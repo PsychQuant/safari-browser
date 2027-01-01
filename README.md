@@ -1204,15 +1204,19 @@ off in System Settings.
 menu of System Settings. Seen on 27.4, in Traditional Chinese (the English names are translated here):
 
 1. Privacy & Security > 覆蓋系統與 App 防護: press "+", and choose `safari-browser` under "Recently Requested" (最近要求).
-2. Press "Choose Apps" (選擇 App), then "+", and add Safari. Safari is all it needs; the other button,
-   覆蓋系統防護, lets it control the whole Mac.
+2. Press "Choose Apps" (選擇 App), then "+", and add Safari.
 3. Confirm with Touch ID or your password, and press Done. `setup --check` shows the result.
+
+Safari alone is enough for everything but `upload --native`, `pdf` and `dialog save-pdf`. The dialog that
+chooses or saves a file is not Safari's own, so these three need the other button of step 2, 覆蓋系統防護, which
+lets `safari-browser` control the whole Mac. Without it they do nothing and say so; `upload` without `--native`
+takes files up to 10 MB.
 
 These macOS permissions gate the CLI:
 
 | Permission | Needed for | Without it | Handled by `setup`? |
 |---|---|---|---|
-| **Accessibility** (on macOS 27 shown as 覆蓋系統與 App 防護 in Traditional Chinese) | window resolution for `screenshot` / `pdf` / `upload --native`, blocked-dialog detection | those paths refuse; front-window resolution falls back to a heuristic and says so | yes |
+| **Accessibility** (on macOS 27 shown as 覆蓋系統與 App 防護 in Traditional Chinese) | window resolution for `screenshot` / `pdf` / `upload --native`, blocked-dialog detection | those paths refuse; front-window resolution falls back to a heuristic and says so | yes; from macOS 27.3 on it names the steps, and you give it by hand |
 | **Screen Recording** | the pixel capture inside `screenshot` | `screenshot` refuses with guidance | yes |
 | **Automation** of Safari, and of System Events for `upload --native` and `open --new-window --allow-hid` with a profile | every command that asks Safari for something | those commands fail | yes |
 | **Full Disk Access** | reading `~/Library/Safari/` for `history` / `bookmarks` / `cloud-tabs` / `downloads` / `settings show --host`, and Safari's cache folders for `pdf-cache` | those commands refuse with guidance specific to how this binary is signed | **no** — see below |

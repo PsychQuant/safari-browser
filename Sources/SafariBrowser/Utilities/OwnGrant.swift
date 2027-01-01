@@ -21,11 +21,13 @@ struct PermissionState: Codable, Equatable {
     var systemEvents: Automation
     /// Safari does not run, and the right is the one that was read before (`OwnGrant.remembering`).
     var isSafariRemembered = false
+    /// Accessibility also covers the dialogs that choose or save a file, which are not Safari's own.
+    var filePanels = true
 
     static func read() -> PermissionState {
         PermissionState(accessibility: AccessibilityTrust.coversSafari(), screenRecording: CGPreflightScreenCaptureAccess(),
                         fullDiskAccess: readsProtectedFiles(), safari: automation(of: "com.apple.Safari", ask: false),
-                        systemEvents: automation(of: systemEventsID, ask: false))
+                        systemEvents: automation(of: systemEventsID, ask: false), filePanels: AccessibilityTrust.coversFilePanels())
     }
 
     static let systemEventsID = "com.apple.systemevents"

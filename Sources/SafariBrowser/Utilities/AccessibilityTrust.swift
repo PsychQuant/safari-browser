@@ -1,22 +1,40 @@
 import ApplicationServices
+import ArgumentParser
 import Foundation
 
-/// Whether this process may use Accessibility on Safari, and the request for it.
+/// Whether this process may use Accessibility on Safari and on the dialogs of macOS that Safari shows, and the request for it.
 ///
-/// From macOS 27.3 on, Accessibility can be given for single applications, and a request for all of them raises no dialog
-/// for a program without an entitlement that Apple hands out. `AXIsProcessTrusted()` says yes there as soon as one
-/// application is allowed, whichever it is, so the question names Safari. Before 27.3 there is one answer for all (#400).
+/// From macOS 27.3 on, Accessibility can be given for single applications. `AXIsProcessTrusted()` says yes there as soon as
+/// one application is allowed, whichever it is, so the question names whose windows are meant. Before 27.3 there is one
+/// answer for all (#400).
 enum AccessibilityTrust {
     static let safari = "com.apple.Safari"
 
-    static func coversSafari() -> Bool { AXIsProcessTrustedWithOptions(options(ask: false) as CFDictionary) }
+    /// The dialog that chooses or saves a file is drawn by this process of macOS, also when Safari shows it (measured on 27.4).
+    static let filePanels = "com.apple.appkit.xpc.openAndSavePanelService"
 
-    /// Raises the dialog of macOS, and does not wait for the answer. `setup` is the only caller.
+    static func coversSafari() -> Bool { covers(safari) }
+    static func coversFilePanels() -> Bool { covers(filePanels) }
+    private static func covers(_ id: String) -> Bool { AXIsProcessTrustedWithOptions(options(ask: false, for: id) as CFDictionary) }
+
+    /// For the commands that work in such a dialog. Without it they would open one, and then be unable to read or close it.
+    static func requireFilePanels(safari: () -> Bool = coversSafari, filePanels: () -> Bool = coversFilePanels) throws {
+        guard safari(), !filePanels() else { return }
+        throw ValidationError("""
+            Nothing was done: this needs the dialog of macOS that chooses or saves a file. That dialog is not Safari's own, and \
+            Accessibility was given for Safari alone. A person can give it for the whole Mac in System Settings, or run the \
+            command from an app that has it. `safari-browser setup --check` shows who has what. `upload` without --native \
+            does without that dialog, for files up to 10 MB.
+            """)
+    }
+
+    /// Up to macOS 27.2 this raises a dialog. Measured on 27.4, it raises none, and the program is then in a menu of System
+    /// Settings. `setup` is the only caller.
     static func request() { _ = AXIsProcessTrustedWithOptions(options(ask: true) as CFDictionary) }
 
-    static func options(ask: Bool, targetKey: String? = targetKey) -> [String: Any] {
+    static func options(ask: Bool, for id: String = safari, targetKey: String? = targetKey) -> [String: Any] {
         var options: [String: Any] = [promptKey: ask]
-        if let targetKey { options[targetKey] = safari }
+        if let targetKey { options[targetKey] = id }
         return options
     }
 

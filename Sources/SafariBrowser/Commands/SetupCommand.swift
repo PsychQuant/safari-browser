@@ -156,8 +156,9 @@ struct SetupCommand: AsyncParsableCommand {
             Requesting Accessibility…
               This macOS shows no dialog for it. Give it in System Settings (--open-settings opens the page):
                 1. Press '+' below the list, and choose safari-browser under "Recently Requested" (最近要求).
-                2. Press "Choose Apps" (選擇 App), then '+', and add Safari. That is all it needs:
-                   the other button lets it control the whole Mac.
+                2. Press "Choose Apps" (選擇 App), then '+', and add Safari. That is enough for everything but
+                   `upload --native`, `pdf` and `dialog save-pdf`. These work in a dialog that is not Safari's own,
+                   and need the other button, which lets safari-browser control the whole Mac.
                 3. Confirm with Touch ID or your password, and press Done.
               The English names here are translated, so yours may differ a little.
             """
@@ -200,7 +201,9 @@ struct SetupCommand: AsyncParsableCommand {
         }
         return [
             statusLine(name: accessibilityPaneName, granted: state.accessibility,
-                       usedFor: "window resolution for screenshot/pdf/upload --native, and blocked-dialog detection"),
+                       usedFor: state.accessibility && !state.filePanels
+                           ? "for Safari alone: enough for everything but upload --native, pdf and dialog save-pdf, which need it for the whole Mac"
+                           : "window resolution for screenshot/pdf/upload --native, and blocked-dialog detection"),
             statusLine(name: "Screen Recording", granted: state.screenRecording, usedFor: "the actual pixel capture in screenshot"),
             right("Automation of Safari", state.safari, "every command that asks Safari for something" + (state.isSafariRemembered ? " (as it was read before; Safari does not run)" : "")),
             right("Automation of System Events", state.systemEvents, "upload --native, and open --new-window --allow-hid with a profile"),

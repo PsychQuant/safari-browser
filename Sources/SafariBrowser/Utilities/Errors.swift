@@ -577,9 +577,8 @@ enum SafariBrowserError: LocalizedError {
                 sidebar, and zoom states — the `\(flag)` flag is precision-
                 sensitive and only supports the AX path.
 
-                Grant permission:
-                  System Settings → Privacy & Security → Accessibility → enable
-                  Terminal (or your shell) and re-run the command.
+                `safari-browser setup`, run by a person in a terminal, says how to give it, and
+                `safari-browser setup --check` shows who has it.
 
                 \(alternative)
                 """
@@ -789,9 +788,8 @@ enum SafariBrowserError: LocalizedError {
                 raising the window — this avoids the silent wrong-window failure
                 modes that bedevil bounds- and title-based matching (#23 verify R1-R5).
 
-                Grant permission:
-                  System Settings → Privacy & Security → Accessibility → enable
-                  Terminal (or your shell) and re-run the command.
+                `safari-browser setup`, run by a person in a terminal, says how to give it, and
+                `safari-browser setup --check` shows who has it.
 
                 Without permission, a `screenshot` that has none of these flags, and
                 neither `--element` nor `--content-only`, still works
