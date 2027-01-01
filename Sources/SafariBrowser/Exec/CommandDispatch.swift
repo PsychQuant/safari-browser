@@ -241,11 +241,26 @@ enum CommandDispatch {
 /// `StepDispatcher` so `ScriptInterpreter` can be parameterized over
 /// dispatch strategies.
 struct SubprocessStepDispatcher: StepDispatcher {
+    // Keep traced runs on the child path: each child reports its own PID.
+    // Flags, targets and invalid durations still need normal CLI diagnostics.
+    static func localWait(cmd: String, args: [String], sharedTargetArgs: [String], tracing: Bool) -> UInt64? {
+        guard cmd == "wait", !tracing, sharedTargetArgs.isEmpty, args.count == 1,
+              args[0].utf8.allSatisfy({ (48...57).contains($0) }),
+              let milliseconds = Int(args[0]) else { return nil }
+        return try? WaitCommand.nanoseconds(forMilliseconds: milliseconds)
+    }
+
     func dispatch(
         cmd: String,
         args: [String],
         sharedTargetArgs: [String]
     ) async throws -> String {
+        if let duration = Self.localWait(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs,
+                                         tracing: PerformanceTrace.isActive) {
+            try Task.checkCancellation()
+            try await Task.sleep(nanoseconds: duration)
+            return ""
+        }
         return try await CommandDispatch.dispatch(
             cmd: cmd,
             args: args,
