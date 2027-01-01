@@ -467,3 +467,21 @@ The file with the whole output holds the same.
 - **GIVEN** no `UNIT_TEST_SILENCE_LIMIT`
 - **WHEN** the tests are run
 - **THEN** the limit is 1800 seconds
+
+---
+### Requirement: Literal escaping parity
+
+The test suite SHALL compare the exact UTF-8 output of each AppleScript and JavaScript escaping helper against literal replacements.
+
+#### Scenario: Mixed Unicode input
+
+- **WHEN** control characters, line separators, quotes, combining marks and non-ASCII text appear together
+- **THEN** each helper preserves the previous byte sequence for its own quoting rules.
+
+<!-- @trace
+source: idd-618-script-escaping
+updated: 2027-01-02
+code:
+  - Tests/SafariBrowserTests/StringExtensionsTests.swift
+  - Sources/SafariBrowser/SafariBridge.swift
+-->

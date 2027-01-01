@@ -6078,35 +6078,43 @@ extension String {
     }
     var escapedForSingleQuotes: String { replacingOccurrences(of: "'", with: "'\\''", options: .literal) }
 
-    var escapedForAppleScript: String {
-        self.replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
-            .replacingOccurrences(of: "\"", with: "\\\"", options: .literal)
-            .replacingOccurrences(of: "\n", with: "\\n", options: .literal)
-            .replacingOccurrences(of: "\r", with: "\\r", options: .literal)
-            .replacingOccurrences(of: "\t", with: "\\t", options: .literal)
-    }
+    var escapedForAppleScript: String { escapedScript(.appleScript) }
+    var escapedForJS: String { escapedScript(.singleQuotedJS) }
+    var jsStringLiteral: String { escapedScript(.doubleQuotedJS) }
 
-    var escapedForJS: String {
-        self.replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
-            .replacingOccurrences(of: "'", with: "\\'", options: .literal)
-            .replacingOccurrences(of: "\n", with: "\\n", options: .literal)
-            .replacingOccurrences(of: "\r", with: "\\r", options: .literal)
-            .replacingOccurrences(of: "\0", with: "\\0", options: .literal)
-            .replacingOccurrences(of: "\u{2028}", with: "\\u2028", options: .literal)
-            .replacingOccurrences(of: "\u{2029}", with: "\\u2029", options: .literal)
-    }
+    private enum ScriptStyle { case appleScript, singleQuotedJS, doubleQuotedJS }
 
-    /// Returns a JS double-quoted string literal (with proper escaping for multi-line content)
-    var jsStringLiteral: String {
-        let escaped = self
-            .replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
-            .replacingOccurrences(of: "\"", with: "\\\"", options: .literal)
-            .replacingOccurrences(of: "\n", with: "\\n", options: .literal)
-            .replacingOccurrences(of: "\r", with: "\\r", options: .literal)
-            .replacingOccurrences(of: "\0", with: "\\0", options: .literal)
-            .replacingOccurrences(of: "\u{2028}", with: "\\u2028", options: .literal)
-            .replacingOccurrences(of: "\u{2029}", with: "\\u2029", options: .literal)
-        return "\"\(escaped)\""
+    // A CRLF pair is one Character, and a quote can carry a combining mark.
+    // Each scalar must still be escaped independently, just as in a literal replacement.
+    private func escapedScript(_ style: ScriptStyle) -> String {
+        var result = [UInt8]()
+        result.reserveCapacity(utf8.count)
+        if style == .doubleQuotedJS { result.append(UInt8(ascii: "\"")) }
+        var input = self
+        input.withUTF8 { bytes in
+            var index = 0
+            while index < bytes.count {
+                let byte = bytes[index]
+                index += 1
+                switch byte {
+                case UInt8(ascii: "\\"): result.append(contentsOf: "\\\\".utf8)
+                case UInt8(ascii: "\n"): result.append(contentsOf: "\\n".utf8)
+                case UInt8(ascii: "\r"): result.append(contentsOf: "\\r".utf8)
+                case UInt8(ascii: "\"") where style != .singleQuotedJS: result.append(contentsOf: "\\\"".utf8)
+                case UInt8(ascii: "'") where style == .singleQuotedJS: result.append(contentsOf: "\\'".utf8)
+                case UInt8(ascii: "\t") where style == .appleScript: result.append(contentsOf: "\\t".utf8)
+                case UInt8(ascii: "\0") where style != .appleScript: result.append(contentsOf: "\\0".utf8)
+                // Only U+2028 and U+2029 require a non-ASCII replacement.
+                case 0xE2 where style != .appleScript && index + 1 < bytes.count &&
+                    bytes[index] == 0x80 && (bytes[index + 1] == 0xA8 || bytes[index + 1] == 0xA9):
+                    result.append(contentsOf: (bytes[index + 1] == 0xA8 ? "\\u2028" : "\\u2029").utf8)
+                    index += 2
+                default: result.append(byte)
+                }
+            }
+        }
+        if style == .doubleQuotedJS { result.append(UInt8(ascii: "\"")) }
+        return String(decoding: result, as: UTF8.self)
     }
 
     /// Returns JS expression that resolves to a DOM element.
