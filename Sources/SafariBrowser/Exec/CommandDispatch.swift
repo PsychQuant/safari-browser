@@ -29,7 +29,7 @@ enum CommandDispatch {
     /// Dispatches one step. Returns the step's stdout result on success.
     /// Throws `ScriptDispatchError.unsupportedInExec` when the command is
     /// outside the Phase 1 set, or rethrows the underlying subprocess
-    /// error wrapped as `appleScriptFailed` so the calling step records
+    /// error (`failure(saying:)`) so the calling step records
     /// it correctly.
     static func dispatch(
         cmd: String,
@@ -178,9 +178,9 @@ enum CommandDispatch {
                         let errorText = PerformanceTrace.isEnabled(ProcessInfo.processInfo.environment)
                             ? PerformanceTrace.removingOwnSummaryLines(from: stderrText, processID: process.processIdentifier)
                             : stderrText
-                        let combined = errorText.isEmpty ? stdoutText : withoutLeadingNotes(errorText)
-                        throw SafariBrowserError.appleScriptFailed(
-                            combined.trimmingCharacters(in: .whitespacesAndNewlines))
+                        // What it printed can be text of a page, so it is said as it is.
+                        if errorText.isEmpty { throw SafariBrowserError.appleScriptFailed(stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                        throw failure(saying: withoutLeadingNotes(errorText).trimmingCharacters(in: .whitespacesAndNewlines))
                     }
                     continuation.resume(returning: stdoutText.trimmingCharacters(in: .newlines))
                 } catch {
@@ -220,6 +220,13 @@ enum CommandDispatch {
             rest = rest[rest.index(after: end)...]
         }
         return rest.allSatisfy(\.isWhitespace) ? text : String(rest)
+    }
+
+    /// The command writes `Error: ` and what it says of the error. For an error that the daemon can have as well, that is
+    /// what the daemon says of it (#244).
+    private static func failure(saying text: String) -> SafariBrowserError {
+        let mark = "Error: "
+        return text.hasPrefix(mark) ? .stepCommandFailed(String(text.dropFirst(mark.count))) : .appleScriptFailed(text)
     }
 
     private final class PipeData: @unchecked Sendable {
