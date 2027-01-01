@@ -12,7 +12,7 @@ The CLI SHALL treat an absent, empty, or `off` value of `SAFARI_BROWSER_PACING` 
 
 The CLI SHALL also take the policy from flags in front of the command (#289): `--pacing cauchy|off`, `--pacing-min-ms`, `--pacing-max-ms`, `--pacing-median-ms` and `--pacing-scale-ms`, each as `--flag value` or `--flag=value`. Each SHALL stand for its variable, for that one run only and for the processes of the steps that the run starts, and SHALL win over it; a number that no flag gives SHALL come from its variable. Only flags in front of the command are read: behind it the text can be something that the command was given, and an unknown option there that begins with `--pacing` SHALL be answered with where it goes. In front of the command, another argument that begins with `--pacing` (a mistyped name, or a flag and its value in one argument) SHALL be answered with the flags that there are, and not with where they go. A flag without a value, another mode, a number that is not finite, and a number flag while pacing is not `cauchy`, SHALL each fail before the command, also when the command asks for help. A pacing flag for `mcp`, which starts its commands later, SHALL fail before the server starts, with a command that starts it with the variables of the flags and the other arguments that were given; the help of `mcp` starts no server and SHALL be shown. The error about a value that is not a finite number SHALL name the flag or the variable that gave it; the error about numbers that do not fit together, or a maximum that is too large, SHALL name the variables and the flags, and that the flags need `--pacing cauchy`, because the numbers of a paced step can be wrong in a run that is not paced. The help of the program SHALL name the flags, and say that `exec` waits after each step and which commands get no wait.
 
-A step of an `exec` script SHALL be able to have `pacing`, `"cauchy"` or `"off"`, which wins over the policy of the run for that step. The daemon does not wait between the steps that it runs, so a script with a `"cauchy"` step SHALL run each step as its own command, and the daemon SHALL refuse one that is sent to it, before its first step. A script with a `"cauchy"` step whose numbers are not valid SHALL fail before its first step, also when the run is not paced or has `off`. A step with `"off"` SHALL NOT change where a script runs.
+A step of an `exec` script SHALL be able to have `pacing`, `"cauchy"` or `"off"`, which wins over the policy of the run for that step. The daemon does not wait between the steps that it runs, so a script with a `"cauchy"` step SHALL run each step as its own command, but for a plain delay (requirement "Local fixed-duration waits" of `wait`), and the daemon SHALL refuse one that is sent to it, before its first step. A script with a `"cauchy"` step whose numbers are not valid SHALL fail before its first step, also when the run is not paced or has `off`. A step with `"off"` SHALL NOT change where a script runs.
 
 #### Scenario: Explicit off overrides inherited parameters
 - **WHEN** pacing is `off` and inherited pacing numeric parameters are invalid
@@ -95,6 +95,18 @@ A step of an `exec` script SHALL be able to have `pacing`, `"cauchy"` or `"off"`
 #### Scenario: Invalid enabled settings do not execute
 - **WHEN** pacing is enabled with min greater than median or max above 3600000ms
 - **THEN** the CLI SHALL report a configuration error on stderr before invoking the operation
+
+
+<!-- @trace
+source: idd-654-fix1
+updated: 2027-01-02
+code:
+  - CLAUDE.md
+  - Tests/benchmark-performance-test.py
+  - docs/performance.md
+  - scripts/benchmark-performance.py
+  - Sources/SafariBrowser/Exec/InProcessStepDispatcher.swift
+-->
 
 ---
 ### Requirement: One bounded delay at the command boundary

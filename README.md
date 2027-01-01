@@ -1742,9 +1742,9 @@ Command completion and command-duration traces include the wait; MCP responses
 and buffered output can therefore arrive after it. Tab switching and new-tab
 actions are ordinary paced operations.
 
-With pacing enabled, for the run or for one of its steps, `exec` chooses its existing subprocess-per-step path
+With pacing enabled, for the run or for one of its steps, `exec` chooses its local step-by-step path
 before sending any batch RPC. Each child still has ordinary daemon routing,
-but this mode pays per-step process/connection overhead instead of using the
+but each child pays process and connection overhead instead of using the
 single `exec.runScript` optimization. With `off` for the run and no step with `"cauchy"`, the
 original batch path is used.
 No transmitted batch is retried to change its pacing mode.
@@ -1952,7 +1952,12 @@ restart each existing daemon namespace with `daemon stop` followed by `daemon st
 before relying on these settings: a daemon still running the older executable
 ignores the new options.
 
-Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). The exit code is 1 when an entry has `"status": "error"`, whatever its `onError` says. Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`; no step with a `before`, an `after` or a `dialog`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its place is used again as long as the tab there, whichever it is by then, shows the address that the first one showed, #170); any other script runs one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+Output: single JSON array on stdout, one entry per executed/skipped step (`{"step": N, "status": "ok"|"error"|"skipped", "value": ..., "var": "..."?}`). The exit code is 1 when an entry has `"status": "error"`, whatever its `onError` says. Default cap of 1000 steps (override with `--max-steps`). With the daemon active, a script made only of `js`, `documents`, `get url/title/text/source`, `click`, `fill`, `type`, `press` and the `storage` subcommands (for the argument shapes `exec` accepts; no positional argument may start with `-`; no step with a `before`, an `after` or a `dialog`) runs in one request on the daemon (a `--url` target is resolved at the first step that needs it, and its place is used again as long as the tab there, whichever it is by then, shows the address that the first one showed, #170); other scripts normally run one subprocess per step, so daemon opt-in still amortizes per-step cost. The two paths are not guaranteed to give the same results (#220). `screenshot`, `pdf`, `upload` fall through with `unsupportedInExec`. See `openspec/specs/script-exec/spec.md`.
+
+Local `exec` can handle a plain delay such as `{"cmd":"wait","args":["250"]}` without launching a child.
+This applies only to one nonnegative decimal millisecond argument with no target or flags.
+Timing traces keep the child process so the trace still records its PID.
+URL, JavaScript and jitter waits keep their existing dispatch behavior.
 
 A step can say what has to be true before it runs and after it ran, and the run ends when it is not (#493):
 
