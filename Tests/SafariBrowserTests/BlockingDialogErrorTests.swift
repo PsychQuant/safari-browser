@@ -36,7 +36,22 @@ final class BlockingDialogErrorTests: XCTestCase {
     func testSaysThatItCanBeAFileDialogThatWasLeftOpen() {
         let text = SafariBrowserError.javaScriptDialogBlocking(message: "x", buttons: ["Cancel"]).localizedDescription
         XCTAssertTrue(text.hasPrefix("A dialog is open and blocking this tab"), text)
-        XCTAssertTrue(text.contains("It is a JavaScript dialog of the page, or one of Safari itself: an `upload --native`"), text)
+        XCTAssertTrue(text.contains("or a panel that prints, saves or chooses a file, such as one that an `upload --native` left open when it ran out of time"), text)
+    }
+
+    /// Whether a site may download is asked in the tab too, and to allow it changes a setting of Safari (#240).
+    // spectra-scenario: blocking-dialog-probe / A dialog is named / a question of Safari about the site
+    func testSaysThatItCanBeAQuestionOfSafariAboutTheSite() {
+        let text = SafariBrowserError.javaScriptDialogBlocking(message: "要允許在「example.test」上下載嗎？", buttons: ["取消", "允許"]).localizedDescription
+        XCTAssertTrue(text.contains("a question of Safari itself, such as whether the site may download"), text)
+        XCTAssertTrue(text.contains("do not repeat what you did on the page"), text)
+        XCTAssertTrue(text.contains("To allow a download changes a setting of Safari for the site, so that is for the person to decide"), text)
+        XCTAssertFalse(text.contains("JavaScript in the tab cannot run until"), "it can, under a question of Safari")
+    }
+
+    // spectra-scenario: scoped-dialog-inspection / Nothing is found / list and dismiss
+    func testTheLimitNamesATabThatIsNotShown() {
+        XCTAssertTrue(DialogListCommand.undetectedDialogGuidance.contains("one of a tab that is not the current tab of its window"))
     }
 
     func testPointsAtOtherSpaces() {

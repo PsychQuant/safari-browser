@@ -471,6 +471,10 @@ V1 wires marker 到 `ClickCommand` 作為 reference integration。其他 30+ com
 | `cloud-tabs` | `CloudTabs.db` (SQLite, WAL) | 其他裝置的分頁；沒開 iCloud 同步時檔案不存在 |
 | `downloads` | `Downloads.plist` (binary plist) | 日期是**原生 plist `Date`**，見下方 epoch 警告 |
 
+`settings show --host H`（#303）也讀這個資料夾的 `PerSitePreferences.db`，但不算在上面四個裡：它只看指名的一個網站，刻意沒有列出所有網站的
+選項（那等於造訪紀錄）。值的意義只寫量過的（`Downloads` 的 `0` 是允許），其餘照存的顯示。不帶 `--host` 時只讀下載位置
+（偏好網域 `com.apple.Safari.SandboxBroker`，#388），不需要 FDA。spec：`openspec/specs/safari-settings/spec.md`。
+
 ### 四個容易安靜出錯的地方
 
 1. **Full Disk Access 綁在 code signature 上，不是綁在路徑上。** 「裸 CLI 拿不到自己的 FDA」

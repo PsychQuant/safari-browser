@@ -54,7 +54,7 @@ be cut off.
 ## MCP stdio
 
 Run `safari-browser mcp` from an MCP client using the installed executable's
-absolute path. The server provides all 86 public CLI leaf commands,
+absolute path. The server provides all 87 public CLI leaf commands,
 including `help`, `setup` and daemon controls. Names follow the command path:
 `wait` becomes `safari.wait`, and `tab focus` becomes `safari.tab.focus`.
 Hidden commands and the MCP transport are excluded. The catalog and input
@@ -264,8 +264,8 @@ requirement remain the same (#122).
 
 
 The choice is not "dev vs release" — it is **whether you will use `history`,
-`bookmarks`, `cloud-tabs`, or `downloads`**, the four commands that read
-`~/Library/Safari/` and therefore need Full Disk Access.
+`bookmarks`, `cloud-tabs`, `downloads`, or `settings show --host`**, the commands
+that read `~/Library/Safari/` and therefore need Full Disk Access.
 
 | | `make install` | `make install-signed` |
 |---|---|---|
@@ -431,7 +431,7 @@ run `.build/verify-install-signature <path>` directly to tell them apart.)
 
 Without a Developer ID certificate, `make install` is still the right choice —
 the other three permissions are unaffected. You will simply need to re-grant
-Full Disk Access after each rebuild if you use the four local-data commands.
+Full Disk Access after each rebuild if you use the local-data commands.
 
 ## Quick Start
 
@@ -873,6 +873,12 @@ that there are two dialogs. With `SAFARI_BROWSER_DIALOG_PROBE_DEBUG=1` the debug
 where a found dialog sits, as a role path (`present at AXWindow/… > …`, roles
 only, never text).
 
+When a page begins a download and its site has not been allowed to download yet, Safari asks in the tab (#240).
+`dialog list` shows the question, and commands that run JavaScript in that tab stop until it is answered. Do not click again on
+the page: the download waits for the answer. To allow it changes a setting of Safari for the site, so let the
+person decide; to cancel it stores nothing. The question is seen only while its tab is the current tab of the
+window. In another tab nothing shows that a download waits.
+
 When the GUI session is locked or unavailable, `dialog list`, `dialog dismiss`,
 and screenshots report that session problem before attempting AX operations.
 Unlock the Mac or run from an active logged-in GUI session, then retry; a locked
@@ -1002,6 +1008,25 @@ A source file that does not exist is not an error — `cloud-tabs` on a Mac that
 never enabled iCloud tab syncing exits 0 with an empty result and a note on
 stderr. These commands require **Full Disk Access**, which `setup` does not
 handle; see below.
+
+### Settings of Safari (#303, #388)
+
+Some settings of Safari decide what automation gets: where a download goes, and what a site may do. They can be read.
+
+```bash
+safari-browser settings show                          # where downloads go: a folder, or a panel each time
+safari-browser settings show --host www.example.org   # and what Safari stores for that site
+```
+
+- Nothing is changed. Most of what Safari stores for a site is synchronised to your other devices.
+- A value is explained only where it was measured, on macOS 27.4: `0` of `downloads` lets the site download. The others
+  are shown as Safari stores them, with "meaning not known".
+- A site without a stored value follows the general setting of Safari, which is not shown.
+- A site is stored under its host, and `example.org` and `www.example.org` are two. There is no list of all sites: it
+  would say where you have been.
+- When the download location is not stored as expected, or the folder is gone, the answer is "unknown" with the reason.
+  "Safari asks each time" goes by the name of the stored key: a download with that setting was not tried.
+- `--json` has the same. What is stored for a site needs **Full Disk Access**; the download location does not.
 
 ### Cached PDFs (#210)
 
@@ -1162,7 +1187,7 @@ Three macOS permissions gate part of the CLI:
 |---|---|---|---|
 | **Accessibility** (on macOS 27 shown as 覆蓋系統與 App 防護 in Traditional Chinese) | window resolution for `screenshot` / `pdf` / `upload --native`, blocked-dialog detection | those paths refuse; front-window resolution falls back to a heuristic and says so | yes |
 | **Screen Recording** | the pixel capture inside `screenshot` | `screenshot` refuses with guidance | yes |
-| **Full Disk Access** | reading `~/Library/Safari/` for `history` / `bookmarks` / `cloud-tabs` / `downloads`, and Safari's cache folders for `pdf-cache` | those commands refuse with guidance specific to how this binary is signed | **no** — see below |
+| **Full Disk Access** | reading `~/Library/Safari/` for `history` / `bookmarks` / `cloud-tabs` / `downloads` / `settings show --host`, and Safari's cache folders for `pdf-cache` | those commands refuse with guidance specific to how this binary is signed | **no** — see below |
 
 **Full Disk Access is deliberately not part of `setup`** (#109). It cannot be
 requested programmatically the way Accessibility can — you add the binary by
