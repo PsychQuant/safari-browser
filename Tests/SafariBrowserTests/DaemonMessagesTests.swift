@@ -17,7 +17,7 @@ final class DaemonMessagesTests: XCTestCase {
             _ = try await CommandDispatch.runSubprocess(executable: "/bin/sh", arguments: ["-c", "printf '%s' \"$1\"; printf '%s' \"$0\" >&2; exit 1", stderr, stdout],
                                                         stderrWriter: { text in seen.lock.withLock { seen.text += text } })
             return ("no error", seen.text)
-        } catch SafariBrowserError.appleScriptFailed(let message) { return (message, seen.text) }
+        } catch let error as SafariBrowserError { return (error.errorDescription ?? "", seen.text) }
         catch { return ("\(error)", seen.text) }
     }
 
@@ -33,21 +33,25 @@ final class DaemonMessagesTests: XCTestCase {
     func testTheMessageOfAFailedStepLeavesOutWhatWasSaidBeforeTheError() async throws {
         let pin = TargetOptions.pinFallbackNote(window: 2), fallback = "[daemon fallback: the running daemon predates sourceForm]\n"
         for (stderr, message) in [
-            (pin + "Error: no window\n", "Error: no window"),
-            (fallback + pin + fallback + "Error: no window\nnote: of the page\n", "Error: no window\nnote: of the page"),
-            ("Error: no window\n" + pin, "Error: no window\n" + pin.trimmingCharacters(in: .newlines)),
-            (pin, pin.trimmingCharacters(in: .newlines)),
-            ("warning: --first-match resolved\n" + pin + "Error: no window\n", "warning: --first-match resolved\n" + pin + "Error: no window"),
+            (pin + "Error: no window\n", "no window"),
+            // What the command says of its own error is what the daemon says of it: one `AppleScript error: `, or none (#244).
+            ("Error: " + (SafariBrowserError.appleScriptFailed("JavaScript error: boom").errorDescription ?? "") + "\n", "AppleScript error: JavaScript error: boom"),
+            ("Error: " + (SafariBrowserError.elementNotFound("#a").errorDescription ?? "") + "\n", SafariBrowserError.elementNotFound("#a").errorDescription ?? ""),
+            (fallback + pin + fallback + "Error: no window\nnote: of the page\n", "no window\nnote: of the page"),
+            ("Error: no window\n" + pin, "no window\n" + pin.trimmingCharacters(in: .newlines)),
+            (pin, "AppleScript error: " + pin.trimmingCharacters(in: .newlines)),
+            ("warning: --first-match resolved\n" + pin + "Error: no window\n", "AppleScript error: warning: --first-match resolved\n" + pin + "Error: no window"),
+            ("Error: \n", "AppleScript error: Error:"),
         ] {
             let result = await failure(stderr)
             XCTAssertEqual(result.message, message)
             let steps = try await ScriptInterpreter(dispatcher: Failing(stderr: stderr)).run(source: #"[{"cmd":"get url"}]"#, target: TargetOptions.parse([]))
-            XCTAssertEqual(steps.map(\.errorMessage), ["AppleScript error: " + message])
+            XCTAssertEqual(steps.map(\.errorMessage), [message]); XCTAssertEqual(steps.map(\.errorCode), ["appleScriptFailed"])
             XCTAssertEqual(result.written, stderr, "all of it still goes to stderr")
         }
         // A command that wrote nothing there says what it printed, and one that wrote something does not.
         let printed = await failure("", printing: "not marked\n"), both = await failure("Error: no window\n", printing: "not marked\n")
-        XCTAssertEqual([printed.message, both.message], ["not marked", "Error: no window"])
+        XCTAssertEqual([printed.message, both.message], ["AppleScript error: not marked", "no window"])
     }
 
     // spectra-scenario: persistent-daemon / An error of a handler / what the client reads
