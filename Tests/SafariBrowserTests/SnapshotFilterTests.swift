@@ -37,4 +37,28 @@ final class SnapshotFilterTests: XCTestCase {
             XCTAssertEqual(page.evaluate("calls.filter(x=>x.endsWith('-box')).join(',')"), "fixed-box,zero-box,sticky-box")
         }
     }
+
+    // spectra-scenario: snapshot-filtering / Filter before layout reads / Elements without an offset parent
+    func testElementsWithoutAnOffsetParent() async throws {
+        for json in [false, true] {
+            let page = FakePage()
+            _ = page.evaluate("""
+                function element(id, tag, position, type) {
+                    return {tagName: tag, id: id, type: type, textContent: id, classList: [], parentElement: null,
+                        getAttribute: function(){return null;}, offsetParent: null, position: position};
+                }
+                function getComputedStyle(el){return {position: el.position, display: 'block', visibility: 'visible'};}
+                var fields = [element('gone', 'BUTTON', 'static'), element('field', 'INPUT', 'static', 'text'),
+                              element('fixed', 'BUTTON', 'fixed'), element('link', 'A', 'relative'),
+                              element('sticky', 'BUTTON', 'sticky')];
+                var document = {body: {querySelectorAll: function(){return fields;}}, visibilityState: 'visible'};
+                """)
+            try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ try page.respond($0) }) {
+                    try await SnapshotCommand.parse(json ? ["--json"] : []).run()
+                }
+            }
+            XCTAssertEqual(page.evaluate("__sbRefs.map(x=>x.id).join(',')"), "field,fixed,sticky")
+        }
+    }
 }

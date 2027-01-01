@@ -13,12 +13,18 @@ Interactive snapshots SHALL apply depth before layout and avoid redundant style 
 #### Scenario: Filter before layout reads
 
 - **WHEN** a compact scan includes deeply nested and hidden controls
-- **THEN** discarded nodes require no geometry reads and retained references have their original order.
+- **THEN** a node beyond the depth limit has neither its style nor its geometry read
+- **AND** a node that its display or its visibility excludes has no rectangle read; a node that its size excludes needs that read
+- **AND** the references that remain have their original order
+
+#### Scenario: Elements without an offset parent
+
+- **WHEN** a scan without `--compact` meets elements whose `offsetParent` is null
+- **THEN** one that is neither `fixed` nor `sticky` is left out, and an `input` stays
 
 <!-- @trace
-source: idd-639-snapshot-filters
+source: idd-639-fix1
 updated: 2027-01-02
 code:
-  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
   - Tests/SafariBrowserTests/SnapshotFilterTests.swift
 -->
