@@ -19,19 +19,17 @@ Publication SHALL use an atomic same-directory replacement or no-replace operati
 - **WHEN** a verified snapshot is published and staging is subsequently modified
 - **THEN** the published bytes do not change through the staging inode
 
+---
 ### Requirement: Single deadline native script
-The exporter and snapshot observation SHALL share a monotonic 60-second default budget. The native subprocess watchdog SHALL use the remaining budget. Menu, navigation and terminal-state polling SHALL not each receive a reset total deadline. Cancellation or expiration SHALL prevent starting publication. An uncertain publication SHALL NOT be retried.
+The exporter and snapshot observation SHALL share a monotonic 60-second default budget. The watchdog of the script SHALL use what is left of it, and so SHALL the wait for the file that the panel saves. Cancellation or expiration SHALL prevent starting publication. An uncertain publication SHALL NOT be retried.
 
-The native script SHALL preserve one invocation, verify the original window ID and URL before menu/key/terminal operations, verify the staging filename before one named Save, and observe sheet closure. Any additional staging confirmation SHALL fail without a default press, Replace press or Return retry. Errors SHALL preserve diagnostics about unresolved native UI and clipboard restoration limits.
-
-#### Scenario: Delayed additional confirmation
-- **WHEN** a nested sheet appears after the initial Save, including after 0.5 seconds
-- **THEN** terminal polling observes it and refuses it without another confirmation
+One script SHALL check the target and bring it forward (pdf-export). "Save" SHALL be pressed once, after the address was compared. Errors SHALL say when a panel may still be open.
 
 #### Scenario: Timeout before output is ready
 - **WHEN** the shared deadline expires before a complete snapshot can be published
 - **THEN** no destination publication begins and the command fails explicitly
 
+---
 ### Requirement: Effective path and command integration
 The command SHALL expand tilde and relative paths, append `.pdf` when no extension is supplied, and preserve an explicit extension. It SHALL validate directory semantics before extension normalization. Successful output SHALL identify the actual destination using terminal-safe text. The native-export test seam SHALL replace only the native boundary, not bypass snapshot validation and publication.
 

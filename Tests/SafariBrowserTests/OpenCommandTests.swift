@@ -128,7 +128,7 @@ final class OpenCommandTests: XCTestCase {
             try await DaemonRequestContext.$appleScriptRunner.withValue({ XCTFail("Safari was asked: \($0)"); return "" }) {
                 try await PdfCommand.parse(["/tmp/page.pdf"]).run()
             }
-            XCTFail("pdf controls the keyboard")
+            XCTFail("pdf brings Safari to the front")
         } catch { XCTAssertTrue(PdfCommand.message(for: error).contains("--allow-hid"), "\(error)") }
     }
 }

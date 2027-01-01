@@ -343,11 +343,12 @@ final class ZeroTabWindowGuardTests: XCTestCase {
                 let reply = try safari.respond(script)
                 return script.contains("do JavaScript") ? "OK" : script.contains("index of window id") ? "1" : reply
             }
-            XCTAssertNil(ran.thrown, "\(command): \(String(describing: ran.thrown))")
-            // `pdf` types the path, `upload` does not.
-            let dialog = ran.sent.filter { $0.contains("System Events") && $0.contains("keystroke") == (command == "pdf") }
+            // The stand-in answers nothing, so `pdf` stops there and looks for no panel.
+            if command == "pdf" { XCTAssertTrue(ran.thrown?.localizedDescription.contains("did not say which window") == true, String(describing: ran.thrown)) }
+            else { XCTAssertNil(ran.thrown, String(describing: ran.thrown)) }
+            let dialog = ran.sent.filter { $0.contains(command == "pdf" ? "set pdfWindowID to" : "System Events") }
             XCTAssertEqual(dialog.count, 1, "\(command): \(ran.sent.map { $0.prefix(80) })")
-            XCTAssertTrue(dialog.first?.contains("no-tab-") == true, "the path of the file is in it: \(command)")
+            XCTAssertEqual(dialog.first?.contains("no-tab-"), command == "upload", "the path of the file is in the script of `upload` alone")
         }
     }
 

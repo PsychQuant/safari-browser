@@ -113,6 +113,7 @@ final class PDFExportTransactionTests: XCTestCase {
         try await writer?.value
     }
 
+    // spectra-scenario: file-dialog-confirmations / Destination appears after preflight
     func testLateNoOverwriteCollisionPreservesNewEntry() async throws {
         let dir = try folder()
         let destination = dir.appendingPathComponent("result.pdf")
@@ -167,6 +168,7 @@ final class PDFExportTransactionTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: verified-pdf-publication / Timeout before output is ready
     func testCancellationAndElapsedExporterPreventPublicationAndCleanUp() async throws {
         let dir = try folder()
         let destination = dir.appendingPathComponent("result.pdf")

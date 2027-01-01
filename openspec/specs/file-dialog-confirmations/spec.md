@@ -15,7 +15,7 @@ File-dialog execution SHALL relay captured stderr on success, failure and timeou
 
 ---
 ### Requirement: No replay after dispatch
-Initial file confirmation SHALL use one enabled named Open/Upload/Save button, including the supported Traditional Chinese labels, from the sheet or its split groups. Frontmost and non-nested sheet checks SHALL precede confirmation. Lookup, ambiguity, disabled-state, and dispatched-click errors SHALL NOT cause a Return fallback or retry.
+The file dialog of `upload` SHALL be confirmed by one enabled named Open/Upload button, including the supported Traditional Chinese labels, after checks that Safari is in front and that no sheet is open over the dialog. The panel of `pdf` SHALL be confirmed by the button with the identifier `OKButton` (pdf-export). Lookup, ambiguity, disabled-state, and dispatched-click errors SHALL NOT cause a Return fallback or retry.
 
 #### Scenario: Uncertain press
 - **WHEN** click has been dispatched and reports an error
@@ -23,16 +23,16 @@ Initial file confirmation SHALL use one enabled named Open/Upload/Save button, i
 
 ---
 ### Requirement: Explicit PDF overwrite
-PDF replacement SHALL require --overwrite in addition to --allow-hid. An existing destination without overwrite permission SHALL be rejected before GUI operations. Replacement appearing after that check SHALL also be refused without permission. Authorized replacement SHALL use a unique named Replace or 取代 button and SHALL NOT fall back to Return.
+PDF replacement SHALL require --overwrite in addition to --allow-hid. An existing destination without overwrite permission SHALL be rejected before GUI operations. Replacement appearing after that check SHALL also be refused without permission. An authorized replacement SHALL be made by the command itself (verified-pdf-publication), and no panel that asks about it SHALL be answered.
 
 #### Scenario: Destination appears after preflight
-- **WHEN** a replacement sheet appears and --overwrite was not supplied
-- **THEN** no replacement confirmation is dispatched
+- **WHEN** the destination appears after the check and --overwrite was not supplied
+- **THEN** it is preserved, and the command fails
 
 ---
 ### Requirement: Native confirmation exception
-The non-interference specification SHALL name initial confirmation as part of an authorized native file operation, and SHALL distinguish separate overwrite authorization. Unmeasured Save-panel AX equivalence SHALL remain untested until an owned real GUI fixture establishes the result.
+The non-interference specification SHALL name initial confirmation as part of an authorized native file operation, and SHALL distinguish separate overwrite authorization. What the operation inventory says about a panel SHALL name the version of macOS on which it was measured.
 
 #### Scenario: Evidence boundary
 - **WHEN** only construction and subprocess tests have passed
-- **THEN** the operation inventory does not claim proven Save-panel AX equivalence
+- **THEN** the operation inventory does not claim that the panel was measured

@@ -20,7 +20,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
     private func exportPlan(_ flags: [String], fake: Fake) async throws -> PdfCommand.ExportPlan {
         let command = try PdfCommand.parse(["--allow-hid"] + flags + ["/tmp/out.pdf"])
         return try await fake.drive {
-            try await command.plannedExport(stagingPath: "/tmp/staging/out.pdf", remaining: { 30 })
+            try await command.plannedExport()
         }
     }
 
@@ -35,15 +35,16 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         }
     }
 
-    /// The export script's first Safari block (everything it asks Safari before System Events is involved).
+    /// What the script asks Safari. The line after it answers.
     private func openingBlock(of script: String) throws -> String {
-        let afterHandlers = try XCTUnwrap(script.range(of: "set pdfEndTime to"))
-        let start = try XCTUnwrap(script.range(of: "tell application \"Safari\"", range: afterHandlers.upperBound..<script.endIndex))
+        let start = try XCTUnwrap(script.range(of: "tell application \"Safari\""))
         let end = try XCTUnwrap(script.range(of: "end tell", range: start.upperBound..<script.endIndex))
+        XCTAssertEqual(start.lowerBound, script.startIndex)
+        XCTAssertEqual(script[end.upperBound...], "\nreturn (pdfWindowID as text) & linefeed & pdfPageURL")
         return String(script[start.lowerBound..<end.upperBound])
     }
 
-    /// Runs that block against `fake` (it contains no keystroke and no System Events statement) and returns
+    /// Runs that block against `fake` and returns
     /// what it did.
     private func runOpeningBlock(of plan: PdfCommand.ExportPlan, on fake: Fake) async throws -> [Fake.Action] {
         let block = try openingBlock(of: plan.script)
@@ -172,23 +173,21 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             XCTAssertEqual(SafariBridge.appleScriptErrorCode(in: message), 9003, message)
             XCTAssertEqual(shrunk.actions, [], "nothing is switched, raised or activated")
         }
-        // What the command makes of that answer is `PdfCommand.runExportScript`, the function `exportNative`
-        // calls: only the script's runner and stderr are replaced.
-        var tabGoneAdvice: [String] = []
+        // What the command makes of that answer is `PdfCommand.export`, the function `exportNative`
+        // calls: only what reaches Safari, and stderr, are replaced.
+        var tabGoneSaid: [String] = []
         do {
             try await shrunk.drive {
-                try await PdfCommand.runExportScript(
-                    byPosition, timeout: 30,
-                    run: { script, _ in
+                try await PDFExportTests.export(byPosition, run: { script, _ in
                         XCTAssertEqual(script, byPosition.script, "the plan's script is the one that runs")
                         throw SafariBrowserError.appleScriptFailed("42:118: execution error: SB_TAB_GONE (9003)")
                     },
-                    warn: { tabGoneAdvice.append($0) })
+                    warn: { tabGoneSaid.append($0) })
             }
             XCTFail("expected documentNotFound")
         } catch SafariBrowserError.documentNotFound(let pattern, _) {
             XCTAssertEqual(pattern, "window id 5822 tab 2")
-            XCTAssertEqual(tabGoneAdvice, [], "nothing was opened: no advice about a save dialog")
+            XCTAssertEqual(tabGoneSaid, PdfCommand.exportNotices(switchesTab: true), "nothing was opened, and nothing is said about a panel")
         }
 
         // No targeting flag: the block sent before.
@@ -200,10 +199,8 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         // The script reports that the pinned window is gone: the error a caller reads names `--window 2`.
         do {
             try await pinned.drive {
-                try await PdfCommand.runExportScript(
-                    byNumber, timeout: 30,
-                    run: { _, _ in throw SafariBrowserError.appleScriptFailed("42:118: execution error: SB_WINDOW_GONE (9002)") },
-                    warn: { _ in XCTFail("no advice after a miss") })
+                try await PDFExportTests.export(byNumber, run: { _, _ in throw SafariBrowserError.appleScriptFailed("42:118: execution error: SB_WINDOW_GONE (9002)") },
+                    warn: { _ in })
             }
             XCTFail("expected documentNotFound")
         } catch SafariBrowserError.documentNotFound(let pattern, _) {
@@ -216,9 +213,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         remaining.removeAll { $0.id == 5822 }
         do {
             try await Fake(windows: remaining).drive {
-                try await PdfCommand.runExportScript(
-                    scopedPlan, timeout: 30,
-                    run: { _, _ in throw SafariBrowserError.appleScriptFailed("execution error: SB_WINDOW_GONE (9002)") },
+                try await PDFExportTests.export(scopedPlan, run: { _, _ in throw SafariBrowserError.appleScriptFailed("execution error: SB_WINDOW_GONE (9002)") },
                     warn: { _ in })
             }
             XCTFail("expected documentNotFound")
@@ -226,89 +221,6 @@ final class WindowLevelNativeDialogTests: XCTestCase {
             XCTAssertEqual(pattern, "window id 5822 (profile: \"Work\")")
             XCTAssertEqual(entries, ["window id 6933: https://work.example/b1"])
         }
-    }
-
-    func testTheOwnerChecksOfTheExportScriptStillCompareIDs() throws {
-        let script = PdfCommand.exportScript(path: "/tmp/staging/out.pdf", window: .id(5822))
-        XCTAssertTrue(script.contains("if id of front window is not expectedID then error"), script)
-        XCTAssertTrue(script.contains("set pdfWindowID to 5822"), script)
-        // Safari's `front window` is named only inside the owner check.
-        let handlerEnd = try XCTUnwrap(script.range(of: "end verifyPDFOwner"))
-        let afterHandler = script[handlerEnd.upperBound...]
-        let systemEvents = try XCTUnwrap(afterHandler.range(of: "tell application \"System Events\""))
-        XCTAssertFalse(afterHandler[..<systemEvents.lowerBound].contains("front window"),
-                       "the opening Safari block must not name the front window")
-    }
-
-    /// The "the save dialog may still be open" advice follows only an error after which it can be: a target
-    /// that was never found, or that changed before the script did anything, opened no dialog.
-    // spec-example: pdf-export / save-dialog advice after a failed export
-    func testTheSaveDialogAdviceFollowsOnlyAnErrorThatCanLeaveOneOpen() {
-        XCTAssertFalse(PdfCommand.needsRecoveryAdvice(
-            after: SafariBrowserError.documentNotFound(pattern: "window 9", availableDocuments: [])))
-        XCTAssertFalse(PdfCommand.needsRecoveryAdvice(
-            after: SafariBrowserError.targetChangedBeforeActing(expected: "window id 5822 tab 2")))
-        // The owner check's own error, before or after the save sheet is on screen: the advice is printed.
-        XCTAssertTrue(PdfCommand.needsRecoveryAdvice(after: SafariBrowserError.appleScriptFailed(
-            "execution error: PDF target window changed; cancel the save dialog before retrying (-2700)")))
-        XCTAssertTrue(PdfCommand.needsRecoveryAdvice(
-            after: SafariBrowserError.appleScriptFailed("execution error: Save dialog did not appear (-2700)")))
-        XCTAssertTrue(PdfCommand.needsRecoveryAdvice(after: CancellationError()))
-        XCTAssertTrue(PdfCommand.needsRecoveryAdvice(
-            after: SafariBrowserError.processTimedOut(command: "osascript", seconds: 30)), "a timeout")
-    }
-
-    /// The same four rows through `runExportScript`, the function the command calls: what reaches stderr.
-    func testTheExportWrapperPrintsTheAdviceOnlyAfterAnErrorThatCanLeaveADialogOpen() async throws {
-        let fake = Fake()
-        let plan = try await exportPlan(["--url", "work.example/a2"], fake: fake)
-        func advice(after message: String) async -> (error: Error?, printed: [String]) {
-            var printed: [String] = []
-            do {
-                try await fake.drive {
-                    try await PdfCommand.runExportScript(
-                        plan, timeout: 30, run: { _, _ in throw SafariBrowserError.appleScriptFailed(message) }, warn: { printed.append($0) })
-                }
-                return (nil, printed)
-            } catch {
-                return (error, printed)
-            }
-        }
-        let gone = await advice(after: "execution error: SB_WINDOW_GONE (9002)")
-        guard case SafariBrowserError.documentNotFound? = gone.error else { return XCTFail("\(String(describing: gone.error))") }
-        XCTAssertEqual(gone.printed, [])
-        let changed = await advice(after: "execution error: SB_TARGET_CHANGED (9001)")
-        guard case SafariBrowserError.targetChangedBeforeActing(let expected, let stage)? = changed.error else {
-            return XCTFail("\(String(describing: changed.error))")
-        }
-        XCTAssertEqual(stage, .beforeAnyAction, "pdf raises this error only before any action")
-        XCTAssertTrue(expected.contains("window id 5822 tab 2"), expected)
-        XCTAssertEqual(changed.printed, [])
-        let owner = await advice(after: "execution error: PDF target window changed; cancel the save dialog before retrying (-2700)")
-        guard case SafariBrowserError.appleScriptFailed? = owner.error else { return XCTFail("\(String(describing: owner.error))") }
-        XCTAssertEqual(owner.printed, [PdfCommand.recoveryAdvice])
-        let other = await advice(after: "execution error: Save dialog did not appear (-2700)")
-        XCTAssertEqual(other.printed, [PdfCommand.recoveryAdvice])
-        // A run that succeeds prints nothing and runs the plan's script once.
-        var ran: [String] = []
-        try await fake.drive {
-            try await PdfCommand.runExportScript(plan, timeout: 30, run: { script, _ in ran.append(script) }, warn: { _ in XCTFail("no advice") })
-        }
-        XCTAssertEqual(ran, [plan.script])
-    }
-
-    /// A shape check, not a proof (`run()` needs a GUI session and the keyboard): the advice line is written
-    /// only inside the `needsRecoveryAdvice` branch.
-    func testTheSaveDialogAdviceIsWrittenOnlyInsideItsCheck() throws {
-        let source = try String(contentsOfFile: "Sources/SafariBrowser/Commands/PdfCommand.swift", encoding: .utf8)
-        let lines = source.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        let advice = lines.indices.filter { lines[$0].contains("PDF native export failed; inspect Safari") }
-        XCTAssertEqual(advice.count, 1, "the advice text is written in one place")
-        XCTAssertEqual(lines[try XCTUnwrap(advice.first) - 1], "static let recoveryAdvice =")
-        let uses = lines.filter { $0.contains("recoveryAdvice") && !$0.hasPrefix("static let") }
-        XCTAssertEqual(uses, ["if needsRecoveryAdvice(after: error) { warn(recoveryAdvice) }"], "and printed in one place, inside its check")
-        XCTAssertTrue(source.contains("try await Self.runExportScript(plan, timeout: try deadline.remaining())"),
-                      "exportNative runs the script through the wrapper the tests run")
     }
 
     // MARK: upload
@@ -608,9 +520,7 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         // What the command makes of that marker, through the function it calls.
         do {
             try await shrunk.drive {
-                try await PdfCommand.runExportScript(
-                    tabOfWindow, timeout: 30,
-                    run: { _, _ in throw SafariBrowserError.appleScriptFailed("execution error: SB_TAB_GONE (9003)") }, warn: { _ in })
+                try await PDFExportTests.export(tabOfWindow, run: { _, _ in throw SafariBrowserError.appleScriptFailed("execution error: SB_TAB_GONE (9003)") }, warn: { _ in })
             }
             XCTFail("expected documentNotFound")
         } catch SafariBrowserError.documentNotFound(let pattern, _) {
@@ -714,13 +624,13 @@ final class WindowLevelNativeDialogTests: XCTestCase {
         XCTAssertEqual(still.notices, [])
         XCTAssertEqual(current.actions, [])
 
-        // pdf: the notice precedes the keyboard warning, and is absent when nothing is switched.
+        // pdf: the notice precedes the warning, and is absent when nothing is switched.
         let plan = try await exportPlan(["--url", "work.example/a2"], fake: Fake())
         XCTAssertTrue(plan.switchesTab)
         let notices = PdfCommand.exportNotices(switchesTab: true)
         XCTAssertEqual(notices.count, 2)
         XCTAssertTrue(notices[0].contains("Target tab will be brought to the front of its window"), notices[0])
-        XCTAssertTrue(notices[1].contains("Controlling keyboard"), notices[1])
+        XCTAssertTrue(notices[1].contains("Safari comes to the front for a moment"), notices[1])
         XCTAssertEqual(PdfCommand.exportNotices(switchesTab: false).count, 1)
         let untouched = try await exportPlan(["--url", "work.example/a1"], fake: Fake())
         XCTAssertFalse(untouched.switchesTab)

@@ -5667,8 +5667,7 @@ enum SafariBridge {
     }
 
     /// File-dialog logs are delivered after the subprocess finishes, including
-    /// failure and timeout, and with them that the clipboard still has the path
-    /// of the file (#549). Capture the request's writer before asynchronous I/O.
+    /// failure and timeout. Capture the request's writer before asynchronous I/O.
     @discardableResult
     static func runFileDialogScript(
         _ script: String,
@@ -5678,15 +5677,9 @@ enum SafariBridge {
         return try await PerformanceTrace.spanAsync(.fileDialog) {
             if let fileDialogStandIn { return try await fileDialogStandIn(script) }
             let writer = FileDialogDiagnostics.writer(warnWriter)
-            do {
-                return try await osascript(["-"], input: script, timeout: timeout, stderrWriter: { raw in
-                    if let line = FileDialogDiagnostics.trace(raw) { writer(line) }
-                    if let line = FileDialogDiagnostics.lostClipboard(raw) { writer(line) }
-                })
-            } catch SafariBrowserError.appleScriptFailed(let message) {
-                // The error is all that `osascript` wrote, what the script logged for this program included.
-                throw SafariBrowserError.appleScriptFailed(FileDialogDiagnostics.withoutMarks(message))
-            }
+            return try await osascript(["-"], input: script, timeout: timeout, stderrWriter: { raw in
+                if let line = FileDialogDiagnostics.trace(raw) { writer(line) }
+            })
         }
     }
 
@@ -5982,148 +5975,6 @@ enum SafariBridge {
             try await restartSystemEvents()
             StandardError.say("✓ System Events recovered\n")
         }
-    }
-
-    // MARK: - File Dialog Navigation
-
-    /// The Go-to-Folder navigation sequence, as AppleScript **text** rather than
-    /// as something this type executes.
-    ///
-    /// #105. This body used to exist twice — here and inlined inside
-    /// `UploadCommand.uploadViaNativeDialog` (since #353: `runNativeUpload`). The duplication was deliberate:
-    /// #15 found that splitting the flow across two `osascript` invocations left
-    /// a window in which another application could steal focus between them, and
-    /// closed it by merging activate + wait + paste + click into one script,
-    /// which meant inlining this body. "Just call the shared function" would put
-    /// the race back.
-    ///
-    /// Sharing the text instead of the execution dissolves that trade: each
-    /// caller embeds this fragment in its own single invocation, so there is one
-    /// source of truth *and* no cross-process gap.
-    ///
-    /// The fragment assumes it is placed inside `tell process "Safari"`, with a
-    /// file dialog sheet already open on `front window`. It defines its own
-    /// `maxWait`, so a caller that also needs one may set its own beforehand.
-    ///
-    /// With `pdfSave` the owner and the deadline of the PDF are checked before each keystroke, in each wait, and
-    /// before the confirmation. A native upload no longer types: its dialog is `NativeUploadScript` (#101).
-    static func fileDialogNavigationScript(path: String, pdfSave: Bool = false) -> String {
-        let pdfGuard = pdfSave ? "my verifyPDFOwner(pdfWindowID, pdfPageURL)\nmy checkPDFDeadline(pdfEndTime)" : ""
-        let saveNameGuard = pdfSave ? """
-        set expectedSaveFields to {}
-        repeat with panelGroup in splitter groups of sheet 1 of front window
-            set expectedSaveFields to expectedSaveFields & (text fields of panelGroup whose value is "\((path as NSString).lastPathComponent.escapedForAppleScript)")
-        end repeat
-        if (count of expectedSaveFields) is not 1 then error "PDF staging filename changed; no Save was sent. Cancel the save dialog before retrying"
-        """ : ""
-        return """
-                    -- Save user's clipboard
-                    set oldClip to the clipboard
-                    set clipboardHasPath to false
-                    set maxWait to \(pdfSave ? "60" : "10")
-
-                    try
-                        -- Re-check frontmost immediately before the first keystroke.
-                        -- A caller checks once up front, but may then wait for a
-                        -- sheet — focus can be lost during that wait (#15). Even
-                        -- where the caller checked moments ago this is not dead
-                        -- weight: another process can take focus between any two
-                        -- statements. It narrows the window; it does not close it.
-                        if not frontmost then
-                            error "Safari lost focus before keystrokes — aborting to avoid sending keys to wrong application"
-                        end if
-
-                        -- Open "Go to Folder" panel
-                        \(pdfGuard)
-                        keystroke "g" using {command down, shift down}
-
-                        -- Wait for Go to Folder nested sheet to appear
-                        set waited to 0
-                        repeat until exists sheet 1 of sheet 1 of front window
-                            \(pdfGuard)
-                            delay 0.2
-                            set waited to waited + 0.2
-                            if waited >= maxWait then
-                                error "Go to Folder panel did not appear within " & maxWait & " seconds"
-                            end if
-                        end repeat
-
-                        -- Paste path via clipboard (fast, supports all characters).
-                        -- It is logged first: a run that is stopped after this
-                        -- line cannot say it any more (#549).
-                        set clipboardHasPath to true
-                        log "\(FileDialogDiagnostics.clipboardTaken)"
-                        set the clipboard to "\(path.escapedForAppleScript)"
-                        \(pdfGuard)
-                        keystroke "v" using command down
-                        delay 0.3
-                        \(pdfGuard)
-                        keystroke return
-
-                        -- Wait for Go to Folder sheet to close (file selected)
-                        set waited to 0
-                        repeat until not (exists sheet 1 of sheet 1 of front window)
-                            \(pdfGuard)
-                            delay 0.2
-                            set waited to waited + 0.2
-                            if waited >= maxWait then
-                                error "Go to Folder did not close within " & maxWait & " seconds"
-                            end if
-                        end repeat
-
-                        -- Restore user's clipboard, before the wait for the
-                        -- file: a run is most often stopped there (#549).
-                        set the clipboard to oldClip
-                        set clipboardHasPath to false
-                        log "\(FileDialogDiagnostics.clipboardBack)"
-
-                        delay 0.3
-        \(pdfGuard)
-        \(saveNameGuard)
-        \(fileDialogConfirmationScript())
-                    on error errMsg number errNum
-                        -- Restore the clipboard here too, unless it was not
-                        -- taken or is back: it can have something new by now
-                        if clipboardHasPath then
-                            set the clipboard to oldClip
-                            log "\(FileDialogDiagnostics.clipboardBack)"
-                        end if
-                        error errMsg number errNum
-                    end try
-        """
-    }
-
-    /// Initial Open/Save confirmation only. Native panels put their buttons
-    /// either directly on the sheet or inside its split group. Missing or
-    /// ambiguous names fail without sending an implicit Return.
-    static func fileDialogInitialButtonLookupScript() -> String {
-        """
-        set fileButtons to buttons of sheet 1 of front window
-        repeat with panelGroup in splitter groups of sheet 1 of front window
-            set fileButtons to fileButtons & (buttons of panelGroup)
-        end repeat
-        set confirmationButtons to {}
-        repeat with candidateButton in fileButtons
-            if (title of candidateButton) is in {"Open", "Upload", "Save", "打開", "開啟", "上傳", "儲存"} then
-                set end of confirmationButtons to contents of candidateButton
-            end if
-        end repeat
-        if (count of confirmationButtons) is not 1 then error "A unique named Open/Upload/Save button is unavailable; no file confirmation was sent"
-        set defaultBtn to item 1 of confirmationButtons
-        if not (enabled of defaultBtn) then error "The named file confirmation button is disabled; no confirmation was sent"
-        """
-    }
-
-    static func fileDialogConfirmationScript() -> String {
-        """
-        if not frontmost then error "Safari lost focus before file confirmation"
-        if not (exists sheet 1 of front window) then error "File dialog is unavailable before confirmation"
-        if exists sheet 1 of sheet 1 of front window then error "Nested sheet appeared; no file confirmation was sent"
-        \(fileDialogInitialButtonLookupScript())
-        set defaultTitle to title of defaultBtn
-        log "confirming file dialog: pressing named button \\"" & defaultTitle & "\\""
-        click defaultBtn
-        """
     }
 
     // MARK: - AppleScript Runner
