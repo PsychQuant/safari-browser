@@ -14,7 +14,7 @@ struct DialogSavePDFCommand: AsyncParsableCommand {
             page was sent to the printer after a program ended with that menu open.
 
             Safari's panel first saves the file under a name of its own, such as safari-browser-3F2504E0.pdf, in the folder \
-            that was used last in Safari; the command moves it from there to <path>. If that folder is synced to a cloud \
+            that was used last in Safari; the command moves it from there to <path>, or names it when it has to stay there. If that folder is synced to a cloud \
             service, the file can be there for a moment. As with any PDF that macOS makes, the file can name the owner of the \
             Mac as its author.
 

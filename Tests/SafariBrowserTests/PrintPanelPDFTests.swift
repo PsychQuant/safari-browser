@@ -74,6 +74,7 @@ final class PrintPanelPDFTests: XCTestCase {
     private final class Watch: SavedFileWatching, @unchecked Sendable {
         var paths: [String] = []
         func found() -> [String] { paths }
+        func foundByNow() -> [String] { paths }
     }
 
     /// Runs the steps with a clock of its own: a wait costs no time.
@@ -160,6 +161,12 @@ final class PrintPanelPDFTests: XCTestCase {
         do { _ = try await save(later, onWait: { if $0 == 115 { later.nodes[10]!.children.append(30) } }); XCTFail() } catch { XCTAssertEqual(error as? PrintPanelFailure, .noSavePanel) }
         XCTAssertEqual(later.log.last, "press CancelButton"); XCTAssertEqual(later.nodes[10]!.children, [11])
         XCTAssertGreaterThan(elapsed, 13.3, "it is looked at for 2 seconds again after one was cancelled")
+        // So it is when Safari gave no answer all the time.
+        let busy = Panel(); busy.onPress = { if $0 == "doSaveAsPDF:" { busy.nodes[10]!.children = [11]; busy.unanswered = .max } }
+        do {
+            _ = try await save(busy, onWait: { if $0 == 103 { busy.unanswered = 0 } else if $0 == 110 { busy.nodes[10]!.children.append(30) } }); XCTFail()
+        } catch { XCTAssertEqual(error as? PrintPanelFailure, .unread) }
+        XCTAssertEqual(busy.log.last, "press CancelButton"); XCTAssertEqual(busy.nodes[10]!.children, [11])
         // A command that was stopped closes the menu all the same.
         let stopped = Panel(); stopped.nodes[22]!.identifier = "other"
         do { _ = try await save(stopped, onWait: { _ in throw CancellationError() }); XCTFail() } catch { XCTAssertEqual(error as? PrintPanelFailure, nil) }
@@ -236,10 +243,9 @@ final class PrintPanelPDFTests: XCTestCase {
 
     private final class Changing: SavedFileWatching, @unchecked Sendable {
         let path: String, change: () -> [String]
-        private var looks = 0
         init(_ path: String, _ change: @escaping () -> [String]) { (self.path, self.change) = (path, change) }
-        /// The third look is the one after the copy.
-        func found() -> [String] { looks += 1; return looks < 3 ? [path] : change() }
+        func found() -> [String] { [path] }
+        func foundByNow() -> [String] { change() }
     }
 
     // spectra-scenario: print-panel-pdf / The file of the panel / one that changes after it was copied
@@ -302,11 +308,21 @@ final class PrintPanelPDFTests: XCTestCase {
         XCTAssertEqual(asked.map(\.0), [2, 3], "not at once, and then once a second"); XCTAssertEqual(Set(asked.map(\.1)), ["a.pdf"])
         known = ["/x/a.pdf", "/x/other.pdf", "/y/a.pdf"]; clock = 10
         XCTAssertEqual(watch.found(), ["/x/a.pdf", "/y/a.pdf"])
-        clock = 20; XCTAssertEqual(watch.found().count, 2); XCTAssertEqual(asked.count, 3, "it is known now")
-        // Events that were lost can be those of another file of the name.
-        watch.see([], isIncomplete: true); known.append("/z/a.pdf")
-        XCTAssertEqual(watch.found(), ["/x/a.pdf", "/y/a.pdf", "/z/a.pdf"]); XCTAssertEqual(asked.count, 4)
-        XCTAssertEqual(SavedFileWatch.spotlight("safari-browser-\(UUID().uuidString).pdf"), [], "the real one answers")
+        // What macOS left out can be another file of the name too, so it is asked again, and before a file is removed at once.
+        known.append("/z/a.pdf")
+        XCTAssertEqual(watch.found().count, 2); XCTAssertEqual(asked.count, 3)
+        XCTAssertEqual(watch.foundByNow(), ["/x/a.pdf", "/y/a.pdf", "/z/a.pdf"]); XCTAssertEqual(asked.count, 4)
+        // A file that macOS told of, with nothing left out, needs no search.
+        let told = try SavedFileWatch(named: "a.pdf", below: folder.path, now: { clock }, search: { asked.append((clock, $0)); return known })
+        defer { told.stop() }
+        clock = 30; told.see(["/x/a.pdf"], isIncomplete: false)
+        XCTAssertEqual(told.found(), ["/x/a.pdf"]); XCTAssertEqual(told.foundByNow(), ["/x/a.pdf"]); XCTAssertEqual(asked.count, 4)
+        told.see([], isIncomplete: true); XCTAssertEqual(told.found().count, 3); XCTAssertEqual(asked.count, 5)
+        XCTAssertTrue(SavedFileWatch.leftOut([0, UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped)])); XCTAssertFalse(SavedFileWatch.leftOut([0, UInt32(kFSEventStreamEventFlagItemCreated)]))
+        // One that does not answer is not waited for.
+        let start = Date(), gate = DispatchSemaphore(value: 0)
+        XCTAssertEqual(SavedFileWatch.answer(within: 0.2) { gate.wait(); return ["/late"] }, []); XCTAssertLessThan(Date().timeIntervalSince(start), 5); gate.signal()
+        XCTAssertEqual(SavedFileWatch.answer(within: 20) { ["/x"] }, ["/x"])
     }
 
     // spectra-scenario: print-panel-pdf / The printer / what is read

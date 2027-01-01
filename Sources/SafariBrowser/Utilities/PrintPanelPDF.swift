@@ -74,19 +74,22 @@ struct PrintPanelPDF<P: PrintPanelControls> {
             guard try sheets(p, panel).isEmpty else { throw PrintPanelFailure.panelOverIt }
             return try one(p, in: panel, "AXMenuButton", "AXDescription", "PDF")
         }), act(.press, button) else { throw PrintPanelFailure.noMenu }
-        do { try await confirm(from: button) } catch {
-            // A panel that did not open in time can open now.
-            if await putBack(button, settled: error as? PrintPanelFailure == .noSavePanel ? 2 : 0) { throw error }
+        var canOpen = false
+        do { try await confirm(from: button, canOpen: &canOpen) } catch {
+            if await putBack(button, settled: canOpen ? 2 : 0) { throw error }
             throw ((error as? PrintPanelFailure) ?? .unread).leftOpen
         }
         return try await take(watch, to: destination, force: force)
     }
 
     /// From the open menu to "Save". It is pressed last, so a failure here is one before anything was saved.
-    private func confirm(from button: P.Node) async throws {
+    /// `canOpen`: the panel that saves was asked for and not seen, so it can open later.
+    private func confirm(from button: P.Node, canOpen: inout Bool) async throws {
         guard let item = try await shown(Self.step, { p in try one(p, in: button, "AXMenuItem", "AXIdentifier", "doSaveAsPDF:") }),
               act(.press, item) else { throw PrintPanelFailure.noItem }
+        canOpen = true
         guard let save = try await shown(Self.step * 2, { p in try saving(p, over: panel(p)) }) else { throw PrintPanelFailure.noSavePanel }
+        canOpen = false
         guard let field = try await shown(Self.step, { p in try one(p, in: save, "AXTextField", "AXIdentifier", "saveAsNameTextField") }),
               (try? controls(1))?.set(field, value: name) == true,
               try await shown(1, { p in try p.string(field, "AXValue") == name ? true : nil }) != nil,
@@ -142,7 +145,7 @@ struct PrintPanelPDF<P: PrintPanelControls> {
                 if file != last { (last, since) = (file, now()) } else {
                     do {
                         let result = try PDFCacheOutput.copyVerified(from: URL(fileURLWithPath: file.path), to: destination, force: force)
-                        remove(file, amid: watch.found())
+                        remove(file, amid: watch.foundByNow())
                         return result
                     } catch {
                         let isCut = if case .pdfCache(let why)? = error as? SafariBrowserError { why.isUnreadable } else { false }
@@ -233,8 +236,11 @@ extension PDFCacheFailure {
 }
 
 protocol SavedFileWatching: Sendable {
-    /// Every place where a file of the name came into being, in that order. It need not be there any more.
+    /// Every place where a file of the name is known to have come into being, the first one first as far as macOS told of it.
+    /// It need not be there any more.
     func found() -> [String]
+    /// The same, after one more search when something can be missing.
+    func foundByNow() -> [String]
 }
 
 /// A regular file as it was at one moment.
@@ -291,8 +297,8 @@ final class SavedFileWatch: SavedFileWatching, @unchecked Sendable {
         let flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer
         guard let stream = FSEventStreamCreate(nil, { _, info, count, paths, flags, _ in
             guard let info else { return }
-            let isIncomplete = UnsafeBufferPointer(start: flags, count: count).contains { $0 & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 }
-            Unmanaged<Found>.fromOpaque(info).takeUnretainedValue().see(unsafeBitCast(paths, to: NSArray.self) as? [String] ?? [], isIncomplete: isIncomplete)
+            Unmanaged<Found>.fromOpaque(info).takeUnretainedValue().see(unsafeBitCast(paths, to: NSArray.self) as? [String] ?? [],
+                                                                        isIncomplete: SavedFileWatch.leftOut(UnsafeBufferPointer(start: flags, count: count)))
         }, &context, [root] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.1, UInt32(flags)) else { throw Unavailable() }
         self.stream = stream
         FSEventStreamSetDispatchQueue(stream, DispatchQueue(label: "safari-browser.saved-file"))
@@ -302,8 +308,21 @@ final class SavedFileWatch: SavedFileWatching, @unchecked Sendable {
     static func paths(named name: String, in paths: [String]) -> [String] {
         paths.filter { Data(($0 as NSString).lastPathComponent.utf8) == Data(name.utf8) }
     }
+    static func leftOut(_ flags: some Sequence<FSEventStreamEventFlags>) -> Bool { flags.contains { $0 & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 } }
+
+    /// A search that does not answer must not hold up the command, which has to say where the file is.
+    static func spotlight(_ name: String) -> [String] { answer(within: 2) { query(name) } }
+    private static let searches = DispatchQueue(label: "safari-browser.spotlight")
+    static func answer(within seconds: TimeInterval, _ search: @escaping @Sendable () -> [String]) -> [String] {
+        final class Box: @unchecked Sendable { var paths: [String] = [] }
+        let box = Box(), item = DispatchWorkItem { box.paths = search() }
+        searches.async(execute: item)
+        if item.wait(timeout: .now() + seconds) == .success { return box.paths }
+        item.cancel() // one that has not begun never does
+        return []
+    }
     /// The name is one that the command made, so it has nothing that a query would take for its own.
-    static func spotlight(_ name: String) -> [String] {
+    private static func query(_ name: String) -> [String] {
         guard let query = MDQueryCreate(nil, "kMDItemFSName == \"\(name)\"" as CFString, nil, nil) else { return [] }
         MDQuerySetSearchScope(query, [kMDQueryScopeComputer] as CFArray, 0)
         guard MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [] }
@@ -312,11 +331,14 @@ final class SavedFileWatch: SavedFileWatching, @unchecked Sendable {
         }
     }
     func see(_ paths: [String], isIncomplete: Bool) { seen.see(paths, isIncomplete: isIncomplete) }
-    func found() -> [String] {
+    func found() -> [String] { now() >= nextSearch ? foundByNow() : seen.value.paths }
+    func foundByNow() -> [String] {
         let told = seen.value
-        if told.paths.isEmpty || told.isIncomplete, now() >= nextSearch {
+        if told.paths.isEmpty || told.isIncomplete {
             nextSearch = now() + 1
-            seen.see(search(seen.name), isIncomplete: false)
+            let known = search(seen.name)
+            // Where macOS did not tell of a file, it can have left out another one as well.
+            seen.see(known, isIncomplete: !known.isEmpty)
         }
         return seen.value.paths
     }

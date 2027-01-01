@@ -6,7 +6,7 @@
 
 The command is passively interfering: it presses buttons in a panel of Safari, as `dialog dismiss` does. It SHALL NOT press a key, move the cursor, use the clipboard, activate Safari or raise a window, and needs no flag.
 
-When a step does not come about after the "PDF" button was pressed, the command SHALL put the panel back as it was: it SHALL close the menu, which would otherwise keep Safari from answering anything, and cancel the panel that saves, also one that opens late, and SHALL try this for 5 seconds until it sees the window with no menu and nothing over the panel; when the panel that saves did not open in time, it SHALL see it like that for 2 seconds, because it can open now. It SHALL do so also when the command was cancelled. No other panel SHALL be cancelled. The error SHALL say that nothing was saved and nothing printed, and which step it was; when the window was not seen like that, it SHALL say that the menu or a panel may still be open and what to do. A look without an answer SHALL be repeated for 5 seconds, and for the panel that saves 10 seconds. Each look SHALL have a limit of one second. A command that is stopped from outside can leave the menu or the panel open, and the help SHALL say so.
+When a step does not come about after the "PDF" button was pressed, the command SHALL put the panel back as it was: it SHALL close the menu, which would otherwise keep Safari from answering anything, and cancel the panel that saves, also one that opens late, and SHALL try this for 5 seconds until it sees the window with no menu and nothing over the panel; when the panel that saves was asked for and not seen, it SHALL see it like that for 2 seconds, because it can open now. It SHALL do so also when the command was cancelled. No other panel SHALL be cancelled. The error SHALL say that nothing was saved and nothing printed, and which step it was; when the window was not seen like that, it SHALL say that the menu or a panel may still be open and what to do. A look without an answer SHALL be repeated for 5 seconds, and for the panel that saves 10 seconds. Each look SHALL have a limit of one second. A command that is stopped from outside can leave the menu or the panel open, and the help SHALL say so.
 
 The listing of the panel that prints SHALL name this command, with the window id when a scope was given.
 
@@ -53,7 +53,7 @@ The listing of the panel that prints SHALL name this command, with the window id
 
 - **GIVEN** the name is not taken and "取消" does not close the panel that saves, or the menu has no item that saves and does not close, or it cannot be read
 - **WHEN** the command ends
-- **THEN** it has tried for 5 seconds, and the error says that the menu or a panel may still be open names `dialog dismiss --cancel` for one that saves, and leaves any other to the person
+- **THEN** it has tried for 5 seconds, and the error says that the menu or a panel may still be open, names `dialog dismiss --cancel` for one that saves, and leaves any other to the person
 - **AND** when the person closed both panels in the meantime, it does not say that
 
 #### Scenario: A window without the panel
@@ -79,7 +79,7 @@ The listing of the panel that prints SHALL name this command, with the window id
 
 ### Requirement: The file that the panel saves
 
-A panel that saves does not say in which folder it is, and takes no path as a name (measured, #302). So the command SHALL give the file a name that no other file has, `safari-browser-<UUID>`, and SHALL learn from the file events of macOS where a file of exactly that name came into being; it SHALL look into no folder for it. When very many files change at once macOS leaves events out and says only that it did (measured). So when no event told of the file within 2 seconds, or events were left out, it SHALL ask Spotlight for exactly that name as well, at most once a second. Of several places it SHALL take the first where a regular file still is. It SHALL copy the file to `<path>` through the path that checks a PDF and publishes it in one step, as `save-pdf` does, and then remove it, also when it was moved meanwhile, but only when it is the same file with the same size and time of change, and no other file of the name is there: another program, such as one that syncs the folder, can have made a copy, and which one that is cannot be known. What is not removed SHALL be named on standard error, and only what is there. A file that is not a whole PDF yet SHALL be tried again until it has not changed for 10 seconds.
+A panel that saves does not say in which folder it is, and takes no path as a name (measured, #302). So the command SHALL give the file a name that no other file has, `safari-browser-<UUID>`, and SHALL learn from the file events of macOS where a file of exactly that name came into being; it SHALL look into no folder for it. When very many files change at once macOS leaves events out and says only that it did (measured). So from 2 seconds after it began to watch, while no event told of a file or when events were left out, it SHALL ask Spotlight for exactly that name as well, once a second and for at most 2 seconds each time. A file that only Spotlight knows SHALL count as an event that was left out, and the search SHALL be made once more before a file is removed. Of several places it SHALL take the first where a regular file still is. It SHALL copy the file to `<path>` through the path that checks a PDF and publishes it in one step, as `save-pdf` does, and then remove it, also when it was moved meanwhile, but only when it is the same file with the same size and time of change, and no other file of the name is known to be there: another program, such as one that syncs the folder, can have made a copy, and which one that is cannot be known. What is not removed SHALL be named on standard error, and only what is there. A file that is not a whole PDF yet SHALL be tried again until it has not changed for 10 seconds.
 
 An existing destination SHALL be refused before anything is pressed, and again when the copy is published, unless `--force` is given. When the file cannot be checked or moved, or is not whole after 60 seconds, it SHALL stay where it is, and the error SHALL give its path. When none is found within 60 seconds, the error SHALL give its name and say that the panel that saves can still be open, and SHALL NOT say that nothing was saved. The help SHALL say that the file is for a moment in the folder that was used last, which can be synced to a cloud service, and that a PDF can name the owner of the Mac as its author.
 
@@ -124,8 +124,9 @@ An existing destination SHALL be refused before anything is pressed, and again w
 
 - **GIVEN** no event tells of the file
 - **WHEN** it is looked for every 0.2 seconds
-- **THEN** Spotlight is asked after 2 seconds and then once a second, until it knows a file of exactly that name
-- **AND** when events were left out, it is asked also when a file is known
+- **THEN** Spotlight is asked after 2 seconds and then once a second, until a file of exactly that name is known
+- **AND** when events were left out, or only Spotlight knew the file, it is asked also then, and again before the file is removed
+- **AND** a search that does not answer is given up
 
 ##### Example: one that changes after it was copied
 
