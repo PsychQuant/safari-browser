@@ -114,15 +114,14 @@ final class WindowLevelTargetTests: XCTestCase {
         unreadPDF.anchorDoesNotAnswer = true
         let pdf = try PdfCommand.parse(["--allow-hid", "--window", "2", "/tmp/out.pdf"])
         let positional = try await unreadPDF.drive {
-            try await pdf.plannedExport(stagingPath: "/tmp/staging/out.pdf", remaining: { 30 })
+            try await pdf.plannedExport()
         }
         XCTAssertTrue(positional.script.contains("set pdfWindowID to id of window 2"), positional.script)
         XCTAssertFalse(positional.script.contains("SB_WINDOW_GONE"), positional.script)
         let safariOwn = "execution error: Safari got an error: Can’t get window 2. Invalid index. (-1719)"
         do {
             try await unreadPDF.drive {
-                try await PdfCommand.runExportScript(
-                    positional, timeout: 30, run: { _, _ in throw SafariBrowserError.appleScriptFailed(safariOwn) }, warn: { _ in })
+                try await PDFExportTests.export(positional, run: { _, _ in throw SafariBrowserError.appleScriptFailed(safariOwn) }, warn: { _ in })
             }
             XCTFail("the script failed")
         } catch SafariBrowserError.appleScriptFailed(let message) {
@@ -634,14 +633,14 @@ final class WindowLevelTargetTests: XCTestCase {
                 scripts.append(("bring tab forward, \(name), \(reference)",
                                 SafariBridge.bringTabForwardScript(windowReference: reference, tab: 2, guardClause: clause)))
             }
-            scripts.append(("pdf export by id, \(name)", PdfCommand.exportScript(
-                path: "/tmp/staging/out.pdf", window: .id(5822), tab: 2, guardClause: clause)))
-            scripts.append(("pdf export by position, \(name)", PdfCommand.exportScript(
-                path: "/tmp/staging/out.pdf", window: .position(2), tab: 2, guardClause: clause)))
+            scripts.append(("pdf export by id, \(name)", PdfCommand.openingScript(
+                window: .id(5822), tab: 2, guardClause: clause)))
+            scripts.append(("pdf export by position, \(name)", PdfCommand.openingScript(
+                window: .position(2), tab: 2, guardClause: clause)))
         }
         scripts.append(("close current tab by id", SafariBridge.closeTabScript(windowReference: "window id 5822", tab: nil, guardClause: nil)))
-        scripts.append(("pdf export by id, no tab", PdfCommand.exportScript(path: "/tmp/staging/out.pdf", window: .id(5822))))
-        scripts.append(("pdf export, front window", PdfCommand.exportScript(path: "/tmp/staging/out.pdf", window: .position(1))))
+        scripts.append(("pdf export by id, no tab", PdfCommand.openingScript(window: .id(5822))))
+        scripts.append(("pdf export, front window", PdfCommand.openingScript(window: .position(1))))
         scripts.append(("geometry by id", SafariBridge.windowBoundsAndNameScript(windowReference: "window id 5822")))
         scripts.append(("geometry by position", SafariBridge.windowBoundsAndNameScript(windowReference: "window 2")))
         for raise in [false, true] {

@@ -23,6 +23,10 @@ protocol PrintPanelControls {
 
 indirect enum PrintPanelFailure: LocalizedError, Equatable {
     case notPrinting, panelOverIt, noMenu, noItem, noSavePanel, noName, unread
+    /// Of "Export as PDF…" (#102).
+    case noPermission, inTheWay, noExport, pageChanged
+    /// The same, and it was not seen that no panel is open.
+    case exportLeftOpen(PrintPanelFailure)
     /// The same, and it was not seen that the menu is closed and nothing is open over the panel.
     case stillOpen(PrintPanelFailure)
     /// "Save" was pressed, and no file of this name came.
@@ -41,8 +45,13 @@ indirect enum PrintPanelFailure: LocalizedError, Equatable {
         case .noMenu: return nothing + " The panel that prints has no \"PDF\" button that can be pressed."
         case .noItem: return nothing + " The menu of the \"PDF\" button did not open, or cannot save a PDF."
         case .noSavePanel: return nothing + " The panel that saves did not open in time."
-        case .noName: return nothing + " The panel that saves did not take the name of the file, or its button could not be pressed."
+        case .noName: return nothing + " The panel that saves did not take or keep the name of the file, or its button could not be pressed."
         case .unread: return nothing + " The window could not be read. A window in a Space that is not shown now cannot be."
+        case .noPermission: return nothing + " `pdf` uses the menu of Safari and needs the Accessibility permission. `safari-browser setup` asks for it."
+        case .inTheWay: return nothing + " The window shows a dialog or a panel. `safari-browser dialog list` says what it shows; it has to be answered first."
+        case .noExport: return nothing + " \"Export as PDF…\" in the File menu of Safari could not be used for this window. Another window can have come to the front, or Safari cannot export this page."
+        case .pageChanged: return nothing + " The tab went to another address, or did not answer, before the page was saved."
+        case .exportLeftOpen(let why): return (why.errorDescription ?? "") + " The panel that saves may still be open. `safari-browser dialog list` shows it, and `dialog dismiss --cancel` cancels it."
         case .stillOpen(let why): return (why.errorDescription ?? "") + " The menu of the \"PDF\" button, or a panel over the one that prints, may still be open. `safari-browser dialog list` shows such a panel, and `dialog dismiss --cancel` cancels one that saves. Any other panel, and the menu, which keeps Safari from answering, have to be closed by the person at the Mac."
         case .notFound(let name):
             return "Nothing was printed. \"Save\" was pressed, and no file \"\(name)\" was found. Safari can still be writing it, to the folder that was used last, or the panel that saves can still be open or say what went wrong: see `safari-browser dialog list` and its window before you try again."
@@ -62,11 +71,13 @@ struct PrintPanelPDF<P: PrintPanelControls> {
     /// What is read through one of these has so many seconds.
     let controls: (TimeInterval) throws -> P
 
+    /// How long the file may take to come: a long page takes its time.
+    var patience: TimeInterval = 60
+
     private static var maxNodes: Int { 400 }
     private static var maxDepth: Int { 10 }
-    /// How long a step may take to show, and the file to come: a long page takes its time.
-    private static var step: TimeInterval { 5 }
-    private static var file: TimeInterval { 60 }
+    /// How long a step may take to show.
+    static var step: TimeInterval { 5 }
 
     func save(to destination: String, force: Bool, watch: some SavedFileWatching) async throws -> PDFCacheOutput.Result {
         guard let button = try await shown(Self.step, { p in
@@ -90,20 +101,30 @@ struct PrintPanelPDF<P: PrintPanelControls> {
         canOpen = true
         guard let save = try await shown(Self.step * 2, { p in try saving(p, over: panel(p)) }) else { throw PrintPanelFailure.noSavePanel }
         canOpen = false
+        try await fill(save, with: name)
+    }
+
+    /// Gives the file its name and presses "Save". `check` is made right before that.
+    func fill(_ save: P.Node, with name: String, check: () async throws -> Void = {}) async throws {
         guard let field = try await shown(Self.step, { p in try one(p, in: save, "AXTextField", "AXIdentifier", "saveAsNameTextField") }),
               (try? controls(1))?.set(field, value: name) == true,
               try await shown(1, { p in try p.string(field, "AXValue") == name ? true : nil }) != nil,
-              let ok = try await shown(Self.step, { p in try one(p, in: save, "AXButton", "AXIdentifier", "OKButton") }),
-              act(.press, ok) else { throw PrintPanelFailure.noName }
+              let ok = try await shown(Self.step, { p in try one(p, in: save, "AXButton", "AXIdentifier", "OKButton") }) else { throw PrintPanelFailure.noName }
+        try await check()
+        // The person can have changed it meanwhile, and the file would not be found.
+        guard (try? controls(1).string(field, "AXValue")) == name, act(.press, ok) else { throw PrintPanelFailure.noName }
     }
 
     /// Closes the menu and cancels the panel that saves, and answers whether the window was seen without them. While the
     /// menu is open Safari answers nothing, so it must not stay open, whatever went wrong.
-    private func putBack(_ button: P.Node, settled: TimeInterval) async -> Bool {
+    private func putBack(_ button: P.Node, settled: TimeInterval) async -> Bool { await stays(for: settled) { isPutBack(button) } }
+
+    /// Looks until `isSo` was true for so many seconds. false: it was not in time.
+    func stays(for settled: TimeInterval, _ isSo: () -> Bool) async -> Bool {
         let start = now()
         var since: TimeInterval?
         repeat {
-            since = isPutBack(button) ? since ?? now() : nil
+            since = isSo() ? since ?? now() : nil
             if let since, now() - since >= settled { return true }
             // Also when the command was stopped: what it opened has to be closed.
             do { try await wait(0.1) } catch { usleep(100_000) }
@@ -136,10 +157,10 @@ struct PrintPanelPDF<P: PrintPanelControls> {
     /// The first file of that name that is still there: another program can have made a copy of it, and macOS can have made it
     /// somewhere else first. It can be found before it is whole. A PDF that is cut short has no page tree, so a copy of it is
     /// refused, and it is tried again until the file is the same for a while.
-    private func take(_ watch: some SavedFileWatching, to destination: String, force: Bool) async throws -> PDFCacheOutput.Result {
+    func take(_ watch: some SavedFileWatching, to destination: String, force: Bool) async throws -> PDFCacheOutput.Result {
         let start = now()
         var last: SavedFile?, since = start, isStopped = false
-        while now() - start < Self.file {
+        while now() - start < patience {
             let files = watch.found().compactMap(SavedFile.init)
             if let file = files.first {
                 if file != last { (last, since) = (file, now()) } else {
@@ -175,7 +196,7 @@ struct PrintPanelPDF<P: PrintPanelControls> {
 
     /// What `look` finds within so many seconds, or nil when it was not there. That there was no answer at all is a failure,
     /// and a failure of its own ends it.
-    private func shown<T>(_ seconds: TimeInterval, _ look: (P) throws -> T?) async throws -> T? {
+    func shown<T>(_ seconds: TimeInterval, every pause: TimeInterval = 0.1, _ look: (P) throws -> T?) async throws -> T? {
         let start = now()
         var answered = false
         repeat {
@@ -183,21 +204,21 @@ struct PrintPanelPDF<P: PrintPanelControls> {
                 if let found = try look(try controls(1)) { return found }
                 answered = true
             } catch let failure as PrintPanelFailure { throw failure } catch {}
-            try await wait(0.1)
+            try await wait(pause)
         } while now() - start < seconds
         guard answered else { throw PrintPanelFailure.unread }
         return nil
     }
 
     private struct NotListed: Error {}
-    private func window(_ p: P) throws -> P.Node {
+    func window(_ p: P) throws -> P.Node {
         let windows = try p.windows().filter { try p.windowID($0) == windowID }
         guard windows.count == 1 else { throw NotListed() }
         return windows[0]
     }
 
-    /// The panel that saves, over the one that prints.
-    private func saving(_ p: P, over panel: P.Node) throws -> P.Node? {
+    /// The panel that saves, over the one that prints, or over the window itself (#102).
+    func saving(_ p: P, over panel: P.Node) throws -> P.Node? {
         try sheets(p, panel).first { try p.string($0, "AXIdentifier") == NativePanel.save.rawValue }
     }
 
@@ -207,13 +228,13 @@ struct PrintPanelPDF<P: PrintPanelControls> {
         return sheets[0]
     }
 
-    private func sheets(_ p: P, _ node: P.Node) throws -> [P.Node] {
+    func sheets(_ p: P, _ node: P.Node) throws -> [P.Node] {
         try p.children(node).filter { try p.string($0, "AXRole") == "AXSheet" }
     }
 
     /// The one control with this role and name; nil when there is none or more than one. Neither another panel nor the
     /// folders and files of the person are looked at.
-    private func one(_ p: P, in root: P.Node, _ role: String, _ attribute: String, _ name: String) throws -> P.Node? {
+    func one(_ p: P, in root: P.Node, _ role: String, _ attribute: String, _ name: String) throws -> P.Node? {
         var pending = [(root, 0)], found: [P.Node] = [], seen = 0
         while let (node, depth) = pending.popLast() {
             seen += 1
@@ -227,7 +248,7 @@ struct PrintPanelPDF<P: PrintPanelControls> {
     }
 
     /// false when it is certain that nothing was done.
-    private func act(_ action: PrintPanelAction, _ node: P.Node) -> Bool { (try? controls(1))?.perform(action, node) == true }
+    func act(_ action: PrintPanelAction, _ node: P.Node) -> Bool { (try? controls(1))?.perform(action, node) == true }
 }
 
 extension PDFCacheFailure {
@@ -347,14 +368,14 @@ final class SavedFileWatch: SavedFileWatching, @unchecked Sendable {
 
 /// The panel in Safari, behind whatever is in front.
 struct PrintPanelAXControls: PrintPanelControls {
-    private let ax: NativeSelectionAXProvider
+    let ax: NativeSelectionAXProvider
     init(seconds: TimeInterval) throws { ax = try NativeSelectionAXProvider(deadline: .now() + seconds, mustBeInFront: false) }
 
     func windows() throws -> [AXUIElement] { try elements(ax.root, kAXWindowsAttribute) }
     func windowID(_ node: AXUIElement) throws -> Int { try ax.windowID(node) }
     func string(_ node: AXUIElement, _ attribute: String) throws -> String? { try ax.value(node, attribute) as? String }
     func children(_ node: AXUIElement) throws -> [AXUIElement] { try elements(node, kAXChildrenAttribute) }
-    private func elements(_ node: AXUIElement, _ attribute: String) throws -> [AXUIElement] {
+    func elements(_ node: AXUIElement, _ attribute: String) throws -> [AXUIElement] {
         guard let values = try ax.value(node, attribute) else { return [] }
         return (values as? [AnyObject] ?? []).filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }
     }

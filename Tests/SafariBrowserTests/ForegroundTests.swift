@@ -357,10 +357,11 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
             "NativeUploadScript.swift": 2, // `--native`: the script of its worker
             "NativeUploadWorker.swift": 1, // the one that makes that script
             "PdfCommand.swift": 4, // `--allow-hid`, and its script 2
+            "PDFExport.swift": 2, // gives the front back after that
         ]
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         var found: [String: Int] = [:]
-        let word = try NSRegularExpression(pattern: #"\bactivate(?![\w ]*[:?])\b|set index (?:of|to) |set current tab |set frontmost|make new document|AXRaise|(?:foreground|raise): (?!false\b|Bool\b)|usr/bin/open|NSWorkspace\.shared\.open|\b(?:showScript|focusExistingTab|switchToTab|performTabSwitchIfNeeded|ProfileWindow\.open|NativeUploadScript\.make|exportScript)\("#)
+        let word = try NSRegularExpression(pattern: #"\bactivate(?![\w ]*[:?])\b|set index (?:of|to) |set current tab |set frontmost|make new document|AXRaise|(?:foreground|raise): (?!false\b|Bool\b)|usr/bin/open|NSWorkspace\.shared\.open|\b(?:showScript|focusExistingTab|switchToTab|performTabSwitchIfNeeded|ProfileWindow\.open|NativeUploadScript\.make|openingScript)\("#)
         for case let url as URL in try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)) where url.pathExtension == "swift" {
             for line in try String(contentsOf: url, encoding: .utf8).split(separator: "\n") {
                 let code = line.trimmingCharacters(in: .whitespaces)
@@ -388,13 +389,12 @@ final class ForegroundTests: XCTestCase, @unchecked Sendable {
         return found
     }
 
-    /// Every place in the source that presses a key. A new one has to be added here, with the flag that allows it. The
-    /// three are the one that types a path into a file dialog, for `pdf`; without its flag it does not run.
+    /// Every place in the source that presses a key: there is none since #102. A new one has to be added here, with the flag
+    /// that allows it.
     // spectra-scenario: non-interference / New command classified before merge / the places that press keys
     func testNoOtherPlaceInTheSourcePressesKeys() async throws {
         let found = try Self.placesThatPressKeys()
-        XCTAssertEqual(found, ["SafariBridge.swift": 3])
-        XCTAssertEqual(SafariBridge.fileDialogNavigationScript(path: "/a").components(separatedBy: "keystroke ").count - 1, 3, "all three are in it")
+        XCTAssertEqual(found, [:])
 
         let (_, dialogs) = await upload(["--window-id", "202"], on: Fake())
         XCTAssertEqual(dialogs, [])

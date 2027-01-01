@@ -52,12 +52,10 @@ and every mechanism in the table above can cause it:
 - A plain Apple Event is the bluntest of them. `tell application "Safari" to
   activate` and `set index of window N to 1` take the foreground outright, and
   they sit in the same row as the innocuous `URL of document 1`.
-- `AXPress` can raise a sheet, and a sheet takes keyboard focus. `pdf` opens its
-  export sheet with `click menu item "Export as PDF…"` — non-HID by the table
-  above — and by the time the first keystroke fires, that sheet is already up and
-  holding focus. `PdfCommand` does warn *"Controlling keyboard for PDF export"*
-  before any keystroke, though not before the command has done anything: target
-  resolution and, on a targeting flag, a tab switch both run first.
+- `AXPress` can raise a sheet, and a sheet takes keyboard focus while its
+  application is in front. `pdf` needs Safari in front for the press of "Export as
+  PDF…", which is non-HID by the table above, and gives the front back right after
+  it (#102). It says so before Safari moves.
 
 "Non-HID" is therefore a statement about one mechanism, not a safety certificate
 for the operation built on it. There are at least two independent properties in
@@ -109,9 +107,9 @@ rule in §3 is correctly vacuous over them.
 | Open a native file dialog | `upload --native` opens it with `doJavaScript` `el.click()` | same | JS-from-Apple-Events for this step; `upload --native` as a whole needs Accessibility for the steps after it | already non-HID |
 | **Choose an arbitrary file in that dialog** | file URL clipboard → AX Paste → named Upload when needed | same, without Go-to-Folder | Accessibility | **proven mechanism** on owned hidden/special paths; CLI completion verification remains under acceptance — see §4.1 |
 | Choose an AX-exposed descendant from a confirmed ancestor | historical alternative; current native upload uses file URL Paste | Location menu → list mode → AXSelected/AXDisclosing → named Upload | Accessibility | **proven for the owned visible-tree case** (2026-09-14); not a generic path-replacement licence — see §4.1 |
-| **Name the save destination for a PDF** | same keystrokes, via shared `SafariBridge.fileDialogNavigationScript` | AXValue of filename field → AXConfirm → named Save AXPress | Accessibility | **disproven** for this candidate (2026-09-13): slashes become colons and output remains in the old directory; other AX routes remain open — see §4.2 |
-| Open the PDF export sheet | Unique File/檔案 → Export as PDF…/輸出為PDF⋯ menu item click | same | Accessibility | already non-HID — English and Traditional Chinese labels supported; Traditional Chinese exercised end to end on 2026-09-13; other locales fail explicitly |
-| Confirm a native dialog sheet (Open / Save / "Replace?") | Unique enabled named Open/Upload/Save button, including supported Traditional Chinese labels; PDF destination replacement uses verified atomic publication with `--overwrite`, never a native Replace action | AX button press, including buttons in the sheet’s split group | Accessibility; PDF path entry still needs `--allow-hid` | **already non-HID** — owned Upload/Save/Replace exercised on 2026-09-13; initial confirmation Return fallback removed (#107). Path navigation is a separate row |
+| **Name the save destination for a PDF** | not named: the field gets a file name of its own by `AXValue`, and the file is found by it and moved (#102) — same command | same | Accessibility | already non-HID — measured on macOS 27.4; a path in the field is **disproven** (2026-09-13) — see §4.2 |
+| Open the PDF export sheet | `AXPress` on the menu item with the identifier `ExportAsPDF`; Safari is in front for that press alone (#102) | same | Accessibility | already non-HID — measured on macOS 27.4; the item is disabled while Safari is not in front |
+| Confirm a native dialog sheet (Open / Save) | `upload`: unique enabled named Open/Upload button, including supported Traditional Chinese labels; `pdf` and `dialog save-pdf`: the button `OKButton`; PDF destination replacement uses verified atomic publication with `--overwrite`, never a native Replace action | AX button press, including buttons in the sheet’s split group | Accessibility | **already non-HID** — owned Upload/Save/Replace exercised on 2026-09-13; initial confirmation Return fallback removed (#107). Path navigation is a separate row |
 
 ### Permissions do not track the HID split
 
@@ -229,7 +227,7 @@ refused before GUI interaction without that flag; late destinations are preserve
 by atomic no-replace. Safari writes to a unique private staging `.pdf`, so any
 additional native confirmation is refused regardless of overwrite authorization.
 The independent verified snapshot replaces the final directory entry only after
-native sheet closure. A leaf symlink is replaced without writing its referent;
+the file was found and read whole. A leaf symlink is replaced without writing its referent;
 directories, links to directories, and special files are refused. See the named
 exception in the [non-interference specification](../openspec/specs/non-interference/spec.md).
 
@@ -286,7 +284,7 @@ alone:
   flag is a real gate it offers "dangerous" or "unavailable", and when a third
   option exists, making the user pick between the first two is a design failure
   rather than a safety feature. On `pdf` it is a gate: the command fails without
-  it. On `upload` it, or `--native`, is the gate for the file dialog (#494), which
+  it, because Safari comes to the front for a moment (#102). On `upload` it, or `--native`, is the gate for the file dialog (#494), which
   still takes the front and the clipboard, although no key is pressed (#101).
 
 ### The one live case: why `upload` keeps both paths
@@ -382,8 +380,7 @@ with it: the outcome is unknown, and the error says so.
 
 Known and not solved: `clearContents` drops the option of a password manager that
 keeps a copied secret on this Mac (`currentHostOnly`), so what is put back may be
-offered to other devices by Universal Clipboard. `pdf` does not take the lock of
-the uploads.
+offered to other devices by Universal Clipboard.
 
 The fixed waits that #171 is about, and what took their place: the 0.1 s after
 Paste is gone (the page and the panel are read at once); the wait for the panel
@@ -435,36 +432,26 @@ and [visible-tree limits](https://github.com/PsychQuant/safari-browser/issues/10
 The PDF destination problem in §4.2 remains separate: selecting an existing
 file URL does not demonstrate naming a new PDF destination without HID.
 
-### 4.2 Naming a PDF's save destination — direct filename-path candidate disproven
+### 4.2 Naming a PDF's save destination — not needed (#102)
 
-**`PdfCommand` does not drive `Cmd+P`.** It opens the export sheet by
-clicking the unique `Export as PDF…` / `輸出為PDF⋯` item in the `File` / `檔案`
-menu. This is an AX element click, not HID. The Traditional Chinese hierarchy
-was measured and exercised end to end on 2026-09-13. The earlier English-only
-specifier failed immediately on this system; the current implementation
-explicitly supports these two sets of labels and fails for others. It never
-falls back to Print or a keyboard shortcut.
+Until 2027-01-01 `pdf` typed the destination into the panel with `Cmd+Shift+G` →
+`Cmd+V` → `Return`, with Safari in front all the time. Two questions were open, and
+both are answered by measurements on macOS 27.4:
 
-The largest HID residue is one step later: `PdfCommand` uses the shared
-`SafariBridge.fileDialogNavigationScript` fragment to enter the save destination
-with `Cmd+Shift+G` → `Cmd+V` → `Return` inside its single export script. The
-initial named-button confirmation does not use Return. Final destination
-replacement is handled through atomic filesystem publication under `--overwrite`;
-no native Replace confirmation is dispatched. Retiring `--allow-hid` still needs evidence covering
-path entry.
+- **Can the destination be entered without keystrokes?** It need not be. The field
+  takes a name that no other file has, the file is found by that name, and it is
+  moved. Unlike the save panel over the print panel, this one adds no `.pdf`.
+- **Is there a locale-independent way to open the export sheet?** The menu item has
+  the identifier `ExportAsPDF`.
 
-This matters for how the remaining work is scoped, and there are two separate
-open questions rather than one:
+**What stays is the front.** While Safari is not the active application the item is
+disabled, and setting `AXMain` and `AXMainWindow` does not change that. Once it was
+pressed, another application can come to the front, and the panel opens and is
+answered behind it. That holds for a window in the Space that is shown. In five exports Safari was in front for 0.12 to 0.15 s. To give
+the front back, `NSRunningApplication.activate()` works from a command-line program;
+`AXFrontmost` set to true on the other application returned success and did nothing.
 
-- **Can the save panel's destination be entered without keystrokes?** This is the
-  one that gates `--allow-hid`, and it is measurable *today* — the shipping
-  `Export as PDF…` route already opens that panel, so nothing has to be built or
-  routed around first. The direct filename-field candidate was tested below;
-  other AX destination-navigation techniques remain unproven.
-- **Is there a locale-independent way to open the export sheet?** Separate
-  problem, separate motivation: the current menu-item route supports English
-  and Traditional Chinese labels (see above), so wider locale support is not
-  about retiring the flag.
+The rest of this section is what was known before, and why other ways were left.
 
 The route #102 originally proposed — an `AXPress` on the print sheet's PDF popup
 to reach "Save as PDF" — belongs to the second question, not the first. On the
@@ -506,7 +493,7 @@ reachable without a keystroke.
 It does not retire `--allow-hid`, and the reason is the one predicted before the
 measurement: pressing it opens a **save panel**, and entering the destination
 there is the step that currently needs keystrokes. The route ends one step short
-of the problem. (Superseded on 2027-01-01: the destination need not be entered.)
+of the problem. (Superseded on 2027-01-01: the destination need not be entered, see above.)
 
 > **A caution earned the hard way.** The measurement that produced the menu
 > listing also sent a print job. `AXShowMenu` opened the menu, the `osascript`
@@ -540,14 +527,10 @@ path still becomes a name with colons. The folder is not needed: a name that no
 other file has is found by the file events of macOS, and the file is moved from
 there. In more than ten of these measurements the process ended while the menu
 was open, and the print queue had no new job after them, unlike in August; the
-command still closes the menu itself when a step fails. Whether `pdf` can go
-this way, by opening the panel itself, is #102.
+command still closes the menu itself when a step fails.
 
-The `print ... with properties {...}` experiment remains unperformed: the user
-confirmed on 2026-09-13 that no isolated macOS test host/VM is available. The
-historical accidental print job is reason to retain that isolation requirement,
-not evidence that PDF redirection is impossible. #102 remains open, and
-`--allow-hid` remains required for the current destination-navigation path.
+The `print ... with properties {...}` experiment was never made, and is not needed
+any more. The historical accidental print job is the reason not to try it casually.
 
 ---
 

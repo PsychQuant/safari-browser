@@ -137,7 +137,7 @@ echo "## Flag-only guards that don't need Safari"
 # --mark-tab + --mark-tab-persist mutually exclusive (validate)
 OUT=$("$SB" click "#x" --mark-tab --mark-tab-persist 2>&1 || true)
 assert_contains "--mark-tab + --mark-tab-persist mutually exclusive" "$OUT" "mutually exclusive"
-# pdf without --allow-hid refuses before any keystroke
+# pdf without --allow-hid refuses before Safari comes to the front
 OUT=$("$SB" pdf /tmp/smoke.pdf 2>&1 || true)
 assert_contains "pdf without --allow-hid refuses" "$OUT" "--allow-hid"
 echo ""

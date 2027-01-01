@@ -37,9 +37,9 @@ final class FileURLClipboard {
             case .writeFailedPreservedNewer: "Could not establish file URL clipboard ownership; observed newer contents were preserved."
             case .writeAndRestoreFailed: "Could not write the file URL, and clipboard restoration failed."
             case .restorationFailed: "Clipboard restoration failed."
-            case .overlappingLease: "Another native upload owns this clipboard; wait for it to finish."
-            case .unsafeLock: "Native upload clipboard lock has unsafe ownership, permissions, or file type."
-            case .lockUnavailable: "Could not acquire the native upload clipboard lock."
+            case .overlappingLease: "Another `upload --native` or `pdf` is using Safari; wait for it to finish."
+            case .unsafeLock: "The lock that `upload --native` and `pdf` share has unsafe ownership, permissions, or file type."
+            case .lockUnavailable: "Could not acquire the lock that `upload --native` and `pdf` share."
             }
         }
     }

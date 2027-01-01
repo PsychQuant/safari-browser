@@ -712,7 +712,7 @@ final class CommandParsingTests: XCTestCase {
         XCTAssertEqual(command.path, "out.pdf")
     }
 
-    // #26: pdf accepts full TargetOptions. Tab switch before keystroke
+    // #26: pdf accepts full TargetOptions. Tab switch before the menu is used
     // lets us export a background tab as PDF without the user manually
     // raising it first.
 

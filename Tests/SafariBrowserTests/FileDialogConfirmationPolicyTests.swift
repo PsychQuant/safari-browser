@@ -4,14 +4,6 @@ import XCTest
 @testable import SafariBrowser
 
 final class FileDialogConfirmationPolicyTests: XCTestCase {
-    func testPDFExportMenuSupportsMeasuredTraditionalChineseWithoutPrintFallback() {
-        let script = PdfCommand.exportScript(path: "/tmp/fixture.pdf", window: .position(1))
-        XCTAssertTrue(script.contains("輸出為PDF⋯"))
-        XCTAssertTrue(script.contains("menu bar items of menu bar 1"))
-        XCTAssertTrue(script.contains("click exportItem"))
-        XCTAssertFalse(script.contains("keystroke \"p\""))
-    }
-
     func testOverwriteFlagIsExplicit() throws {
         XCTAssertNoThrow(try PdfCommand.parse(["--allow-hid", "--overwrite", "out.pdf"]))
     }
@@ -36,26 +28,7 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "original")
     }
 
-    func testInitialConfirmationDoesNotRetryAnAttemptedClick() {
-        let script = SafariBridge.fileDialogNavigationScript(path: "/tmp/fixture.pdf")
-        XCTAssertTrue(script.contains("click defaultBtn"))
-        let confirmation = SafariBridge.fileDialogConfirmationScript()
-        XCTAssertFalse(confirmation.contains("keystroke"))
-        XCTAssertFalse(confirmation.contains("on error"))
-        XCTAssertTrue(confirmation.contains("count of confirmationButtons"))
-        XCTAssertTrue(confirmation.contains("enabled of defaultBtn"))
-    }
-
-    func testDefaultExportRefusesLateReplacementInsteadOfConfirmingIt() {
-        let script = PdfCommand.exportScript(path: "/tmp/fixture.pdf", window: .position(1))
-        let replacement = PdfCommand.completionWaitScript()
-        XCTAssertTrue(script.contains(replacement))
-        XCTAssertTrue(replacement.contains("Unexpected PDF staging confirmation"))
-        XCTAssertFalse(replacement.contains("click replaceBtn"))
-        XCTAssertFalse(replacement.contains("keystroke return"))
-    }
-
-    func testAuthorizedOverwriteReachesExporterButNeverDropsHIDRequirement() async throws {
+    func testAuthorizedOverwriteReachesExporterButNeverDropsTheOtherFlag() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         try Data("original".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -70,10 +43,10 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         XCTAssertFalse(calls.text.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: calls.text))
         do {
-            try await PdfCommand.$nativeExporter.withValue({ _ in XCTFail("missing HID authorization") }) {
+            try await PdfCommand.$nativeExporter.withValue({ _ in XCTFail("without --allow-hid") }) {
                 try await PdfCommand.parse(["--overwrite", file.path]).run()
             }
-            XCTFail("overwrite must not authorize keyboard control")
+            XCTFail("overwrite must not bring Safari to the front")
         } catch { XCTAssertTrue(String(describing: error).contains("--allow-hid")) }
     }
 
@@ -116,47 +89,11 @@ final class FileDialogConfirmationPolicyTests: XCTestCase {
         XCTAssertEqual(calls.text, "")
     }
 
-    // spectra-scenario: non-interference / Initial press has an uncertain result
-    func testGeneratedConfirmationControlFlowWithSyntheticOperations() async throws {
-        // Execute the actual generated control flow, replacing only external
-        // UI operations with pure AppleScript effects. Never address Safari.
-        for (lookupFails, pressFails, lostFocus, nested, expected) in [
-            (false, false, false, false, "true,false,false"),
-            (false, true, false, false, "true,false,true"),
-            (true, false, false, false, "false,false,true"),
-            (true, false, true, false, "false,false,true"),
-            (true, false, false, true, "false,false,true")
-        ] {
-            let lookup = lookupFails ? "error \"lookup\" number 7001" : "set defaultBtn to \"Open\""
-            let lines = SafariBridge.fileDialogConfirmationScript()
-                .replacingOccurrences(of: SafariBridge.fileDialogInitialButtonLookupScript(), with: lookup)
-                .components(separatedBy: "\n").map { line -> String in
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("set defaultBtn to") { return lookupFails ? "error \"lookup\" number 7001" : "set defaultBtn to \"Open\"" }
-                if trimmed.hasPrefix("set defaultTitle to") { return "set defaultTitle to defaultBtn" }
-                if trimmed == "click defaultBtn" { return "set didPress to true" + (pressFails ? "\nerror \"uncertain\" number 7002" : "") }
-                if trimmed == "keystroke return" { return "set didReturn to true" }
-                if trimmed.hasPrefix("if not frontmost then") { return "if \(lostFocus ? "true" : "false") then error \"focus\"" }
-                if trimmed.hasPrefix("if not (exists sheet") { return "if false then error \"missing sheet\"" }
-                if trimmed.hasPrefix("if exists sheet") { return "if \(nested ? "true" : "false") then error \"nested\"" }
-                return line
-            }
-            let body = lines.joined(separator: "\n")
-            XCTAssertFalse(body.contains("AXDefault"))
-            XCTAssertFalse(lines.contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("click ") || $0.trimmingCharacters(in: .whitespaces).hasPrefix("keystroke ") })
-            let script = "set didPress to false\nset didReturn to false\nset caught to false\ntry\n" + body
-                + "\non error\nset caught to true\nend try\nreturn (didPress as text) & \",\" & (didReturn as text) & \",\" & (caught as text)"
-            let result = try await SafariBridge.runShell("/usr/bin/osascript", ["-e", script], timeout: 30)
-            XCTAssertEqual(result, expected)
-        }
-    }
-
     func testProductionFileDialogScriptsCompileWithoutRunning() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let scripts = [PdfCommand.exportScript(path: "/tmp/fixture.pdf", window: .position(1)),
-                       PdfCommand.exportScript(path: "/tmp/fixture.pdf", window: .position(1), timeout: 2),
+        let scripts = [PdfCommand.openingScript(window: .position(1)),
                        NativeUploadScript.make(selector: "input[type=file]", path: "/tmp/fixture.txt", fileSize: 7, modificationTimeMilliseconds: 1_700_000_000_000,
                                                clipboardChangeCount: 12, timeout: 2, nonce: "fixture", windowID: 8128, tabIndex: 3, targetCheckRequired: true),
                        NativeUploadScript.make(selector: "input[type=file]", path: "/tmp/fixture.txt", fileSize: 7, modificationTimeMilliseconds: 1_700_000_000_000,

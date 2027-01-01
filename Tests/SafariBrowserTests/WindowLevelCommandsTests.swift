@@ -28,7 +28,7 @@ final class WindowLevelCommandsTests: XCTestCase {
     private func pdfTrace(_ flags: [String]) async throws -> Trace {
         let fake = Fake()
         let command = try PdfCommand.parse(["--allow-hid"] + flags + ["/tmp/out.pdf"])
-        let plan = try await fake.drive { try await command.plannedExport(stagingPath: "/tmp/staging/out.pdf", remaining: { 30 }) }
+        let plan = try await fake.drive { try await command.plannedExport() }
         return Trace(later: fake.scripts(afterFirst: Fake.isAnchor) + [plan.script], fake: fake)
     }
 
@@ -215,7 +215,7 @@ final class WindowLevelCommandsTests: XCTestCase {
 
         let pdfFake = fixture()
         let pdfCommand = try PdfCommand.parse(["--allow-hid"] + flags + ["/tmp/out.pdf"])
-        let plan = try await pdfFake.drive { try await pdfCommand.plannedExport(stagingPath: "/tmp/staging/out.pdf", remaining: { 30 }) }
+        let plan = try await pdfFake.drive { try await pdfCommand.plannedExport() }
         XCTAssertTrue(plan.switchesTab)
         let switchInScript = try XCTUnwrap(plan.script.range(of: "set current tab of window id 5822 to _t"))
         let raise = try XCTUnwrap(plan.script.range(of: "set index of window id 5822 to 1"))
@@ -261,7 +261,7 @@ final class WindowLevelCommandsTests: XCTestCase {
 
         let pdfCommand = try PdfCommand.parse(["--allow-hid"] + flags + ["/tmp/out.pdf"])
         do {
-            _ = try await closing().drive { try await pdfCommand.plannedExport(stagingPath: "/tmp/staging/out.pdf", remaining: { 30 }) }
+            _ = try await closing().drive { try await pdfCommand.plannedExport() }
             misses.append(("pdf", nil))
         } catch { misses.append(("pdf", error)) }
 
