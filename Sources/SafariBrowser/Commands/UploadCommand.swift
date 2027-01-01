@@ -419,7 +419,7 @@ struct UploadCommand: AsyncParsableCommand {
         static func standard(inATest: Bool) -> FileDialog {
             guard inATest else {
                 return FileDialog(prepare: { try await SafariBridge.ensureSystemEventsLive() }, run: { try await NativeUploadRunner.run($0) }, pasteboard: { NSPasteboard.general }, allowed: {
-                    try AccessibilityTrust.requireFilePanels()
+                    try AccessibilityTrust.requireFilePanels(hint: " `upload` without --native does without that dialog, for files up to 10 MB.")
                     try OwnGrant.checkSystemEvents()
                 })
             }

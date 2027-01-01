@@ -34,7 +34,7 @@ Where the request raises no dialog, `setup` SHALL say so, and SHALL name the ste
 ---
 ### Requirement: A command that needs the file dialog stops when Accessibility does not cover it
 
-The dialog that chooses or saves a file belongs to a process of macOS and not to Safari. `upload --native`, `pdf` and `dialog save-pdf` SHALL ask whether Accessibility covers that process. When it covers Safari and not that process, they SHALL fail before the page, its tab, the clipboard or any dialog is touched, and SHALL say what is missing. `setup --check` SHALL say when Accessibility was given for Safari alone.
+The dialog that chooses or saves a file belongs to a process of macOS and not to Safari. `upload --native`, `pdf` and `dialog save-pdf` SHALL ask whether Accessibility covers that process. When it covers Safari and not that process, they SHALL fail before the page, its tab, the clipboard or any dialog is touched, and SHALL say what is missing. `setup --check` SHALL say when Accessibility was given for Safari alone, and so SHALL the error of a dialog inspection that is not complete.
 
 #### Scenario: A dialog that is not Safari's own
 

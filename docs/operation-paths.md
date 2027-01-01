@@ -115,7 +115,8 @@ rule in §3 is correctly vacuous over them.
 
 The `Permission` column exists because the obvious inference from this document
 is wrong. **`AXPress` and synthetic keystrokes go through the same System Events
-channel and require the same Accessibility grant.** Moving an operation from the
+channel and require the same Accessibility grant.** (#400: from macOS 27.3 on it can be given
+for Safari alone, which does not cover the dialogs that choose or save a file.) Moving an operation from the
 HID column to the non-HID column does not lower the privilege it asks of the
 user, and a reader who cannot take the non-HID path could not have taken the HID
 path either.

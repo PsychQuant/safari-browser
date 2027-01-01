@@ -47,7 +47,7 @@ indirect enum PrintPanelFailure: LocalizedError, Equatable {
         case .noSavePanel: return nothing + " The panel that saves did not open in time."
         case .noName: return nothing + " The panel that saves did not take or keep the name of the file, or its button could not be pressed."
         case .unread: return nothing + " The window could not be read. A window in a Space that is not shown now cannot be."
-        case .noPermission: return nothing + " `pdf` uses the menu of Safari and needs the Accessibility permission. `safari-browser setup` asks for it."
+        case .noPermission: return nothing + " `pdf` uses the menu of Safari and needs Accessibility for the whole Mac. `safari-browser setup`, run by a person in a terminal, says how to give it."
         case .inTheWay: return nothing + " The window shows a dialog or a panel. `safari-browser dialog list` says what it shows; it has to be answered first."
         case .noExport: return nothing + " \"Export as PDF…\" in the File menu of Safari could not be used for this window. Another window can have come to the front, or Safari cannot export this page."
         case .pageChanged: return nothing + " The tab went to another address, or did not answer, before the page was saved."

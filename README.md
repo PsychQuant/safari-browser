@@ -673,7 +673,7 @@ safari-browser upload --native <sel> <file>  # native file dialog, any size; bri
 safari-browser upload --js "input[type=file]" file.pdf --frame "iframe[src*=picker]"  # a field inside a same-origin frame
 ```
 
-`upload` puts the file into the page through JavaScript, whatever permissions it has, so it takes neither the front nor the keyboard (#494). That way ends at 10 MB. `--native` (or `--allow-hid`) uses Safari's file dialog for a file of any size: it needs the Accessibility permission, brings Safari to the front and uses the clipboard, so an agent should ask the person first. `--js` is still accepted and names the default; together with `--native` or `--allow-hid` it is an error.
+`upload` puts the file into the page through JavaScript, whatever permissions it has, so it takes neither the front nor the keyboard (#494). That way ends at 10 MB. `--native` (or `--allow-hid`) uses Safari's file dialog for a file of any size: it needs the Accessibility permission, from macOS 27.3 on for the whole Mac, brings Safari to the front and uses the clipboard, so an agent should ask the person first. `--js` is still accepted and names the default; together with `--native` or `--allow-hid` it is an error.
 
 `--frame <css>` (only with `--js`) looks the file input up inside a frame of the page, for a picker that keeps its field in an iframe. The frame must be of the page's own origin, and each selector must match exactly one element; anything else is an error that names what was found, before the file is sent. One level only: a frame inside a frame is not reached. The file is made by the frame's own constructors, and `input` and `change` are sent; a page that takes the file and empties the field is not a failure. A line on stderr says which file was given to the field; look at the page to see what it did with it. The 10 MB limit of `--js` holds.
 
@@ -1207,10 +1207,12 @@ menu of System Settings. Seen on 27.4, in Traditional Chinese (the English names
 2. Press "Choose Apps" (選擇 App), then "+", and add Safari.
 3. Confirm with Touch ID or your password, and press Done. `setup --check` shows the result.
 
-Safari alone is enough for everything but `upload --native`, `pdf` and `dialog save-pdf`. The dialog that
-chooses or saves a file is not Safari's own, so these three need the other button of step 2, 覆蓋系統防護, which
-lets `safari-browser` control the whole Mac. Without it they do nothing and say so; `upload` without `--native`
-takes files up to 10 MB.
+Safari alone covers Safari's own windows, and with them pages, screenshots, and the dialogs of a page. The
+dialogs that choose or save a file are not Safari's own. They need the other button of step 2, 覆蓋系統防護, which
+lets `safari-browser` control the whole Mac. Without it, `upload --native`, `pdf` and `dialog save-pdf` do nothing
+and say so, and `dialog list` and `dialog dismiss` cannot read such a dialog when a page has opened one. `upload`
+without `--native` takes files up to 10 MB. Whether `open --new-window --allow-hid` with a profile works with
+Safari alone was not tried.
 
 These macOS permissions gate the CLI:
 

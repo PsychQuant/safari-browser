@@ -18,14 +18,20 @@ enum AccessibilityTrust {
     private static func covers(_ id: String) -> Bool { AXIsProcessTrustedWithOptions(options(ask: false, for: id) as CFDictionary) }
 
     /// For the commands that work in such a dialog. Without it they would open one, and then be unable to read or close it.
-    static func requireFilePanels(safari: () -> Bool = coversSafari, filePanels: () -> Bool = coversFilePanels) throws {
-        guard safari(), !filePanels() else { return }
+    static func requireFilePanels(hint: String = "", safari: () -> Bool = coversSafari, filePanels: () -> Bool = coversFilePanels) throws {
+        guard isForSafariAlone(safari: safari, filePanels: filePanels) else { return }
         throw ValidationError("""
             Nothing was done: this needs the dialog of macOS that chooses or saves a file. That dialog is not Safari's own, and \
             Accessibility was given for Safari alone. A person can give it for the whole Mac in System Settings, or run the \
-            command from an app that has it. `safari-browser setup --check` shows who has what. `upload` without --native \
-            does without that dialog, for files up to 10 MB.
+            command from an app that has it. `safari-browser setup --check` shows who has what.\(hint)
             """)
+    }
+
+    static func isForSafariAlone(safari: () -> Bool = coversSafari, filePanels: () -> Bool = coversFilePanels) -> Bool { safari() && !filePanels() }
+
+    /// For an error about a dialog that could not be read.
+    static func unreadPanelNote(isForSafariAlone: Bool = isForSafariAlone()) -> String {
+        isForSafariAlone ? "Accessibility was given for Safari alone: a dialog that chooses or saves a file is not Safari's own, and cannot be read or cancelled then. Look at Safari. " : ""
     }
 
     /// Up to macOS 27.2 this raises a dialog. Measured on 27.4, it raises none, and the program is then in a menu of System

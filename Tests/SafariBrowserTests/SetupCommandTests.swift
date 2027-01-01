@@ -158,9 +158,11 @@ final class SetupCommandTests: XCTestCase {
     func testACommandOfAFileDialogStopsBeforeItWithAccessibilityForSafariAlone() throws {
         XCTAssertThrowsError(try AccessibilityTrust.requireFilePanels(safari: { true }, filePanels: { false })) {
             let text = String(describing: $0)
-            for part in ["Nothing was done", "Safari alone", "setup --check", "without --native"] { XCTAssertTrue(text.contains(part), "\(part) is missing in: \(text)") }
+            for part in ["Nothing was done", "Safari alone", "setup --check"] { XCTAssertTrue(text.contains(part), "\(part) is missing in: \(text)") }
         }
         XCTAssertNoThrow(try AccessibilityTrust.requireFilePanels(safari: { true }, filePanels: { true }))
+        XCTAssertTrue(AccessibilityTrust.unreadPanelNote(isForSafariAlone: true).contains("Safari alone"))
+        XCTAssertEqual(AccessibilityTrust.unreadPanelNote(isForSafariAlone: false), "")
         // Without any, the command has an answer of its own.
         XCTAssertNoThrow(try AccessibilityTrust.requireFilePanels(safari: { false }, filePanels: { false }))
         XCTAssertEqual(AccessibilityTrust.options(ask: false, for: AccessibilityTrust.filePanels, targetKey: "T") as NSDictionary,
@@ -190,7 +192,7 @@ final class SetupCommandTests: XCTestCase {
         // The three commands of a file dialog look before they start.
         for file in ["PdfCommand", "UploadCommand", "DialogSavePDFCommand"] {
             let text = try String(contentsOf: source.appendingPathComponent("SafariBrowser/Commands/\(file).swift"), encoding: .utf8)
-            XCTAssertTrue(text.contains("AccessibilityTrust.requireFilePanels()"), file)
+            XCTAssertTrue(text.contains("AccessibilityTrust.requireFilePanels("), file)
         }
     }
 }
