@@ -39,6 +39,7 @@ struct SafariBrowser: AsyncParsableCommand {
             PdfCommand.self,
             DragCommand.self,
             SetCommand.self,
+            SettingsCommand.self,
             IsCommand.self,
             CookiesCommand.self,
             StorageCommand.self,

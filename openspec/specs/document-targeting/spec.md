@@ -1951,7 +1951,7 @@ These commands are not refused, a closed list:
 - `is dialog`, which names in its answer the window it is about, and asks Accessibility only: the question about the windows goes to Safari, which may not answer while a dialog is open;
 - `open --new-window --allow-unscoped-window`, which says that any profile will do;
 - `save-pdf` and `pdf-cache get`, which refuse a missing selection themselves;
-- `wait <ms>` for a time alone, and the commands that ask Safari for no page: `bookmarks`, `cloud-tabs`, `config`, `daemon`, `downloads`, `history`, `mcp`, `pdf-cache list`, `script list`, `script save`, `script show`, `self-update`, `setup` and the help;
+- `wait <ms>` for a time alone, and the commands that ask Safari for no page: `bookmarks`, `cloud-tabs`, `config`, `daemon`, `downloads`, `history`, `mcp`, `pdf-cache list`, `script list`, `script save`, `script show`, `self-update`, `settings show`, `setup` and the help;
 - `exec` and `script run`: each step is refused or not for itself, with the target flags that it gets from the run.
 
 `open <url>` is refused also when a tab with this very address is open, because that tab can be another person's. `open --new-window` is refused because Safari picks the profile of the new window, which can be another person's too.

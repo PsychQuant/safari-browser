@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`settings show` reads settings of Safari** (#303, #388): where downloads go, a folder or a panel each time, and with `--host` what Safari stores for that site. It changes nothing, explains a value only where it was measured, and says "unknown" when something is not stored as expected.
 - **`dialog save-pdf` saves a page that printed itself** (#302): some systems give a report only by opening the panel that prints, and an agent could only cancel it. The command uses the "PDF" menu of the panel, without a key and without bringing Safari to the front, and never presses "Print". `dialog list --printer` shows the printer. When the panel that saves is open over the one that prints, it is the one that is listed and cancelled, and the warning of another command no longer names the folders and files in it.
 - **A failed step of a script says its error once** (#244): a step that ran as a command of its own had `AppleScript error: Error: ` in front of it, and the same step in the daemon did not. Both say `AppleScript error: JavaScript error: boom` now. When the command wrote a warning in front of its error, the message is as before: all of it, with `AppleScript error: ` in front. A script that looks for the longer text has to drop it; the code is `appleScriptFailed` as before.
 - **`close` looks at which tab is gone** (#595): another tab that closed at the same moment counted as the one, and so did an answer of Safari that was cut off.

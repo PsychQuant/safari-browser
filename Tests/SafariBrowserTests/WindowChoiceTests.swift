@@ -46,7 +46,7 @@ final class WindowChoiceTests: XCTestCase {
     /// Those that do not work on the window in front, or have no flag to name one. A closed list.
     private static let others: Set<String> = [
         "bookmarks", "cloud-tabs", "config", "daemon.logs", "daemon.start", "daemon.status", "daemon.stop", "dialog.dismiss", "dialog.list", "dialog.save-pdf", "documents", "downloads", "help",
-        "history", "is.dialog", "pdf-cache.get", "pdf-cache.list", "save-pdf", "script.list", "script.save", "script.show", "setup",
+        "history", "is.dialog", "pdf-cache.get", "pdf-cache.list", "save-pdf", "script.list", "script.save", "script.show", "settings.show", "setup",
         "exec", "script.run", // each step for itself
     ]
 
