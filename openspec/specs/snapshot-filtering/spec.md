@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-639-snapshot-filters'. Update Purpose after archive.
+Apply depth and visibility filters to interactive snapshots before reading geometry and assigning element references.
 
 ## Requirements
 
