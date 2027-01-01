@@ -1047,17 +1047,31 @@ query of a signed URL can be a credential. (When a tab flag matches no tab, the
 shared targeting error lists open tabs' URLs without query, fragment or credentials
 too, as it does for every command; see #227.) `list` defaults to 50 rows (`--limit`).
 
-The record layout is WebKit's private format; only `Version 17` is understood, and
-anything else fails with what was seen instead of reporting an empty cache. Safari on
-macOS 27.3 was seen writing `Version 18` (#375), so there `pdf-cache` stops before reading
-anything; for a PDF a tab is showing, use `save-pdf` with that tab's flag instead. Each
+The record layout is WebKit's private format; only `Version 17` and `Version 18` are
+understood (Safari on macOS 27.3 and 27.4 writes the second, #375), and anything else
+fails with what was seen instead of reporting an empty cache. For a PDF a tab is showing,
+`save-pdf` with that tab's flag works without the cache. Each
 record must name itself (an embedded hash equal to its file name) and must describe
 the body file beside it (its recorded body length equals the file's size; one that does
 not means Safari was writing or replacing it, and it is left out and counted); a record
 for a byte range — part of a resource — is never listed. A store Safari has never
 written to (an empty `Blobs` folder and `salt`) is an empty cache.
 Responses small enough to be stored inside the record itself (no `-blob` file)
-are not covered. The `WebKitPDFs-*` folders were seen to appear after someone pressed
+are not covered.
+
+What is in the cache, tried on macOS 27.4 with PDFs of 60 KB, except where the table says less, from a server on the same Mac (#245):
+
+| The PDF came with | In the cache within 5 s | `save-pdf` from the tab |
+|---|---|---|
+| `Cache-Control: max-age=3600`, `no-cache`, or no such header | yes, equal in each byte | yes |
+| `Cache-Control: no-store` | no | yes |
+| `max-age=3600`, and less than 1 KB | no (inside its record) | yes |
+| `max-age=3600`, in a private window | no | yes |
+
+Each was one request to the server. A PDF stays when its tab has left it. WebKit decides how long: on the Mac that
+was looked at, about half of the records of every kind were older than 3.9 days, and the oldest had 57 days.
+
+The `WebKitPDFs-*` folders were seen to appear after someone pressed
 "Open with Preview" in Safari's PDF viewer (one observation), so that source is opt-in
 and the command never presses it for you. Requires **Full Disk Access**, like the
 local-data commands above.

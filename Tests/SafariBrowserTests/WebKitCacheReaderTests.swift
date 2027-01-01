@@ -137,8 +137,8 @@ final class WebKitCacheReaderTests: XCTestCase {
     }
 
     func testWrongVersionTypeAndStringFlagAreRejected() {
-        XCTAssertThrowsError(try WebKitCacheReader.parseRecordKey(Self.record(version: 18, identifier: "https://e.org/a.pdf"))) {
-            XCTAssertEqual($0 as? WebKitCacheReader.RecordError, .unsupportedVersion(18))
+        XCTAssertThrowsError(try WebKitCacheReader.parseRecordKey(Self.record(version: 19, identifier: "https://e.org/a.pdf"))) {
+            XCTAssertEqual($0 as? WebKitCacheReader.RecordError, .unsupportedVersion(19))
         }
         XCTAssertThrowsError(try WebKitCacheReader.parseRecordKey(Self.record(type: "Other", identifier: "https://e.org/a.pdf"))) {
             XCTAssertEqual($0 as? WebKitCacheReader.RecordError, .unexpectedType("Other"))
@@ -188,7 +188,7 @@ final class WebKitCacheReaderTests: XCTestCase {
         let dir = root.appendingPathComponent("\(version)/Records/\(partition)/Resource", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let bytes = recordBytes ?? Self.record(
-            identifier: identifier, range: range, hash: Self.hashBytes(forKey: name), bodySize: UInt64(bodySizeOverride ?? body?.count ?? 0))
+            version: UInt32(version.split(separator: " ").last!)!, identifier: identifier, range: range, hash: Self.hashBytes(forKey: name), bodySize: UInt64(bodySizeOverride ?? body?.count ?? 0))
         try bytes.write(to: dir.appendingPathComponent(name))
         if let body { try body.write(to: dir.appendingPathComponent("\(name)-blob")) }
         return dir
@@ -456,33 +456,45 @@ final class WebKitCacheReaderTests: XCTestCase {
     }
 
     func testOnlyAnUnsupportedVersionListsWhatWasSeen() throws {
-        try addRecord(version: "Version 18", key: "AAAA1111", identifier: "https://e.org/a.pdf", body: Self.pdfBody)
+        try addRecord(version: "Version 19", key: "AAAA1111", identifier: "https://e.org/a.pdf", body: Self.pdfBody)
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("Version 16"), withIntermediateDirectories: false)
         XCTAssertThrowsError(try WebKitCacheReader.scan(cacheRoot: root)) {
             guard case SafariBrowserError.pdfCache(.noSupportedVersion(_, let seen)) = $0 else { return XCTFail("\($0)") }
-            XCTAssertEqual(seen, ["Version 16", "Version 18"])
+            XCTAssertEqual(seen, ["Version 16", "Version 19"])
         }
     }
 
-    /// #375: Safari on macOS 27.3 writes `Version 18`, which this command does not read. The stop says so
-    /// and names `save-pdf`, which reads a PDF from the tab showing it instead of from the cache.
-    func testAVersion18OnlyCacheStopsAndPointsAtSavePDF() throws {
-        try addRecord(version: "Version 18", key: "AAAA1111", identifier: "https://e.org/a.pdf", body: Self.pdfBody)
+    /// A version whose records nobody checked stops the command, and it names `save-pdf`, which reads a PDF from the tab
+    /// showing it instead of from the cache (#375).
+    func testAnUnknownVersionStopsAndPointsAtSavePDF() throws {
+        try addRecord(version: "Version 19", key: "AAAA1111", identifier: "https://e.org/a.pdf", body: Self.pdfBody)
         XCTAssertThrowsError(try WebKitCacheReader.scan(cacheRoot: root)) {
             guard case SafariBrowserError.pdfCache(let failure) = $0, case .noSupportedVersion(_, let seen) = failure else {
                 return XCTFail("\($0)")
             }
-            XCTAssertEqual(seen, ["Version 18"])
-            XCTAssertTrue(failure.message.contains("found: Version 18"), failure.message)
+            XCTAssertEqual(seen, ["Version 19"])
+            XCTAssertTrue(failure.message.contains("has no 'Version 17' or 'Version 18' folder (found: Version 19)"), failure.message)
             XCTAssertTrue(failure.message.contains("safari-browser save-pdf <path>"), failure.message)
         }
     }
 
-    func testSupportedVersionIsUsedEvenWhenAnotherVersionIsPresent() throws {
-        try addRecord(key: "AAAA1111", identifier: "https://e.org/a.pdf", body: Self.pdfBody)
-        try addRecord(version: "Version 18", key: "FFFF6666", identifier: "https://e.org/z.pdf", body: Self.pdfBody)
-        XCTAssertEqual(try WebKitCacheReader.scan(cacheRoot: root).pdfs.map(\.key), [Self.fullKey("AAAA1111")])
+    /// Safari on macOS 27.3 and 27.4 writes `Version 18` (#375, #245).
+    func testAVersion18CacheIsRead() throws {
+        let name = Self.fullKey("AAAA1111"), url = "https://e.org/a.pdf?sig=SECRET"
+        try addRecord(version: "Version 18", key: "AAAA1111", identifier: url, body: Self.pdfBody)
+        let scan = try WebKitCacheReader.scan(cacheRoot: root)
+        XCTAssertEqual(scan.pdfs.map(\.key), [name])
+        XCTAssertEqual(scan.pdfs.first?.requestURL, url)
+        XCTAssertEqual(scan.unreadableRecords, 0)
+    }
+
+    /// WebKit writes only the newest version that it knows; what is in the folder of an older one is left behind.
+    func testTheNewestVersionThatIsKnownIsUsed() throws {
+        try addRecord(key: "AAAA1111", identifier: "https://e.org/old.pdf", body: Self.pdfBody)
+        try addRecord(version: "Version 18", key: "FFFF6666", identifier: "https://e.org/new.pdf", body: Self.pdfBody)
+        try addRecord(version: "Version 19", key: "BBBB2222", identifier: "https://e.org/unknown.pdf", body: Self.pdfBody)
+        XCTAssertEqual(try WebKitCacheReader.scan(cacheRoot: root).pdfs.map(\.key), [Self.fullKey("FFFF6666")])
     }
 
     // MARK: - Access errors keep their cause

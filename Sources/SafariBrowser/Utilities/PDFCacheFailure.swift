@@ -17,7 +17,7 @@ enum PDFCacheFailure: Equatable, Sendable {
 
     /// `WebKitCache/` itself is absent.
     case cacheFolderMissing(path: String)
-    /// `WebKitCache/` exists but has no `Version 17`; `seen` lists the `Version *` folders it does have.
+    /// `WebKitCache/` exists but has no version that is read; `seen` lists the `Version *` folders it does have.
     case noSupportedVersion(path: String, seen: [String])
     /// PDF bodies exist and none of their records parse (or `Records/` is absent).
     case recordLayoutUnsupported(detail: String)
@@ -54,8 +54,8 @@ enum PDFCacheFailure: Equatable, Sendable {
         case .noSupportedVersion(let path, let seen):
             let found = seen.isEmpty ? "none" : seen.map(t).joined(separator: ", ")
             return """
-                The WebKit cache at \(t(path)) has no 'Version 17' folder (found: \(found)).
-                pdf-cache only understands that layout: the record format is private to WebKit \
+                The WebKit cache at \(t(path)) has no \(WebKitCacheReader.supportedVersionNames) folder (found: \(found)).
+                pdf-cache only understands those layouts: the record format is private to WebKit \
                 and changes between versions, so it stops instead of guessing.
                 For a PDF a Safari tab is showing, `safari-browser save-pdf <path>` with a tab flag \
                 saves what the tab holds without reading this cache or requesting the document.
@@ -63,7 +63,7 @@ enum PDFCacheFailure: Equatable, Sendable {
         case .recordLayoutUnsupported(let detail):
             return """
                 Cached PDF bodies were found but their records could not be read as the \
-                'Version 17' layout this command understands: \(t(detail))
+                \(WebKitCacheReader.supportedVersionNames) layout this command understands: \(t(detail))
                 The record format is private to WebKit; this is not the same as an empty cache.
                 """
         case .selectionRequired:
@@ -109,7 +109,7 @@ enum PDFCacheFailure: Equatable, Sendable {
                 \(step)
                 """
         case .unreadableRecord(let key):
-            return "The record for cached PDF '\(t(key))' cannot be read as the 'Version 17' layout, so it cannot be selected."
+            return "The record for cached PDF '\(t(key))' cannot be read as the \(WebKitCacheReader.supportedVersionNames) layout, so it cannot be selected."
         case .recordDisagrees(let key):
             return "The record for cached PDF '\(t(key))' does not describe the body file beside it (a different length): Safari was probably writing or replacing it. It is not copied; try again once the page has finished loading."
         case .partialBody(let key):
