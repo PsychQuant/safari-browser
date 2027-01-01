@@ -46,11 +46,11 @@ struct SnapshotCommand: AsyncParsableCommand {
             "document.body || document"
         }
 
-        let depthCheck = if let _ = depth {
+        let depthCheck = if let depth {
             """
             function getDepth(el, root) {
                 var d = 0; var n = el;
-                while (n && n !== root) { d++; n = n.parentElement; }
+                while (n && n !== root && d <= \(depth)) { d++; n = n.parentElement; }
                 return d;
             }
             """
@@ -64,9 +64,12 @@ struct SnapshotCommand: AsyncParsableCommand {
             ""
         }
 
-        let compactFilter = compact ?
-            "var cs = getComputedStyle(el); var r = el.getBoundingClientRect(); if (cs.display === 'none' || cs.visibility === 'hidden' || (r.width === 0 && r.height === 0)) continue;" :
-            ""
+        let compactFilter = compact ? """
+            if (!cs) cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+            var r = el.getBoundingClientRect();
+            if (r.width === 0 && r.height === 0) continue;
+            """ : ""
 
         let js = """
             (function(){
@@ -81,9 +84,13 @@ struct SnapshotCommand: AsyncParsableCommand {
                 var jsonResults = [];
                 for (var i = 0; i < els.length; i++) {
                     var el = els[i];
-                    if (el.offsetParent === null && el.tagName !== 'INPUT' && el.type !== 'hidden' && getComputedStyle(el).position !== 'fixed' && getComputedStyle(el).position !== 'sticky') continue;
-                    \(compactFilter)
                     \(depthFilter)
+                    var cs = null;
+                    if (el.tagName !== 'INPUT' && el.type !== 'hidden' && el.offsetParent === null) {
+                        cs = getComputedStyle(el);
+                        if (cs.position !== 'fixed' && cs.position !== 'sticky') continue;
+                    }
+                    \(compactFilter)
                     window.__sbRefs.push(el);
                     var idx = window.__sbRefs.length;
                     var tag = el.tagName.toLowerCase();
