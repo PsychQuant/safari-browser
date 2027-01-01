@@ -264,6 +264,12 @@ enum AppleScriptSourceForm {
                     index += 1
                     runStart = index
                 case Self.quote:
+                    // An escape always contributes at least one output byte.
+                    if out.isEmpty {
+                        let plain = String(decoding: bytes[runStart..<index], as: UTF8.self)
+                        index += 1
+                        return .text(plain)
+                    }
                     out.append(contentsOf: bytes[runStart..<index])
                     index += 1
                     return .text(String(decoding: out, as: UTF8.self))
