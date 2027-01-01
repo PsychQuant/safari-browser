@@ -29,6 +29,8 @@ enum TerminalText {
 
     static func escaped(_ raw: String, limit: Int? = nil, localField: Bool = false, foldDialogWhitespace: Bool = false,
                         keepsBackslashes: Bool = false) -> String {
+        var rendered = ""
+        if limit == nil { rendered.reserveCapacity(raw.utf8.count) }
         var tokens: [String] = []
         var size = 0
         var previousSpace = false
@@ -42,7 +44,7 @@ enum TerminalText {
             }
             let value = scalar.value
             if foldDialogWhitespace && value == 0x20 && previousSpace { continue }
-            let token: String
+            let token: String?
             switch value {
             case 0x22: token = "\\\""
             case 0x5C: token = keepsBackslashes ? "\\" : "\\\\"
@@ -50,21 +52,28 @@ enum TerminalText {
                 token = "\\u{\(String(value, radix: 16).uppercased())}"
             case 0x20 where localField && previousSpace:
                 token = "\\u{20}"
-            default: token = escape(for: scalar) ?? String(scalar)
+            default: token = escape(for: scalar)
             }
-            let count = token.unicodeScalars.count
-            if let limit, size + count > limit {
+            previousSpace = value == 0x20
+            guard let limit else {
+                // Unbounded fields never need to roll back a partial escape.
+                if let token { rendered += token }
+                else { rendered.unicodeScalars.append(scalar) }
+                continue
+            }
+            let piece = token ?? String(scalar)
+            let count = piece.unicodeScalars.count
+            if size + count > limit {
                 let marker = truncationMarker
                 while size + marker.unicodeScalars.count > limit, let removed = tokens.popLast() {
                     size -= removed.unicodeScalars.count
                 }
                 return tokens.joined() + marker
             }
-            tokens.append(token)
+            tokens.append(piece)
             size += count
-            previousSpace = value == 0x20
         }
-        return tokens.joined()
+        return limit == nil ? rendered : tokens.joined()
     }
 
     static func quotedDialogField(_ raw: String, limit: Int = dialogFieldLimit) -> String {
