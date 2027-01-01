@@ -178,8 +178,9 @@ enum CommandDispatch {
                         let errorText = PerformanceTrace.isEnabled(ProcessInfo.processInfo.environment)
                             ? PerformanceTrace.removingOwnSummaryLines(from: stderrText, processID: process.processIdentifier)
                             : stderrText
-                        let combined = errorText.isEmpty ? stdoutText : withoutLeadingNotes(errorText)
-                        throw failure(saying: combined.trimmingCharacters(in: .whitespacesAndNewlines))
+                        // What it printed can be text of a page, so it is said as it is.
+                        if errorText.isEmpty { throw SafariBrowserError.appleScriptFailed(stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                        throw failure(saying: withoutLeadingNotes(errorText).trimmingCharacters(in: .whitespacesAndNewlines))
                     }
                     continuation.resume(returning: stdoutText.trimmingCharacters(in: .newlines))
                 } catch {
@@ -221,8 +222,8 @@ enum CommandDispatch {
         return rest.allSatisfy(\.isWhitespace) ? text : String(rest)
     }
 
-    /// The command writes `Error: ` and what it says of the error. That is what the daemon says of the same error, so a
-    /// script reads one text whichever way its steps run (#244).
+    /// The command writes `Error: ` and what it says of the error. For an error that the daemon can have as well, that is
+    /// what the daemon says of it (#244).
     private static func failure(saying text: String) -> SafariBrowserError {
         let mark = "Error: "
         return text.hasPrefix(mark) ? .stepCommandFailed(String(text.dropFirst(mark.count))) : .appleScriptFailed(text)

@@ -52,6 +52,9 @@ final class DaemonMessagesTests: XCTestCase {
         // A command that wrote nothing there says what it printed, and one that wrote something does not.
         let printed = await failure("", printing: "not marked\n"), both = await failure("Error: no window\n", printing: "not marked\n")
         XCTAssertEqual([printed.message, both.message], ["AppleScript error: not marked", "no window"])
+        // What it printed can be text of a page, which does not say how an error of this program is shown.
+        let page = await failure("", printing: "Error: of the page\n")
+        XCTAssertEqual(page.message, "AppleScript error: Error: of the page")
     }
 
     // spectra-scenario: persistent-daemon / An error of a handler / what the client reads

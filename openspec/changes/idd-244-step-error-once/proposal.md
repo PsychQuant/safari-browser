@@ -2,11 +2,11 @@
 
 ## Why
 
-The same failing step was said in two ways: by the daemon `AppleScript error: JavaScript error: boom`, and as a command of its own `AppleScript error: Error: AppleScript error: JavaScript error: boom`. It was the last unintended difference of the two routes that was measured on a real Safari (#244).
+The same failing step was said in two ways: by the daemon `AppleScript error: JavaScript error: boom`, and as a command of its own `AppleScript error: Error: AppleScript error: JavaScript error: boom`. It was the last unintended difference found when the two routes were measured on a real Safari (#244).
 
 ## What Changes
 
-- The message of a failed step is what its command says of the error, without `Error: ` in front and without a second `AppleScript error: `. The code stays `appleScriptFailed`.
+- When a step's command writes its error first, or only notes in front of it, the message is what it says of the error, without `Error: ` in front and without a second `AppleScript error: `. With a warning in front it is as before. The code stays `appleScriptFailed`.
 
 ## Non-Goals
 
