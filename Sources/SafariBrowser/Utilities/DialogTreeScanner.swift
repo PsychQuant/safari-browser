@@ -208,10 +208,9 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
     /// or a tab bar. A child that cannot be read leaves this open: the window then stays a candidate and the answer is
     /// incomplete, so that no dialog is missed and nothing is pressed on a guess. Half of the time that is left goes
     /// to this at most, so that a slow child leaves time for the sheet next to it.
-    private func isBrowserWindow(_ window: P.Node, reads: ReadOnce<P>, deadline: DispatchTime) -> (browser: Bool, complete: Bool) {
+    private func isBrowserWindow(_ window: P.Node, reads: ReadOnce<P>, half: DispatchTime) -> (browser: Bool, complete: Bool) {
         var complete = true
         do {
-            let half = DispatchTime.now() + Double(try remaining(deadline)) / 2
             let children = try reads.children(window, timeout: remaining(half))
             if children.count > max(0, maxNodes) { complete = false }
             for child in children.prefix(max(0, maxNodes)) {
@@ -224,6 +223,15 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             }
         } catch { complete = false }
         return (false, complete)
+    }
+
+    /// While Caps Lock is on and the address field has the cursor, macOS shows its indicator there, in a window that belongs
+    /// to Safari and has the subrole of a dialog (#604). It is known by its one child. When that cannot be read, it is
+    /// judged like any other window.
+    private func isCapsLockIndicator(_ window: P.Node, reads: ReadOnce<P>, half: DispatchTime) -> Bool {
+        guard let children = try? reads.children(window, timeout: remaining(half)), children.count == 1,
+              (try? reads.role(children[0], timeout: remaining(half))) == "AXButton" else { return false }
+        return (try? reads.provider.identifier(children[0], timeout: min(remaining(half) / 4, 0.1))) == "Capslock"
     }
 
     private func inspectWindow(
@@ -259,9 +267,12 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 // The toolbar of a listed window is no dialog, whatever subrole either of them has: it is not asked.
                 let toolbar = depth == 1 && DialogCandidate.isChromeRole(role)
                 let subrole = toolbar ? nil : try reads.subrole(node, timeout: remaining(deadline))
+                if DialogCandidate.isDocument(role: role, subrole: subrole) { continue }
                 var dialog = !toolbar && isDialog(role: role, subrole: subrole)
                 if dialog, depth == 0 {
-                    let window = isBrowserWindow(node, reads: reads, deadline: deadline)
+                    let half = DispatchTime.now() + Double(try remaining(deadline)) / 2
+                    if isCapsLockIndicator(node, reads: reads, half: half) { continue }
+                    let window = isBrowserWindow(node, reads: reads, half: half)
                     dialog = !window.browser
                     if window.browser { snapshot.browserWindowIDs.insert(id) }
                     if !window.complete { snapshot.isComplete = false }
@@ -335,6 +346,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     continue
                 }
                 let subrole = try reads.subrole(node, timeout: remaining(deadline))
+                if DialogCandidate.isDocument(role: role, subrole: subrole) { continue }
                 if isWindow, depth == 1, role == DialogCandidate.tabBar.role, subrole == DialogCandidate.tabBar.subrole {
                     (complete, browser) = (false, true)
                     continue

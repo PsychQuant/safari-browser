@@ -143,10 +143,10 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             (windows(withDialog: [303, 202, 202], complete: false), ["a dialog may be open in window id 202 and window id 303 (not every Safari window could be read)", line, "dialog list --window-id 202"]),
             // `js "confirm(…)"` opens one in its own window, and the one probe of `js` is used up by then.
             (windows(withDialog: [50, 71]), ["a dialog is open in window id 50 and window id 71", line, "dialog list --window-id 71"]),
-            (windows(withDialog: [], complete: false), ["not every Safari window could be read", line, "safari-browser dialog list"]),
+            (windows(withDialog: [], complete: false), ["not every Safari window could be read: ", line, "safari-browser dialog list"]),
             (windows(withDialog: []), []), (.unavailable(reason: "locked"), []),
-            (windows(withDialog: [202], listed: [202, 303]), ["a dialog may be open in window id 202 (not every Safari window could be read)", line, "dialog list --window-id 202"]),
-            (windows(withDialog: [], listed: [202, 303]), ["did not answer, and not every Safari window could be read", line, "safari-browser dialog list"]),
+            (windows(withDialog: [202], listed: [202, 303]), ["a dialog may be open in window id 202 (not every Safari window could be read, and its own is not listed: it can be in a Space that is not shown now)", line, "dialog list --window-id 202"]),
+            (windows(withDialog: [], listed: [202, 303]), ["did not answer, and not every Safari window could be read, and its own is not listed: it can be in a Space that is not shown now: a dialog", line, "safari-browser dialog list"]),
         ]
         for (windows, says) in cases {
             for (state, single) in [(BlockingDialogState.clear, false), (.clear, true), (.unprobed, false)] {
@@ -292,7 +292,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         XCTAssertTrue(line([71, 202], stuck: nil, busyFor: 0.1)?.contains("a dialog is open in window id 202") == true)
         XCTAssertNil(line([71], stuck: nil))
         // The window of the target is one of Safari's: a list without it is not the list of all windows (#553).
-        XCTAssertTrue(line([202], stuck: nil)?.contains("a dialog may be open in window id 202 (not every Safari window could be read)") == true)
+        XCTAssertTrue(line([202], stuck: nil)?.contains("a dialog may be open in window id 202 (not every Safari window could be read, and its own is not listed: it can be in a Space that is not shown now)") == true)
         XCTAssertTrue(line([303], stuck: nil)?.contains("not every Safari window could be read") == true)
     }
 

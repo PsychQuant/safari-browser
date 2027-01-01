@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The Caps Lock indicator of macOS is no dialog** (#604): with Caps Lock on and the cursor in the address field, `dialog list` reported a dialog without a text, and `dialog dismiss` found one too many. A window in a Space that is not shown now cannot be read, and the messages say so (#568).
+- **A tab that shows a PDF no longer hides whether there is a dialog** (#345): commands warned that they could not look, and `dialog list` and `documents` said that the inspection is incomplete. The document is left out now, as a page is.
 - **`dialog list --window-id W` finds the question whether to leave a page** (#600): Safari shows it as a window of its own, and window W cannot be read while it is open. The command, and `dialog dismiss`, name that window by its id now and give the command that reads it, also when a preferred profile applies. After the answer, `dialog dismiss` says that its window is gone.
 - **`get title` answers the title of the page in a window of a profile** (#599): with a target that names only the window (`--window-id W`, `--window N`, `--profile P`, or none), the name of the profile stood in front of it, as in `Work — hello`. A script that compared with that text has to drop the profile.
 - **`open --new-window` works again on a real Safari** (#509): since the window opens in the background (#494), the command failed with `(-1700)` after it had made the window, and left it open. Safari stays behind the application in front, and its own front window goes back in front, unless it was closed meanwhile or is minimized. When another window was opened at the same moment, the command says that it does not know which one is its own.

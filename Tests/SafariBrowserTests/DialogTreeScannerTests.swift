@@ -255,6 +255,54 @@ final class DialogTreeScannerTests: XCTestCase {
         XCTAssertTrue(result.isComplete)
         XCTAssertEqual(result.candidates.first?.dialog.message, "Source Body")
     }
+    /// A window of Safari 27.4 whose tab shows a PDF, as it was read from it (#345): there is no web area, and the text of
+    /// the document is as deep as this look goes.
+    private static func pdfWindow(role: String = "AXGroup", subrole: String? = "AXPDFPluginSubrole") -> Provider {
+        Provider(nodes: [
+            1: Node(role: "AXWindow", subrole: "AXStandardWindow", children: [2, 11], id: 42), 2: Node(role: "AXSplitGroup", children: [3]),
+            3: Node(role: "AXTabGroup", children: [4]), 4: Node(children: [5]), 5: Node(children: [6]),
+            6: Node(role: role, subrole: subrole, children: [7]), 7: Node(role: "AXPage", children: [8]), 8: Node(children: [9]), 9: Node(children: [10]),
+            10: Node(role: "AXStaticText", text: "Text of the document"), 11: Node(role: "AXToolbar"),
+        ])
+    }
+    // spectra-scenario: global-dialog-inspection / A tab that shows a PDF / the document is not looked into
+    func testADocumentInATabIsNotLookedInto() {
+        XCTAssertTrue(scan(Self.pdfWindow()).isComplete)
+        XCTAssertTrue(scan(Self.pdfWindow()).candidates.isEmpty)
+        XCTAssertFalse(scan(Self.pdfWindow(subrole: nil)).isComplete)   // the same levels of anything else are native UI
+        XCTAssertFalse(scan(Self.pdfWindow(role: "AXScrollArea")).isComplete)
+        // Nor when the window itself was taken for a dialog, because its toolbar could not be read.
+        var unread = Self.pdfWindow()
+        unread.nodes[1]!.subrole = "AXDialog"; unread.nodes[7]!.subrole = "AXDialog"
+        unread.nodes[1]!.children = [2, 12]; unread.unreadableNodes = [12]; unread.nodes[12] = Node()
+        XCTAssertEqual(scan(unread).candidates.map(\.element), [1])
+        // A sheet over the window is found, and what the document calls a dialog is not one.
+        var p = Self.pdfWindow()
+        p.nodes[7]!.subrole = "AXDialog"
+        XCTAssertTrue(scan(p).candidates.isEmpty)
+        p.nodes[1]!.children.append(20)
+        p.nodes[20] = Node(role: "AXSheet", children: [21]); p.nodes[21] = Node(role: "AXButton", title: "OK")
+        XCTAssertTrue(scan(p).isComplete)
+        XCTAssertEqual(scan(p).candidates.map(\.dialog.buttons), [["OK"]])
+    }
+    // spectra-scenario: global-dialog-inspection / The Caps Lock indicator / it is no dialog
+    func testTheCapsLockIndicatorIsNoDialog() {
+        var p = Self.dialog
+        p.roots = [30, 1]
+        p.nodes[30] = Node(role: "AXWindow", subrole: "AXDialog", children: [31], id: 77)
+        p.nodes[31] = Node(role: "AXButton", title: "", identifier: "Capslock")
+        for scanner in [DialogTreeScanner<Provider>(), DialogTreeScanner<Provider>(sharesTimeBetweenWindows: true)] {
+            let result = scanner.scan(provider: p, deadline: .now() + 0.7)
+            XCTAssertTrue(result.isComplete); XCTAssertEqual(result.candidates.map(\.windowID), [42]); XCTAssertEqual(result.observedWindowIDs, [42, 77])
+        }
+        // Anything else about it, and it is a dialog as before.
+        for change in [{ $0.nodes[31]!.identifier = "OK" }, { $0.fail = "identifier" }, { $0.nodes[31]!.identifier = nil }, { $0.nodes[31]!.role = "AXGroup" },
+                       { $0.nodes[30]!.children = [31, 32]; $0.nodes[32] = Node(role: "AXStaticText", text: "Leave?") },
+                       { $0.nodes[31]!.identifier = "capslock" }] as [(inout Provider) -> Void] {
+            var other = p; change(&other)
+            XCTAssertTrue(scan(other).candidates.contains { $0.windowID == 77 })
+        }
+    }
     func testAbsentOptionalTextAndUnnamedButtonsDoNotShiftNamedButtonElements() {
         var p = Self.dialog
         p.nodes[3]!.text = nil

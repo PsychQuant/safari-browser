@@ -850,7 +850,7 @@ dialog warning. `2>&1 | tail -1` still selects the last output line; use
 
 The native Accessibility walk uses a stable window ID, never AX array order.
 It stops at the WebArea boundary, so a page's ARIA dialog does not count as a
-native dialog that suspends JavaScript. Failed reads, missing identity,
+native dialog that suspends JavaScript, and at the group in which Safari shows a PDF. Failed reads, missing identity,
 truncated native UI branches, or a busy/timed-out worker produce `unprobed`
 and a warning, not a claim that no dialog exists.
 
@@ -861,7 +861,8 @@ a sheet on the window, so a Safari control there is not reported as a blocking
 dialog. `dialog list`, `dialog dismiss`, `is dialog` and the dialog state in
 `documents` / `tabs` still inspect the whole window, window root included
 (#326); only a browser window itself, which has a toolbar or a tab bar directly
-under it, and that toolbar are not taken for a dialog (#333). When Safari does
+under it, that toolbar (#333) and the Caps Lock indicator that macOS shows at the
+address field (#604) are not taken for a dialog. When Safari does
 not answer in time which of the two a window is, the answer says that it is
 incomplete, and `dialog dismiss` presses nothing; a toolbar and a tab bar directly
 under that window are not looked at, and with a sheet in it `dialog dismiss` says
@@ -918,8 +919,10 @@ says so once rather than staying quiet — no permission means no information,
 not "no dialog". (#126)
 
 A JavaScript `alert` / `confirm` blocks `js`, `get text` and anything else that
-runs script in that document — and it may be on a Space you are not looking at,
-so `dialog list` is often the fastest way to find out why a command hung.
+runs script in that document, and `dialog list` is often the fastest way to find
+out why a command hung. It sees only the windows of the Spaces that are shown
+now: a window on another desktop, or one in full screen behind the desktop, is
+not looked at, also when no dialog was found. Show that Space first (#568).
 
 Dismissal deliberately makes you name the button, or say `--cancel` for the one
 that cancels it, and there is no

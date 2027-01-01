@@ -124,7 +124,7 @@ final class BoundedDialogProbe: @unchecked Sendable {
                     // Checked before the dialog test: chrome is never a dialog (#328).
                     if DialogCandidate.isChromeRole(role) { continue }
                     let subrole = try provider.subrole(node, timeout: budget.remaining())
-                    if DialogCandidate.isWindowChrome(role: role, subrole: subrole) { continue }
+                    if DialogCandidate.isWindowChrome(role: role, subrole: subrole) || DialogCandidate.isDocument(role: role, subrole: subrole) { continue }
                     let path = ancestors + [DialogCandidate.pathLabel(role: role, subrole: subrole)]
                     // The target is a browser window; on Safari 27.2 a JavaScript
                     // dialog appears below it, never as the window itself. #326 saw
