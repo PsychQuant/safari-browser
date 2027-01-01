@@ -75,6 +75,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                 \(depthCheck)
                 var sel = 'input,button,a,select,textarea,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[contenteditable],[onclick]';
                 var els = root.querySelectorAll(sel);
+                var wantJSON = \(json);
                 window.__sbRefs = [];
                 var results = [];
                 var jsonResults = [];
@@ -86,48 +87,39 @@ struct SnapshotCommand: AsyncParsableCommand {
                     window.__sbRefs.push(el);
                     var idx = window.__sbRefs.length;
                     var tag = el.tagName.toLowerCase();
-                    var desc = '';
-                    if (el.type && el.type !== 'submit' && el.type !== 'button') desc += '[type="' + el.type + '"]';
-                    if (el.type === 'submit') desc += '[type="submit"]';
-                    if (el.disabled) desc += '[disabled]';
-                    var idStr = el.id ? '  #' + el.id : '';
                     var clsArr = Array.prototype.slice.call(el.classList).slice(0, 3);
-                    var clsStr = clsArr.length > 0 ? '  .' + clsArr.join('.') : '';
-                    var label = '';
-                    if (el.placeholder) label = 'placeholder="' + el.placeholder + '"';
-                    else if (el.getAttribute('aria-label')) label = 'aria-label="' + el.getAttribute('aria-label') + '"';
-                    else if (el.textContent && el.textContent.trim().length > 0 && el.textContent.trim().length < 60) label = '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
-                    else if (el.value && tag === 'input') label = \(Self.valueLabelJS);
-                    else if (el.href) label = 'href="' + el.href.substring(0, 60) + '"';
-                    results.push('@e' + idx + '  ' + tag + desc + idStr + clsStr + (label ? '  ' + label : ''));
-                    var jo = {ref: '@e' + idx, tag: tag};
-                    if (el.type) jo.type = el.type;
-                    if (el.id) jo.id = el.id;
-                    if (clsArr.length) jo.classes = clsArr;
-                    if (el.disabled) jo.disabled = true;
-                    if (el.placeholder) jo.placeholder = el.placeholder;
-                    else if (el.getAttribute('aria-label')) jo.ariaLabel = el.getAttribute('aria-label');
-                    else if (el.textContent && el.textContent.trim().length > 0 && el.textContent.trim().length < 60) jo.text = el.textContent.trim().replace(/\\s+/g, ' ');
-                    else if (el.href) jo.href = el.href;
-                    jsonResults.push(jo);
+                    if (wantJSON) {
+                        var jo = {ref: '@e' + idx, tag: tag};
+                        if (el.type) jo.type = el.type;
+                        if (el.id) jo.id = el.id;
+                        if (clsArr.length) jo.classes = clsArr;
+                        if (el.disabled) jo.disabled = true;
+                        if (el.placeholder) jo.placeholder = el.placeholder;
+                        else if (el.getAttribute('aria-label')) jo.ariaLabel = el.getAttribute('aria-label');
+                        else if (el.textContent && el.textContent.trim().length > 0 && el.textContent.trim().length < 60) jo.text = el.textContent.trim().replace(/\\s+/g, ' ');
+                        else if (el.href) jo.href = el.href;
+                        jsonResults.push(jo);
+                    } else {
+                        var desc = '';
+                        if (el.type && el.type !== 'submit' && el.type !== 'button') desc += '[type="' + el.type + '"]';
+                        if (el.type === 'submit') desc += '[type="submit"]';
+                        if (el.disabled) desc += '[disabled]';
+                        var idStr = el.id ? '  #' + el.id : '';
+                        var clsStr = clsArr.length > 0 ? '  .' + clsArr.join('.') : '';
+                        var label = '';
+                        if (el.placeholder) label = 'placeholder="' + el.placeholder + '"';
+                        else if (el.getAttribute('aria-label')) label = 'aria-label="' + el.getAttribute('aria-label') + '"';
+                        else if (el.textContent && el.textContent.trim().length > 0 && el.textContent.trim().length < 60) label = '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
+                        else if (el.value && tag === 'input') label = \(Self.valueLabelJS);
+                        else if (el.href) label = 'href="' + el.href.substring(0, 60) + '"';
+                        results.push('@e' + idx + '  ' + tag + desc + idStr + clsStr + (label ? '  ' + label : ''));
+                    }
                 }
-                return JSON.stringify({refs: results, json: jsonResults});
+                return JSON.stringify(wantJSON ? {json: jsonResults} : {refs: results});
             })()
             """
 
-        var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
-        let profile = target.resolveProfile()
-        let given = resolvedTarget
-        var result = try await SafariBridge.doJavaScript(js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
-
-        // If result is empty or not valid JSON, it may be truncated — retry with chunked read
-        if result.isEmpty || result.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) == nil {
-            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter,
-                                                              profile: SafariBridge.profile(profile, for: resolvedTarget, foundBy: given))
-        }
-
-        guard let data = result.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let parsed = try await snapshotReply(js, target: target) else {
             FileHandle.standardError.write(Data("warning: snapshot output could not be parsed. Page may have too many elements.\n".utf8))
             return
         }
@@ -150,6 +142,26 @@ struct SnapshotCommand: AsyncParsableCommand {
         }
     }
 
+    private func snapshotReply(_ js: String, target: TargetOptions) async throws -> [String: Any]? {
+        func decode(_ reply: String) -> Any? {
+            guard !reply.isEmpty else { return nil }
+            return try? JSONSerialization.jsonObject(with: Data(reply.utf8))
+        }
+
+        var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
+        let profile = target.resolveProfile()
+        let given = resolvedTarget
+        let inline = try await SafariBridge.doJavaScript(
+            js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+        if let decoded = decode(inline) { return decoded as? [String: Any] }
+
+        // Empty or malformed replies may be truncated. Stay on the tab that answered.
+        let large = try await SafariBridge.doJavaScriptLarge(
+            js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter,
+            profile: SafariBridge.profile(profile, for: resolvedTarget, foundBy: given))
+        return decode(large) as? [String: Any]
+    }
+
     // MARK: - --page: Full page state scan (#13)
 
     private func runPageScan(target: TargetOptions) async throws {
@@ -170,6 +182,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                     readyState: document.readyState
                 };
 
+                var wantJSON = \(json);
                 window.__sbRefs = [];
                 var interactiveSelector = 'input,button,a,select,textarea,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[contenteditable],[onclick]';
 
@@ -222,13 +235,16 @@ struct SnapshotCommand: AsyncParsableCommand {
                 }
 
                 function addLine(indent, text, jsonNode) {
+                    if (wantJSON) {
+                        if (jsonNode) jsonTree.push(jsonNode);
+                        return;
+                    }
                     totalLines++;
                     if (!truncated && lines.length < maxLines) {
                         lines.push('  '.repeat(indent) + text);
                     } else {
                         truncated = true;
                     }
-                    if (jsonNode) jsonTree.push(jsonNode);
                 }
 
                 function walk(el, depth) {
@@ -322,13 +338,13 @@ struct SnapshotCommand: AsyncParsableCommand {
                             var lbl = getLabel(node);
                             var refLine = ref + ' ' + desc + (lbl ? ' ' + lbl : '');
                             addLine(depth, refLine, null);
-                            jsonRefs.push({ref: ref, tag: tag, type: node.type || undefined, label: lbl || undefined, depth: depth});
+                            if (wantJSON) jsonRefs.push({ref: ref, tag: tag, type: node.type || undefined, label: lbl || undefined, depth: depth});
 
                             // Form validation
                             if ((tag === 'input' || tag === 'select' || tag === 'textarea') && typeof node.checkValidity === 'function' && !node.checkValidity()) {
                                 var msg = node.validationMessage || 'invalid';
                                 addLine(depth, '  [invalid: "' + msg + '"]', null);
-                                jsonValidation.push({ref: ref, tag: tag, message: msg});
+                                if (wantJSON) jsonValidation.push({ref: ref, tag: tag, message: msg});
                             }
                             // Don't recurse into interactive elements
                             continue;
@@ -349,30 +365,13 @@ struct SnapshotCommand: AsyncParsableCommand {
 
                 walk(root, 0);
 
-                return JSON.stringify({
-                    meta: meta,
-                    lines: lines,
-                    totalLines: totalLines,
-                    truncated: truncated,
-                    jsonTree: jsonTree,
-                    jsonRefs: jsonRefs,
-                    jsonValidation: jsonValidation
-                });
+                return JSON.stringify(wantJSON
+                    ? {meta: meta, jsonTree: jsonTree, jsonRefs: jsonRefs, jsonValidation: jsonValidation}
+                    : {meta: meta, lines: lines, totalLines: totalLines, truncated: truncated});
             })()
             """
 
-        var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
-        let profile = target.resolveProfile()
-        let given = resolvedTarget
-        var result = try await SafariBridge.doJavaScript(js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
-
-        if result.isEmpty || result.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) == nil {
-            result = try await SafariBridge.doJavaScriptLarge(js, target: resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter,
-                                                              profile: SafariBridge.profile(profile, for: resolvedTarget, foundBy: given))
-        }
-
-        guard let data = result.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let parsed = try await snapshotReply(js, target: target) else {
             FileHandle.standardError.write(Data("warning: page scan output could not be parsed.\n".utf8))
             return
         }
