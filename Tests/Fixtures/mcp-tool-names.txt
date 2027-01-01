@@ -66,6 +66,7 @@ safari.scroll
 safari.scrollintoview
 safari.select
 safari.set.media
+safari.settings.show
 safari.setup
 safari.snapshot
 safari.storage.local.clear
