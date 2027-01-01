@@ -43,6 +43,19 @@ final class ResultSlotCommandTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    // spectra-scenario: js-execution / UTF-8 file size diagnostic / Non-ASCII JavaScript output
+    func testOutputReportsBytesWritten() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for value in ["台灣👩‍💻e\u{301}", "ASCII", ""] {
+            let output = try await run(["--output", file.path] + target + [value.jsStringLiteral], page: FakePage())
+            let written = try Data(contentsOf: file)
+            XCTAssertEqual(written, Data(value.utf8))
+            XCTAssertEqual(output.stdout, "")
+            XCTAssertEqual(output.stderr, "Written \(written.count) bytes to \(file.path)\n")
+        }
+    }
+
     // MARK: - --output when the code navigated the page
 
     private func navigatingSafari() -> JSCommandRoundTripTests.FakeSafari {

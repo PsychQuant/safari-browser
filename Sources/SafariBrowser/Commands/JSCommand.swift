@@ -64,7 +64,7 @@ struct JSCommand: AsyncParsableCommand {
         if let output {
             let path = (output as NSString).expandingTildeInPath
             try result.write(toFile: path, atomically: true, encoding: .utf8)
-            FileHandle.standardError.write(Data("Written \(result.count) bytes to \(output)\n".utf8))
+            FileHandle.standardError.write(Data("Written \(result.utf8.count) bytes to \(output)\n".utf8))
         } else if !result.isEmpty {
             print(result)
         }

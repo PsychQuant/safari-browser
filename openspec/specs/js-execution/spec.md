@@ -464,3 +464,21 @@ The texts of the tool in the same error, such as the hint about `eval()`, SHALL 
 
 - **WHEN** the page throws an error with such a message while `upload --js` puts the file in the field, or `save-image --with-cookies` runs
 - **THEN** the error has escapes in the place of its control characters
+
+---
+### Requirement: UTF-8 file size diagnostic
+
+A successful js --output SHALL report the file size in UTF-8 bytes on stderr.
+
+#### Scenario: Non-ASCII JavaScript output
+
+- **WHEN** a result contains Han characters, combining marks and emoji
+- **THEN** the file contains the original bytes, stdout stays empty and the diagnostic agrees with the file size.
+
+<!-- @trace
+source: idd-619-output-bytes
+updated: 2027-01-02
+code:
+  - Tests/SafariBrowserTests/ResultSlotCommandTests.swift
+  - Sources/SafariBrowser/Commands/JSCommand.swift
+-->
