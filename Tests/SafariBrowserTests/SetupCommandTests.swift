@@ -65,6 +65,7 @@ final class SetupCommandTests: XCTestCase {
         // The grant may land on the terminal rather than this binary, so the
         // path printed above may not be the name to look for in Settings.
         XCTAssertTrue(notes.contains("responsible"), notes)
+        XCTAssertTrue(notes.contains("safari-browser itself"), notes)
         // macOS offers the Screen Recording prompt once per app, ever.
         XCTAssertTrue(notes.contains("'+'"), notes)
     }

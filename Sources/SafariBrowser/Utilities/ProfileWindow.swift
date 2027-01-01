@@ -76,6 +76,8 @@ enum ProfileWindow {
     /// Test seam: the GUI session and the clock.
     struct Surroundings: Sendable {
         var session = GUISession.live
+        /// The menu is pressed through System Events (#400).
+        var allowed: @Sendable () throws -> Void = { try OwnGrant.checkSystemEvents() }
         var now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         var sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     }
@@ -89,6 +91,7 @@ enum ProfileWindow {
     static func open(_ url: String, profile: String, warn: (String) -> Void = TargetOptions.stderrWarnWriter) async throws -> Int {
         let (now, sleep) = (surroundings.now, surroundings.sleep)
         try surroundings.session.requireAvailable()
+        try surroundings.allowed()
         let listed = try await SafariBridge.listAllWindowsRereadingOnChange()
         // A window whose id could not be read now would look new later, as would one that opened while they were listed:
         // the ids are asked for once more, in one Apple event, and nothing but the press comes after it.

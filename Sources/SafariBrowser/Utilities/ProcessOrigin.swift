@@ -28,11 +28,14 @@ enum ProcessOrigin {
         let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
         guard proc_pidinfo(id, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size else { return nil }
         // The path has the whole name; the short record cuts it at 15 bytes.
+        let short = withUnsafeBytes(of: info.pbsi_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return Process(id: id, name: path(id).map { ($0 as NSString).lastPathComponent } ?? short, parent: pid_t(bitPattern: info.pbsi_ppid))
+    }
+
+    static func path(_ id: pid_t) -> String? {
         var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let length = Int(proc_pidpath(id, &buffer, UInt32(buffer.count)))
-        let short = withUnsafeBytes(of: info.pbsi_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        let name = length > 0 ? (String(decoding: buffer[..<length], as: UTF8.self) as NSString).lastPathComponent : short
-        return Process(id: id, name: name, parent: pid_t(bitPattern: info.pbsi_ppid))
+        return length > 0 ? String(decoding: buffer[..<length], as: UTF8.self) : nil
     }
 
     /// The identity macOS knows the running code by.

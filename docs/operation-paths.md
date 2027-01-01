@@ -124,8 +124,8 @@ Three prerequisites appear in the column, and one deliberately does not:
 
 - **Accessibility** — every System Events operation, `AXPress` and keystroke
   alike, *and* the direct `AXUIElement` SPI that `screenshot` uses to read window
-  bounds without System Events at all. `safari-browser setup` (#98) reports and
-  requests it; the user-facing account is in [`README.md`](../README.md) under
+  bounds without System Events at all. `safari-browser setup` (#98) reports it and
+  requests it for `safari-browser` itself, which a run uses when what started it has none (#400); the user-facing account is in [`README.md`](../README.md) under
   *Permissions*.
 - **Screen Recording** — the pixel capture in `screenshot`, and nothing else.
 - **JS-from-Apple-Events** — Safari's *Develop → Allow JavaScript from Apple

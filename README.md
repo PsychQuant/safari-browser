@@ -1177,23 +1177,44 @@ safari-browser save-pdf paper.pdf --window 2 --tab-in-window 3 --json   # path, 
 
 ```bash
 safari-browser setup                  # show status, then request what is missing
-safari-browser setup --check          # status, signature and what started this run; never raises a dialog (exit 1 if incomplete)
+safari-browser setup --check          # both states (below), signature and what started this run; never raises a dialog (exit 1 if incomplete)
 safari-browser setup --open-settings  # also open the relevant System Settings panes
 ```
 
-Three macOS permissions gate part of the CLI:
+**Whose permission counts** (#400): macOS looks at the app that a run was started from. When that
+app has no Accessibility, as in a background session of an agent, a run uses what was given to
+`safari-browser` itself. Run `setup` once in a terminal, answer its dialogs, and add
+`safari-browser` to Full Disk Access by hand; runs from everywhere on this Mac can use that from
+then on. The app's own permissions stay in use when it has Accessibility, and when
+`safari-browser` itself lacks Accessibility, Automation of Safari, Full Disk Access, or Screen
+Recording that the app has. Full Disk Access is part of it because a file in Documents or
+Downloads would otherwise raise a dialog in the middle of a run.
+
+**What you give away with it:** every program on this Mac that can start `safari-browser` can then
+do what its commands do: run JavaScript in pages where you are signed in, read cookies, take
+screenshots, and read the history. Do it only with a build that is signed with a Developer ID
+(`make install-signed`): another program can load code of its own into an ad hoc build.
+That `safari-browser` may control Safari is noted in `~/.config/safari-browser/may-control-safari`,
+because macOS tells it only while Safari runs.
+`SAFARI_BROWSER_OWN_GRANT=off` keeps a run to the permissions of what started it. It is a
+setting for that run, and no protection: to take the permissions back, switch `safari-browser`
+off in System Settings.
+
+These macOS permissions gate the CLI:
 
 | Permission | Needed for | Without it | Handled by `setup`? |
 |---|---|---|---|
 | **Accessibility** (on macOS 27 shown as 覆蓋系統與 App 防護 in Traditional Chinese) | window resolution for `screenshot` / `pdf` / `upload --native`, blocked-dialog detection | those paths refuse; front-window resolution falls back to a heuristic and says so | yes |
 | **Screen Recording** | the pixel capture inside `screenshot` | `screenshot` refuses with guidance | yes |
+| **Automation** of Safari, and of System Events for `upload --native` and `open --new-window --allow-hid` with a profile | every command that asks Safari for something | those commands fail | yes |
 | **Full Disk Access** | reading `~/Library/Safari/` for `history` / `bookmarks` / `cloud-tabs` / `downloads` / `settings show --host`, and Safari's cache folders for `pdf-cache` | those commands refuse with guidance specific to how this binary is signed | **no** — see below |
 
-**Full Disk Access is deliberately not part of `setup`** (#109). It cannot be
-requested programmatically the way Accessibility can — you add the binary by
-hand in System Settings — and it is a far broader grant than the other two, so
-requiring it up front would tax everyone who never runs the four local-data
-commands. Those commands ask for it only when you actually run one.
+**`setup` shows Full Disk Access but does not ask for it** (#109). macOS has no request for it:
+you add the binary by hand in System Settings. It is a far broader grant than the others. It is
+needed for the commands that read local data, which say so when you run one, and for using what
+was given to `safari-browser` itself; `setup` ends with 1 until it is there. If the app that
+starts your runs has Accessibility, `safari-browser` needs no permissions of its own; the commands
+that read local data then need Full Disk Access for that app.
 
 Which subject should hold that grant depends on how the binary is signed, and
 the four commands say which case you are in when they refuse. An ad-hoc build
@@ -1213,11 +1234,9 @@ Three things regularly look like bugs and are not:
 
 - A grant applies at **process start**, so the status printed immediately after
   granting still says NOT granted. Re-run to confirm.
-- The grant attaches to whatever macOS holds responsible for the process, which
-  for a shell-launched CLI is often the terminal app rather than the binary.
-  `setup` prints the binary path so you can check both names in Settings. The path is
-  that of the running executable with symlinks resolved, also when you run it by its bare
-  name through `PATH`.
+- The entry in System Settings is `safari-browser`, and the app that starts a run can have
+  an entry of its own. `setup --check` shows both and says which one is used. It also prints
+  the path of the running executable, with symlinks resolved.
 - macOS offers the Screen Recording prompt **once per app, ever**. If it never
   appears, use `--open-settings` and add the binary with `+`.
 
