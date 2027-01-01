@@ -12,14 +12,14 @@ final class OwnGrantTests: XCTestCase {
                         host: { host ?? self.none }, own: { own })
     }
 
-    // spectra-scenario: permission-attribution / The own grant is used only when it loses nothing / the host has no Accessibility
+    // spectra-scenario: permission-attribution / The host has no Accessibility / the host has no Accessibility
     func testTheOwnGrantIsUsedWhenTheHostHasNone() {
         XCTAssertEqual(decide(own: all), .startAnew)
         XCTAssertEqual(decide(["daemon", "__serve"], own: all), .startAnew)
         XCTAssertEqual(decide(["mcp"], own: all), .startAnew)
     }
 
-    // spectra-scenario: permission-attribution / The own grant is used only when it loses nothing / what is kept
+    // spectra-scenario: permission-attribution / The host has no Accessibility / what is kept
     func testWhatWorksTodayIsKept() {
         XCTAssertEqual(decide(trusted: true, own: all), .keep(.hostIsEnough))
         XCTAssertEqual(decide(isOwn: true, own: all), .keep(.alreadyOwn))
@@ -42,13 +42,13 @@ final class OwnGrantTests: XCTestCase {
         XCTAssertEqual(decide(own: own), .keep(.ownNotEnough))
     }
 
-    // spectra-scenario: permission-attribution / The person can switch the own grant off
+    // spectra-scenario: permission-attribution / Switched off
     func testItCanBeSwitchedOff() {
         for value in ["off", "OFF", "0", "no", "false"] { XCTAssertEqual(decide([ "js", "1"], [OwnGrant.key: value], own: all), .keep(.switchedOff)) }
         XCTAssertEqual(decide(["js", "1"], [OwnGrant.key: "on"], own: all), .startAnew)
     }
 
-    // spectra-scenario: permission-attribution / A run starts anew once at most
+    // spectra-scenario: permission-attribution / The run goes on in the same process
     func testARunStartsAnewOnce() {
         XCTAssertEqual(decide(["js", "1"], [OwnGrant.key: OwnGrant.active], own: all), .keep(.startedAnew))
     }
@@ -65,7 +65,7 @@ final class OwnGrantTests: XCTestCase {
         XCTAssertEqual(quiet(["js", "1"], trusted: true), .keep(.hostIsEnough))
     }
 
-    // spectra-scenario: permission-attribution / The right to control Safari is remembered
+    // spectra-scenario: permission-attribution / A server that starts before Safari / what was written down
     func testARightThatCannotBeReadIsKnownFromBefore() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sb-own-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -139,7 +139,7 @@ final class OwnGrantTests: XCTestCase {
         return (text, process.terminationStatus, process.processIdentifier)
     }
 
-    // spectra-scenario: permission-attribution / A run starts anew once at most / the same process goes on
+    // spectra-scenario: permission-attribution / The run goes on in the same process / the same process goes on
     func testTheRestartKeepsTheProcessAndItsInput() throws {
         try XCTSkipIf(OwnGrant.isOwnResponsibleProcess() == nil, "this macOS does not tell which process is responsible")
         let run = try run([OwnGrant.reader, "--start-anew"], input: "from the pipe\n")
@@ -153,7 +153,7 @@ final class OwnGrantTests: XCTestCase {
         XCTAssertNoThrow(try JSONDecoder().decode(PermissionState.self, from: Data(run.output.utf8)))
     }
 
-    // spectra-scenario: permission-attribution / setup asks for the program itself, and only with a person there
+    // spectra-scenario: permission-attribution / setup without a terminal
     func testSetupAsksForNothingWithoutATerminal() throws {
         let run = try run(["setup"])
         XCTAssertFalse(run.output.contains("Requesting"), run.output)
@@ -162,7 +162,7 @@ final class OwnGrantTests: XCTestCase {
 
     // MARK: - What is said
 
-    // spectra-scenario: permission-attribution / setup --check shows both states
+    // spectra-scenario: permission-attribution / Two states
     func testTheReportSaysWhoseIsUsed() {
         func status(_ current: PermissionState, _ own: PermissionState?, isOwn: Bool? = false, isOff: Bool = false) -> String {
             SetupCommand.status(current: current, own: own, isOwn: isOwn, isOff: isOff, host: "Term\u{1B}inal")
@@ -199,7 +199,7 @@ final class OwnGrantTests: XCTestCase {
         }
     }
 
-    // spectra-scenario: permission-attribution / No command makes macOS ask about System Events
+    // spectra-scenario: permission-attribution / System Events was never allowed
     func testANativeUploadStopsBeforeMacOSWouldAsk() throws {
         for state in [PermissionState.Automation.wouldAsk, .denied, .unknown] {
             var started = 0
@@ -216,7 +216,7 @@ final class OwnGrantTests: XCTestCase {
 
     private struct Refused: Error {}
 
-    // spectra-scenario: permission-attribution / No command makes macOS ask about System Events / nothing was touched
+    // spectra-scenario: permission-attribution / System Events was never allowed / nothing was touched
     func testTheCommandsThatUseSystemEventsLookBeforeTheyTouchAnything() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("sb-own-\(UUID().uuidString).txt")
         try Data("x".utf8).write(to: file)
