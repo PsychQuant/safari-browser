@@ -34,7 +34,7 @@ struct SchemaDiagnostics {
 
     static func requiredString(_ value: Any?) -> String? {
         guard let string = value as? String,
-            !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            string.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
         else { return nil }
         return string
     }
@@ -45,9 +45,14 @@ struct SchemaDiagnostics {
     static func representableDate(_ value: Date?, timeZone: TimeZone = .current) -> Date? {
         guard let value else { return nil }
         let seconds = value.timeIntervalSince1970
-        guard seconds.isFinite, seconds >= -62_135_596_800, seconds < 253_402_300_800 else {
+        let endOfRange: TimeInterval = 253_402_300_800
+        guard seconds.isFinite, seconds >= -62_135_596_800, seconds < endOfRange else {
             return nil
         }
+        // From the Unix epoch until two days before year 10000, even a
+        // date-line offset cannot put the local Gregorian year out of range.
+        // Keep the full calendar check for historical dates and the upper edge.
+        if seconds >= 0 && seconds < endOfRange - 2 * 86_400 { return value }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let parts = calendar.dateComponents([.era, .year], from: value)
