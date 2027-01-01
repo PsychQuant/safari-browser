@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-635-terminal-fields'. Update Purpose after archive.
+Escape terminal control characters and field separators while preserving complete escapes when the caller limits the rendered length.
 
 ## Requirements
 
