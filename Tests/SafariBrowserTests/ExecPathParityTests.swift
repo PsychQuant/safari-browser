@@ -7,6 +7,20 @@ import XCTest
 /// arguments the in-process dispatcher does not honour exactly is not run in-process at all;
 /// the differences that remain are recorded in the spec, not hidden.
 final class ExecPathParityTests: XCTestCase, @unchecked Sendable {
+    // spectra-scenario: script-exec / Reuse validated exec steps / Reuse validated exec steps
+    func testRoutingValidatedStepsPreservesEveryGate() throws {
+        for source in [#"[{"cmd":"get title"}]"#, #"[{"cmd":"wait","args":["0"]}]"#,
+                       #"[{"cmd":"get title"},{"cmd":"get url","pacing":"cauchy"}]"#] {
+            let steps = try ScriptInterpreter.parseScript(source: source, maxSteps: 2)
+            for daemon in [true, false] {
+                for pacing in [true, false] {
+                    let expected = ExecCommand.route(source: source, maxSteps: 2, pacingEnabled: pacing, daemonOptedIn: daemon)
+                    XCTAssertEqual(ExecCommand.route(steps: steps, pacingEnabled: pacing, daemonOptedIn: daemon), expected)
+                }
+            }
+        }
+    }
+
     typealias FakeSafari = ExecSharedTargetTests.Fake
 
     // MARK: - Which steps run in-process (a closed list of shapes)

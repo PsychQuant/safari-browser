@@ -91,7 +91,7 @@ struct ExecCommand: AsyncParsableCommand {
         let command = pinned
         let target = command.target
         if case .daemon(let parsed) = Self.route(
-            source: source, maxSteps: maxSteps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn),
+            steps: steps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn),
            let scoped = PreferredProfile.forDaemon(parsed, of: target), let results = try await viaDaemon(command, scoped) {
             if target.profileFlag == nil, let line = PreferredProfile.note(afterResults: results, of: parsed) { note(line) }
             return try Self.finish(results)
@@ -108,8 +108,7 @@ struct ExecCommand: AsyncParsableCommand {
         // tab marks it for its own duration), and a marker that was asked for must not fail
         // without a word (#220). Said only for a script that parses, because one that does not
         // never runs.
-        if target.markTabResolved(env: environment) != .off,
-           (try? ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)) != nil {
+        if target.markTabResolved(env: environment) != .off {
             note("note: the tab-ownership marker (--mark-tab, --mark-tab-persist or SAFARI_BROWSER_MARK_TAB) is applied around a whole run only when the daemon runs the whole script; this script runs each step as its own command (a step is outside the shapes the daemon runs in-process or has a `before`, an `after` or a `dialog`, pacing is on, the daemon is not in use, or the daemon does not announce a capability this script needs: run `\(ProgramName.running) daemon stop` and then `\(ProgramName.running) daemon start`), so no marker is applied around the run.\n")
         }
         let interpreter = ScriptInterpreter(maxSteps: maxSteps, dispatcher: stepDispatcher)
@@ -166,9 +165,13 @@ struct ExecCommand: AsyncParsableCommand {
 
     static func route(source: String, maxSteps: Int, pacingEnabled: Bool, daemonOptedIn: Bool) -> Route {
         guard !pacingEnabled, daemonOptedIn,
-              let parsed = try? ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps),
-              allStepsRunInProcess(parsed) else { return .subprocess }
-        return .daemon(parsed)
+              let steps = try? ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps) else { return .subprocess }
+        return route(steps: steps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn)
+    }
+
+    static func route(steps: [ScriptStep], pacingEnabled: Bool, daemonOptedIn: Bool) -> Route {
+        guard !pacingEnabled, daemonOptedIn, allStepsRunInProcess(steps) else { return .subprocess }
+        return .daemon(steps)
     }
 
     /// Returns true when every step is one the in-process dispatcher runs exactly as
