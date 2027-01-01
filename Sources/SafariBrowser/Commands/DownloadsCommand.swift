@@ -88,26 +88,23 @@ struct DownloadsCommand: ParsableCommand {
     // MARK: - Formatting
 
     static func formatRow(index: Int, entry: DownloadEntry, timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
+        formatRow(index: index, entry: entry, dates: ListingDates(timeZone: timeZone))
+    }
 
-        let stamp = entry.date.map { formatter.string(from: $0) } ?? "(no date)"
+    private static func formatRow(index: Int, entry: DownloadEntry, dates: ListingDates) -> String {
+        let stamp = dates.text(entry.date)
         let source = entry.sourceURL.isEmpty ? "" : " ← \(LocalDataOutput.sanitizeTextField(entry.sourceURL))"
         return "[\(index)]  \(stamp)  \(LocalDataOutput.sanitizeTextField(entry.filename))\(source)"
     }
 
     static func encodeJSON(_ entries: [DownloadEntry]) throws -> Data {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        iso.timeZone = TimeZone.current
+        let dates = ListingDates()
 
         let payload = entries.map { entry -> [String: Any] in
             [
                 "filename": entry.filename,
                 "source_url": entry.sourceURL,
-                "date": entry.date.map { iso.string(from: $0) } as Any? ?? NSNull(),
+                "date": dates.json(entry.date),
             ]
         }
         if payload.isEmpty { return Data("[]".utf8) }
@@ -138,12 +135,13 @@ struct DownloadsCommand: ParsableCommand {
             throw error
         }
 
+        let dates = ListingDates()
         try LocalDataOutput.emit(
             json: json,
             jsonData: { try DownloadsCommand.encodeJSON(results) },
             textRows: results.enumerated().map { index, entry in
                 DownloadsCommand.formatRow(
-                    index: index + 1, entry: entry, timeZone: TimeZone.current)
+                    index: index + 1, entry: entry, dates: dates)
             },
             legend: "downloads: [N]  local-time  filename ← source-url  (default limit 50; use --limit)")
     }
