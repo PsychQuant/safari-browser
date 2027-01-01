@@ -160,3 +160,21 @@ The dialog that chooses or saves a file belongs to a process of macOS and not to
 - **GIVEN** a run with Accessibility for Safari, and not for the process that draws the dialog
 - **WHEN** `dialog save-pdf` starts
 - **THEN** the error says that nothing was done, and names `setup --check`
+
+---
+### Requirement: Permission-free fixed delay
+
+A standalone wait with exactly one valid decimal millisecond value SHALL perform no permission attribution probe. All page and target operations SHALL retain their existing decisions.
+
+#### Scenario: Permission-free fixed delay
+
+- **WHEN** the invocation is a fixed local timer or a page-related wait
+- **THEN** the local timer needs no permission inquiry and page-related waits retain the normal host checks.
+
+<!-- @trace
+source: idd-657-plain-wait-startup
+updated: 2027-01-02
+code:
+  - Sources/SafariBrowser/Utilities/OwnGrant.swift
+  - Tests/SafariBrowserTests/OwnGrantTests.swift
+-->

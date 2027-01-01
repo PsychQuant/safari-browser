@@ -3,6 +3,23 @@ import XCTest
 
 /// #400: whose permissions a run uses. None of these tests asks macOS for a permission.
 final class OwnGrantTests: XCTestCase {
+    // spectra-scenario: permission-attribution / Permission-free fixed delay / Permission-free fixed delay
+    func testOnlyAStandaloneFixedWaitSkipsPermissionDiscovery() {
+        for value in ["0", "0012", String(UInt64.max / 1_000_000)] {
+            let decision = OwnGrant.decide(arguments: ["wait", value], environment: [:],
+                hostIsTrusted: { XCTFail("checked a host for a timer"); return false },
+                isOwn: { XCTFail("checked process attribution"); return false },
+                host: { XCTFail("read host permissions"); return self.none },
+                own: { XCTFail("spawned a permission probe"); return nil })
+            XCTAssertEqual(decision, .keep(.notNeeded))
+        }
+        for args in [["wait"], ["wait", "-1"], ["wait", ""], ["wait", String(Int.max)],
+                     ["wait", "0", "--profile", "Work"], ["wait", "--for-url", "x"],
+                     ["wait", "--js", "true"], ["wait", "--jitter", "cauchy"], ["js", "0"]] {
+            XCTAssertEqual(decide(args, own: all), .startAnew, "\(args)")
+        }
+    }
+
     private let all = PermissionState(accessibility: true, screenRecording: true, fullDiskAccess: true, safari: .granted, systemEvents: .granted)
     private let none = PermissionState(accessibility: false, screenRecording: false, fullDiskAccess: false, safari: .granted, systemEvents: .unknown)
 
