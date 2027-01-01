@@ -195,17 +195,35 @@ struct DocumentsCommand: AsyncParsableCommand {
         // share this row's two-space columns and ` — ` separator, so a page
         // cannot print a line or a column that reads as a real row. `--json`
         // keeps them as Safari returned them.
-        let profileCols = documents.map { "[\($0.profile.map(LocalDataOutput.sanitizeTextField) ?? "-")]" }
-        let profileColWidth = profileCols.map(\.count).max() ?? 0
+        var profileCols: [(text: String, width: Int)] = []
+        var profileColWidth = 0
+        if hasAnyProfile {
+            profileCols.reserveCapacity(documents.count)
+            var previous: String?
+            for doc in documents {
+                // String equality would collapse canonically equivalent spellings.
+                if let name = doc.profile, let previous, name.utf8.elementsEqual(previous.utf8),
+                   let last = profileCols.last {
+                    profileCols.append(last)
+                    continue
+                }
+                let text = "[\(doc.profile.map(LocalDataOutput.sanitizeTextField) ?? "-")]"
+                let width = text.count
+                profileColWidth = max(profileColWidth, width)
+                profileCols.append((text, width))
+                previous = doc.profile
+            }
+        }
+        var dialog = ListingDialogSuffix(observation)
         return documents.enumerated().map { index, doc in
             let marker = doc.isCurrent ? "*" : " "
             let coords = "w\(doc.window).t\(doc.tabInWindow)"
             let body = "\(doc.url) — \(LocalDataOutput.sanitizeTextField(doc.title))"
-            let suffix = (observation?.status(for: doc.windowID).textSuffix.map { " " + $0 } ?? "")
+            let suffix = (dialog.text(for: doc.windowID).map { " " + $0 } ?? "")
                 + (visibility?[index] == .hidden ? " [hidden]" : visibility?[index] == .unknown ? " [visibility unknown]" : "")
             if hasAnyProfile {
-                let raw = profileCols[index]
-                let profileCol = raw + String(repeating: " ", count: max(0, profileColWidth - raw.count))
+                let (raw, width) = profileCols[index]
+                let profileCol = raw + String(repeating: " ", count: profileColWidth - width)
                 return "[\(doc.index)] \(marker) \(coords)  \(profileCol)  \(body)\(suffix)"
             }
             return "[\(doc.index)] \(marker) \(coords)  \(body)\(suffix)"

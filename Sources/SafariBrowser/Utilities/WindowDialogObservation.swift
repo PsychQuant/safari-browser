@@ -28,6 +28,24 @@ struct WindowDialogStatus: Sendable {
     }
 }
 
+/// Reuse a rendered suffix only while listing adjacent tabs of the same
+/// window in one immutable observation. Visibility is still per tab.
+struct ListingDialogSuffix {
+    let observation: WindowDialogObservation?
+    private var previousID: Int?
+    private var previousSuffix: String?
+
+    init(_ observation: WindowDialogObservation?) { self.observation = observation }
+
+    mutating func text(for windowID: Int?) -> String? {
+        if previousID != windowID {
+            previousID = windowID
+            previousSuffix = observation?.status(for: windowID).textSuffix
+        }
+        return previousSuffix
+    }
+}
+
 /// Only Sendable values cross the bounded worker boundary; AX nodes stay there, but for what
 /// `BlockingDialog.Identity` holds, which nobody can take out of it.
 /// The legacy verdict is preserved even when partial candidate details cannot
