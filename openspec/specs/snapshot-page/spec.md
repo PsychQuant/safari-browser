@@ -113,6 +113,24 @@ code:
 -->
 
 ---
+### Requirement: Single visibility check per visited element
+
+A page scan SHALL check the scope root and each visited child only once for visibility.
+
+#### Scenario: Single visibility check per visited element
+
+- **WHEN** visible and hidden containers wrap interactive descendants
+- **THEN** the visible references keep their order and hidden subtrees stay excluded without a second style query.
+
+<!-- @trace
+source: idd-629-snapshot-visibility
+updated: 2027-01-02
+code:
+  - Tests/SafariBrowserTests/SnapshotVisibilityTests.swift
+  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
+-->
+
+---
 ### Requirement: Page scan respects scope flag
 
 The existing `-s <selector>` flag SHALL work with `--page` to limit the scan to descendants of the specified element. Page metadata (URL, title, readyState) SHALL still be included regardless of scope.
