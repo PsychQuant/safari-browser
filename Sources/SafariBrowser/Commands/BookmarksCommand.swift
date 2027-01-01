@@ -101,14 +101,15 @@ struct BookmarksCommand: ParsableCommand {
     }
 
     static func filtered(_ entries: [BookmarkEntry], folder: String?, search: String?) -> [BookmarkEntry] {
+        guard folder != nil || search != nil else { return entries }
         let folderNeedle = folder?.lowercased()
         let searchNeedle = search?.lowercased()
         return entries.filter { entry in
             let matchesFolder = folderNeedle.map { entry.folder.lowercased().contains($0) } ?? true
-            let matchesSearch = searchNeedle.map {
+            guard matchesFolder else { return false }
+            return searchNeedle.map {
                 entry.title.lowercased().contains($0) || entry.url.lowercased().contains($0)
             } ?? true
-            return matchesFolder && matchesSearch
         }
     }
 
