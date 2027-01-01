@@ -176,11 +176,13 @@ A dialog with the identifier `open-panel`, `save-panel` or `PDPrintPanel`, a clo
 
 A panel that chooses or saves a file SHALL be read without the lists in it: a node with the role `AXOutline`, `AXTable`, `AXBrowser`, `AXList` or `AXGrid`, a closed list, SHALL NOT be entered, and leaving it out SHALL NOT make the look incomplete. Of its text and buttons only what is at most two levels below the panel SHALL be read. So the names of folders and files SHALL be in no message, neither that of `dialog list` and `dialog dismiss` nor the warning of another command. A list in any other dialog SHALL be read as before, because it can be what the dialog asks about. When the identifier of a dialog cannot be read, the look SHALL be incomplete, and what was seen of it, in the listing as in the warning of another command, SHALL be as for such a panel.
 
-Of a panel only the button that cancels it SHALL be pressed, whether it was asked for by `--cancel` or by its title, and only when the panel at the press is the same one as before and not only one with the same words. For any other button nothing SHALL be pressed, and the error SHALL say that safari-browser does not see which file is selected, the name, the folder and the printer, and that the person has to press it. The listing of a panel SHALL say the same and that what is behind the panel was not looked at, and SHALL name `--cancel` alone. When the button that cancels it is not known, the listing and the error SHALL say that the person has to answer it, and SHALL name neither option; a panel in which nothing can be read keeps the note of the requirement "A panel that cannot be read".
+`dialog dismiss` SHALL press only the button that cancels a panel, whether it was asked for by `--cancel` or by its title, and only when the panel at the press is the same one as before and not only one with the same words. For any other button nothing SHALL be pressed, and the error SHALL say that safari-browser does not see which file is selected, the name, the folder and the printer, and that the person has to press it. The listing of a panel SHALL say the same and that what is behind the panel was not looked at, and SHALL name `--cancel` alone, and for the panel that prints also `dialog save-pdf` (`print-panel-pdf`). When the button that cancels it is not known, the listing and the error SHALL say that the person has to answer it, and SHALL name neither option; a panel in which nothing can be read keeps the note of the requirement "A panel that cannot be read".
 
 The sheets of a window SHALL be looked at before its other children, by the scanner and by the look of each command, because a page that waits for the answer to a sheet may not answer itself. At most a quarter of the time SHALL go to finding them. What was read of the sheet is then reported also when the time ends in the page; the look stays incomplete, and nothing is pressed.
 
 When one of the three panels is a sheet of the window and was read whole, the scanner SHALL NOT ask anything below the other children of the window: the panel has to be answered before what is behind it, and while Safari prints the page does not answer at all. The children of the window themselves SHALL still be looked at, so that a second sheet is found, and one of them that does not say its role SHALL leave the look incomplete. This holds for no other sheet, and for no panel that was read in part. A dialog further down in the window is then not found until the panel is answered; the look after the press finds it.
+
+The panel that saves a PDF is a sheet of the panel that prints, which takes no answer before that one is gone (#302). When the panel that prints has exactly one sheet and that one has the identifier `save-panel`, that sheet SHALL be the dialog of the window, with its own text, buttons and button that cancels, and the panel below it SHALL be neither reported nor read. The warning of another command SHALL do the same, so that it names no folder or file. With more than one sheet, any other sheet or one that cannot be read, and for a sheet in any other dialog, the look SHALL be as for any dialog in another one.
 
 #### Scenario: A panel that chooses a file
 
@@ -276,6 +278,18 @@ When one of the three panels is a sheet of the window and was read whole, the sc
 - **GIVEN** the same window, and a page part that does not say its subrole
 - **WHEN** another command looks for a dialog in it
 - **THEN** it warns of the panel
+
+#### Scenario: A panel that saves over the one that prints
+
+- **WHEN** the panel that prints has the panel that saves a PDF as its sheet
+- **THEN** the panel that saves is the one that is listed and cancelled, and after it the one that prints
+
+##### Example: list and cancel
+
+- **GIVEN** window 42 with the panel that prints, and over it a panel that saves with folders and files in it
+- **WHEN** it is scanned, and another command looks for a dialog in it
+- **THEN** both find one dialog, with the buttons of the panel that saves and no name of a folder or file, and `--cancel` presses "取消" in that panel
+- **AND** with two sheets over the panel that prints, another one such as an alert, or one that cannot be read, nothing can be pressed
 
 ---
 ### Requirement: A tab that shows a PDF

@@ -1,7 +1,7 @@
 import ArgumentParser
 import Foundation
 
-/// The windows that `dialog list` and `dialog dismiss` look at (#387, #398). None given: every window of Safari.
+/// The windows that the `dialog` commands look at (#387, #398). None given: every window of Safari.
 struct DialogScope: Equatable, Sendable {
     let windowIDs: Set<Int>
     /// As it is named in what is printed.

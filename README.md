@@ -54,7 +54,7 @@ be cut off.
 ## MCP stdio
 
 Run `safari-browser mcp` from an MCP client using the installed executable's
-absolute path. The server provides all 85 public CLI leaf commands,
+absolute path. The server provides all 86 public CLI leaf commands,
 including `help`, `setup` and daemon controls. Names follow the command path:
 `wait` becomes `safari.wait`, and `tab focus` becomes `safari.tab.focus`.
 Hidden commands and the MCP transport are excluded. The catalog and input
@@ -741,7 +741,9 @@ existing maximum one-second termination grace, without requiring AX permission.
 
 When the inspection is incomplete, `dialog list` looks once more, for up to 800 ms, with a share of the time for each window. It prints the dialogs that it saw and the window of each, says that there may be one and that the inspection is incomplete, and still ends with an error. The error names the windows that could not be read whole; `--window-id` looks at one of them only. Without a scope, the text of several dialogs, or of a window that may be a page, is not shown. Nothing can be pressed until an inspection is complete.
 
-The panels that choose a file, save one or print are drawn by macOS and not by Safari. `dialog list` shows their text and buttons, and leaves out your folders and files. What is selected, the name, the folder and the printer are not read, so `dialog dismiss` presses only the button that cancels them; press "Upload", "Save" or "Print" yourself. Sometimes nothing in such a sheet can be read: `dialog list` then says that it may be the panel that saves a file.
+The panels that choose a file, save one or print are drawn by macOS and not by Safari. `dialog list` shows their text and buttons, and leaves out your folders and files. What is selected, the name, the folder and the printer are not read, so `dialog dismiss` presses only the button that cancels them; press "Upload", "Save" or "Print" yourself. `dialog list --printer` also shows the printer, whose name can have an address of your network in it. Sometimes nothing in such a sheet can be read: `dialog list` then says that it may be the panel that saves a file.
+
+`dialog save-pdf <path>` is for a page that opens the panel that prints by itself: it saves the page through the "PDF" menu of that panel and prints nothing. It uses no key, and Safari stays where it is. The panel first saves the file as `safari-browser-<UUID>.pdf` in the folder that was used last in Safari, and the command moves it to `<path>` (when a second file of that name is there, or it was changed meanwhile, it is copied, and standard error names what stays); when that folder is synced to a cloud service, the file can be there for a moment. Like any PDF that macOS makes, it can name the owner of the Mac as its author. When a step does not work, the error names it, and the panel is put back as it was or the error says what may still be open. It was measured on macOS 27.4. To keep a PDF that a tab shows, use `save-pdf`.
 
 Dialog messages include Safari’s read-only alert body as well as its source heading. Editable prompt fields are excluded; unreadable or incomplete AX details can still limit the message. Text output escapes control characters and marks truncation.
 
@@ -750,6 +752,7 @@ safari-browser dialog list                     # show the dialog's text and butt
 safari-browser dialog dismiss --button "取消"   # press the button you named
 safari-browser dialog dismiss --cancel         # press the button that cancels the dialog
 safari-browser dialog list --window-id 2838    # look at one window only
+safari-browser dialog save-pdf report.pdf      # save a page that printed itself, and print nothing
 safari-browser dialog dismiss --window-id 2838 --button "取消"
 safari-browser dialog list --profile Work      # look at the windows of one profile only
 ```

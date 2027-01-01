@@ -288,6 +288,37 @@ final class NativePanelTests: XCTestCase {
         XCTAssertEqual(sorted.count, 100); if asked.count > 1 { XCTAssertEqual(sorted.first, 1) }
     }
 
+    /// The panel that saves a PDF is a sheet of the one that prints (#302).
+    static func saveOverPrint() -> Provider {
+        var both = Self.fileChooser()
+        both.nodes[10]!.identifier = "save-panel"
+        both.nodes[1]!.children = [2, 50]
+        both.nodes[50] = Node(role: "AXSheet", children: [51, 10], cancel: 53, identifier: "PDPrintPanel"); both.nodes[51] = Node(children: [52, 53, 54])
+        both.nodes[52] = Node(role: "AXStaticText", text: "Printer"); both.nodes[53] = Node(role: "AXButton", title: "Cancel printing"); both.nodes[54] = Node(role: "AXButton", title: "列印")
+        return both
+    }
+
+    // spectra-scenario: global-dialog-inspection / A panel that saves over the one that prints / list and cancel
+    func testThePanelThatSavesIsReadAndNotTheOneBelowIt() throws {
+        let both = Self.saveOverPrint(), snapshot = DialogTreeScanner<Provider>().scan(provider: both, deadline: .now() + 5)
+        XCTAssertTrue(snapshot.isComplete); XCTAssertEqual(snapshot.candidates.map(\.element), [10]); XCTAssertEqual(snapshot.candidates.first?.cancel, 17)
+        XCTAssertEqual(snapshot.candidates.first?.dialog.buttons, ["取消", "上傳"]); XCTAssertEqual(snapshot.candidates.first?.dialog.panel, .save)
+        // The warning of a command: the files below it are the person's.
+        let probe = BoundedDialogProbe(provider: { both })
+        let warned = (0..<50).lazy.compactMap { _ -> SafariBridge.BlockingDialog? in if case .present(let dialog) = probe.check(windowKey: .id(42)) { dialog } else { nil } }.first
+        XCTAssertEqual(warned?.message, "Choose a file to upload"); XCTAssertEqual(warned?.buttons, ["取消", "上傳"])
+        // Two over it, or one that cannot be read: nothing is pressed.
+        var two = both; two.nodes[50]!.children.append(60); two.nodes[60] = Node(role: "AXSheet")
+        var unread = both; unread.unreadableNodes = [10]
+        for provider in [two, unread] { XCTAssertTrue(observe(provider).isIncomplete || observe(provider).seenDialogs.count > 1) }
+        // Over any other dialog, and any other sheet over the panel that prints, is a decision of its own, as before.
+        var other = both, alert = both; other.nodes[50]!.identifier = nil; alert.nodes[10]!.identifier = nil
+        for provider in [other, alert] { XCTAssertEqual(observe(provider).seenDialogs.count, 2); guard case .one = observe(provider).scanResult else { continue }; XCTFail("one of two") }
+        let alerted = alert, under = BoundedDialogProbe(provider: { alerted })
+        let warnedOf = (0..<50).lazy.compactMap { _ -> SafariBridge.BlockingDialog? in if case .present(let dialog) = under.check(windowKey: .id(42)) { dialog } else { nil } }.first
+        XCTAssertEqual(warnedOf?.buttons, ["Cancel printing", "列印"], "the panel below, not the alert")
+    }
+
     // spectra-scenario: global-dialog-inspection / A button of a panel that does something / what the listing says
     func testTheListingOfAPanelSaysWhatIsNotShown() throws {
         for panel in [Self.fileChooser(), Self.print] {

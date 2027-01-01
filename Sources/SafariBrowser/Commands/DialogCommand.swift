@@ -17,8 +17,8 @@ import Foundation
 struct DialogCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "dialog",
-        abstract: "Inspect or dismiss a blocking Safari dialog (alert / confirm / file picker)",
-        subcommands: [DialogListCommand.self, DialogDismissCommand.self],
+        abstract: "Inspect or dismiss a blocking Safari dialog (alert / confirm / file picker), or save the page of the panel that prints as a PDF",
+        subcommands: [DialogListCommand.self, DialogDismissCommand.self, DialogSavePDFCommand.self],
         defaultSubcommand: DialogListCommand.self
     )
 }
@@ -31,6 +31,12 @@ struct DialogListCommand: AsyncParsableCommand {
 
     @OptionGroup var scope: DialogScopeOptions
 
+    @Flag(name: .long, help: "Also show the printer that the panel that prints has; its name can have an address of the network in it")
+    var printer = false
+
+    /// What is said of the printer, when it was asked for.
+    enum Printer: Equatable { case name(String), unread }
+
     /// Rendered separately from the printing so the wording is testable.
     ///
     /// Message and buttons go through the same helpers as the #126 entry-point
@@ -38,14 +44,16 @@ struct DialogListCommand: AsyncParsableCommand {
     /// agent that saw the one-line warning recognises the same dialog here. A
     /// dialog with no readable text still blocks; the helper's stand-in says
     /// so rather than reading as "no dialog".
-    static func describe(_ dialog: SafariBridge.BlockingDialog, windowID: Int? = nil) -> String {
+    static func describe(_ dialog: SafariBridge.BlockingDialog, windowID: Int? = nil, printer: Printer? = nil) -> String {
         let target = windowID.map { " --window-id \($0)" } ?? ""
         let identity = windowID.map { "\n  window: Safari window id \($0)" } ?? ""
         let start = PreferredProfile.isSwitchedOff ? PreferredProfile.withoutIt : ""
         let name = "To dismiss it, name the button:\n  \(start)safari-browser dialog dismiss\(target) --button \"<title>\""
         var next = [name]
         if dialog.isPanel, !dialog.isEmptySheet {
-            next = ["Not shown, because it was not read: \(NativePanel.notShown), and what is behind this panel. "
+            let isRead = if case .name? = printer { true } else { false }
+            next = dialog.panel == .print ? ["To save the page as a PDF, and print nothing:\n  \(start)safari-browser dialog save-pdf\(target) <path>"] : []
+            next += ["Not shown, because it was not read: \(isRead ? NativePanel.notShownWithPrinter : NativePanel.notShown), and what is behind this panel. "
                 + (dialog.cancel == nil ? PanelCancelUnknown.note : "So only the button that cancels this panel can be pressed, "
                 + "when the person at the Mac wants that (\(cancelRisk)); the person has to press any other.\n  \(start)safari-browser dialog dismiss\(target) --cancel")]
         } else if let cancel = dialog.cancel, !cancel.isListed {
@@ -54,7 +62,12 @@ struct DialogListCommand: AsyncParsableCommand {
         } else if dialog.isEmptySheet {
             next = [emptySheetNote]
         }
-        return "blocking dialog present\n\(fields(dialog))\(identity)\n\n" + next.joined(separator: "\n")
+        let printing = switch printer {
+        case .name(let name): "\n  printer: \(TerminalText.quotedDialogField(name))"
+        case .unread: "\n  printer: it could not be read"
+        case nil: ""
+        }
+        return "blocking dialog present\n\(fields(dialog))\(printing)\(identity)\n\n" + next.joined(separator: "\n")
     }
 
     private static func fields(_ dialog: SafariBridge.BlockingDialog) -> String {
@@ -108,10 +121,10 @@ struct DialogListCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-        try Self.report(in: try await scope.resolve())
+        try Self.report(in: try await scope.resolve(), printer: printer)
     }
 
-    static func report(in scope: DialogScope?) throws {
+    static func report(in scope: DialogScope?, printer: Bool = false) throws {
         let observation = SafariBridge.observeBlockingDialogs(windowIDs: scope?.windowIDs), scan = observation.scanResult
         // Also when several dialogs were seen: there can be more, and which windows they are in is what is asked next.
         if observation.isIncomplete {
@@ -123,13 +136,18 @@ struct DialogListCommand: AsyncParsableCommand {
             Self.reportDialogWindow(besides: scope) { SafariBridge.observeBlockingDialogs(sharingTime: true) }
             throw SafariBrowserError.dialogInspectionIncomplete(unread: look.unreadWindowIDs.isEmpty ? observation.unreadWindowIDs : look.unreadWindowIDs)
         }
-        print(try Self.output(for: scan, scope: scope, windowID: observation.singleDialogWindowID))
+        var found: Printer?
+        if printer, case .one(let dialog) = scan, dialog.panel == .print, let windowID = observation.singleDialogWindowID {
+            found = PrintPanelPDF(windowID: windowID, name: "", controls: PrintPanelAXControls.init).printer().map(Printer.name) ?? .unread
+        }
+        print(try Self.output(for: scan, scope: scope, windowID: observation.singleDialogWindowID, printer: found))
+        if printer, found == nil { FileHandle.standardError.write(Data("--printer: this is not the panel that prints, so there is no printer.\n".utf8)) }
         if scan == .none { Self.reportVisibilityLimit() }
     }
 
     /// `scope` is what was asked for, and `windowID` the window that has the dialog. Without a scope, neither the id nor
     /// a scoped `dismiss` is suggested: that would drop the check that no other window has a dialog.
-    static func output(for scan: SafariBridge.DialogScan, scope: DialogScope? = nil, windowID: Int? = nil) throws -> String {
+    static func output(for scan: SafariBridge.DialogScan, scope: DialogScope? = nil, windowID: Int? = nil, printer: Printer? = nil) throws -> String {
         switch scan {
         case .inspectionIncomplete:
             throw SafariBrowserError.dialogInspectionIncomplete()
@@ -144,7 +162,7 @@ struct DialogListCommand: AsyncParsableCommand {
         case .one(let dialog):
             // The label of one window says no more than the line with its id.
             let label = scope.flatMap { $0 == windowID.map(DialogScope.window) ? nil : $0.label + "\n" } ?? ""
-            return label + DialogListCommand.describe(dialog, windowID: scope == nil ? nil : windowID)
+            return label + DialogListCommand.describe(dialog, windowID: scope == nil ? nil : windowID, printer: printer)
         case .many(let messages):
             // Fail-closed rather than showing one of several: the next step is
             // `dismiss`, and a listing that silently picked one would send the
@@ -329,32 +347,7 @@ struct DialogDismissCommand: AsyncParsableCommand {
         press: (Int, DialogScope?, (SafariBridge.BlockingDialog) -> SafariBridge.DialogButton?) -> SafariBridge.DialogPressOutcome,
         lookEverywhere: () -> WindowDialogObservation = { .unavailable(reason: "incomplete") }
     ) throws {
-        let observation = inspect(scope)
-        let dialog: SafariBridge.BlockingDialog
-        switch observation.scanResult {
-        case .inspectionIncomplete:
-            DialogListCommand.reportDialogWindow(besides: scope, lookEverywhere)
-            throw SafariBrowserError.dialogInspectionIncomplete(unread: observation.unreadWindowIDs)
-        case .sessionLocked:
-            throw SafariBrowserError.guiSessionLocked
-        case .sessionUnavailable:
-            throw SafariBrowserError.guiSessionUnavailable
-        case .accessibilityDenied:
-            throw SafariBrowserError.accessibilityRequired(flag: "dialog dismiss")
-        case .none:
-            throw SafariBrowserError.noBlockingDialog(scope: scope?.label)
-        case .many(let messages):
-            throw SafariBrowserError.ambiguousBlockingDialog(messages: messages, scope: scope?.label)
-        case .one(let d):
-            dialog = d
-        }
-
-        guard let observedWindowID = observation.singleDialogWindowID, observedWindowID > 0 else {
-            throw SafariBrowserError.dialogInspectionIncomplete()
-        }
-        if let scope, !scope.windowIDs.contains(observedWindowID) {
-            throw ValidationError(Self.expectationMismatch)
-        }
+        let (dialog, observedWindowID) = try inspect(scope).oneDialog(scope: scope, flag: "dialog dismiss", lookEverywhere: lookEverywhere)
 
         try Self.validateExpectedMessage(expectMessage, actual: dialog)
         // Nil for `--cancel`: `validate` lets through one of the two only.
@@ -474,5 +467,26 @@ struct DialogDismissCommand: AsyncParsableCommand {
                     axError: axError, certainlyNotDelivered: certainlyNotDelivered)
             }
         }
+    }
+}
+
+extension WindowDialogObservation {
+    /// The one dialog that was seen, and its window. Anything else is an error that says what was seen.
+    func oneDialog(scope: DialogScope?, flag: String, lookEverywhere: () -> WindowDialogObservation) throws -> (dialog: SafariBridge.BlockingDialog, windowID: Int) {
+        let dialog: SafariBridge.BlockingDialog
+        switch scanResult {
+        case .inspectionIncomplete:
+            DialogListCommand.reportDialogWindow(besides: scope, lookEverywhere)
+            throw SafariBrowserError.dialogInspectionIncomplete(unread: unreadWindowIDs)
+        case .sessionLocked: throw SafariBrowserError.guiSessionLocked
+        case .sessionUnavailable: throw SafariBrowserError.guiSessionUnavailable
+        case .accessibilityDenied: throw SafariBrowserError.accessibilityRequired(flag: flag)
+        case .none: throw SafariBrowserError.noBlockingDialog(scope: scope?.label)
+        case .many(let messages): throw SafariBrowserError.ambiguousBlockingDialog(messages: messages, scope: scope?.label)
+        case .one(let one): dialog = one
+        }
+        guard let windowID = singleDialogWindowID, windowID > 0 else { throw SafariBrowserError.dialogInspectionIncomplete() }
+        if let scope, !scope.windowIDs.contains(windowID) { throw ValidationError(DialogDismissCommand.expectationMismatch) }
+        return (dialog, windowID)
     }
 }
