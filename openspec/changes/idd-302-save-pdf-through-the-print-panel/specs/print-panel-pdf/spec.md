@@ -79,7 +79,7 @@ The listing of the panel that prints SHALL name this command, with the window id
 
 ### Requirement: The file that the panel saves
 
-A panel that saves does not say in which folder it is, and takes no path as a name (measured, #302). So the command SHALL give the file a name that no other file has, `safari-browser-<UUID>`, and SHALL learn from macOS where a file of exactly that name came into being; it SHALL look into no folder for it. Of several places it SHALL take the first where a regular file still is. It SHALL copy the file to `<path>` through the path that checks a PDF and publishes it in one step, as `save-pdf` does, and then remove it, also when it was moved meanwhile, but only when it is the same file with the same size and time of change, and no other file of the name is there: another program, such as one that syncs the folder, can have made a copy, and which one that is cannot be known. What is not removed SHALL be named on standard error, and only what is there. A file that is not a whole PDF yet SHALL be tried again until it has not changed for 10 seconds.
+A panel that saves does not say in which folder it is, and takes no path as a name (measured, #302). So the command SHALL give the file a name that no other file has, `safari-browser-<UUID>`, and SHALL learn from the file events of macOS where a file of exactly that name came into being; it SHALL look into no folder for it. When very many files change at once macOS leaves events out and says only that it did (measured). So when no event told of the file within 2 seconds, or events were left out, it SHALL ask Spotlight for exactly that name as well, at most once a second. Of several places it SHALL take the first where a regular file still is. It SHALL copy the file to `<path>` through the path that checks a PDF and publishes it in one step, as `save-pdf` does, and then remove it, also when it was moved meanwhile, but only when it is the same file with the same size and time of change, and no other file of the name is there: another program, such as one that syncs the folder, can have made a copy, and which one that is cannot be known. What is not removed SHALL be named on standard error, and only what is there. A file that is not a whole PDF yet SHALL be tried again until it has not changed for 10 seconds.
 
 An existing destination SHALL be refused before anything is pressed, and again when the copy is published, unless `--force` is given. When the file cannot be checked or moved, or is not whole after 60 seconds, it SHALL stay where it is, and the error SHALL give its path. When none is found within 60 seconds, the error SHALL give its name and say that the panel that saves can still be open, and SHALL NOT say that nothing was saved. The help SHALL say that the file is for a moment in the folder that was used last, which can be synced to a cloud service, and that a PDF can name the owner of the Mac as its author.
 
@@ -119,6 +119,13 @@ An existing destination SHALL be refused before anything is pressed, and again w
 - **WHEN** the first one was copied to `<path>`
 - **THEN** both files are still there, and standard error names both
 - **AND** a place where no file is any more, and another path to the same file, do not count
+
+##### Example: when macOS does not tell of it
+
+- **GIVEN** no event tells of the file
+- **WHEN** it is looked for every 0.2 seconds
+- **THEN** Spotlight is asked after 2 seconds and then once a second, until it knows a file of exactly that name
+- **AND** when events were left out, it is asked also when a file is known
 
 ##### Example: one that changes after it was copied
 

@@ -254,35 +254,46 @@ struct SavedFile: Equatable {
     }
 }
 
-/// Where macOS says that a file of one name came into being. It looks at no folder, and at no other name.
+/// Where macOS says that a file of one name came into being. It looks at no folder, and at no other name. When very many files
+/// change at once macOS leaves events out and says only that it did (measured), so Spotlight is asked for the name as well.
 final class SavedFileWatch: SavedFileWatching, @unchecked Sendable {
     struct Unavailable: LocalizedError { var errorDescription: String? { "Nothing was saved, and nothing was printed. macOS does not say where new files are made." } }
     private final class Found: @unchecked Sendable {
         let name: String
         private let lock = NSLock()
-        private var paths: [String] = []
+        private var paths: [String] = [], isIncomplete = false
         init(_ name: String) { self.name = name }
-        func see(_ new: [String]) {
+        func see(_ new: [String], isIncomplete: Bool) {
             let ours = SavedFileWatch.paths(named: name, in: new)
-            if !ours.isEmpty { lock.withLock { for path in ours where !paths.contains(path) { paths.append(path) } } }
+            guard !ours.isEmpty || isIncomplete else { return }
+            lock.withLock {
+                for path in ours where !paths.contains(path) { paths.append(path) }
+                if isIncomplete { self.isIncomplete = true }
+            }
         }
-        func value() -> [String] { lock.withLock { paths } }
+        var value: (paths: [String], isIncomplete: Bool) { lock.withLock { (paths, isIncomplete) } }
     }
     private let seen: Found
     private let stream: FSEventStreamRef
+    private let now: () -> TimeInterval, search: (String) -> [String]
+    private var nextSearch: TimeInterval
 
-    init(named name: String) throws {
+    init(named name: String, below root: String = "/", now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         search: @escaping (String) -> [String] = SavedFileWatch.spotlight) throws {
         seen = Found(name)
+        (self.now, self.search) = (now, search)
+        nextSearch = now() + 2
         // The stream keeps it as long as a call can come.
         var context = FSEventStreamContext(
             version: 0, info: Unmanaged.passUnretained(seen).toOpaque(),
             retain: { UnsafeRawPointer(Unmanaged<AnyObject>.fromOpaque($0!).retain().toOpaque()) },
             release: { Unmanaged<AnyObject>.fromOpaque($0!).release() }, copyDescription: nil)
         let flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer
-        guard let stream = FSEventStreamCreate(nil, { _, info, _, paths, _, _ in
+        guard let stream = FSEventStreamCreate(nil, { _, info, count, paths, flags, _ in
             guard let info else { return }
-            Unmanaged<Found>.fromOpaque(info).takeUnretainedValue().see(unsafeBitCast(paths, to: NSArray.self) as? [String] ?? [])
-        }, &context, ["/"] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.1, UInt32(flags)) else { throw Unavailable() }
+            let isIncomplete = UnsafeBufferPointer(start: flags, count: count).contains { $0 & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 }
+            Unmanaged<Found>.fromOpaque(info).takeUnretainedValue().see(unsafeBitCast(paths, to: NSArray.self) as? [String] ?? [], isIncomplete: isIncomplete)
+        }, &context, [root] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.1, UInt32(flags)) else { throw Unavailable() }
         self.stream = stream
         FSEventStreamSetDispatchQueue(stream, DispatchQueue(label: "safari-browser.saved-file"))
         guard FSEventStreamStart(stream) else { FSEventStreamInvalidate(stream); FSEventStreamRelease(stream); throw Unavailable() }
@@ -291,7 +302,24 @@ final class SavedFileWatch: SavedFileWatching, @unchecked Sendable {
     static func paths(named name: String, in paths: [String]) -> [String] {
         paths.filter { Data(($0 as NSString).lastPathComponent.utf8) == Data(name.utf8) }
     }
-    func found() -> [String] { seen.value() }
+    /// The name is one that the command made, so it has nothing that a query would take for its own.
+    static func spotlight(_ name: String) -> [String] {
+        guard let query = MDQueryCreate(nil, "kMDItemFSName == \"\(name)\"" as CFString, nil, nil) else { return [] }
+        MDQuerySetSearchScope(query, [kMDQueryScopeComputer] as CFArray, 0)
+        guard MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [] }
+        return (0..<MDQueryGetResultCount(query)).compactMap { index in
+            MDQueryGetResultAtIndex(query, index).flatMap { MDItemCopyAttribute(Unmanaged<MDItem>.fromOpaque($0).takeUnretainedValue(), kMDItemPath) as? String }
+        }
+    }
+    func see(_ paths: [String], isIncomplete: Bool) { seen.see(paths, isIncomplete: isIncomplete) }
+    func found() -> [String] {
+        let told = seen.value
+        if told.paths.isEmpty || told.isIncomplete, now() >= nextSearch {
+            nextSearch = now() + 1
+            seen.see(search(seen.name), isIncomplete: false)
+        }
+        return seen.value.paths
+    }
     func stop() { FSEventStreamStop(stream); FSEventStreamInvalidate(stream); FSEventStreamRelease(stream) }
 }
 

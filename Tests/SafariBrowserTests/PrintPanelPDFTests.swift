@@ -159,6 +159,7 @@ final class PrintPanelPDFTests: XCTestCase {
         let later = Panel(); later.ignores = ["doSaveAsPDF:"]
         do { _ = try await save(later, onWait: { if $0 == 115 { later.nodes[10]!.children.append(30) } }); XCTFail() } catch { XCTAssertEqual(error as? PrintPanelFailure, .noSavePanel) }
         XCTAssertEqual(later.log.last, "press CancelButton"); XCTAssertEqual(later.nodes[10]!.children, [11])
+        XCTAssertGreaterThan(elapsed, 13.3, "it is looked at for 2 seconds again after one was cancelled")
         // A command that was stopped closes the menu all the same.
         let stopped = Panel(); stopped.nodes[22]!.identifier = "other"
         do { _ = try await save(stopped, onWait: { _ in throw CancellationError() }); XCTFail() } catch { XCTAssertEqual(error as? PrintPanelFailure, nil) }
@@ -278,7 +279,7 @@ final class PrintPanelPDFTests: XCTestCase {
     // spectra-scenario: print-panel-pdf / The file of the panel / how it is found
     func testTheFileIsFoundByItsNameWhereverItIs() async throws {
         XCTAssertEqual(SavedFileWatch.paths(named: "a.pdf", in: ["/x/a.pdf", "/y/a.pdf", "/y/xa.pdf", "/y/a.pdf.part", "/x/A.pdf", "/a.pdf/b"]), ["/x/a.pdf", "/y/a.pdf"])
-        let name = "safari-browser-\(UUID().uuidString)", watch = try SavedFileWatch(named: name + ".pdf")
+        let name = "safari-browser-\(UUID().uuidString)", watch = try SavedFileWatch(named: name + ".pdf", below: folder.resolvingSymlinksInPath().path, search: { _ in [] })
         defer { watch.stop() }
         for other in ["other.pdf", name, name + ".pdf.part", "x" + name + ".pdf"] { try Data("x".utf8).write(to: folder.appendingPathComponent(other)) }
         let file = folder.appendingPathComponent("last used/\(name).pdf"); try Self.pdf().write(to: file)
@@ -290,6 +291,22 @@ final class PrintPanelPDFTests: XCTestCase {
         try Self.pdf().write(to: folder.appendingPathComponent(name + ".pdf"))
         for _ in 0..<1200 where watch.found().count < 2 { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertEqual(watch.found().count, 2); XCTAssertEqual(watch.found().first, found)
+    }
+
+    // spectra-scenario: print-panel-pdf / The file of the panel / when macOS does not tell of it
+    func testSpotlightIsAskedWhenMacOSDoesNotTellOfTheFile() throws {
+        var clock = 0.0, asked: [(Double, String)] = [], known: [String] = []
+        let watch = try SavedFileWatch(named: "a.pdf", below: folder.path, now: { clock }, search: { asked.append((clock, $0)); return known })
+        defer { watch.stop() }
+        for tick in 0..<20 { clock = Double(tick) / 5; XCTAssertEqual(watch.found(), []) }
+        XCTAssertEqual(asked.map(\.0), [2, 3], "not at once, and then once a second"); XCTAssertEqual(Set(asked.map(\.1)), ["a.pdf"])
+        known = ["/x/a.pdf", "/x/other.pdf", "/y/a.pdf"]; clock = 10
+        XCTAssertEqual(watch.found(), ["/x/a.pdf", "/y/a.pdf"])
+        clock = 20; XCTAssertEqual(watch.found().count, 2); XCTAssertEqual(asked.count, 3, "it is known now")
+        // Events that were lost can be those of another file of the name.
+        watch.see([], isIncomplete: true); known.append("/z/a.pdf")
+        XCTAssertEqual(watch.found(), ["/x/a.pdf", "/y/a.pdf", "/z/a.pdf"]); XCTAssertEqual(asked.count, 4)
+        XCTAssertEqual(SavedFileWatch.spotlight("safari-browser-\(UUID().uuidString).pdf"), [], "the real one answers")
     }
 
     // spectra-scenario: print-panel-pdf / The printer / what is read
