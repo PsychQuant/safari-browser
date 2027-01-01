@@ -10,6 +10,36 @@ import XCTest
 /// integration script `Tests/e2e-exec-script.sh`; here we limit ourselves
 /// to the deterministic in-process logic.
 final class ScriptInterpreterTests: XCTestCase {
+    // spectra-scenario: script-step-decoding / Single validation path for simple step fields / Single validation path for simple step fields
+    func testParsedObjectsMatchStrictDecoder() throws {
+        for input in [
+            #"{"cmd":"get title"}"#,
+            ##"{"cmd":"fill","args":["#a","台灣\u0301","\\",""],"var":"x","onError":"continue","pacing":"off"}"##,
+            #"{"cmd":"click","before":{"js":"1","equals":"1"}}"#,
+            #"{"cmd":"wait","args":[],"if":"false"}"#,
+            #"{"cmd":"wait","args":[1]}"#,
+            #"{"cmd":"wait","args":null}"#,
+            #"{"cmd":"wait","args":"oops"}"#,
+            #"{"cmd":"wait","pacing":"invalid"}"#,
+            #"{"cmd":"wait","onError":"invalid"}"#,
+            #"{"cmd":"wait","z":"1","a":"2"}"#,
+            #"{"cmd":["x"]}"#, #"{}"#
+        ] {
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
+            let data = try JSONSerialization.data(withJSONObject: object)
+            let source = #"[{"cmd":"get title"},"# + input + "]"
+            do {
+                let expected = try JSONDecoder().decode(ScriptStep.self, from: data)
+                let parsed = try ScriptInterpreter.parseScript(source: source, maxSteps: 2)
+                XCTAssertEqual(parsed.last, expected)
+            } catch let error as ScriptParseError {
+                XCTAssertThrowsError(try ScriptInterpreter.parseScript(source: source, maxSteps: 2)) {
+                    XCTAssertEqual($0 as? ScriptParseError, .invalidStepSchema("step 1: \(error.message)"))
+                }
+            }
+        }
+    }
+
 
     // MARK: - Parser
 
