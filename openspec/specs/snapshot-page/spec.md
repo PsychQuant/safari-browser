@@ -16,7 +16,7 @@ When the `--page` flag is provided, the system SHALL scan the entire visible DOM
 4. **Non-interactive content** — headings (`h1`-`h6` with level), text nodes (trimmed, non-empty), landmarks (`nav`, `main`, `aside`, `header`, `footer`), lists (`ul`/`ol` → `li`)
 5. **Live regions** — elements with `aria-live` attribute SHALL be included with their current text content
 6. **Dialog state** — open `<dialog>` elements and elements with `[role=dialog][aria-modal=true]` SHALL be reported
-7. **Form validation** — `input`/`select`/`textarea` elements that fail `checkValidity()` SHALL be listed with their `validationMessage`
+7. **Form validation** — `input`/`select`/`textarea` elements with `willValidate` true and `validity.valid` false SHALL be listed with their `validationMessage`
 
 Elements with `display: none`, `visibility: hidden`, or `aria-hidden="true"` SHALL be excluded from the output.
 
@@ -42,9 +42,11 @@ Elements with `display: none`, `visibility: hidden`, or `aria-hidden="true"` SHA
 
 
 <!-- @trace
-source: snapshot-page
-updated: 2026-04-08
+source: idd-616-passive-validation
+updated: 2027-01-02
 code:
+  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
+  - Tests/SafariBrowserTests/SnapshotValidationTests.swift
 -->
 
 ---
@@ -126,4 +128,22 @@ The existing `-s <selector>` flag SHALL work with `--page` to limit the scan to 
 source: snapshot-page
 updated: 2026-04-08
 code:
+-->
+
+---
+### Requirement: Passive validation reporting
+
+A page scan SHALL read willValidate and validity.valid without calling checkValidity() or reportValidity().
+
+#### Scenario: Invalid fields remain untouched
+
+- **WHEN** a page contains an invalid required control and another barred from validation
+- **THEN** only the participating invalid control is reported, with its message and no invalid event.
+
+<!-- @trace
+source: idd-616-passive-validation
+updated: 2027-01-02
+code:
+  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
+  - Tests/SafariBrowserTests/SnapshotValidationTests.swift
 -->

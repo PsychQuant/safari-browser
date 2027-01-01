@@ -324,8 +324,8 @@ struct SnapshotCommand: AsyncParsableCommand {
                             addLine(depth, refLine, null);
                             jsonRefs.push({ref: ref, tag: tag, type: node.type || undefined, label: lbl || undefined, depth: depth});
 
-                            // Form validation
-                            if ((tag === 'input' || tag === 'select' || tag === 'textarea') && typeof node.checkValidity === 'function' && !node.checkValidity()) {
+                            // checkValidity() dispatches invalid events. A read must leave page handlers alone.
+                            if ((tag === 'input' || tag === 'select' || tag === 'textarea') && node.willValidate && !node.validity.valid) {
                                 var msg = node.validationMessage || 'invalid';
                                 addLine(depth, '  [invalid: "' + msg + '"]', null);
                                 jsonValidation.push({ref: ref, tag: tag, message: msg});
