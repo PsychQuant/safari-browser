@@ -4,6 +4,24 @@ import XCTest
 /// #190 at the level of the commands: `js` against a page that really runs what it is sent, with the
 /// rest of Safari (windows, tabs) answered by the fake of `JSCommandRoundTripTests`.
 final class ResultSlotCommandTests: XCTestCase, @unchecked Sendable {
+    // spectra-scenario: js-syntax-hints / One syntax probe per large request / One syntax probe per large request
+    func testLargeFormsExecuteOnceAcrossIndependentRequests() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for source in ["(__count(), 'done')", "__count(); return 'done';"] {
+            for options in [["--large"], ["--output", file.path]] {
+                let page = FakePage()
+                let reply = try await run(options + target + [source], page: page)
+                XCTAssertEqual(page.executions, 1)
+                if options.contains("--output") {
+                    XCTAssertEqual(try Data(contentsOf: file), Data("done".utf8))
+                } else {
+                    XCTAssertEqual(reply.stdout, "done\n")
+                }
+            }
+        }
+    }
+
 
     private let target = ["--window", "1", "--tab-in-window", "53"]
 

@@ -524,10 +524,11 @@ struct JSCommand: AsyncParsableCommand {
         // may be another tab that matches. `before` is of `slotTab`.
         var ranIn: SafariBridge.TargetDocument?
         // With two forms to try the code is not known to run (`runNonLargePath`), until the length of its result was read.
-        var codeRuns = JSSyntaxHint.formsToTry(for: jsCode, shape: .large).count == 1
+        let forms = JSSyntaxHint.formsToTry(for: jsCode, shape: .large)
+        var codeRuns = forms.count == 1
         do {
             let result = try await runLargePath(
-                jsCode, slot: slot, before: before, following: &target, ranIn: &ranIn, firstMatch: firstMatch,
+                jsCode, forms: forms, slot: slot, before: before, following: &target, ranIn: &ranIn, firstMatch: firstMatch,
                 warnWriter: warnWriter, profile: profile, codeRuns: &codeRuns)
             await SafariBridge.removeResultSlot(slot, target: target, firstMatch: firstMatch)
             return result
@@ -550,6 +551,7 @@ struct JSCommand: AsyncParsableCommand {
 
     private static func runLargePath(
         _ jsCode: String,
+        forms: [JSSyntaxHint.Form],
         slot: ResultSlot,
         before: TabBefore?,
         following target: inout SafariBridge.TargetDocument,
@@ -568,11 +570,9 @@ struct JSCommand: AsyncParsableCommand {
         // cannot parse is then never what meets a page that was replaced between two of the calls. When neither
         // compiles here, or the code is too long to check, both are tried, expression first; the slot's mark is what
         // stops the second from running when the first did.
-        let forms = JSSyntaxHint.formsToTry(for: jsCode, shape: .large)
-        let attempts = forms.map { form in
-            form == .expression ? JSWrapper.largeExpression(jsCode, slot: slot) : JSWrapper.largeStatement(jsCode, slot: slot)
-        }
-        for wrapper in attempts {
+        for form in forms {
+            let wrapper = form == .expression
+                ? JSWrapper.largeExpression(jsCode, slot: slot) : JSWrapper.largeStatement(jsCode, slot: slot)
             let result = try await SafariBridge.doJavaScriptLarge(
                 wrapper, following: &target, ranIn: &ranIn, firstMatch: firstMatch, warnWriter: warnWriter, slot: slot,
                 resultIsThere: { codeRuns = true })
