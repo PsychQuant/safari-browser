@@ -116,6 +116,17 @@ final class OwnGrantTests: XCTestCase {
         XCTAssertFalse(used(nil, "/bin/safari-browser"))
     }
 
+    func testAFileThatIsNotThereSaysNothingAboutFullDiskAccess() {
+        func reads(_ errors: [String: Int32]) -> Bool { PermissionState.readsProtectedFiles(["a", "b"], open: { errors[$0] ?? ENOENT }) }
+        XCTAssertTrue(reads(["a": 0, "b": EPERM]))
+        XCTAssertFalse(reads(["a": EPERM, "b": 0]))
+        XCTAssertTrue(reads(["b": 0]))
+        XCTAssertFalse(reads(["b": EPERM]))
+        XCTAssertFalse(reads([:]))
+        // With none of them on this Mac the answer would always be no, and the own grant would never be used.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: PermissionState.protectedFiles[0]), "the first file is gone from this macOS")
+    }
+
     // MARK: - The program itself
 
     private func program() throws -> URL {

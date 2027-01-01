@@ -24,18 +24,30 @@ struct PermissionState: Codable, Equatable {
 
     static func read() -> PermissionState {
         PermissionState(accessibility: AXIsProcessTrusted(), screenRecording: CGPreflightScreenCaptureAccess(),
-                        fullDiskAccess: readsProtectedFile(), safari: automation(of: "com.apple.Safari", ask: false),
+                        fullDiskAccess: readsProtectedFiles(), safari: automation(of: "com.apple.Safari", ask: false),
                         systemEvents: automation(of: systemEventsID, ask: false))
     }
 
     static let systemEventsID = "com.apple.systemevents"
 
-    /// macOS has no question for Full Disk Access. Its own list of permissions can be opened only with it.
-    private static func readsProtectedFile() -> Bool {
-        let list = NSHomeDirectory() + "/Library/Application Support/com.apple.TCC/TCC.db"
-        let file = open(list, O_RDONLY | O_CLOEXEC)
-        if file >= 0 { close(file) }
-        return file >= 0
+    /// macOS has no question for Full Disk Access, so files that only it opens are tried. One that is not there says
+    /// nothing: the list of permissions of the user is gone from its old place on macOS 27.4.
+    static func readsProtectedFiles(_ paths: [String] = protectedFiles, open: (String) -> Int32 = PermissionState.openError) -> Bool {
+        for path in paths {
+            let error = open(path)
+            if error != ENOENT { return error == 0 }
+        }
+        return false
+    }
+
+    static let protectedFiles = ["/Library/Application Support/com.apple.TCC/TCC.db",
+                                 NSHomeDirectory() + "/Library/Safari/Bookmarks.plist", NSHomeDirectory() + "/Library/Safari"]
+
+    private static func openError(_ path: String) -> Int32 {
+        let file = open(path, O_RDONLY | O_CLOEXEC)
+        guard file >= 0 else { return errno }
+        close(file)
+        return 0
     }
 
     /// With `ask`, macOS raises its dialog when it was never answered, and the call lasts until it is.
