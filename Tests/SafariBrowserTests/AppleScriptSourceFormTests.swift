@@ -5,6 +5,21 @@ import XCTest
 /// so page text sits only inside quoted strings. These tests pin the parser on literal inputs; the
 /// expected values are written out by hand, not produced by the code under test.
 final class AppleScriptSourceFormTests: XCTestCase {
+    // spectra-scenario: window-enumeration / Decode plain enumeration strings directly / Decode plain enumeration strings directly
+    func testPlainAndEscapedFieldsKeepTheirExactBytes() throws {
+        let input = "{\"\", \"台灣e\u{301}👩‍💻\", \"a\\\"b\", \"\\\\\", \"\u{301}tail\"}"
+        guard case .list(let fields) = try parse(input) else { return XCTFail("Expected a list") }
+        let strings = fields.compactMap { field -> Data? in
+            guard case .text(let text) = field else { return nil }
+            return Data(text.utf8)
+        }
+        XCTAssertEqual(strings, ["", "台灣e\u{301}👩‍💻", "a\"b", "\\", "\u{301}tail"].map { Data($0.utf8) })
+        let prefix = "{\"台灣\", \"a"
+        XCTAssertThrowsError(try parse(prefix + "\\q\"}")) { error in
+            XCTAssertEqual(error as? AppleScriptSourceForm.ParseError, .invalidEscape(offset: prefix.utf8.count))
+        }
+    }
+
 
     private func parse(_ text: String) throws -> AppleScriptValue {
         try AppleScriptSourceForm.parse(text)

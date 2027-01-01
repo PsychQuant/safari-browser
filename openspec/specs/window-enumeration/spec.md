@@ -247,3 +247,21 @@ What stays open is a name or a place that changes and changes back within one re
 - **GIVEN** a window of the default profile with a page titled `Work — Inbox`, and a window of the profile `Work` with a page titled `Inbox`, both at addresses that hold `page.example`
 - **WHEN** a command is given `--url page.example --profile Work`
 - **THEN** it acts on the second window
+
+---
+### Requirement: Decode plain enumeration strings directly
+
+The parser SHALL decode unescaped strings from their original UTF-8 slice and preserve escaped-string and byte-offset semantics.
+
+#### Scenario: Decode plain enumeration strings directly
+
+- **WHEN** plain and escaped titles appear together in a list
+- **THEN** all decoded strings and malformed escape offsets agree with the original grammar.
+
+<!-- @trace
+source: idd-648-plain-window-strings
+updated: 2027-01-02
+code:
+  - Sources/SafariBrowser/Utilities/AppleScriptSourceForm.swift
+  - Tests/SafariBrowserTests/AppleScriptSourceFormTests.swift
+-->
