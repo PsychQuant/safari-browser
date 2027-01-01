@@ -1,0 +1,38 @@
+name: Safari close on macOS
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/close-macos.yml
+      - Sources/SafariBrowser/Commands/CloseCommand.swift
+      - Sources/SafariBrowser/SafariBridge+WindowLevel.swift
+      - Sources/SafariBrowser/Utilities/BackgroundTabs.swift
+      - Sources/SafariBrowser/Utilities/TabStaysOpen.swift
+      - Tests/SafariBrowserTests/CloseReceiptTests.swift
+      - Tests/SafariBrowserTests/WindowLevel*.swift
+      - Tests/close-modal-*.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: close-macos-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      SKIP_E2E: '1'
+      SAFARI_BROWSER_REQUIRE_PASTEBOARD: '1'
+      SAFARI_BROWSER_PROFILE: ''
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - name: Check the manual acceptance harness with a fake CLI
+        run: python3 Tests/close-modal-harness-test.py -v
+      - name: Run offline suite and verify XCTest completion
+        run: make test-unit

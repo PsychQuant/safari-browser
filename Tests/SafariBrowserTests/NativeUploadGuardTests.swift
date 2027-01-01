@@ -326,12 +326,12 @@ final class NativeUploadGuardTests: XCTestCase {
     func testADialogThatIsOpenAlreadyStopsTheUpload() async throws {
         let file = try NativeUploadRun.file(); defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         for target in [[], ["--window-id", "4711"], ["--url", "home.example/1"]] {
-            let fake = WindowLevelFakeSafari(), count = await MainActor.run { NSPasteboard(name: NativeUploadRun.board).changeCount }
+            let fake = WindowLevelFakeSafari(), count = await MainActor.run { NativeUploadRun.sharedBoard.changeCount }
             fake.dialogs = { _ in .present(.init(message: "Leave the page?", buttons: ["OK"])) }
             let error = await UploadCommand.$fileDialog.withValue(NativeUploadRun.dialog { _ in XCTFail("no worker") }) {
                 await fake.run(UploadCommand.self, ["--native", "#file", file.path] + target)
             }
-            let after = await MainActor.run { NSPasteboard(name: NativeUploadRun.board).changeCount }
+            let after = await MainActor.run { NativeUploadRun.sharedBoard.changeCount }
             XCTAssertEqual(after, count)
             guard case SafariBrowserError.javaScriptDialogBlocking("Leave the page?", ["OK"])? = error else { XCTFail("\(target): \(String(describing: error))"); continue }
         }

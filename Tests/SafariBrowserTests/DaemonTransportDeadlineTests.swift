@@ -67,20 +67,30 @@ final class DaemonTransportDeadlineTests: XCTestCase {
     }
 
     func testHandshakeAndResponseShareDeadline() async throws {
+        // Keep the peer silent until the client returns. A separate response budget would
+        // leave the client waiting a full timeout after the request reached the peer.
+        let budget = 2.0
+        let received = DispatchSemaphore(value: 0)
+        let returned = DispatchSemaphore(value: 0)
         let peer = try DeadlinePeer { fd in
-            usleep(180_000)
+            Thread.sleep(forTimeInterval: budget / 2)
             DeadlinePeer.handshake(fd)
-            _ = DeadlinePeer.readRequest(fd)
-            usleep(180_000)
-            _ = DeadlinePeer.write(fd, Data((#"{"requestId":7,"result":{}}"# + "\n").utf8))
+            let frame = DeadlinePeer.readRequest(fd)
+            if frame.last == 10 { received.signal() }
+            _ = returned.wait(timeout: .now() + budget * 2)
         }
-        defer { peer.stop() }
+        defer { returned.signal(); peer.stop() }
+        let start = DispatchTime.now()
         do {
-            _ = try await peer.request(timeout: 0.25)
+            _ = try await peer.request(timeout: budget)
             XCTFail("handshake must consume the response time budget")
         } catch let error as DaemonClient.Error {
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
+            XCTAssertEqual(received.wait(timeout: .now() + 1), .success, "the peer must receive the entire request")
             XCTAssertNil(error.fallbackReason)
             XCTAssertTrue(error.description.contains("timeout"))
+            XCTAssertGreaterThanOrEqual(elapsed, budget * 0.95)
+            XCTAssertLessThan(elapsed, budget * 1.5, "response must not get a fresh deadline")
         }
     }
 

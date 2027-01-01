@@ -59,6 +59,8 @@ private final class ReadOnce<P: DialogProbeProvider> {
 }
 
 struct DialogTreeScanner<P: DialogProbeProvider> {
+    /// A test provider can charge a read its exact allowance without sleeping on the host.
+    var scanNow: @Sendable () -> DispatchTime = { .now() }
     var maxWindows = 64
     var maxNodes = 512
     var maxDepth = 8
@@ -105,7 +107,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                         return snapshot
                     }
                 }
-                if DispatchTime.now().uptimeNanoseconds >= deadline.uptimeNanoseconds {
+                if scanNow().uptimeNanoseconds >= deadline.uptimeNanoseconds {
                     snapshot.isComplete = false
                 }
                 return snapshot
@@ -131,7 +133,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                         snapshot: &snapshot, visited: &visited)
                 } catch { snapshot.isComplete = false }
             }
-            if DispatchTime.now().uptimeNanoseconds >= deadline.uptimeNanoseconds { snapshot.isComplete = false }
+            if scanNow().uptimeNanoseconds >= deadline.uptimeNanoseconds { snapshot.isComplete = false }
         } catch DialogProbeReadError.accessibilityDenied {
             snapshot.accessibilityDenied = true
             snapshot.isComplete = false
@@ -153,7 +155,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 var seen = DialogTreeSnapshot<P.Node>()
                 do {
                     let left = Double(try remaining(deadline))
-                    let end = DispatchTime.now() + (second ? left / Double(todo.count - index) : min(share, left))
+                    let end = scanNow() + (second ? left / Double(todo.count - index) : min(share, left))
                     let id = try provider.windowID(window, timeout: remaining(end))
                     guard id > 0 else { throw DialogProbeReadError.unavailable }
                     if let only, !only.contains(id) {
@@ -189,11 +191,11 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             }
         }
         if let only, !only.isSubset(of: snapshot.observedWindowIDs) { snapshot.isComplete = false }
-        if DispatchTime.now().uptimeNanoseconds >= deadline.uptimeNanoseconds { snapshot.isComplete = false }
+        if scanNow().uptimeNanoseconds >= deadline.uptimeNanoseconds { snapshot.isComplete = false }
     }
 
     private func remaining(_ deadline: DispatchTime) throws -> Float {
-        let now = DispatchTime.now().uptimeNanoseconds
+        let now = scanNow().uptimeNanoseconds
         guard now < deadline.uptimeNanoseconds else { throw DialogProbeReadError.unavailable }
         // Share the overall deadline. A separate 40ms cap made readable
         // Safari windows fail while hundreds of milliseconds remained.
@@ -270,7 +272,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                 if DialogCandidate.isDocument(role: role, subrole: subrole) { continue }
                 var dialog = !toolbar && isDialog(role: role, subrole: subrole)
                 if dialog, depth == 0 {
-                    let half = DispatchTime.now() + Double(try remaining(deadline)) / 2
+                    let half = scanNow() + Double(try remaining(deadline)) / 2
                     if isCapsLockIndicator(node, reads: reads, half: half) { continue }
                     let window = isBrowserWindow(node, reads: reads, half: half)
                     dialog = !window.browser
@@ -299,7 +301,7 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
                     let room = max(0, maxNodes - inspected - pending.count)
                     if children.count > room { snapshot.isComplete = false }
                     var next = Array(children.prefix(room))
-                    if depth == 0 { next = NativePanel.sheetsFirst(next, remaining: { try remaining(deadline) }, role: reads.quickRole) }
+                    if depth == 0 { next = NativePanel.sheetsFirst(next, scanNow: scanNow, remaining: { try remaining(deadline) }, role: reads.quickRole) }
                     pending.append(contentsOf: next.reversed().map { ($0, depth + 1) })
                 }
             } catch { snapshot.isComplete = false }

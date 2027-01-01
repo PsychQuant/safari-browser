@@ -124,7 +124,9 @@ final class DaemonGoneClientTests: XCTestCase {
                 return client
             }
             // None of these scripts names Safari. The first one holds the main thread.
-            let first = try send("delay 1.5\nreturn 1", id: 1)
+            // AppleScript delay can fail immediately with -600 outside a GUI login.
+            // Block the same script for the full interval, even on a background runner.
+            let first = try send("do shell script \"/bin/sleep 1.5\"\nreturn 1", id: 1)
             defer { close(first) }
             try await Task.sleep(for: .milliseconds(300))
             let second = try send("do shell script \"touch \(mark.path)\"", id: 2)
@@ -188,7 +190,7 @@ final class DaemonGoneClientTests: XCTestCase {
                 try TestUnixSocket.writeLine(fd: client, line: #"{"method":"applescript.execute","params":\#(text),"requestId":\#(id)}"#)
                 return client
             }
-            let first = try send(["source": "delay 1.5\nreturn 1"], id: 1)
+            let first = try send(["source": "do shell script \"/bin/sleep 1.5\"\nreturn 1"], id: 1)
             defer { close(first) }
             try await Task.sleep(for: .milliseconds(300))
             let second = try send(["source": "do shell script \"touch \(mark.path)\"", "cleanup": true], id: 2)
@@ -313,27 +315,43 @@ final class DaemonGoneClientTests: XCTestCase {
 
     // spectra-scenario: script-exec / The client of the request goes away / a step of two scripts
     func testAStepSendsNoFurtherScriptWhenTheClientClosed() async throws {
-        let mark = FileManager.default.temporaryDirectory.appendingPathComponent("gone-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: mark) }
+        let directory = URL(fileURLWithPath: "/tmp/gone-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let mark = directory.appendingPathComponent("second")
         let cache = await MainActor.run { PreCompiledScripts.CompileCache() }, finished = Finished()
-        let entered = expectation(description: "the step begins")
+        // Outside a desktop session even a completed shell command can come
+        // back as -600. Hold the first result in the step until the client closes.
+        // With a GUI, close during the first AppleScript itself as well.
+        let background = GUISession.live.state == .unavailable
+        let entered = expectation(description: "first script")
+        let gate = Gate()
         try await withServer { server, path in
             await server.register("fixture.step") { _ in
-                entered.fulfill()
                 do {
-                    let first = try await cache.execute(source: "delay 1\nreturn 5")
+                    if !background { entered.fulfill() }
+                    let first = try await cache.execute(source: background ? "return 5" : "delay 1\nreturn 5")
+                    if background {
+                        entered.fulfill()
+                        await gate.wait()
+                    }
                     finished.set("first \(first.int32Value)")
                     _ = try await cache.execute(source: "do shell script \"touch \(mark.path)\"")
                     finished.set("both")
                 } catch is CancellationError { finished.set((finished.how ?? "none") + ", cancelled") }
+                catch {
+                    if background && finished.how == nil { entered.fulfill() }
+                    finished.set("error: \(error)")
+                }
                 return Data("{}".utf8)
             }
             let client = try TestUnixSocket.connect(path: path)
             try TestUnixSocket.writeLine(fd: client, line: #"{"method":"fixture.step","params":{},"requestId":1}"#)
             await fulfillment(of: [entered], timeout: 30)
-            try await Task.sleep(for: .milliseconds(300))
+            if !background { try await Task.sleep(for: .milliseconds(300)) }
             close(client)
-            let ended = await eventually { finished.how?.hasSuffix("cancelled") == true || finished.how == "both" }
+            await gate.open()
+            let ended = await eventually { finished.how != nil && finished.how != "first 5" }
             XCTAssertTrue(ended)
             XCTAssertEqual(finished.how, "first 5, cancelled", "the script that runs in Safari ends; the next one is not sent")
             XCTAssertFalse(FileManager.default.fileExists(atPath: mark.path))

@@ -4,15 +4,15 @@ import XCTest
 
 @MainActor
 final class FileURLClipboardTests: XCTestCase {
-    private func withBoard(_ body: (NSPasteboard) throws -> Void) rethrows {
-        let board = NSPasteboard(name: .init("file-url-tests-\(UUID().uuidString)"))
+    private func withBoard(_ body: (any UploadTestPasteboard) throws -> Void) rethrows {
+        let board = UploadTestBoards.make(name: .init("file-url-tests-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
         try body(board)
     }
 
     private let url = URL(fileURLWithPath: "/tmp/.隱藏 資料/it's a file.txt")
 
-    private func seed(_ board: NSPasteboard) {
+    private func seed(_ board: any UploadTestPasteboard) {
         let one = NSPasteboardItem(), two = NSPasteboardItem()
         XCTAssertTrue(one.setData(Data([0, 255, 1, 0]), forType: .init("test.opaque")))
         XCTAssertTrue(one.setString("第一筆", forType: .string))
@@ -21,7 +21,7 @@ final class FileURLClipboardTests: XCTestCase {
         XCTAssertTrue(board.writeObjects([one, two]))
     }
 
-    private func contents(_ board: NSPasteboard) -> [[String: Data]] {
+    private func contents(_ board: any UploadTestPasteboard) -> [[String: Data]] {
         (board.pasteboardItems ?? []).map { item in
             Dictionary(uniqueKeysWithValues: item.types.map { ($0.rawValue, item.data(forType: $0)!) })
         }
@@ -31,14 +31,14 @@ final class FileURLClipboardTests: XCTestCase {
         try withBoard { board in
             seed(board)
             let before = contents(board)
-            let beforeTypes = board.pasteboardItems!.map(\.types)
+            let beforeTypes = try XCTUnwrap(board.pasteboardItems).map(\.types)
             let lease = try FileURLClipboard(fileURL: url, pasteboard: board)
             XCTAssertEqual(board.changeCount, lease.ownedChangeCount)
-            let urls = board.readObjects(forClasses: [NSURL.self]) as? [URL]
+            let urls = board.fileURLs
             XCTAssertEqual(urls, [url])
             XCTAssertEqual(try lease.restore(), .restored)
             XCTAssertEqual(contents(board), before)
-            XCTAssertEqual(board.pasteboardItems!.map(\.types), beforeTypes)
+            XCTAssertEqual(try XCTUnwrap(board.pasteboardItems).map(\.types), beforeTypes)
             let restoredCount = board.changeCount
             XCTAssertEqual(try lease.restore(), .restored)
             XCTAssertEqual(board.changeCount, restoredCount)

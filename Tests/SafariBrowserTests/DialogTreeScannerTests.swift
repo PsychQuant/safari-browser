@@ -64,7 +64,22 @@ final class DialogTreeScannerTests: XCTestCase {
         XCTAssertLessThan(waits.min() ?? 0, limit, "\(operation): the caller waited longer than its budget", file: file, line: line)
         XCTAssertLessThan(next.min() ?? 0, atOnce, "\(operation): the next caller waited for the busy worker", file: file, line: line)
     }
+    /// Charge the exact simulated AX latency in addition to real work. A coalesced host
+    /// timer must not turn a short probe into a read that exceeds the entire scan budget.
+    /// The worker and its caller still have their original independent wall-clock bounds.
+    final class ReadClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var offset: TimeInterval = 0
+        func advance(_ interval: TimeInterval) { lock.withLock { offset += interval } }
+        func now() -> DispatchTime { lock.withLock { DispatchTime.now() + offset } }
+    }
+
     struct Provider: DialogProbeProvider {
+        var readClock: ReadClock?
+        func spend(_ seconds: Float) {
+            if let readClock { readClock.advance(Double(seconds)) }
+            else { Thread.sleep(forTimeInterval: Double(seconds)) }
+        }
         var roots: [Int] = [1]
         var nodes: [Int: DialogTreeScannerTests.Node] = [1: .init(role: "AXWindow", id: 42)]
         var fail: String?
@@ -110,7 +125,7 @@ final class DialogTreeScannerTests: XCTestCase {
             guard timeout >= minimumRoleTimeout else { throw DialogProbeReadError.unavailable }
             try check("role")
             if slowRoleOf == node {
-                Thread.sleep(forTimeInterval: TimeInterval(timeout))
+                spend(timeout)
                 throw DialogProbeReadError.unavailable
             }
             if let late = lateRoleOf, late.node == node { Thread.sleep(forTimeInterval: late.after) }
@@ -121,7 +136,7 @@ final class DialogTreeScannerTests: XCTestCase {
         func subrole(_ node: Int, timeout: Float) throws -> String? {
             try check("subrole")
             if slowSubroleOf == node {
-                Thread.sleep(forTimeInterval: TimeInterval(timeout))
+                spend(timeout)
                 throw DialogProbeReadError.unavailable
             }
             if let first = firstSubroleOf, first.node == node, subroles.next() == 1 {

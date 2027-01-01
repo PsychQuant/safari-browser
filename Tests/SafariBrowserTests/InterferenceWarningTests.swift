@@ -10,14 +10,14 @@ import XCTest
 /// Safari is only the closure that stands for the worker: what the worker does there is not seen here.
 @MainActor
 final class InterferenceWarningTests: XCTestCase {
-    private func fixture() throws -> (URL, NSPasteboard) {
+    private func fixture() throws -> (URL, any UploadTestPasteboard) {
         let file = try NativeUploadRun.file()
-        let board = NSPasteboard(name: .init("idd-upload-test-" + UUID().uuidString))
+        let board = UploadTestBoards.make(name: .init("idd-upload-test-" + UUID().uuidString))
         board.setString("previous clipboard", forType: .string)
         return (file, board)
     }
 
-    private func clean(_ file: URL, _ board: NSPasteboard) {
+    private func clean(_ file: URL, _ board: any UploadTestPasteboard) {
         board.releaseGlobally()
         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
@@ -32,7 +32,7 @@ final class InterferenceWarningTests: XCTestCase {
             XCTAssertEqual(board.string(forType: .string), "previous clipboard", "the clipboard is as it was")
         }, worker: { request in
             events.append("worker")
-            XCTAssertEqual(board.readObjects(forClasses: [NSURL.self]) as? [URL], [URL(fileURLWithPath: request.path)])
+            XCTAssertEqual(board.fileURLs, [URL(fileURLWithPath: request.path)])
             XCTAssertEqual(board.changeCount, request.clipboardChangeCount)
         })
         XCTAssertNil(run.error)
@@ -229,7 +229,7 @@ final class InterferenceWarningTests: XCTestCase {
         let held = try FileURLClipboard.reserve(board)
         defer { held.release() }
         let name = board.name
-        let stopped: Bool = await UploadCommand.$fileDialog.withValue(.init(prepare: {}, run: { _ in XCTFail("no worker") }, pasteboard: { NSPasteboard(name: name) })) {
+        let stopped: Bool = await UploadCommand.$fileDialog.withValue(.init(prepare: {}, run: { _ in XCTFail("no worker") }, pasteboard: { UploadTestBoards.make(name: name) })) {
             await WindowChoice.$isRequired.withValue(true) {
                 await asked.run(UploadCommand.self, ["--native", "#file", file.path]) is FileURLClipboard.ClipboardError
             }

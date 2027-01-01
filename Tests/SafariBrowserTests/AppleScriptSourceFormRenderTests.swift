@@ -29,7 +29,7 @@ final class AppleScriptSourceFormRenderTests: XCTestCase {
     static func renderedSourceForm(_ script: String, file: StaticString = #filePath, line: UInt = #line) throws -> String {
         let compiled = try XCTUnwrap(NSAppleScript(source: script), file: file, line: line)
         var error: NSDictionary?
-        let descriptor = compiled.executeAndReturnError(&error)
+        let descriptor = compiled.runOfflineFixture(&error)
         XCTAssertNil(error, "NSAppleScript failed: \(String(describing: error))", file: file, line: line)
         return AppleScriptSourceForm.render(descriptor)
     }
@@ -111,7 +111,13 @@ final class AppleScriptSourceFormRenderTests: XCTestCase {
             }
             strings.append(units)
         }
-        try assertSameOnBothPaths("return {" + strings.map(Self.utxt).joined(separator: ", ") + "}")
+        // Keep each Apple event small on hosts without a GUI session. Compare every
+        // generated string with osascript, including separators within each list.
+        let batch = GUISession.live.state == .unavailable ? 25 : strings.count
+        for start in stride(from: 0, to: strings.count, by: batch) {
+            let chunk = strings[start...].prefix(batch)
+            try assertSameOnBothPaths("return {" + chunk.map(Self.utxt).joined(separator: ", ") + "}")
+        }
     }
 
     func testOtherValueKindsDecodeAlikeOnBothPaths() throws {

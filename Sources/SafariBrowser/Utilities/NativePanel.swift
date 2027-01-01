@@ -22,12 +22,12 @@ enum NativePanel: String {
 
     /// `nodes` with the sheets in front, which are what a person has to answer (#386). A page that waits for the answer may not
     /// answer itself, and would take all the time. At most a quarter of the time goes to this, and little to each node.
-    static func sheetsFirst<Node: Hashable>(_ nodes: [Node], remaining: () throws -> Float, role: (Node, Float) -> String?) -> [Node] {
+    static func sheetsFirst<Node: Hashable>(_ nodes: [Node], scanNow: () -> DispatchTime = { .now() }, remaining: () throws -> Float, role: (Node, Float) -> String?) -> [Node] {
         guard let time = try? remaining() else { return nodes }
-        let end = DispatchTime.now().uptimeNanoseconds + UInt64(Double(time) / 4 * 1_000_000_000)
+        let end = scanNow().uptimeNanoseconds + UInt64(Double(time) / 4 * 1_000_000_000)
         var sheets = Set<Node>()
         for node in nodes {
-            let now = DispatchTime.now().uptimeNanoseconds
+            let now = scanNow().uptimeNanoseconds
             guard now < end else { break }
             if role(node, min(time / 16, Float(Double(end - now) / 1_000_000_000))) == "AXSheet" { sheets.insert(node) }
         }

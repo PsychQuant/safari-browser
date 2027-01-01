@@ -290,12 +290,9 @@ extension SafariBridge {
     // MARK: - close
 
     /// The one script `close` sends. With a tab it closes that tab, after the URL check when there is one;
-    /// without, the window's current tab. It answers where the closed tab was (`TabPlace`), read before it closes.
+    /// without, the window's current tab. It answers where the tab was (`TabPlace`), read before it closes, and what became of it.
     ///
     /// No statement makes a tab current: closing a background tab leaves the visible tab alone (#348).
-    ///
-    /// Safari takes the close of a window that has a dialog and carries it out when the dialog is answered (#595). So it is
-    /// asked for a second (two at most, when it stops answering) whether the window has fewer tabs, and `,open` is added to the answer when it has not.
     static func closeTabScript(windowReference ref: String, tab: Int?, guardClause: String?) -> String {
         var lines = [
             "tell application \"Safari\"",
@@ -306,40 +303,91 @@ extension SafariBridge {
             "if (count of tabs of \(ref)) = 0 then",
             "error \"\(ref) has no tabs — nothing to close\"",
             "end if",
+            // An id that was given is not asked for: the tab is looked for by it later.
+            "set _own to \(ref.hasPrefix("window id ") ? String(ref.dropFirst("window id ".count)) : "id of \(ref)")",
         ]
-        if let tab {
-            lines += [tabGoneCheck(windowReference: ref, tab: tab), "set _t to tab \(tab) of \(ref)"]
+        if let tab { lines += [tabGoneCheck(windowReference: ref, tab: tab), "set _t to tab \(tab) of \(ref)"] }
+        lines += [
+            "set _slot to \(tab.map(String.init) ?? "(index of current tab of \(ref))")",
+            // The addresses stay in the script: they are those of other pages of the person too.
+            // A tab that loads can make this fail, or the list shorter. Then the number of tabs alone decides.
+            "set _before to count of tabs of \(ref)",
+            "set _listed to false",
+            "try",
+            "set _urls to URL of every tab of \(ref)",
+            "set _mine to item _slot of _urls",
+            "set _listed to (count of _urls) is _before",
+            "end try",
+        ]
+        if !ref.hasPrefix("window id ") {
+            lines.append("if (id of \(ref)) is not _own then error \"SB_TARGET_CHANGED\" number 9001")
+        }
+        if tab != nil {
             if let guardClause { lines.append(guardClause) }
+            lines.append("close _t")
+        } else {
+            lines += [
+                "if (index of current tab of \(ref)) is not _slot then error \"SB_TARGET_CHANGED\" number 9001",
+                "close current tab of \(ref)",
+            ]
         }
         lines += [
-            "set _place to (id of \(ref) as text) & \",\" & \(tab.map(String.init) ?? "(index of current tab of \(ref))")",
-            "set _own to id of \(ref)",
-            "set _before to count of tabs of \(ref)",
-            tab == nil ? "close current tab of \(ref)" : "close _t",
             // A window without an id cannot be asked about.
-            "if _own is missing value then return _place",
-            "repeat 20 times",
-            "try",
-            // Safari can stop answering altogether. That is said after a second, and not when the script is stopped.
-            "with timeout of 1 second",
-            "if (count of tabs of window id _own) < _before then return _place",
-            "end timeout",
-            // Only these two say that the window is gone. Any other failure says nothing about the tab.
-            "on error number _n",
-            "if _n is -1728 or _n is -1719 then return _place",
-            "if _n is -1712 then exit repeat",
-            "end try",
-            "delay 0.05",
-            "end repeat",
-            "return _place & \",open\"",
+            "if _own is missing value then return \"\(Self.closeNotAsked)\"",
+            "set _place to (_own as text) & \",\" & _slot",
+            closeObservation,
             "end tell",
         ]
         return lines.joined(separator: "\n")
     }
 
+    static let closeNotAsked = "unasked"
+
+    /// Safari takes the close of a window that has a dialog and carries it out when the dialog is answered (#595). So it is
+    /// asked for a second (longer when it stops answering) what became of the tab. It is closed when the window is gone, or when
+    /// the window has fewer tabs and the address of the tab is there less often than before. Safari has no id for a tab, so
+    /// that is as near as it gets: the other tabs are not compared, because one that loads meanwhile says nothing about this one.
+    static let closeObservation = """
+        set _outcome to ",open"
+        repeat 20 times
+        try
+        with timeout of 1 second
+        set _left to count of tabs of window id _own
+        end timeout
+        if _left is not _before then set _outcome to ",changed"
+        if _left < _before then
+        if _left is 0 or not _listed then return _place & ",closed"
+        with timeout of 1 second
+        try
+        set _now to URL of every tab of window id _own
+        on error number _n
+        if _n is -1712 then error number -1712
+        error number -2700
+        end try
+        end timeout
+        set _gone to 0
+        considering case
+        repeat with _u in _urls
+        if (contents of _u) is _mine then set _gone to _gone + 1
+        end repeat
+        repeat with _u in _now
+        if (contents of _u) is _mine then set _gone to _gone - 1
+        end repeat
+        end considering
+        if _gone > 0 then return _place & ",closed"
+        end if
+        on error number _n
+        if _n is -1728 or _n is -1719 then return _place & ",closed"
+        if _n is -1712 then exit repeat
+        end try
+        delay 0.05
+        end repeat
+        return _place & _outcome
+        """
+
     /// Close the tab a window-level resolution named (#353, #348): one Apple event, by window id when one was
     /// read, and never a tab switch first.
-    /// Answers where the closed tab was, when Safari said it.
+    /// Answers where the closed tab was; nil for a window without an id.
     @discardableResult
     static func closeResolvedTab(
         _ resolved: ResolvedWindowTarget, named: TargetDocument, firstMatch: Bool, profile: String?
@@ -351,10 +399,16 @@ extension SafariBridge {
             tab: resolved.anchorTabIndex,
             guardClause: tabGuardClause(for: resolved, named: named, firstMatch: firstMatch))
         return try await translatingWindowLevelMarkers(target: target, profile: profile) {
-            let answer = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard answer.hasSuffix(",open") else { return TabPlace(answer: answer) }
-            throw TabStaysOpen(place: TabPlace(answer: String(answer.dropLast(",open".count))))
+            let answer: String
+            do {
+                answer = try await runTargetedAppleScript(script, target: target, profile: profile, windowLevel: true)
+            } catch SafariBrowserError.processTimedOut, DaemonClient.Error.requestOutcomeUnknown {
+                throw TabStaysOpen(unconfirmedWindow: window.windowID, tab: resolved.anchorTabIndex)
+            } catch SafariBrowserError.appleScriptFailed(let message)
+                where appleScriptErrorCode(in: message) == -1712 || appleScriptErrorCode(in: message) == -609 {
+                throw TabStaysOpen(unconfirmedWindow: window.windowID, tab: resolved.anchorTabIndex)
+            }
+            return try confirmedClose(answer, windowID: window.windowID, tab: resolved.anchorTabIndex)
         }
     }
 

@@ -60,23 +60,21 @@ final class WindowLevelTargetTests: XCTestCase {
         if (count of tabs of window 1) = 0 then
         error "window 1 has no tabs — nothing to close"
         end if
-        set _place to (id of window 1 as text) & "," & (index of current tab of window 1)
         set _own to id of window 1
+        set _slot to (index of current tab of window 1)
         set _before to count of tabs of window 1
-        close current tab of window 1
-        if _own is missing value then return _place
-        repeat 20 times
+        set _listed to false
         try
-        with timeout of 1 second
-        if (count of tabs of window id _own) < _before then return _place
-        end timeout
-        on error number _n
-        if _n is -1728 or _n is -1719 then return _place
-        if _n is -1712 then exit repeat
+        set _urls to URL of every tab of window 1
+        set _mine to item _slot of _urls
+        set _listed to (count of _urls) is _before
         end try
-        delay 0.05
-        end repeat
-        return _place & ",open"
+        if (id of window 1) is not _own then error "SB_TARGET_CHANGED" number 9001
+        if (index of current tab of window 1) is not _slot then error "SB_TARGET_CHANGED" number 9001
+        close current tab of window 1
+        if _own is missing value then return "unasked"
+        set _place to (_own as text) & "," & _slot
+        \(SafariBridge.closeObservation)
         end tell
         """
 

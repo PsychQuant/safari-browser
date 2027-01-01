@@ -412,7 +412,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
             .replacingOccurrences(of: "do JavaScript \"document.visibilityState\" in x", with: state)
             .replacingOccurrences(of: "do JavaScript \"code\" in x", with: reply).replacingOccurrences(of: "text of x", with: reply)
         var error: NSDictionary?
-        let answer = NSAppleScript(source: source)!.executeAndReturnError(&error)
+        let answer = NSAppleScript(source: source)!.runOfflineFixture(&error)
         XCTAssertNil(error, "\(error ?? [:])\n\(source)")
         return answer.stringValue
     }
@@ -604,7 +604,7 @@ final class PageVisibilityTests: XCTestCase, @unchecked Sendable {
                 + "on tick()\nset _t to item 1 of _clock\nset _clock to rest of _clock\nreturn _t\nend tick\n"
                 + lines.joined(separator: "\n").replacingOccurrences(of: "current date", with: "my tick()")
             var error: NSDictionary?
-            XCTAssertEqual(NSAppleScript(source: source)!.executeAndReturnError(&error).stringValue, asked, "\(clock) \(error ?? [:])\n\(source)")
+            XCTAssertEqual(NSAppleScript(source: source)!.runOfflineFixture(&error).stringValue, asked, "\(clock) \(error ?? [:])\n\(source)")
         }
     }
 

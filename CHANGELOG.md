@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`close` looks at which tab is gone** (#595): another tab that closed at the same moment counted as the one, and so did an answer of Safari that was cut off.
 - **The Caps Lock indicator of macOS is no dialog** (#604): with Caps Lock on and the cursor in the address field, `dialog list` reported a dialog without a text, and `dialog dismiss` found one too many. A window in a Space that is not shown now cannot be read, and the messages say so (#568).
 - **A tab that shows a PDF no longer hides whether there is a dialog** (#345): commands warned that they could not look, and `dialog list` and `documents` said that the inspection is incomplete. The document is left out now, as a page is.
 - **`dialog list --window-id W` finds the question whether to leave a page** (#600): Safari shows it as a window of its own, and window W cannot be read while it is open. The command, and `dialog dismiss`, name that window by its id now and give the command that reads it, also when a preferred profile applies. After the answer, `dialog dismiss` says that its window is gone.

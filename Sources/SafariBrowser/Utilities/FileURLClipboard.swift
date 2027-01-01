@@ -1,6 +1,19 @@
 import AppKit
 import Darwin
 
+/// The private boards used in tests and the live AppKit board share the same lease implementation.
+@MainActor
+protocol UploadPasteboard: AnyObject {
+    var name: NSPasteboard.Name { get }
+    var changeCount: Int { get }
+    var pasteboardItems: [NSPasteboardItem]? { get }
+    var types: [NSPasteboard.PasteboardType]? { get }
+    @discardableResult func clearContents() -> Int
+    func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool
+}
+
+extension NSPasteboard: UploadPasteboard {}
+
 /// A bounded, explicitly restored file URL pasteboard lease.
 /// NSPasteboard has no cross-process compare-and-swap: another writer can race
 /// the final ownership check and write. Forced termination also prevents cleanup.
@@ -46,7 +59,7 @@ final class FileURLClipboard {
         var writeFileURL: (URL) -> Bool
         var writeItems: ([NSPasteboardItem]) -> Bool
 
-        init(pasteboard: NSPasteboard) throws {
+        @MainActor init(pasteboard: any UploadPasteboard) throws {
             boardIdentity = pasteboard.name.rawValue
             lockDirectory = try FileURLClipboard.lockDirectory(for: pasteboard.name)
             changeCount = { pasteboard.changeCount }
@@ -108,9 +121,9 @@ final class FileURLClipboard {
         func release() { exclusivity.release() }
     }
 
-    static func reserve(_ pasteboard: NSPasteboard) throws -> Turn { try Turn(operations: Operations(pasteboard: pasteboard)) }
+    static func reserve(_ pasteboard: any UploadPasteboard) throws -> Turn { try Turn(operations: Operations(pasteboard: pasteboard)) }
 
-    convenience init(fileURL: URL, pasteboard: NSPasteboard = .general,
+    convenience init(fileURL: URL, pasteboard: any UploadPasteboard = NSPasteboard.general,
                      maximumBytes: Int = 64 * 1024 * 1024) throws {
         try self.init(fileURL: fileURL, operations: Operations(pasteboard: pasteboard), maximumBytes: maximumBytes)
     }

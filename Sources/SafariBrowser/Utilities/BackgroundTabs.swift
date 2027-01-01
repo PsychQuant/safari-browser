@@ -86,13 +86,14 @@ enum BackgroundTabs {
         }
     }
 
-    /// This tab can still close (#595), so where the noted tabs from it on will be is not known; without a place that is so for
-    /// all of them. A command without a target then changes nothing until a tab is named.
-    static func unsure(_ place: SafariBridge.TabPlace?) {
+    /// This tab can still close (#595), so where the noted tabs from it on will be is not known; without a tab that is so for
+    /// the whole window, or all windows if even the id is unknown. A command without a target then changes nothing until a tab is named.
+    static func unsure(_ place: SafariBridge.TabPlace?, windowID: Int? = nil) {
         guard !entries().isEmpty else { return }
         _ = change { all in
             all.map { entry in
-                if let place, entry.window != place.window || (entry.tab ?? 0) < place.tab { return entry }
+                if let id = place?.window ?? windowID, entry.window != id { return entry }
+                if let place, (entry.tab ?? 0) < place.tab { return entry }
                 return Entry(window: entry.window, tab: nil, time: entry.time, past: entry.past)
             }
         }

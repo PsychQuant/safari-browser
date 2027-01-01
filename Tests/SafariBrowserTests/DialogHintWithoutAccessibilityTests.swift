@@ -228,6 +228,10 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
     /// Windows of a dialog each, and one whose reads use all the time they are given.
     private struct Desktop: DialogProbeProvider {
         var windows: [Int], withDialog: Set<Int>, stuck: Int?
+        let clock = DialogTreeScannerTests.ReadClock()
+        func probe(worker: BoundedAXWorker = BoundedAXWorker()) -> GlobalDialogProbe {
+            GlobalDialogProbe(worker: worker, sharedScanNow: { self.clock.now() }) { self }
+        }
         /// Windows that report the id of another one.
         var sameIDAs: [Int: Int] = [:]
         /// The window whose list of children takes this many seconds, and is not read in less.
@@ -244,13 +248,13 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
         func role(_ node: Int, timeout: Float) throws -> String {
             if node == -9999 { throw DialogProbeReadError.unavailable }
             if node == Self.group { return "AXGroup" }
-            if node == stuck { Thread.sleep(forTimeInterval: Double(timeout)); throw DialogProbeReadError.unavailable }
+            if node == stuck { clock.advance(Double(timeout)); throw DialogProbeReadError.unavailable }
             return node < 0 ? "AXSheet" : "AXWindow"
         }
         func subrole(_ node: Int, timeout: Float) throws -> String? { nil }
         func children(_ node: Int, timeout: Float) throws -> [Int] {
             if let slow, slow.window == node {
-                Thread.sleep(forTimeInterval: min(slow.seconds, Double(timeout)))
+                clock.advance(min(slow.seconds, Double(timeout)))
                 if Double(timeout) < slow.seconds { throw DialogProbeReadError.unavailable }
             }
             if let fades, fades.window == node {
@@ -278,7 +282,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             // The look asks the request for the switch of the probe, and the shell of the tests can have it set.
             return DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
                 GUISession.$live.withValue(GUISession { ["CGSSessionScreenIsLocked": false] }) {
-                    GlobalDialogProbe.$shared.withValue(GlobalDialogProbe(worker: worker) { desktop }) {
+                    GlobalDialogProbe.$shared.withValue(desktop.probe(worker: worker)) {
                         BlockingDialogGate(environment: [:]).otherWindowLine(than: .id(71), after: .clear)
                     }
                 }
@@ -312,7 +316,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             var ids = Array(1...19); ids.insert(202, at: place)
             for (seconds, complete) in [(0.2, true), (60, false)] {
                 let desktop = Desktop(windows: ids, withDialog: [202, 7], stuck: nil, slow: (202, seconds))
-                let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs()
+                let seen = desktop.probe().lookForDialogs()
                 XCTAssertEqual(seen.windowIDsWithDialog.sorted(), complete ? [7, 202] : [7], "\(place) \(seconds)")
                 XCTAssertEqual(!seen.isIncomplete, complete, "\(place) \(seconds)")
                 let said = BlockingDialogWarning.otherWindowLine(windowKey: .id(71), observation: seen)
@@ -322,7 +326,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             for order in [[303, 202], [202, 303]] {
                 var many = Array(1...18); many.insert(order[0], at: place == 0 ? 0 : 18); many.append(order[1])
                 let desktop = Desktop(windows: many, withDialog: [202], stuck: 303, slow: (202, 0.2))
-                XCTAssertEqual(GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs().windowIDsWithDialog, [202], "\(order) \(place)")
+                XCTAssertEqual(desktop.probe().lookForDialogs().windowIDsWithDialog, [202], "\(order) \(place)")
             }
         }
     }
@@ -331,7 +335,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
     // spectra-scenario: blocking-dialog-probe / A dialog in another window / a dialog that two windows list
     func testADialogThatTwoWindowsListCountsOnce() {
         let desktop = Desktop(windows: [71, 202], withDialog: [], stuck: nil, shared: ([71, 202], -5))
-        let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs()
+        let seen = desktop.probe().lookForDialogs()
         XCTAssertEqual(seen.windowIDsWithDialog, [71])
         XCTAssertTrue(seen.isIncomplete)
         let plain = Desktop(windows: [71, 202], withDialog: [], stuck: nil, shared: ([71, 202], Desktop.group))
@@ -345,7 +349,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
     func testTwoWindowsWithOneIdAreNotAllWindows() {
         for (same, incomplete) in [([72: 71], true), ([:], false)] {
             let desktop = Desktop(windows: [71, 72], withDialog: [], stuck: nil, sameIDAs: same)
-            XCTAssertEqual(GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs().isIncomplete, incomplete)
+            XCTAssertEqual(desktop.probe().lookForDialogs().isIncomplete, incomplete)
         }
     }
 
@@ -421,7 +425,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
             let desktop = Desktop(windows: [71], withDialog: [], stuck: nil), start = DispatchTime.now(), end = OSAllocatedUnfairLock(initialState: start)
             let ended = expectation(description: "the look ended")
             DispatchQueue.global().async {
-                let seen = GlobalDialogProbe(worker: worker) { desktop }.lookForDialogs()
+                let seen = desktop.probe(worker: worker).lookForDialogs()
                 end.withLock { $0 = DispatchTime.now() }
                 XCTAssertTrue(seen.isIncomplete)
                 XCTAssertFalse(worker.isQuiescent, "the check before it still runs")
@@ -473,7 +477,7 @@ final class DialogHintWithoutAccessibilityTests: XCTestCase, @unchecked Sendable
     func testADialogThatWasSeenStaysWhenItsWindowStopsAnswering() {
         let looks = Counter()
         let desktop = Desktop(windows: [71, 202], withDialog: [], stuck: nil, fades: (202, looks))
-        let seen = GlobalDialogProbe(worker: BoundedAXWorker()) { desktop }.lookForDialogs()
+        let seen = desktop.probe().lookForDialogs()
         XCTAssertEqual(looks.count, 2, "looked at twice")
         XCTAssertEqual(seen.windowIDsWithDialog, [202])
         let said = BlockingDialogWarning.otherWindowLine(windowKey: .id(71), observation: seen)

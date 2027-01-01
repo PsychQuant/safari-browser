@@ -61,6 +61,8 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
     var anchorDoesNotAnswer = false
     /// A dialog in the window: Safari takes a close and does not carry it out (#595).
     var keepsTabs = false
+    var closeReply: String?
+    var closeError: (any Error)?
     /// What a `do JavaScript` returns.
     var javaScriptResult = "OK"
     /// Where each `do JavaScript` ran: the window's id and the tab.
@@ -219,6 +221,8 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
         /// Inside `considering case … end considering`.
         var consideringCase = false
         var result = "OK"
+        var closeWindow: Int?, closeSlot: Int?
+        var before: [String] = []
 
         /// The window a statement names: `_w` when the script bound one, else the reference in the text.
         func window(in text: String) throws -> Int? {
@@ -236,7 +240,9 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 guard let index = try windowIndex(in: text) else { return false }
                 return order[index].tabs.isEmpty
             }
-            if text == "(count of tabs of window id _own) < _before" { return !keepsTabs }
+            if text == "_own is missing value" { return false }
+            if text.hasSuffix(" is not _own"), let index = closeWindow { return try window(in: text) != index }
+            if text.hasSuffix(" is not _slot"), let index = closeWindow { return order[index].current != closeSlot }
             if text.hasPrefix("(count of tabs of "), let limit = Self.int(after: ") < ", in: text) {
                 guard let index = try window(in: String(text[..<text.range(of: ") < ")!.lowerBound]) + ")") else { return false }
                 return order[index].tabs.count < limit
@@ -269,7 +275,6 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 if text.contains("does not start with") { return !url.hasPrefix(wanted) }
                 throw Failure(message: "a URL check this fake does not know: \(text)")
             }
-            if ["_n is -1728 or _n is -1719", "_n is -1712"].contains(text) { return false } // no question of this fake fails
             if text.hasSuffix(" is missing value") { return false } // this Safari gives every window an id and a name
             // AppleScript would do one or the other; a fake that passes over the condition hides what it is for (#395).
             throw Failure(message: "a condition this fake does not know: \(text)")
@@ -304,9 +309,16 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 variables[name] = order[bound.window].tabs[bound.tab - 1]
                 return
             }
-            if line == "return _place & \",open\"" {
-                let index = order.firstIndex { script.contains("window id \($0.id)") } ?? 0
-                result = "\(order[index].id),\(bound?.tab ?? order[index].current),open"
+            if line.hasPrefix("set _own to ") {
+                closeWindow = try Int(line.dropFirst("set _own to ".count)).flatMap { id in order.firstIndex { $0.id == id } } ?? window(in: line)
+                return
+            }
+            if line.hasPrefix("set _urls to URL of every tab of "), let index = closeWindow {
+                before = order[index].tabs
+                return
+            }
+            if line.hasPrefix("set _slot to "), let index = closeWindow {
+                closeSlot = Self.int(after: "set _slot to ", in: line) ?? order[index].current
                 return
             }
             if line == "close _t" {
@@ -380,6 +392,16 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
                 }
                 return javaScriptResult
             }
+            // WindowLevelCloseTests runs the actual observation loop with local AppleScript handlers.
+            // Here the rule of that loop is applied to what the close did.
+            if line == "repeat 20 times", let index = closeWindow, let slot = closeSlot {
+                if let closeError { throw closeError }
+                if let closeReply { return closeReply }
+                guard before.indices.contains(slot - 1) else { throw Failure(message: "no close target") }
+                let mine = before[slot - 1], after = order[index].tabs
+                let verified = after.count < before.count && after.filter { $0 == mine }.count < before.filter { $0 == mine }.count
+                return "\(order[index].id),\(slot)," + (verified ? "closed" : "open")
+            }
             if line.hasPrefix("if "), line.hasSuffix(" then") {
                 let holds = try condition(String(line.dropFirst(3).dropLast(5)))
                 if !holds { skipping = true }
@@ -387,7 +409,6 @@ final class WindowLevelFakeSafari: @unchecked Sendable {
             }
             if line.hasPrefix("if "), let then = line.range(of: " then ") {
                 if try condition(String(line[line.index(line.startIndex, offsetBy: 3)..<then.lowerBound])) {
-                    if line.hasSuffix(" then return _place") { return result }
                     try execute(String(line[then.upperBound...]))
                 }
                 continue

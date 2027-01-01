@@ -141,12 +141,12 @@ extension NativeUploadWorkerTests {
         return (current application's SBNativeUploadBridge's selectionForWindow:8128) as text
         """))
         var error: NSDictionary?
-        let result = script.executeAndReturnError(&error)
+        let result = script.runOfflineFixture(&error)
         XCTAssertNil(error)
         XCTAssertEqual(result.stringValue, "OWNER_CHANGED")
         var expired = request(); expired.deadlineUptime = 0
         let bound = NativeUploadWorkerContext.$request.withValue(expired) {
-            script.executeAndReturnError(&error).stringValue
+            script.runOfflineFixture(&error).stringValue
         }
         XCTAssertNil(error)
         XCTAssertEqual(bound, "DEADLINE", "Objective-C dispatch must retain the TaskLocal request")
@@ -195,9 +195,9 @@ extension NativeUploadWorkerTests {
         for (call, answer, isTimed) in [("lookAt:\"front\"", "UNKNOWN", true), ("pressButton:\"Open\" readAt:1.5", "REFUSED", true), ("lookAfterwardsAt:\"anything\"", "UNKNOWN", false)] {
             let script = try XCTUnwrap(NSAppleScript(source: "use framework \"Foundation\"\nreturn (current application's SBNativeUploadBridge's \(call)) as text"))
             var error: NSDictionary?, expired = request(); expired.deadlineUptime = 0
-            XCTAssertEqual(script.executeAndReturnError(&error).stringValue, answer, call); XCTAssertNil(error)
+            XCTAssertEqual(script.runOfflineFixture(&error).stringValue, answer, call); XCTAssertNil(error)
             guard isTimed else { continue }
-            let late = NativeUploadWorkerContext.$request.withValue(expired) { script.executeAndReturnError(&error).stringValue }
+            let late = NativeUploadWorkerContext.$request.withValue(expired) { script.runOfflineFixture(&error).stringValue }
             XCTAssertEqual(late, answer, call); XCTAssertNil(error)
         }
     }
@@ -329,10 +329,10 @@ extension NativeUploadWorkerTests {
         return (current application's SBNativeUploadBridge's targetMatchesWindow:8128 urlString:"https://fixture.invalid/upload") as boolean
         """))
         var error: NSDictionary?
-        XCTAssertFalse(script.executeAndReturnError(&error).booleanValue)
+        XCTAssertFalse(script.runOfflineFixture(&error).booleanValue)
         XCTAssertNil(error)
         var expired = try constrainedRequest(); expired.deadlineUptime = 0
-        let result = NativeUploadWorkerContext.$request.withValue(expired) { script.executeAndReturnError(&error) }
+        let result = NativeUploadWorkerContext.$request.withValue(expired) { script.runOfflineFixture(&error) }
         XCTAssertFalse(result.booleanValue)
         XCTAssertNil(error)
     }
