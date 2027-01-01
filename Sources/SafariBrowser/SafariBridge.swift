@@ -5859,8 +5859,23 @@ enum SafariBridge {
             )
         }
 
-        return String(data: outputData, encoding: .utf8)?
-            .replacingOccurrences(of: "\\n$", with: "", options: .regularExpression) ?? ""
+        return decodedProcessOutput(outputData)
+    }
+
+    static func decodedProcessOutput(_ outputData: Data) -> String {
+        // ICU's \n$ also matches just before a final line terminator. Two
+        // trailing LFs therefore both disappear. Keep ICU for unusual endings
+        // (including LF before CRLF) and decode the common prefix directly.
+        if outputData.last == 10 {
+            let previous = outputData.dropLast().last
+            if previous != 13 {
+                let bytes = outputData.dropLast(previous == 10 ? 2 : 1)
+                return String(data: bytes, encoding: .utf8) ?? ""
+            }
+        }
+        guard let text = String(data: outputData, encoding: .utf8) else { return "" }
+        guard let last = text.unicodeScalars.last, CharacterSet.newlines.contains(last) else { return text }
+        return text.replacingOccurrences(of: "\\n$", with: "", options: .regularExpression)
     }
 
     // MARK: - Accessibility Permission
