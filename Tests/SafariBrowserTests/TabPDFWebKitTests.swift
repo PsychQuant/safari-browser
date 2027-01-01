@@ -586,7 +586,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         objects.append(Data("<< /Type /Pages /Kids [\(kids)] /Count \(count) >>".utf8))
         let content = Data(String(repeating: "q Q\n", count: bytesEach / 4).utf8)
         for i in 0..<count {
-            objects.append(Data("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents \(4 + 2 * i) 0 R >>".utf8))
+            objects.append(Data("<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 200 200] /Contents \(4 + 2 * i) 0 R >>".utf8))
             objects.append(Data("<< /Length \(content.count) >>\nstream\n".utf8) + content + Data("\nendstream".utf8))
         }
         var out = Data("%PDF-1.4\n".utf8)
@@ -609,7 +609,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         try Self.manyPages(200, bytesEach: 100_000).write(to: plain)
         let linearize = Process()
         linearize.executableURL = URL(fileURLWithPath: qpdf!)
-        linearize.arguments = ["--linearize", "--compress-streams=n", "--object-streams=disable", "--warning-exit-0",
+        linearize.arguments = ["--linearize", "--compress-streams=n", "--object-streams=disable",
                                plain.path, root.appendingPathComponent("ranged.pdf").path]
         try linearize.run()
         linearize.waitUntilExit()
