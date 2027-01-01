@@ -1040,3 +1040,21 @@ References are values in the three texts, as in the arguments of a step. An erro
 
 - **WHEN** a script has a step with a `dialog` and the daemon is available
 - **THEN** the script is not sent to the daemon
+
+---
+### Requirement: Reuse validated exec steps
+
+Routing and marker diagnostics SHALL use the already validated steps from the same exec invocation.
+
+#### Scenario: Reuse validated exec steps
+
+- **WHEN** a valid script is considered for daemon dispatch and falls back to local execution
+- **THEN** the same parsed steps drive both decisions and no second parse of the source is needed.
+
+<!-- @trace
+source: idd-653-reuse-parsed-steps
+updated: 2027-01-02
+code:
+  - Tests/SafariBrowserTests/ExecPathParityTests.swift
+  - Sources/SafariBrowser/Commands/ExecCommand.swift
+-->
