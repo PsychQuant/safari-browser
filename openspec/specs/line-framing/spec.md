@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-632-line-feed'. Update Purpose after archive.
+Find frame boundaries in binary input from daemon and MCP transports, including slices whose indices start above zero.
 
 ## Requirements
 
