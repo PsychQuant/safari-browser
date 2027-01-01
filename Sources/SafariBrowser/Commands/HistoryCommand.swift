@@ -68,27 +68,24 @@ struct HistoryCommand: ParsableCommand {
     // MARK: - Formatting
 
     static func formatRow(index: Int, visit: HistoryVisit, timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
+        formatRow(index: index, visit: visit, dates: ListingDates(timeZone: timeZone))
+    }
 
-        let stamp = visit.visitTime.map { formatter.string(from: $0) } ?? "(no date)"
+    private static func formatRow(index: Int, visit: HistoryVisit, dates: ListingDates) -> String {
+        let stamp = dates.text(visit.visitTime)
         let title = LocalDataOutput.sanitizeTextField(visit.title ?? "")
         let suffix = title.isEmpty ? "" : " — \(title)"
         return "[\(index)]  \(stamp)  \(LocalDataOutput.sanitizeTextField(visit.url))\(suffix)"
     }
 
     static func encodeJSON(_ visits: [HistoryVisit]) throws -> Data {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        iso.timeZone = TimeZone.current
+        let dates = ListingDates()
 
         let payload = visits.map { visit -> [String: Any] in
             [
                 "url": visit.url,
                 "title": visit.title as Any? ?? NSNull(),
-                "visit_time": visit.visitTime.map { iso.string(from: $0) } as Any? ?? NSNull(),
+                "visit_time": dates.json(visit.visitTime),
                 "visit_count": visit.visitCount as Any? ?? NSNull(),
             ]
         }
@@ -191,12 +188,13 @@ struct HistoryCommand: ParsableCommand {
             throw error
         }
 
+        let dates = ListingDates()
         try LocalDataOutput.emit(
             json: json,
             jsonData: { try HistoryCommand.encodeJSON(results) },
             textRows: results.enumerated().map { index, visit in
                 HistoryCommand.formatRow(
-                    index: index + 1, visit: visit, timeZone: TimeZone.current)
+                    index: index + 1, visit: visit, dates: dates)
             },
             legend: "history: [N]  local-time  url — title  (default limit 50; use --limit)")
     }

@@ -9,23 +9,6 @@ enum PDFCacheFormat {
         let legend: String
     }
 
-    static func timestamp(_ date: Date?, timeZone: TimeZone) -> String {
-        guard let date else { return "(no date)" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        return formatter.string(from: date)
-    }
-
-    static func iso(_ date: Date?) -> Any {
-        guard let date else { return NSNull() }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        formatter.timeZone = TimeZone.current
-        return formatter.string(from: date)
-    }
-
     static func encode(_ payload: Any, emptyAs empty: String = "[]") throws -> Data {
         if let array = payload as? [Any], array.isEmpty { return Data(empty.utf8) }
         return try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
@@ -51,13 +34,14 @@ enum PDFCacheFormat {
          pdf.partition.isEmpty ? "-" : field(PDFCacheURL.redact(pdf.partition).display),
          field(PDFCacheURL.redact(pdf.requestURL).display),
          "\(pdf.size) B",
-         timestamp(pdf.modified, timeZone: timeZone)].joined(separator: "  ")
+         ListingDates(timeZone: timeZone).text(pdf.modified)].joined(separator: "  ")
     }
 
     static func cacheListing(_ pdfs: [WebKitCachedPDF], limit: Int, timeZone: TimeZone) -> Rendered {
-        Rendered(
+        let dates = ListingDates(timeZone: timeZone)
+        return Rendered(
             rows: pdfs.prefix(limit).enumerated().map { index, pdf in
-                "[\(index + 1)]  \(timestamp(pdf.modified, timeZone: timeZone))  \(field(keyPrefix(pdf.key)))  "
+                "[\(index + 1)]  \(dates.text(pdf.modified))  \(field(keyPrefix(pdf.key)))  "
                     + "\(pdf.partition.isEmpty ? "-" : field(PDFCacheURL.redact(pdf.partition).display))  "
                     + "\(field(PDFCacheURL.redact(pdf.requestURL).display))  \(pdf.size) B"
             },
@@ -66,7 +50,8 @@ enum PDFCacheFormat {
     }
 
     static func cacheListingJSON(_ pdfs: [WebKitCachedPDF], limit: Int) throws -> Data {
-        try encode(pdfs.prefix(limit).map { pdf -> [String: Any] in
+        let dates = ListingDates()
+        return try encode(pdfs.prefix(limit).map { pdf -> [String: Any] in
             let redacted = PDFCacheURL.redact(pdf.requestURL)
             return [
                 "key": pdf.key,
@@ -74,7 +59,7 @@ enum PDFCacheFormat {
                 "url": redacted.display,
                 "has_query": redacted.hadQuery,
                 "size": pdf.size,
-                "modified": iso(pdf.modified),
+                "modified": dates.json(pdf.modified),
             ]
         })
     }
@@ -82,21 +67,23 @@ enum PDFCacheFormat {
     // MARK: - WebKitPDFs
 
     static func candidateLine(_ pdf: TemporaryPDF, timeZone: TimeZone = .current) -> String {
-        "\(field(pdf.folder))/\(field(pdf.name))  \(pdf.size) B  \(timestamp(pdf.date, timeZone: timeZone))"
+        "\(field(pdf.folder))/\(field(pdf.name))  \(pdf.size) B  \(ListingDates(timeZone: timeZone).text(pdf.date))"
     }
 
     static func temporaryListing(_ pdfs: [TemporaryPDF], limit: Int, timeZone: TimeZone) -> Rendered {
-        Rendered(
+        let dates = ListingDates(timeZone: timeZone)
+        return Rendered(
             rows: pdfs.prefix(limit).enumerated().map { index, pdf in
-                "[\(index + 1)]  \(timestamp(pdf.date, timeZone: timeZone))  \(field(pdf.name))  \(field(pdf.folder))  \(pdf.size) B"
+                "[\(index + 1)]  \(dates.text(pdf.date))  \(field(pdf.name))  \(field(pdf.folder))  \(pdf.size) B"
             },
             legend: "pdf-cache (webkit-pdfs): [N]  local-time  file  folder  size  "
                 + "(default limit 50; use --limit; \(rowIsNot(.webkitPDFs)); `pdf-cache get <path> --source webkit-pdfs --file <name>`, or <folder>/<name> when several folders hold that name, is for a file a person has identified)")
     }
 
     static func temporaryListingJSON(_ pdfs: [TemporaryPDF], limit: Int) throws -> Data {
-        try encode(pdfs.prefix(limit).map { pdf -> [String: Any] in
-            ["file": pdf.name, "folder": pdf.folder, "size": pdf.size, "modified": iso(pdf.date)]
+        let dates = ListingDates()
+        return try encode(pdfs.prefix(limit).map { pdf -> [String: Any] in
+            ["file": pdf.name, "folder": pdf.folder, "size": pdf.size, "modified": dates.json(pdf.date)]
         })
     }
 
