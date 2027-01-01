@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-636-bookmark-filter'. Update Purpose after archive.
+Select bookmarks by folder and search text while preserving the original order, spelling and duplicate entries.
 
 ## Requirements
 
