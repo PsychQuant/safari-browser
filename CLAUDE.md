@@ -502,7 +502,7 @@ V1 wires marker 到 `ClickCommand` 作為 reference integration。其他 30+ com
 ## Cached PDFs (`pdf-cache`, #210)
 
 `pdf-cache list` / `pdf-cache get <path>` read the PDFs that Safari's WebKit network cache already
-holds (`~/Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/WebKitCache/Version 17/`; Safari on macOS 27.3 writes `Version 18`, which is not read, #375 — use `save-pdf` for a tab showing the PDF).
+holds (`~/Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/WebKitCache/Version 18/`, written by Safari on macOS 27.3 and 27.4, or `Version 17`; the newer one is read, and a version that nobody checked stops the command, #375, #245).
 The reason it exists: a page-level or script-level request to a publisher can be judged automated
 traffic, and a copy Safari already has cannot. **Nothing here may send a request or drive Safari** —
 `Tests/SafariBrowserTests/PDFCacheTests.swift` pins that structurally (the implementation files name no
@@ -552,7 +552,7 @@ used when a tab flag is given: it reads the target tab's URL and, in the same sc
   and is judged a PDF by its first five bytes; a record with a range holds part of a resource and is
   never listed. Any departure (other `Version N`, no `Records`, PDF bodies whose records all fail to
   parse) is an error that names what was seen — never an empty result. Small bodies stored inside the
-  record (no `-blob`) are not covered; the eviction rules and private-browsing behaviour are unverified.
+  record (no `-blob`) are not covered; a PDF in a private window is not cached (#245); the eviction rules are unverified.
 - **Copy**: `PDFCacheOutput.copyVerified` — the destination folder is opened **once** and everything
   after names entries relative to that fd (`fstatat`/`openat`/`renameatx_np`/`unlinkat`); source opened
   read-only; exclusive `0600` temp file (fixed-length name); `%PDF-` check on the first chunk;

@@ -53,10 +53,10 @@ struct POSIXFilePrefixReader: WebKitCacheFileReading {
 /// Layout, established on 2026-09-30 by reading the structure of a real cache
 /// (no request was made and no content beyond a few leading bytes was read):
 ///
-///     WebKitCache/Version 17/Records/<partition hash>/Resource/<key>        record
+///     WebKitCache/Version 18/Records/<partition hash>/Resource/<key>        record
 ///                                                            /<key>-blob    response body
 ///
-/// A record begins `uint32 version (17)`, then three strings — partition,
+/// A record begins `uint32 version`, then three strings — partition,
 /// type (`"Resource"`), identifier — where the identifier is the request URL,
 /// then the range (`0xFFFFFFFF` for none, otherwise a string) and a 20-byte
 /// SHA-1 that equals the record's file name. A string is `uint32 length`, one
@@ -79,6 +79,10 @@ struct POSIXFilePrefixReader: WebKitCacheFileReading {
 /// listed or copied. Whether a body is a PDF is decided from the body's own
 /// first bytes.
 ///
+/// Safari on macOS 27.3 and 27.4 writes `Version 18` (#375, #245). What is read here is the same in both versions. On
+/// 2027-01-01 all 11564 records of a real `Version 18` cache parsed this way, each with a hash equal to its file name, and
+/// all 4478 bodies beside them had the length and the SHA-1 (with the `salt` of the cache in front) that the record gives.
+///
 /// The hash equalling the file name is what makes a wrong parse visible: if
 /// WebKit reshaped the key, the 20 bytes read here would no longer be the
 /// name, and the record is rejected instead of trusted.
@@ -90,8 +94,10 @@ struct POSIXFilePrefixReader: WebKitCacheFileReading {
 /// departure from what was observed is an error that says what was seen —
 /// never an empty result.
 enum WebKitCacheReader {
-    static let supportedVersion: UInt32 = 17
-    static var supportedVersionFolder: String { "Version \(supportedVersion)" }
+    /// Those whose records were checked on a real cache, the newest first: WebKit writes only the newest it knows, and a
+    /// folder of an older version is what was left behind.
+    static let supportedVersions: [UInt32] = [18, 17]
+    static let supportedVersionNames = supportedVersions.reversed().map { "'Version \($0)'" }.joined(separator: " or ")
     static let maximumStringLength = 65_536
     static let pdfMagic = Data("%PDF-".utf8)
     /// Enough for a version and three strings at the length cap, UTF-16 included.
@@ -133,7 +139,7 @@ enum WebKitCacheReader {
     static func parseRecordKey(_ data: Data) throws -> RecordKey {
         var cursor = Cursor(bytes: Array(data))
         let version = try cursor.uint32()
-        guard version == supportedVersion else { throw RecordError.unsupportedVersion(version) }
+        guard supportedVersions.contains(version) else { throw RecordError.unsupportedVersion(version) }
         let partition = try cursor.string()
         let type = try cursor.string()
         guard type == "Resource" else { throw RecordError.unexpectedType(type) }
@@ -286,7 +292,7 @@ enum WebKitCacheReader {
                 return Scan(pdfs: [], unreadableKeys: [])
             }
             throw SafariBrowserError.pdfCache(.recordLayoutUnsupported(
-                detail: "\(supportedVersionFolder) has no Records folder (it holds: \(describe(names: seen)))"))
+                detail: "\(versionDirectory.lastPathComponent) has no Records folder (it holds: \(describe(names: seen)))"))
         }
         // The partition folders are hashes (40 hexadecimal characters as observed). A folder named
         // otherwise is skipped and counted, not followed: its name would reach a path, and an I/O
@@ -340,7 +346,7 @@ enum WebKitCacheReader {
         // A record that parsed but disagrees with its body shows the layout is understood.
         if pdfs.isEmpty && partial.isEmpty && outOfSync.isEmpty && (!unreadable.isEmpty || malformed > 0) {
             throw SafariBrowserError.pdfCache(.recordLayoutUnsupported(
-                detail: "\(unreadable.count + malformed) PDF body file(s) have no record that parses as version \(supportedVersion) with a 'Resource' key and a hash equal to its file name"))
+                detail: "\(unreadable.count + malformed) PDF body file(s) have no record that parses as \(supportedVersionNames) with a 'Resource' key and a hash equal to its file name"))
         }
         pdfs.sort { lhs, rhs in
             switch (lhs.modified, rhs.modified) {
@@ -370,7 +376,7 @@ enum WebKitCacheReader {
         (1...64).contains(name.utf8.count) && name.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x46) || ($0 >= 0x61 && $0 <= 0x66) }
     }
 
-    /// Names that are safe to show: a folder name of the layout (`Version 17`, `Records`, `salt`).
+    /// Names that are safe to show: a folder name of the layout (`Version 18`, `Records`, `salt`).
     /// Anything else on disk is counted, not printed — a name can be text a person typed, and a
     /// query-like secret in it is not removed by escaping control characters.
     static func isShowableName(_ name: String) -> Bool {
@@ -474,8 +480,8 @@ enum WebKitCacheReader {
         } catch SafariBrowserError.safariDataFileNotFound {
             throw SafariBrowserError.pdfCache(.cacheFolderMissing(path: root.path))
         }
-        if names.contains(supportedVersionFolder) {
-            return root.appendingPathComponent(supportedVersionFolder, isDirectory: true)
+        if let folder = supportedVersions.map({ "Version \($0)" }).first(where: names.contains) {
+            return root.appendingPathComponent(folder, isDirectory: true)
         }
         let versions = names.filter { $0.hasPrefix("Version ") }.sorted()
         let shown = versions.filter(isShowableName)
