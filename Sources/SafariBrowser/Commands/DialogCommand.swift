@@ -17,7 +17,7 @@ import Foundation
 struct DialogCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "dialog",
-        abstract: "Inspect or dismiss a blocking Safari dialog (alert / confirm / file picker)",
+        abstract: "Inspect or dismiss a blocking Safari dialog (alert / confirm / file picker), or save the page of the panel that prints as a PDF",
         subcommands: [DialogListCommand.self, DialogDismissCommand.self, DialogSavePDFCommand.self],
         defaultSubcommand: DialogListCommand.self
     )

@@ -9,7 +9,8 @@ struct DialogSavePDFCommand: AsyncParsableCommand {
         abstract: "Save the page that is being printed as a PDF, through the panel that prints, and print nothing",
         discussion: """
             For a page that opens the panel that prints by itself. It uses the "PDF" menu of the panel, which closes the panel \
-            when the file is saved. When a step does not work, the panel is left as it was.
+            when the file is saved. When a step does not work, the panel is put back as it was, or the error says what may be open \
+            still. A command that is stopped with Control-C can leave the menu or the panel open.
 
             Safari's panel first saves the file under a name of its own, such as safari-browser-3F2504E0.pdf, in the folder \
             that was used last in Safari; the command moves it from there to <path>. If that folder is synced to a cloud \
@@ -38,17 +39,24 @@ struct DialogSavePDFCommand: AsyncParsableCommand {
 
     func run() async throws {
         try PDFCacheOutput.refuseExistingDestination(path, force: force)
-        let scope = try await self.scope.resolve()
-        let (dialog, windowID) = try SafariBridge.observeBlockingDialogs(windowIDs: scope?.windowIDs).oneDialog(scope: scope, flag: "dialog save-pdf") {
+        let name = "safari-browser-\(UUID().uuidString)", scope = try await self.scope.resolve()
+        let windowID = try Self.window(in: scope, of: SafariBridge.observeBlockingDialogs(windowIDs: scope?.windowIDs)) {
             SafariBridge.observeBlockingDialogs(sharingTime: true)
         }
-        guard dialog.panel == .print else { throw PrintPanelFailure.notPrinting }
-        let name = "safari-browser-\(UUID().uuidString)", watch = try SavedFileWatch(named: name + ".pdf")
+        let watch = try SavedFileWatch(named: name + ".pdf")
         defer { watch.stop() }
         let result = try await PrintPanelPDF(windowID: windowID, name: name, controls: PrintPanelAXControls.init).save(to: path, force: force, watch: watch)
         if json { print(String(decoding: try Self.json(result, windowID: windowID), as: UTF8.self)) } else {
             print("\(LocalDataOutput.sanitizeTextField(result.path))  \(result.size) B  \(result.pages) page(s)  from the panel that prints in Safari window id \(windowID)")
         }
+    }
+
+    /// The window with the panel that prints. A panel that saves can be one that is open over it: which one it is, is said by
+    /// `PrintPanelPDF`, which looks at the window before it presses anything.
+    static func window(in scope: DialogScope?, of observation: WindowDialogObservation, lookEverywhere: () -> WindowDialogObservation) throws -> Int {
+        let (dialog, windowID) = try observation.oneDialog(scope: scope, flag: "dialog save-pdf", lookEverywhere: lookEverywhere)
+        guard dialog.panel == .print || dialog.panel == .save else { throw PrintPanelFailure.notPrinting }
+        return windowID
     }
 
     static func json(_ result: PDFCacheOutput.Result, windowID: Int) throws -> Data {

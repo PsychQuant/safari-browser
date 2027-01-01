@@ -311,9 +311,9 @@ final class NativePanelTests: XCTestCase {
         var two = both; two.nodes[50]!.children.append(60); two.nodes[60] = Node(role: "AXSheet")
         var unread = both; unread.unreadableNodes = [10]
         for provider in [two, unread] { XCTAssertTrue(observe(provider).isIncomplete || observe(provider).seenDialogs.count > 1) }
-        // Over any other dialog a second one is a decision of its own, as before.
-        var other = both; other.nodes[50]!.identifier = nil
-        XCTAssertEqual(observe(other).seenDialogs.count, 2)
+        // Over any other dialog, and any other sheet over the panel that prints, is a decision of its own, as before.
+        var other = both, alert = both; other.nodes[50]!.identifier = nil; alert.nodes[10]!.identifier = nil
+        for provider in [other, alert] { XCTAssertEqual(observe(provider).seenDialogs.count, 2); guard case .one = observe(provider).scanResult else { continue }; XCTFail("one of two") }
     }
 
     // spectra-scenario: global-dialog-inspection / A button of a panel that does something / what the listing says

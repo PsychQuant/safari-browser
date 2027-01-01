@@ -327,10 +327,10 @@ struct DialogTreeScanner<P: DialogProbeProvider> {
             panel = try reads.provider.identifier(element, timeout: brief()).flatMap(NativePanel.init(rawValue:))
             hasLists = panel?.hasLists == true
         } catch { complete = false }
-        // The panel that saves a PDF is a sheet of the one that prints, which takes no answer until it is gone (#302). One that
-        // cannot be read, or two, are left to what is said of any dialog in another.
-        if panel == .print, let over = try? reads.children(element, timeout: brief()).filter({ try reads.role($0, timeout: brief()) == "AXSheet" }),
-           over.count == 1, !visited.contains(over[0]) {
+        // The panel that saves a PDF is a sheet of the one that prints, which takes no answer until it is gone (#302). Any other
+        // sheet of it, one that cannot be read, or two, are left to what is said of a dialog in another.
+        if panel == .print, let over = try? reads.children(element, timeout: remaining(deadline)).filter({ try reads.role($0, timeout: remaining(deadline)) == "AXSheet" }),
+           over.count == 1, (try? reads.provider.identifier(over[0], timeout: brief())) == NativePanel.save.rawValue, !visited.contains(over[0]) {
             visited.insert(over[0])
             return details(over[0], isWindow: false, id: id, reads: reads, deadline: deadline, visited: &visited)
         }

@@ -468,9 +468,9 @@ open questions rather than one:
 
 The route #102 originally proposed — an `AXPress` on the print sheet's PDF popup
 to reach "Save as PDF" — belongs to the second question, not the first. On the
-face of it, it would land in the same save panel and remove no keystroke. That is
-a prediction, not a measurement: nobody has enumerated the print sheet's
-accessibility tree either.
+face of it, it would land in the same save panel and remove no keystroke. (That
+was a prediction. Since 2027-01-01 it is known not to hold for the panel that a
+page opens itself; see the measurement of that day below.)
 
 Two further notes on the scripting-definition argument, since it is what makes
 `print` look promising:
@@ -506,7 +506,7 @@ reachable without a keystroke.
 It does not retire `--allow-hid`, and the reason is the one predicted before the
 measurement: pressing it opens a **save panel**, and entering the destination
 there is the step that currently needs keystrokes. The route ends one step short
-of the problem.
+of the problem. (Superseded on 2027-01-01: the destination need not be entered.)
 
 > **A caution earned the hard way.** The measurement that produced the menu
 > listing also sent a print job. `AXShowMenu` opened the menu, the `osascript`
