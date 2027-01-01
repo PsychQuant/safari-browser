@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-626-listing-dates'. Update Purpose after archive.
+Render dates consistently across history, download and PDF listings while keeping each invocation’s time zone and missing-date representation.
 
 ## Requirements
 
