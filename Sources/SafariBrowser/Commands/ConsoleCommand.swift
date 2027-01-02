@@ -44,11 +44,11 @@ struct ConsoleCommand: AsyncParsableCommand {
             try await SafariBridge.carryOut("window.__sbConsole = []", target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
         } else {
             let result = try await SafariBridge.value(
-                of: "(window.__sbConsole || []).join('\\n')",
+                of: PageLog.script(reading: "window.__sbConsole"),
                 target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile
             )
             if !result.isEmpty {
-                print(result)
+                print(PageLog.text(result))
             }
         }
     }

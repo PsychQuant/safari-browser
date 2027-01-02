@@ -60,11 +60,15 @@ struct ScriptSecrets: Sendable {
     /// Whose value is in the words of a step that cannot take one, for its error; "" when none is. A script can have it in its
     /// own words, where nobody would look for a secret (#570). A name can have the value in it as well: whoever shows the error takes the values out of it.
     func whose(_ words: [String], in place: String) -> String {
-        let names = named.filter { parameter in words.contains(where: ScriptSecrets([parameter.value]).isIn) }.keys.sorted()
+        let names = named.filter { parameter in words.contains(where: ScriptSecrets([parameter.value]).isShownIn) }.keys.sorted()
         return names.isEmpty ? "" : ". \(place) contain the value of \(names.map { "`\($0)`" }.joined(separator: " and "))"
     }
 
     func isIn(_ text: String) -> Bool { forms.contains { text.range(of: $0, options: .literal) != nil } }
+
+    /// For the words of a step with the captured values in them. A script can capture a listing, and that shows the control
+    /// characters of a label as escapes (#664).
+    func isShownIn(_ text: String) -> Bool { isIn(text) || forms.contains { text.range(of: TerminalText.visible($0), options: .literal) != nil } }
 
     /// Writes what the process of a step wrote to its stderr.
     func writer(to sink: @escaping @Sendable (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }) -> @Sendable (String) -> Void {
@@ -178,7 +182,7 @@ struct SecretStepDispatcher: StepDispatcher {
 
     func dispatch(cmd: String, args: [String], sharedTargetArgs: [String]) async throws -> String {
         let write = secrets.writer(to: note)
-        guard ([cmd] + args).contains(where: secrets.isIn) else {
+        guard ([cmd] + args).contains(where: secrets.isShownIn) else {
             // Its page can still answer with a secret.
             return try await CommandDispatch.$avoidsDaemon.withValue(!secrets.isEmpty) {
                 try await CommandDispatch.dispatch(cmd: cmd, args: args, sharedTargetArgs: sharedTargetArgs) { try await processes.step($0, $1, write) }

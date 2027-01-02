@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A message of a page is told from the next one in `console` and `errors`** (#667): the further lines of a message are indented by four spaces. Control characters, which could write over the lines above, are shown as `\u{1B}` and the like.
+- **An emoji at the wrong place no longer empties `snapshot`** (#666): long texts are cut, and a cut in the middle of an emoji made the whole listing disappear, with an exit status of 0. The half is shown as `�` now, and the rest is listed.
+- **A page can no longer write a line of the `snapshot` listing** (#664): a label with a line end began a line of its own, which could look like another element. Line ends and other control characters are shown as `\n` and the like now, also with `--page`. With `--json` nothing changes.
 - **`snapshot` lists a page with a link in an SVG** (#663): one such link without a text made the whole listing fail. It is listed with its address now, as the page wrote it; with `--json` too.
 - **`snapshot --page` no longer sets off the `invalid` handlers of a page** (#616): to read whether a field is valid it called `checkValidity()`, which also tells the page. It reads the state now. A text area that is shorter than its `minlength` after typing is reported as invalid, as an input was before.
 - **`find` checks its action before it touches Safari** (#617): an unknown action, or `fill` without a text, went to the page first.

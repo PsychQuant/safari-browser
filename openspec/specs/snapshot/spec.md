@@ -316,3 +316,66 @@ code:
   - Sources/SafariBrowser/Commands/SnapshotCommand.swift
   - Tests/SafariBrowserTests/SnapshotPayloadTests.swift
 -->
+
+---
+### Requirement: One line for each element
+
+The text of a snapshot, with and without `--page`, SHALL have one line for each thing that it lists, whatever the page wrote in it. A line end, another control character, and a character that changes the direction of text SHALL be shown as an escape, such as `\n` or `\u{1B}`. Where the listing folds a run of whitespace into one space, as in the text of an element, a heading or an address, a line end is such a space. Other text SHALL be printed as it is. With `--json` none of these escapes is used: a line end or a control character in a value stays the one that the page wrote.
+
+#### Scenario: A label with a line end
+
+- **WHEN** a label, a value, a message, a title or a name that a page wrote has a line end or an escape sequence
+- **THEN** the listing has no further line for it, and no character in it acts on the terminal
+
+##### Example: a button that looks like two
+
+- **GIVEN** a button of `type="button"` whose `aria-label` is `x`, a line end, and `@e99  button  "Pay"`
+- **WHEN** `snapshot` runs
+- **THEN** it prints the one line `@e1  button  aria-label="x\n@e99  button  "Pay""`
+
+#### Scenario: The text as it is with --json
+
+- **WHEN** the same page is read with `--json`
+- **THEN** the label in the value is the one of the page, with the line end
+
+
+<!-- @trace
+source: idd-667-page-log
+updated: 2027-01-02
+code:
+  - Sources/SafariBrowser/Commands/ErrorsCommand.swift
+  - Tests/SafariBrowserTests/SnapshotLineTests.swift
+  - README.md
+  - Tests/SafariBrowserTests/PageLogTests.swift
+  - Sources/SafariBrowser/Commands/ConsoleCommand.swift
+  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
+  - Sources/SafariBrowser/Utilities/PageLog.swift
+  - Sources/SafariBrowser/Utilities/TerminalText.swift
+  - Tests/SafariBrowserTests/NamedScriptTests.swift
+  - Sources/SafariBrowser/Scripts/ScriptSecrets.swift
+  - CHANGELOG.md
+-->
+
+---
+### Requirement: One broken character does not hide a page
+
+A text that a snapshot takes from a page can have one half of a surrogate pair: the text was cut in the middle of an emoji, or the page wrote it so. Such a half SHALL become U+FFFD, in the text and with `--json`, and everything else SHALL be listed.
+
+#### Scenario: A text is cut in the middle of an emoji
+
+- **WHEN** the value of a field has 39 letters and then an emoji, and the listing takes the first 40 units of it
+- **THEN** the field is listed with the 39 letters and U+FFFD, and the other elements are listed as well
+
+#### Scenario: A whole emoji
+
+- **WHEN** a label has an emoji that is not cut
+- **THEN** it is listed as it is
+
+<!-- @trace
+source: idd-666-whole-characters
+updated: 2027-01-02
+code:
+  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
+  - CHANGELOG.md
+  - Tests/SafariBrowserTests/SnapshotLineTests.swift
+-->
