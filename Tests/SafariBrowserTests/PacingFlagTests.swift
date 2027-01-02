@@ -216,7 +216,9 @@ final class PacingFlagTests: XCTestCase, @unchecked Sendable {
         await DaemonDispatch.registerPhase1Handlers(on: server, cache: PreCompiledScripts.CompileCache())
         try await server.start(socketPath: folder + "/s")
         let fd = try TestUnixSocket.connect(path: folder + "/s")
-        XCTAssertThrowsError(try DaemonDispatch.stepsToRun(#"[{"cmd":"get url"},{"cmd":"get url","pacing":"cauchy"}]"#, maxSteps: 9)) {
+        let steps: [[String: Any]] = [["cmd": "get url"], ["cmd": "get url", "pacing": "cauchy"]]
+        XCTAssertEqual(try DaemonDispatch.checkedSteps { try ScriptInterpreter.parseSteps([steps[0]], maxSteps: 9) }.map(\.cmd), ["get url"])
+        XCTAssertThrowsError(try DaemonDispatch.checkedSteps { try ScriptInterpreter.parseSteps(steps, maxSteps: 9) }) {
             XCTAssertTrue("\($0)".contains("runs as its own command"), "\($0)")
         }
         // Its first step has a false condition and the second is the paced one, so nothing here can reach Safari.

@@ -355,7 +355,7 @@ final class WindowPinRound1Tests: XCTestCase {
                 try await fake.drive {
                     try await ExecCommand.parse(["--window", "2", "--max-steps", maxSteps]).execute(
                         source: source, pacingEnabled: false, daemonOptedIn: true,
-                        viaDaemon: { _, _ in XCTFail("not sent"); return "[]" })
+                        viaDaemon: { _, _ in XCTFail("not sent"); return nil })
                 }
                 XCTFail("\(label): must fail")
             } catch is ScriptParseError {}
@@ -366,7 +366,7 @@ final class WindowPinRound1Tests: XCTestCase {
         try await fake.drive {
             try await ExecCommand.parse(["--window", "2"]).execute(
                 source: ##"[{"cmd":"get url","args":["--url","home"]},{"cmd":"documents"}]"##,
-                pacingEnabled: false, daemonOptedIn: true, viaDaemon: { _, _ in "[]" })
+                pacingEnabled: false, daemonOptedIn: true, viaDaemon: { _, _ in try .init("[]") })
         }
         XCTAssertEqual(fake.scripts, [], fake.transcript)
     }

@@ -477,7 +477,7 @@ final class ExecMoreStepsInProcessTests: XCTestCase, @unchecked Sendable {
             let sent = Sent()
             _ = try await printed {
                 try await ExecCommand.parse([]).execute(source: source, pacingEnabled: pacing, daemonOptedIn: true) { _, steps in
-                    sent.add(steps); return "[]"
+                    sent.add(steps); return try .init("[]")
                 }
             }
             return sent.all

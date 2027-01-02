@@ -66,20 +66,21 @@ final class ScriptWorkTests: XCTestCase {
   func testTypedAndDaemonResultsAgreeOnErrorsAndProfileNotes() throws {
     let steps = try ScriptInterpreter.parseScript(
       source: #"[{"cmd":"get url"},{"cmd":"get url","args":["--profile","Home"]}]"#, maxSteps: 2)
-    PreferredProfile.$setting.withValue(.named(.init(name: "Work", source: .environment))) {
+    try PreferredProfile.$setting.withValue(.named(.init(name: "Work", source: .environment))) {
       for index in [-1, 0, 1, 2] {
         let results: [StepResult] = [
           .skipped(step: 0, reason: "if:false"),
           .error(step: index, code: "documentNotFound", message: "x"),
         ]
-        let rows = StepResult.decodeRows(StepResult.encodeArray(results))
+        let rows = try ExecCommand.DaemonResults(StepResult.encodeArray(results)).rows
         XCTAssertTrue(StepResult.hasError(inRows: rows))
         let typed = PreferredProfile.note(afterResults: results, of: steps)
         XCTAssertEqual(typed, PreferredProfile.note(afterRows: rows, of: steps))
         XCTAssertEqual(typed != nil, index == 0)
       }
-      XCTAssertFalse(StepResult.hasError(inRows: StepResult.decodeRows("not JSON")))
-      XCTAssertNil(PreferredProfile.note(afterRows: StepResult.decodeRows("[null]"), of: steps))
+      let odd = try ExecCommand.DaemonResults("[null]")
+      XCTAssertFalse(StepResult.hasError(inRows: odd.rows))
+      XCTAssertNil(PreferredProfile.note(afterRows: odd.rows, of: steps))
     }
   }
 }

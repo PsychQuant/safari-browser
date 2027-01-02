@@ -490,6 +490,27 @@ final class NamedScriptTests: XCTestCase {
 
     // MARK: Checks
 
+    /// One condition at two steps, and a name that is captured twice: each step takes the value of its moment, in `exec`
+    /// and in a script with a name, whose conditions are read once when it is loaded (#703).
+    // spectra-scenario: script-exec / a value that changes during the run / one condition at two steps
+    func testAConditionIsAnsweredAnewAtEachStep() async throws {
+        let steps = ##"[{"cmd":"get url","var":"v"},{"cmd":"get title","if":"$v equals \"one\""},{"cmd":"get url","var":"v"},{"cmd":"get title","if":"$v equals \"one\""},{"cmd":"js","args":["$v"]}]"##
+        let words = [["get url"], ["get title"], ["get url"], ["js", #""two""#]], statuses = ["ok", "ok", "ok", "skipped", "ok"]
+        let dispatcher = Steps()
+        dispatcher.answers = ["one", "T", "two", "two"]
+        let results = try await ScriptInterpreter(dispatcher: dispatcher).run(source: steps, target: TargetOptions.parse([]))
+        XCTAssertEqual(dispatcher.calls.map { [$0.cmd] + $0.args }, words)
+        XCTAssertEqual(results.map(\.status.rawValue), statuses)
+
+        try write("changes", #"{"steps": \#(steps)}"#, to: project)
+        let machine = Machine()
+        var urls = ["one", "two"]
+        machine.answer = { $0.contains("url") ? urls.removeFirst() : "T" }
+        let output = try await machine.run("changes", [], in: library()).output
+        XCTAssertEqual(machine.steps.map { $0.joined(separator: " ") }, words.map { $0.joined(separator: " ") })
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [[String: Any]])?.map { $0["status"] as? String ?? "" }, statuses)
+    }
+
     private func run(_ step: String, answers: [String], secrets: ScriptSecrets = ScriptSecrets([])) async throws -> (results: [StepResult], calls: [String]) {
         let steps = Steps()
         steps.answers = answers

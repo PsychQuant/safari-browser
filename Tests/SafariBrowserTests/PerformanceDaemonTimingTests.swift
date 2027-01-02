@@ -114,7 +114,7 @@ final class PerformanceDaemonTimingTests: XCTestCase {
         let value = try PerformanceTrace.$context.withValue(.init(collector: collector, parentID: nil)) {
             try ExecCommand.daemonResults(from: payload)
         }
-        XCTAssertEqual(value, "[]")
+        XCTAssertEqual(value.text, "[]")
         XCTAssertEqual(collector.finish(status: .ok)?.spans.count, 0)
     }
 

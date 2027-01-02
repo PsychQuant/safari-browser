@@ -74,7 +74,7 @@ struct ExecCommand: AsyncParsableCommand {
     /// starting a process.
     func execute(
         source: String, pacingEnabled: Bool, daemonOptedIn: Bool,
-        viaDaemon: (ExecCommand, [ScriptStep]) async throws -> String?,
+        viaDaemon: (ExecCommand, [ScriptStep]) async throws -> DaemonResults?,
         note: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) },
         environment: [String: String] = ProcessInfo.processInfo.environment,
         stepDispatcher: any StepDispatcher = Self.stepDispatcher
@@ -93,9 +93,8 @@ struct ExecCommand: AsyncParsableCommand {
         if case .daemon(let parsed) = Self.route(
             steps: steps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn),
            let scoped = PreferredProfile.forDaemon(parsed, of: target), let results = try await viaDaemon(command, scoped) {
-            let rows = StepResult.decodeRows(results)
-            if target.profileFlag == nil, let line = PreferredProfile.note(afterRows: rows, of: parsed) { note(line) }
-            return try Self.finish(results, failed: StepResult.hasError(inRows: rows))
+            if target.profileFlag == nil, let line = PreferredProfile.note(afterRows: results.rows, of: parsed) { note(line) }
+            return try Self.finish(results.text, failed: StepResult.hasError(inRows: results.rows))
         }
 
         // What stays true when the attempt of a step succeeds: the steps do not share it (#563).
@@ -211,8 +210,22 @@ struct ExecCommand: AsyncParsableCommand {
         }
     }
 
+    /// The result array of the daemon: its text, which is printed, and its rows. The text is read once, here (#704).
+    struct DaemonResults {
+        let text: String
+        let rows: [Any]
+
+        init(_ text: String) throws {
+            guard let rows = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [Any] else { throw Self.invalid }
+            self.text = text
+            self.rows = rows
+        }
+
+        static let invalid = DaemonClient.Error.requestOutcomeUnknown("invalid exec results payload")
+    }
+
     /// Send the script to the daemon's `exec.runScript` handler. Returns
-    /// the encoded result-array string on success. Returns nil only when the
+    /// the result array on success. Returns nil only when the
     /// request is known not to have executed and local fallback is safe.
     ///
     /// #355: steps that run in the daemon enumerate windows with the daemon's own code, so the
@@ -227,7 +240,7 @@ struct ExecCommand: AsyncParsableCommand {
                 name: DaemonClient.resolveName(flag: nil), method: "exec.runScript", params: $0,
                 requestId: Int.random(in: 1...Int.max), timeout: 60.0, requiredCapability: $1)
         }
-    ) async throws -> String? {
+    ) async throws -> DaemonResults? {
         // Re-encode steps + target as the envelope the handler expects.
         // Section 7 of tab-ownership-marker v2: forward the resolved
         // markTab mode so the daemon wraps the entire execution in one
@@ -276,14 +289,10 @@ struct ExecCommand: AsyncParsableCommand {
         return envelope
     }
 
-    static func daemonResults(from data: Data) throws -> String {
+    static func daemonResults(from data: Data) throws -> DaemonResults {
         guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let results = dict["results"] as? String,
-              let resultBytes = results.data(using: .utf8),
-              (try? JSONSerialization.jsonObject(with: resultBytes)) is [Any] else {
-            throw DaemonClient.Error.requestOutcomeUnknown("invalid exec results payload")
-        }
-        return results
+              let results = dict["results"] as? String else { throw DaemonResults.invalid }
+        return try DaemonResults(results)
     }
 
     private func readStdinAsString() -> String {

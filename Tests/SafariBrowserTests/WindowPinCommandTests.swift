@@ -214,7 +214,7 @@ final class WindowPinCommandTests: XCTestCase {
                 source: ##"[{"cmd":"get url"},{"cmd":"js","args":["1"]}]"##, pacingEnabled: false, daemonOptedIn: true
             ) { command, steps in
                 box.args = command.daemonEnvelope(steps: steps)["targetArgs"] as? [String]
-                return "[]"
+                return try .init("[]")
             }
         }
         XCTAssertEqual(box.args, ["--window-id", "5822", "--pinned-from-window", "2"])
@@ -267,7 +267,7 @@ final class WindowPinCommandTests: XCTestCase {
         try await remote.drive {
             try await ExecCommand.parse(["--window", "2"]).execute(
                 source: source, pacingEnabled: false, daemonOptedIn: true,
-                viaDaemon: { command, _ in sent = ScriptInterpreter.encodeTargetArgs(command.target); return "[]" },
+                viaDaemon: { command, _ in sent = ScriptInterpreter.encodeTargetArgs(command.target); return try .init("[]") },
                 note: { remoteNotes.append($0) }, environment: [:])
         }
         XCTAssertEqual(sent, ["--window", "2"], "the daemon receives the position and makes its own attempt")
@@ -327,7 +327,7 @@ final class WindowPinCommandTests: XCTestCase {
         let fake = PinFakeSafari(); var notes: [String] = []
         fake.anchorError = SafariBrowserError.appleScriptFailed("execution error: Safari got an error: AppleEvent timed out. (-1712)")
         try await fake.drive {
-            try await ExecCommand.parse(["--window", "2"]).execute(source: "[\(step),\(step)]", pacingEnabled: false, daemonOptedIn: true, viaDaemon: { _, _ in "[]" }, note: { notes.append($0) }, environment: [:])
+            try await ExecCommand.parse(["--window", "2"]).execute(source: "[\(step),\(step)]", pacingEnabled: false, daemonOptedIn: true, viaDaemon: { _, _ in try .init("[]") }, note: { notes.append($0) }, environment: [:])
         }
         XCTAssertEqual(notes, [])
     }

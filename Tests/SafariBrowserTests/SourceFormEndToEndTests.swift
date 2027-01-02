@@ -200,7 +200,7 @@ final class SourceFormEndToEndTests: XCTestCase {
             let daemon = try await CountingDaemon(capabilities: capabilities)
             let notes = WarningLog()
             let command = try ExecCommand.parse([])
-            let result: String?
+            let result: ExecCommand.DaemonResults?
             do {
                 result = try await withDaemonEnvironment(name: daemon.name, daemon: true) {
                     try await command.runViaDaemon(steps: [], note: { notes.append($0) })
@@ -211,7 +211,7 @@ final class SourceFormEndToEndTests: XCTestCase {
             }
             await daemon.stop()
             if expectSent {
-                XCTAssertEqual(result, "[]")
+                XCTAssertEqual(result?.text, "[]")
                 XCTAssertEqual(daemon.count("exec.runScript"), 1)
                 XCTAssertEqual(notes.lines, [])
             } else {
@@ -230,7 +230,7 @@ final class SourceFormEndToEndTests: XCTestCase {
         for (code, sent) in [("return 'a' + $t", 0), ("1", 1)] {
             let daemon = try await CountingDaemon(capabilities: [DaemonProtocol.Capability.sourceForm.rawValue])
             let notes = WarningLog(), command = try ExecCommand.parse([])
-            let steps = [ScriptStep(cmd: "js", args: [code])], result: String?
+            let steps = [ScriptStep(cmd: "js", args: [code])], result: ExecCommand.DaemonResults?
             do {
                 result = try await withDaemonEnvironment(name: daemon.name, daemon: true) {
                     try await command.runViaDaemon(steps: steps, note: { notes.append($0) })
@@ -246,7 +246,7 @@ final class SourceFormEndToEndTests: XCTestCase {
                 XCTAssertNil(result, "nil hands the script to the per-step path")
                 for command in ["\(ProgramName.running) daemon stop", "\(ProgramName.running) daemon start"] { XCTAssertTrue((notes.lines.first ?? "").contains(command), "\(notes.lines)") }
             } else {
-                XCTAssertEqual(result, "[]")
+                XCTAssertEqual(result?.text, "[]")
             }
         }
     }

@@ -142,10 +142,6 @@ struct PreferredProfile: Equatable, Sendable {
     }
 
     /// The same for the steps that ran in one process, here or in the daemon. The process of a step says it itself.
-    static func note(afterResults json: String, of steps: [ScriptStep]) -> String? {
-        note(afterRows: StepResult.decodeRows(json), of: steps)
-    }
-
     static func note(afterResults results: [StepResult], of steps: [ScriptStep]) -> String? {
         guard let warning = noteOnNothing(flag: false) else { return nil }
         return results.contains { result in

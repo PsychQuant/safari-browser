@@ -254,7 +254,7 @@ final class PreferredProfileTests: XCTestCase, @unchecked Sendable {
 
     private func exec(_ steps: String, _ flags: [String], daemon: ((ExecCommand, [ScriptStep]) -> String)? = nil,
                       notes: ((String) -> Void)? = nil, on seen: Seen = Seen()) async throws -> Seen {
-        try await ExecCommand.parse(flags).execute(source: steps, pacingEnabled: false, daemonOptedIn: daemon != nil, viaDaemon: { daemon?($0, $1) },
+        try await ExecCommand.parse(flags).execute(source: steps, pacingEnabled: false, daemonOptedIn: daemon != nil, viaDaemon: { try (daemon?($0, $1)).map(ExecCommand.DaemonResults.init) },
                                                    note: { notes?($0) }, environment: [:], stepDispatcher: seen)
         return seen
     }

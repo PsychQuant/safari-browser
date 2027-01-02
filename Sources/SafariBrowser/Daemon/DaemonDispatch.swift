@@ -80,11 +80,7 @@ enum DaemonDispatch {
 
     /// The steps of a request. The daemon runs them without a wait between them. The CLI does not send it a script with
     /// a paced step (#289); one that comes anyway is refused here, so before its first step, not run faster than it asks.
-    static func stepsToRun(_ source: String, maxSteps: Int) throws -> [ScriptStep] {
-        try checkedSteps { try ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps) }
-    }
-
-    private static func checkedSteps(_ parse: () throws -> [ScriptStep]) throws -> [ScriptStep] {
+    static func checkedSteps(_ parse: () throws -> [ScriptStep]) throws -> [ScriptStep] {
         let steps: [ScriptStep]
         do {
             steps = try parse()

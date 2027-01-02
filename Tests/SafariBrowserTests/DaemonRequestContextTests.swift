@@ -35,9 +35,24 @@ final class DaemonRequestContextTests: XCTestCase {
         }
         XCTAssertEqual(result, "42")
     }
+    /// The text is what the daemon wrote, byte for byte, with the rows that were read from it (#704).
+    func testTheAnswerOfTheDaemonHasItsTextAndItsRows() throws {
+        for (text, count) in [("[]", 0), ("[ {\"step\":0, \"status\":\"error\", \"value\":\"e\u{301}\"} ]\n", 1), ("[null]", 1)] {
+            let answer = try ExecCommand.daemonResults(from: JSONSerialization.data(withJSONObject: ["results": text]))
+            XCTAssertTrue(answer.text.utf8.elementsEqual(text.utf8), answer.text)
+            XCTAssertEqual(answer.rows.count, count)
+            XCTAssertEqual(StepResult.hasError(inRows: answer.rows), text.contains("error"))
+        }
+    }
+
     func testMalformedExecResultCannotTriggerLocalReplay() {
-        for data in [Data("{}".utf8), Data(#"{"results":7}"#.utf8)] {
-            XCTAssertThrowsError(try ExecCommand.daemonResults(from: data))
+        for data in ["{}", "not JSON", "[]", #"{"results":7}"#, #"{"results":""}"#, #"{"results":"not JSON"}"#,
+                     #"{"results":"{}"}"#, #"{"results":"7"}"#, #"{"results":"null"}"#] {
+            XCTAssertThrowsError(try ExecCommand.daemonResults(from: Data(data.utf8)), data) { error in
+                guard let error = error as? DaemonClient.Error, case .requestOutcomeUnknown(let why) = error else { return XCTFail("\(data): \(error)") }
+                XCTAssertEqual(why, "invalid exec results payload", data)
+                XCTAssertNil(error.fallbackReason, "the script is not run again")
+            }
         }
     }
 
