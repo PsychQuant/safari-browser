@@ -138,6 +138,7 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         try Data("abc".utf8).write(to: URL(fileURLWithPath: path))
         defer { try? FileManager.default.removeItem(atPath: path) }
         let page = FakePage()
+        _ = page.evaluate("window.location = { href: 'https://w1.example/53' }")
         page.forced = { $0.contains("DataTransfer") ? "JS_FAILED:" + Self.raw : nil }
         let upload = await failure(of: ["upload", "--js", "input", path], on: page)
         XCTAssertTrue(upload.hasSuffix("JS file injection failed: JS_FAILED:" + Self.shown), upload.debugDescription)
