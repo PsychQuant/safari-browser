@@ -77,6 +77,27 @@ struct ScreenshotCommand: AsyncParsableCommand {
         return ["1", "true", "yes", "on"].contains(raw)
     }
 
+    // A no-op scroll needs no settling period. Never infer readiness
+    // from missing page APIs or a still loading / animated document.
+    static let scrollForCapture = """
+        (function(){
+            try {
+                if (window.scrollX === 0 && window.scrollY === 0 &&
+                    document.readyState === 'complete' && document.fonts.status === 'loaded' &&
+                    document.getAnimations().length === 0 &&
+                    Array.prototype.every.call(document.images, function(i){ return i.complete; })) return 'ready';
+            } catch (_) {}
+            window.scrollTo(0,0);
+            return 'wait';
+        })()
+        """
+
+    /// Whether `--full` waits after `scrollForCapture`. `x` and `y` are where the page was when its
+    /// size was read; a page that went to the top since then may still be moving.
+    static func waitsAfterScroll(state: String, x: Int?, y: Int?) -> Bool {
+        !(state == "ready" && x == 0 && y == 0)
+    }
+
     /// The window a targeted screenshot captures, as its AppleScript reads name it.
     struct CaptureTarget {
         let window: SafariBridge.ActingWindow
@@ -385,8 +406,10 @@ struct ScreenshotCommand: AsyncParsableCommand {
         var resizeError: Error?
         if let targetW, let targetH {
             do {
-                _ = try await Self.runPageJS("window.scrollTo(0,0)", docTarget: docTarget, capture: capture)
-                try await Task.sleep(nanoseconds: 300_000_000)
+                let state = try await Self.runPageJS(Self.scrollForCapture, docTarget: docTarget, capture: capture)
+                if Self.waitsAfterScroll(state: state, x: scrollX, y: scrollY) {
+                    try await Task.sleep(nanoseconds: 300_000_000)
+                }
                 if let axWindow {
                     try SafariBridge.setAXWindowBounds(axWindow, x: 0, y: 0, width: Double(targetW), height: Double(targetH))
                 } else {
