@@ -166,20 +166,15 @@ func fixtures() -> [Sample] {
   }
   return result
 }
-let html = """
-  <!doctype html><meta charset="utf-8"><title>roundtrip-\(nonce)</title>
-  <button role="button" onclick="events.push('click')">test</button>
-  <input placeholder="bench" oninput="events.push('input')" onchange="events.push('change')">
-  <p id="empty"></p><p id="short"></p><p id="large"></p>
-  <script>window.events=[];window.queries=0;
-  document.getElementById('short').textContent='x'.repeat(20);
-  document.getElementById('large').textContent='x'.repeat(350000);
-  for(const key of ['querySelector','querySelectorAll']){
-   const original=document[key].bind(document);document[key]=(...args)=>{queries++;return original(...args)}
-  }
-  </script>
-  """
+func fixtureHTML() throws -> String {
+  let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let template = try String(
+    contentsOf: root.appendingPathComponent("Tests/Fixtures/roundtrip-benchmark.html"),
+    encoding: .utf8)
+  return template.replacingOccurrences(of: "__NONCE__", with: nonce)
+}
 func serve() throws -> NWListener {
+  let html = try fixtureHTML()
   let params = NWParameters.tcp
   params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
   let server = try NWListener(using: params)
@@ -398,12 +393,20 @@ func live(_ client: Client, samples: Int) throws {
 }
 
 func main() throws {
-  guard flags.allSatisfy({ ["--trace", "--live", "--transport-test"].contains($0) }) else {
+  guard
+    flags.allSatisfy({ ["--trace", "--live", "--transport-test", "--webkit-test"].contains($0) })
+  else {
     throw Problem.invalid
   }
+  if flags.contains("--webkit-test") && flags.count != 1 { throw Problem.invalid }
   if !flags.contains("--live") && !flags.contains("--transport-test") {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    if flags.contains("--webkit-test") {
+      p.environment = ProcessInfo.processInfo.environment.merging(["ROUNDTRIP_WEBKIT": "1"]) {
+        _, new in new
+      }
+    }
     p.arguments = [
       "swift", "test", "--filter", "PageRoundTripTests|testURLDetectionLatency|testShortURLPolling",
     ]
@@ -435,7 +438,7 @@ func main() throws {
         "--disable", "--silent", "--fail", "--noproxy", "*", "--max-time", "5",
         "http://127.0.0.1:\(port.rawValue)/\(nonce)/",
       ], path: "/usr/bin/curl")
-    guard page.text == html else { throw Problem.invalid }
+    guard page.text == (try fixtureHTML()) else { throw Problem.invalid }
     _ = try client.call("wait", ["milliseconds": "0"], options: [:])
     _ = try invoke(["wait", "0"])
     _ = try invoke(["daemon", "status", "--name", ns])

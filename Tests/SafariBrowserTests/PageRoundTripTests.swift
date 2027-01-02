@@ -14,6 +14,10 @@ final class PageRoundTripTests: XCTestCase {
             var document = {querySelectorAll:function(){return [el]},querySelector:function(){return el},elementFromPoint:function(){return null}};
             """)
         _ = page.evaluate("el.innerHTML=el.textContent=\(value.jsStringLiteral)")
+        return (try await run(args, on: page), page)
+    }
+
+    private func run(_ args: [String], on page: FakePage) async throws -> String {
         let capture = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO)
         capture.start()
         do {
@@ -25,7 +29,48 @@ final class PageRoundTripTests: XCTestCase {
                 }
             }
         } catch { _ = capture.stop(); throw error }
-        return (capture.stop(), page)
+        return capture.stop()
+    }
+
+    /// Exercise the benchmark's own page and counters in WebKit, with no Safari window.
+    func testBenchmarkPageInWebKit() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ROUNDTRIP_WEBKIT"] == "1",
+                          "run swift scripts/benchmark-roundtrips.swift --webkit-test")
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/roundtrip-benchmark.html")
+        let tab = TabPDFWebKitTests.Tab()
+        addTeardownBlock { await tab.close() }
+        let html = try String(contentsOf: file, encoding: .utf8)
+        await tab.load(html: html)
+        for _ in 0..<100 {
+            if tab.evaluate("String(document.readyState === 'complete' && !!window.events)") == "true" { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        var examples: [([String], Int, String, Int)] = [
+            (["find", "role", "button", "click"], 2, "click", 0),
+            (["find", "placeholder", "bench", "fill", "ok"], 1, "input,change", 0),
+            (["snapshot"], 1, "", -1),
+        ]
+        for kind in ["text", "html"] {
+            for (selector, size) in [("#empty", 0), ("#short", 20), ("#large", 350_000)] {
+                examples.append((["get", kind, selector], size > 300_000 ? 4 : 1, "", size))
+            }
+        }
+        for (args, expectedCalls, expectedEvents, size) in examples {
+            XCTAssertEqual(tab.evaluate("window.queries=0;window.events=[];'ready'"), "ready")
+            let page = FakePage()
+            page.forced = { [weak tab] in tab?.evaluate($0) }
+            page.maxAnswerUnits = 300_000
+            let output = try await run(args, on: page)
+            XCTAssertEqual(tab.evaluate("window.queries"), "1")
+            XCTAssertEqual(tab.evaluate("window.events.join(',')"), expectedEvents)
+            XCTAssertEqual(page.javaScripts.count, expectedCalls)
+            if size < 0 { XCTAssertTrue(output.contains("@e1") && output.contains("@e2")) }
+            else {
+                let value = output.hasSuffix("\n") ? String(output.dropLast()) : output
+                XCTAssertTrue(value == String(repeating: "x", count: size))
+            }
+        }
     }
 
     func testFindCallsAndEventOrder() async throws {
