@@ -214,6 +214,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
 
     /// The Referer and the User-Agent come with the element, from the page it was found in: asking for them
     /// afterwards could reach another tab, or none.
+    // spectra-scenario: save-image / The tab is known before the element is read / --first-match
     func testTheDownloadIsMadeForThePageTheElementWasReadFrom() async throws {
         let fake = FakeSafari()
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
@@ -228,6 +229,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             }
             XCTFail("nothing listens there")
         } catch {}
+        XCTAssertEqual(fake.enumerations, 2, "initial resolution and one real retry only")
         XCTAssertTrue(try XCTUnwrap(fake.scripts.last).contains("kind: 'url'"), "the page is not asked again:\n\(fake.scripts.last ?? "")")
     }
 
@@ -505,6 +507,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
         final class Sent: @unchecked Sendable { var count = 0 }
         let fake = FakeSafari(), page = FakePage(), sent = Sent()
         page.url = "https://w1.example/2"
+        _ = page.evaluate("window.location = { href: 'https://w1.example/2' }")
         page.beforeRun = { _ in fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }   // after the first step
         let stderr = try await capturedStderr {
             let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
@@ -1027,7 +1030,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     // MARK: - upload --js
 
     /// The step that makes the upload's own buffer in the page (`UploadBuffer.start`); its name differs each time.
-    private static func startsAnUpload(_ script: String) -> Bool { script.contains("chunks: [] }, 'OK')") }
+    private static func startsAnUpload(_ script: String) -> Bool { script.contains("chunks: [] }") && script.contains("window.location.href") }
 
     /// The target is a raw URL pattern here, looked up again for each step, so the miss is the listing's own.
     // spectra-scenario: document-targeting / A tab that navigates during upload --js / the tab leaves the pattern
@@ -1043,7 +1046,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                     let reply = try fake.respond(script)
                     guard Self.startsAnUpload(script) else { return reply }
                     prepared.run { fake.navigate(window: 1, tab: 2, to: "https://elsewhere.example/") }
-                    return "OK"
+                    return "https://w1.example/2"
                 }) { try await UploadCommand.parse(["input", path, "--js", "--url", "w1.example/2"]).run() }
             }
             XCTFail("the upload must fail")
@@ -1070,7 +1073,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                     let reply = try fake.respond(script)
                     if Self.startsAnUpload(script) {
                         prepared.run { fake.navigate(window: 1, tab: 1, to: "https://elsewhere.example/") }
-                        return "OK"
+                        return "https://w1.example/1"
                     }
                     if script.contains("DataTransfer") { return script.contains("tab 1 of") ? "OK" : "JS_FAILED:not in this tab" }
                     return reply

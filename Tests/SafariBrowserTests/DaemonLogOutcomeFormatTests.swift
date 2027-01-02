@@ -17,8 +17,8 @@ final class DaemonLogOutcomeFormatTests: XCTestCase {
     }
 
     func testPreparedPayloadPreservesOldFieldsAndLabelsTheirMeaning() throws {
-        let row = try object(DaemonLog.formatEntry(timestamp: time, requestToken: token,
-            method: "owned", requestId: 7, durationMs: 12, paramsLog: "{}", resultLog: "true", errorLog: nil))
+        let row = try object(DaemonLog.formatRequest(timestamp: time, requestToken: token,
+            method: "owned", requestId: 7, durationMs: 12, params: Data("{}".utf8), result: Data("true".utf8), logFull: false, errorLog: nil))
         XCTAssertEqual(Set(row.keys), ["ts", "event", "requestToken", "peerReceipt", "method", "requestId", "durationMs", "params", "result", "error"])
         XCTAssertEqual(row["event"] as? String, "request_response_prepared")
         XCTAssertEqual(row["method"] as? String, "owned")

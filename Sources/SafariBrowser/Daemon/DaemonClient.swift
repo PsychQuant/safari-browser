@@ -192,6 +192,54 @@ enum DaemonClient {
         requiredCapability: DaemonProtocol.Capability? = nil,
         expectedUser: uid_t = geteuid()
     ) async throws -> Data {
+        try await send(name: name, method: method, params: {
+            try JSONSerialization.jsonObject(with: params, options: [.fragmentsAllowed])
+        }, requestId: requestId, timeout: timeout, socketDir: socketDir, diagnosticsWriter: diagnosticsWriter,
+        responseLineLimit: responseLineLimit, handshakeObserver: handshakeObserver,
+        requiredCapability: requiredCapability, expectedUser: expectedUser) {
+            try JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed])
+        }
+    }
+
+    /// Only typed, Sendable projections cross the executor boundary. The
+    /// untyped JSON objects live entirely on the transport queue.
+    struct ScriptReply: Sendable {
+        let status: String?
+        let output: String?
+        let message: String?
+    }
+
+    static func sendScript(name: String, source: String, sourceForm: Bool, timeout: TimeInterval) async throws -> ScriptReply {
+        let timing = PerformanceTrace.isActive
+        let cleanup = DaemonRequestContext.isCleaningUp
+        return try await send(name: name, method: "applescript.execute", params: {
+            var object: [String: Any] = ["source": source]
+            if sourceForm { object["resultForm"] = SafariBridge.sourceFormResultForm }
+            if timing { object["timing"] = true }
+            if cleanup { object["cleanup"] = true }
+            return object
+        }, requestId: Int.random(in: 1...Int.max), timeout: min(timeout, defaultTimeoutSeconds),
+        requiredCapability: sourceForm ? .sourceForm : nil) {
+            let fields = $0 as? [String: Any]
+            return ScriptReply(status: fields?["status"] as? String, output: fields?["output"] as? String,
+                               message: fields?["message"] as? String)
+        }
+    }
+
+    private static func send<R: Sendable>(
+        name: String,
+        method: String,
+        params: @escaping @Sendable () throws -> Any,
+        requestId: Int,
+        timeout: TimeInterval = defaultTimeoutSeconds,
+        socketDir: String? = nil,
+        diagnosticsWriter: (@Sendable (String) -> Void)? = nil,
+        responseLineLimit: Int = maxResponseLineBytes,
+        handshakeObserver: (@Sendable (DaemonProtocol.Version) -> Void)? = nil,
+        requiredCapability: DaemonProtocol.Capability? = nil,
+        expectedUser: uid_t = geteuid(),
+        project: @escaping @Sendable (Any) throws -> R
+    ) async throws -> R {
         return try await PerformanceTrace.spanAsync(.daemonRequest) {
             guard timeout.isFinite, (0.001...86400).contains(timeout) else {
                 throw Error.invalidTimeout
@@ -202,7 +250,7 @@ enum DaemonClient {
             // poll/read/write must not occupy Swift's cooperative executor, which
             // may also be running the in-process server awaited by this request.
             let timingContext = PerformanceTrace.context
-            let result: Data = try await withCheckedThrowingContinuation { continuation in
+            let result: R = try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
                         let reply = try PerformanceTrace.$context.withValue(timingContext) {
@@ -211,7 +259,7 @@ enum DaemonClient {
                                          diagnosticsWriter: diagnosticsWriter,
                                          responseLineLimit: responseLineLimit,
                                          handshakeObserver: handshakeObserver,
-                                         requiredCapability: requiredCapability, expectedUser: expectedUser)
+                                         requiredCapability: requiredCapability, expectedUser: expectedUser, project: project)
                         }
                         continuation.resume(returning: reply)
                     } catch {
@@ -223,14 +271,14 @@ enum DaemonClient {
         }
     }
 
-    private static func exchange(
-        path: String, method: String, params: Data, requestId: Int,
+    private static func exchange<R: Sendable>(
+        path: String, method: String, params: @Sendable () throws -> Any, requestId: Int,
         deadline: Deadline, diagnosticsWriter: (@Sendable (String) -> Void)?,
         responseLineLimit: Int,
         handshakeObserver: (@Sendable (DaemonProtocol.Version) -> Void)? = nil,
         requiredCapability: DaemonProtocol.Capability? = nil,
-        expectedUser: uid_t = geteuid()
-    ) throws -> Data {
+        expectedUser: uid_t = geteuid(), project: @Sendable (Any) throws -> R
+    ) throws -> R {
         let fd = try connectUnixSocket(path: path, deadline: deadline)
         defer { close(fd) }
         // #379: without TMPDIR the socket is looked for in /tmp, where anyone can put one and answer with windows that
@@ -255,7 +303,7 @@ enum DaemonClient {
         if let requiredCapability, !metadata.capabilities.contains(requiredCapability.rawValue) {
             throw Error.missingCapability(requiredCapability.rawValue)
         }
-        let paramsValue = try JSONSerialization.jsonObject(with: params, options: [.fragmentsAllowed])
+        let paramsValue = try params()
         var payload = try JSONSerialization.data(withJSONObject: [
             "method": method, "params": paramsValue, "requestId": requestId
         ])
@@ -290,7 +338,7 @@ enum DaemonClient {
                 diagnostics = []
             }
             var remoteError: Error?
-            var result: Data?
+            var result: R?
             if hasError {
                 guard let error = object["error"] as? [String: Any],
                       let code = error["code"] as? String,
@@ -308,7 +356,7 @@ enum DaemonClient {
                 if PerformanceTrace.isActive, let payload = object["result"] as? [String: Any] {
                     PerformanceTrace.consumeRemote(payload["timing"])
                 }
-                result = try JSONSerialization.data(withJSONObject: object["result"]!, options: [.fragmentsAllowed])
+                result = try project(object["result"]!)
             }
             for diagnostic in diagnostics {
                 let text = diagnostic.hasSuffix("\n") ? diagnostic : diagnostic + "\n"

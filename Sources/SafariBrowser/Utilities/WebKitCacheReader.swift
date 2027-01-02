@@ -138,6 +138,10 @@ enum WebKitCacheReader {
 
     static func parseRecordKey(_ data: Data) throws -> RecordKey {
         var cursor = Cursor(bytes: Array(data))
+        return try parseRecordKey(&cursor)
+    }
+
+    private static func parseRecordKey(_ cursor: inout Cursor) throws -> RecordKey {
         let version = try cursor.uint32()
         guard supportedVersions.contains(version) else { throw RecordError.unsupportedVersion(version) }
         let partition = try cursor.string()
@@ -169,6 +173,10 @@ enum WebKitCacheReader {
         _ = try cursor.string()
         _ = try cursor.optionalString()
         _ = try cursor.take(hashLength)
+        return try parseRecordBody(afterKey: &cursor)
+    }
+
+    private static func parseRecordBody(afterKey cursor: inout Cursor) throws -> RecordBody {
         _ = try cursor.take(bodyHashOffsetAfterKey)
         let bodyHash = Data(try cursor.take(hashLength))
         return RecordBody(bodyHash: bodyHash, bodySize: try cursor.uint64())
@@ -423,13 +431,14 @@ enum WebKitCacheReader {
         } catch SafariBrowserError.safariDataFileNotFound {
             return .unreadable
         }
-        guard let parsed = try? parseRecordKey(head),
+        var cursor = Cursor(bytes: Array(head))
+        guard let parsed = try? parseRecordKey(&cursor),
             parsed.hash.map({ String(format: "%02X", $0) }).joined() == key.uppercased()
         else { return .unreadable }
         guard parsed.range == nil else { return .partial }
         // The record must carry the fields that describe its body; one that ends before them is
         // one Safari is probably still writing, left out and counted like a length that disagrees.
-        guard let described = try? parseRecordBody(head) else { return .outOfSync }
+        guard let described = try? parseRecordBody(afterKey: &cursor) else { return .outOfSync }
         guard described.bodySize == UInt64(bodySize) else { return .outOfSync }
         return .pdf(WebKitCachedPDF(
             key: key, partitionDirectory: partitionDirectory, partition: parsed.partition,

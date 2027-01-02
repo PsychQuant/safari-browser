@@ -134,6 +134,37 @@ enum TabPDFReader {
         "(function(){ var s = window.\(slot.key); if (!s) { return 'gone'; } \(ResultSlot.touchStatement) if (!s.done) { return 'wait'; } return s.fail ? 'fail:' + s.fail + ':' + s.detail : 'ok:' + s.bytes + ':' + s.len + ':' + s.sw; })()"
     }
 
+    // Only success carries the address. Keep the closed status grammar
+    // separate and bound the optional field before it crosses the bridge.
+    static func completedStatus(_ slot: ResultSlot) -> String {
+        """
+        (function(status) {
+            if (status.slice(0,3) !== 'ok:') return status;
+            var s = window.\(slot.key);
+            if (!s) return 'gone';
+            if (typeof s.shown !== 'string' || s.shown.length > 16384) return status;
+            return 'PDF1:' + JSON.stringify([status,s.shown]);
+        })(\(statusScript(slot: slot)))
+        """
+    }
+
+    static func splitStatus(_ reply: String) throws -> (String, String?) {
+        if !reply.hasPrefix("PDF1:") { return (reply, nil) }
+        guard reply.utf8.count <= 131072,
+              let pair = try? JSONDecoder().decode([String].self, from: Data(reply.utf8.dropFirst(5))),
+              pair.count == 2, pair[1].utf16.count <= 16384,
+              case .ok = parseStatus(pair[0]), safeAddress(pair[1]) else {
+            throw SafariBrowserError.savePDF(.damagedReply(detail: "invalid completion metadata"))
+        }
+        return (pair[0], pair[1])
+    }
+
+    private static func safeAddress(_ value: String) -> Bool {
+        guard !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
+              !value.contains("\\"), let url = URLComponents(string: value) else { return false }
+        return url.scheme != nil && url.user == nil && url.password == nil && url.query == nil && url.fragment == nil
+    }
+
     private static func shownScript(slot: ResultSlot) -> String {
         "(function(){ var s = window.\(slot.key); return s && s.shown ? s.shown : ''; })()"
     }
@@ -217,24 +248,34 @@ enum TabPDFReader {
             guard try await run(startScript(slot: slot, allowServiceWorker: allowServiceWorker)).trimmingCharacters(in: .whitespacesAndNewlines) == startedReply else {
                 throw SafariBrowserError.savePDF(.notScriptable)
             }
+            var address: String?
+            let probe = statusScript(slot: slot)
             let (bytes, length, verdict) = try await awaitCompletion(
                 slot: slot, deadline: deadline, deadlineSeconds: deadlineSeconds,
-                allowServiceWorker: allowServiceWorker, run: run)
-            let shown = try await run(shownScript(slot: slot)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let text: String
+                allowServiceWorker: allowServiceWorker) { script in
+                    guard script == probe else { return try await run(script) }
+                    let (status, shown) = try splitStatus(try await run(completedStatus(slot)))
+                    address = shown
+                    return status
+                }
+            let shown: String
+            if let address { shown = address }
+            else {
+                shown = try await run(shownScript(slot: slot)).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard shown.isEmpty || safeAddress(shown) else {
+                    throw SafariBrowserError.savePDF(.damagedReply(detail: "invalid display address"))
+                }
+            }
+            let decoded: Data
             do {
-                text = length > 0
-                    ? try await SafariBridge.readResultSlot(slot, length: length, target: target, firstMatch: firstMatch) : ""
+                decoded = try await SafariBridge.readBase64(slot, length: length, bytes: bytes, dataURL: false,
+                                                            target: target, firstMatch: firstMatch)
+            } catch is Base64Transfer.Failure {
+                throw SafariBrowserError.savePDF(.damagedReply(detail: "the bytes did not decode or the length did not match"))
             } catch where ResultSlot.isIncompleteTransfer(error) {
                 // The chunk read answers nothing when the slot is gone. Ask, because the two mean different things.
                 if case .gone = parseStatus(try await run(statusScript(slot: slot))) { throw SafariBrowserError.savePDF(.pageReplaced) }
                 throw SafariBrowserError.savePDF(.damagedReply(detail: "\(error.localizedDescription)"))
-            }
-            guard let decoded = Data(base64Encoded: text) else {
-                throw SafariBrowserError.savePDF(.damagedReply(detail: "the bytes did not decode"))
-            }
-            guard decoded.count == bytes else {
-                throw SafariBrowserError.savePDF(.damagedReply(detail: "\(decoded.count) bytes arrived where \(bytes) were announced"))
             }
             await SafariBridge.removeResultSlot(slot, target: target, firstMatch: firstMatch)
             return Read(bytes: decoded, url: shown, serviceWorker: verdict)
@@ -298,27 +339,14 @@ enum TabPDFReader {
 
     // MARK: - publishing
 
-    /// Writes the bytes owner-only into a private folder and hands that file to `PDFCacheOutput.copyVerified`,
-    /// which is the same path a cached PDF takes: `%PDF-`, readable pages, `--force`, one anchored folder.
-    /// The private folder is removed whatever happens. This command needs no Full Disk Access, so Safari's
-    /// cache folder is compared by its path and never opened: without the permission that is another app's
-    /// data, and touching it can raise a dialog.
+    /// Write the in-memory response into the owner-only destination stage.
+    /// The path-only cache check keeps this operation independent of Full Disk Access.
     static func publish(
         _ read: Read, to destination: String, force: Bool,
-        stagingRoot: URL = FileManager.default.temporaryDirectory,
         protectedFolder: URL = TabPDFReader.cacheFolderPath
     ) throws -> PDFCacheOutput.Result {
-        var template = Array(stagingRoot.appendingPathComponent("safari-browser-save-pdf-XXXXXX").path.utf8CString)
-        guard mkdtemp(&template) != nil else {
-            throw SafariBrowserError.savePDF(.stagingFailed(detail: String(cString: strerror(errno))))
-        }
-        let folder = URL(fileURLWithPath: String(nulTerminated: template), isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let staged = try stage(read.bytes, in: folder)
         do {
-            return try PDFCacheOutput.copyVerified(
-                from: staged, to: destination, force: force, protectedFolders: [protectedFolder],
-                protectedFoldersByPathOnly: true, expectedSize: Int64(read.bytes.count))
+            return try PDFCacheOutput.writeVerified(read.bytes, to: destination, force: force, protectedFolders: [protectedFolder])
         } catch SafariBrowserError.pdfCache(.notAPDF) {
             // Its message names the staged file, which the caller never heard of.
             throw SafariBrowserError.savePDF(.bytesNotPDF(serviceWorker: read.serviceWorker == .none ? .none : .verdict(read.serviceWorker)))
@@ -327,22 +355,6 @@ enum TabPDFReader {
             // The bytes may be the service worker's answer, so the verdict goes with them; the message keeps its opening.
             throw SafariBrowserError.savePDF(.unreadablePDF(detail: detail, serviceWorker: .verdict(read.serviceWorker)))
         }
-    }
-
-    /// Owner-only before a byte is written: a temporary folder can hand down an inheritable ACL.
-    static func stage(_ bytes: Data, in folder: URL) throws -> URL {
-        let staged = folder.appendingPathComponent("tab-document.pdf")
-        let fd = open(staged.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw SafariBrowserError.savePDF(.stagingFailed(detail: String(cString: strerror(errno)))) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        do {
-            try PDFCacheOutput.restrictToOwner(fd, destination: staged.path)
-            try handle.write(contentsOf: bytes)
-            try handle.close()
-        } catch {
-            throw SafariBrowserError.savePDF(.stagingFailed(detail: error.localizedDescription))
-        }
-        return staged
     }
 
     /// Safari's cache folder spelled as `F_GETPATH` reports a folder under it. Only the folders above the app

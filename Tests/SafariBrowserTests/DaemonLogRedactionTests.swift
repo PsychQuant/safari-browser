@@ -11,14 +11,10 @@ final class DaemonLogRedactionTests: XCTestCase {
 
     func testRedactParams_appleScriptExecute_redactsSource() throws {
         let params = #"{"source":"tell application \"Safari\" to return name"}"#
-        let redacted = DaemonLog.redactParams(
-            method: "applescript.execute",
-            paramsJSON: Data(params.utf8),
-            logFull: false
-        )
-        let s = String(data: redacted, encoding: .utf8) ?? ""
+        let logged = try LoggedRequest(method: "applescript.execute", params: params)
+        let s = try logged.params()
         // Source field SHALL NOT appear in the log
-        XCTAssertFalse(s.contains("tell application"), "raw source must not leak: \(s)")
+        XCTAssertFalse(logged.line.contains("tell application"), "raw source must not leak: \(s)")
         XCTAssertTrue(s.contains("<redacted"), "must use redaction marker: \(s)")
         XCTAssertTrue(s.contains("bytes>"), "must report byte count: \(s)")
     }
@@ -26,13 +22,9 @@ final class DaemonLogRedactionTests: XCTestCase {
     func testRedactParams_appleScriptExecute_byteCountMatchesOriginal() throws {
         let source = "tell application \"Safari\" to return name"
         let originalBytes = source.utf8.count
-        let raw = Data(#"{"source":"tell application \"Safari\" to return name"}"#.utf8)
-        let redacted = DaemonLog.redactParams(
-            method: "applescript.execute",
-            paramsJSON: raw,
-            logFull: false
-        )
-        let s = String(data: redacted, encoding: .utf8) ?? ""
+        let raw = #"{"source":"tell application \"Safari\" to return name"}"#
+        let logged = try LoggedRequest(method: "applescript.execute", params: raw)
+        let s = try logged.params()
         XCTAssertTrue(s.contains("<redacted \(originalBytes) bytes>"),
                       "byte count should match original \(originalBytes): \(s)")
     }
@@ -41,23 +33,19 @@ final class DaemonLogRedactionTests: XCTestCase {
         // Defensive: spec mentions `Safari.js.code` as a future method.
         // Redaction logic SHALL treat `code` field the same as `source`.
         let params = #"{"code":"document.cookie"}"#
-        let redacted = DaemonLog.redactParams(
-            method: "Safari.js",
-            paramsJSON: Data(params.utf8),
-            logFull: false
-        )
-        let s = String(data: redacted, encoding: .utf8) ?? ""
-        XCTAssertFalse(s.contains("document.cookie"), "raw JS code must not leak: \(s)")
+        let logged = try LoggedRequest(method: "Safari.js", params: params)
+        let s = try logged.params()
+        XCTAssertFalse(logged.line.contains("document.cookie"), "raw JS code must not leak: \(s)")
         XCTAssertTrue(s.contains("<redacted"), "must use redaction marker: \(s)")
     }
 
     /// #219: an exec script's steps carry typed text, stored values and the code of `js` steps.
     func testRedactParams_execRunScript_redactsEveryStepArgumentAndCondition() throws {
         let params = ##"{"steps":[{"cmd":"fill","args":["#password","hunter2"],"var":"v"},{"cmd":"storage local set","args":["token","s3cr3t"],"if":"$u contains \"secretword\""},{"cmd":"js","args":["document.cookie"]},{"cmd":"get url"}],"targetArgs":["--url","plaud"],"maxSteps":1000}"##
-        let redacted = DaemonLog.redactParams(method: "exec.runScript", paramsJSON: Data(params.utf8), logFull: false)
-        let s = String(data: redacted, encoding: .utf8) ?? ""
+        let logged = try LoggedRequest(method: "exec.runScript", params: params)
+        let s = try logged.params()
         for leaked in ["hunter2", "s3cr3t", "secretword", "document.cookie", "#password"] {
-            XCTAssertFalse(s.contains(leaked), "\(leaked) must not reach the log: \(s)")
+            XCTAssertFalse(logged.line.contains(leaked), "\(leaked) must not reach the log: \(s)")
         }
         // What shows which step failed stays.
         for kept in ["fill", "storage local set", "get url", "\"v\"", "plaud", "--url", "1000"] {
@@ -66,7 +54,7 @@ final class DaemonLogRedactionTests: XCTestCase {
         XCTAssertTrue(s.contains("<redacted 7 bytes>"), "hunter2 is 7 bytes: \(s)")
         XCTAssertTrue(s.contains("<redacted 6 bytes>"), "s3cr3t is 6 bytes: \(s)")
         // The operator opt-out keeps the full request.
-        let full = String(data: DaemonLog.redactParams(method: "exec.runScript", paramsJSON: Data(params.utf8), logFull: true), encoding: .utf8) ?? ""
+        let full = try LoggedRequest(method: "exec.runScript", params: params, logFull: true).params()
         XCTAssertTrue(full.contains("hunter2"))
     }
 
@@ -83,14 +71,14 @@ final class DaemonLogRedactionTests: XCTestCase {
             ##"{"steps":[{"cmd":"fill","unknown":{"deep":["hunter2"]},"args":[]}]}"##,
         ]
         for params in malformed {
-            let out = String(data: DaemonLog.redactParams(method: "exec.runScript", paramsJSON: Data(params.utf8), logFull: false), encoding: .utf8) ?? ""
+            let out = try LoggedRequest(method: "exec.runScript", params: params).line
             for leaked in ["hunter2", "123456", "#pw", "#pin"] {
                 XCTAssertFalse(out.contains(leaked), "\(leaked) must not reach the log for \(params): \(out)")
             }
         }
         // A well-formed step keeps its command, variable and onError names.
         let ok = ##"{"steps":[{"cmd":"fill","args":["#pw","hunter2"],"var":"v","onError":"continue"}]}"##
-        let out = String(data: DaemonLog.redactParams(method: "exec.runScript", paramsJSON: Data(ok.utf8), logFull: false), encoding: .utf8) ?? ""
+        let out = try LoggedRequest(method: "exec.runScript", params: ok).params()
         for kept in ["fill", "\"v\"", "continue"] { XCTAssertTrue(out.contains(kept), "\(kept) must stay: \(out)") }
     }
 
@@ -99,45 +87,38 @@ final class DaemonLogRedactionTests: XCTestCase {
     func testTruncateResult_execRunScript_redactsValuesAndErrorMessages() throws {
         let rows = #"[{"step":0,"status":"ok","value":"s3cr3t-token","var":"t"},{"step":1,"status":"error","error":{"code":"elementNotFound","message":"No element matches selector: #password"}},{"step":2,"status":"skipped","reason":"condition false"}]"#
         let result = try JSONSerialization.data(withJSONObject: ["results": rows], options: [])
-        let out = String(data: DaemonLog.truncateResult(resultJSON: result, logFull: false, method: "exec.runScript"), encoding: .utf8) ?? ""
+        let logged = try LoggedRequest(method: "exec.runScript", result: result)
+        let out = try logged.result()
         for leaked in ["s3cr3t-token", "#password", "No element matches"] {
-            XCTAssertFalse(out.contains(leaked), "\(leaked) must not reach the log: \(out)")
+            XCTAssertFalse(logged.line.contains(leaked), "\(leaked) must not reach the log: \(out)")
         }
         for kept in ["elementNotFound", "skipped", "condition false", "ok", "\\\"var\\\":\\\"t\\\""] {
             XCTAssertTrue(out.contains(kept), "\(kept) must stay: \(out)")
         }
         XCTAssertTrue(out.contains("<redacted 12 bytes>"), "the token is 12 bytes: \(out)")
         // Another method keeps the old behaviour: truncated, not redacted.
-        let other = String(data: DaemonLog.truncateResult(resultJSON: result, logFull: false, method: "applescript.execute"), encoding: .utf8) ?? ""
+        let other = try LoggedRequest(method: "applescript.execute", result: result).result()
         XCTAssertTrue(other.contains("s3cr3t-token"))
         // The operator opt-out keeps everything.
-        let full = String(data: DaemonLog.truncateResult(resultJSON: result, logFull: true, method: "exec.runScript"), encoding: .utf8) ?? ""
+        let full = try LoggedRequest(method: "exec.runScript", result: result, logFull: true).result()
         XCTAssertTrue(full.contains("s3cr3t-token"))
         // A result that is not the expected shape is replaced whole.
-        let odd = String(data: DaemonLog.truncateResult(resultJSON: Data(#"{"results":"not json s3cr3t"}"#.utf8), logFull: false, method: "exec.runScript"), encoding: .utf8) ?? ""
+        let odd = try LoggedRequest(method: "exec.runScript", result: Data(#"{"results":"not json s3cr3t"}"#.utf8)).line
         XCTAssertFalse(odd.contains("s3cr3t"), odd)
     }
 
     func testRedactParams_methodWithoutSensitiveField_passthrough() throws {
         let params = #"{"timeout":30}"#
-        let redacted = DaemonLog.redactParams(
-            method: "documents.list",
-            paramsJSON: Data(params.utf8),
-            logFull: false
-        )
-        let s = String(data: redacted, encoding: .utf8) ?? ""
+        let logged = try LoggedRequest(method: "documents.list", params: params)
+        let s = try logged.params()
         XCTAssertTrue(s.contains("timeout"), "non-sensitive params must pass through: \(s)")
         XCTAssertFalse(s.contains("<redacted"), "no redaction expected: \(s)")
     }
 
     func testRedactParams_logFullBypass() throws {
         let params = #"{"source":"tell app \"Safari\" to do something secret"}"#
-        let redacted = DaemonLog.redactParams(
-            method: "applescript.execute",
-            paramsJSON: Data(params.utf8),
-            logFull: true
-        )
-        let s = String(data: redacted, encoding: .utf8) ?? ""
+        let logged = try LoggedRequest(method: "applescript.execute", params: params, logFull: true)
+        let s = try logged.params()
         // logFull=true SHALL emit raw payload (operator opt-in)
         XCTAssertTrue(s.contains("tell app"), "logFull bypass should preserve raw: \(s)")
     }
@@ -145,16 +126,12 @@ final class DaemonLogRedactionTests: XCTestCase {
     func testRedactParams_invalidJSON_returnsRedactedPlaceholder() throws {
         // Defensive: malformed JSON in params should NOT cause the daemon
         // to crash. A safe redacted placeholder is acceptable.
-        let badJSON = Data("not valid json {".utf8)
-        let redacted = DaemonLog.redactParams(
-            method: "applescript.execute",
-            paramsJSON: badJSON,
-            logFull: false
-        )
-        let s = String(data: redacted, encoding: .utf8) ?? ""
+        let badJSON = "not valid json {"
+        let logged = try LoggedRequest(method: "applescript.execute", params: badJSON)
+        let s = try logged.params()
         XCTAssertTrue(s.contains("<redacted") || s.contains("malformed"),
                       "invalid JSON must produce safe placeholder, not raw: \(s)")
-        XCTAssertFalse(s.contains("not valid json"),
+        XCTAssertFalse(logged.line.contains("not valid json"),
                        "raw malformed payload must NOT leak: \(s)")
     }
 
@@ -162,11 +139,8 @@ final class DaemonLogRedactionTests: XCTestCase {
 
     func testTruncateResult_shortString_unchanged() throws {
         let result = #"{"status":"ok","output":"hello"}"#
-        let truncated = DaemonLog.truncateResult(
-            resultJSON: Data(result.utf8),
-            logFull: false
-        )
-        let s = String(data: truncated, encoding: .utf8) ?? ""
+        let logged = try LoggedRequest(result: Data(result.utf8))
+        let s = try logged.result()
         XCTAssertTrue(s.contains("hello"), "short output must pass through: \(s)")
         XCTAssertFalse(s.contains("…(truncated)"), "no truncation marker expected: \(s)")
     }
@@ -175,18 +149,15 @@ final class DaemonLogRedactionTests: XCTestCase {
         // 512-byte ASCII string — value SHALL be cut to 256 bytes + marker.
         let long = String(repeating: "a", count: 512)
         let result = #"{"status":"ok","output":"\#(long)"}"#
-        let truncated = DaemonLog.truncateResult(
-            resultJSON: Data(result.utf8),
-            logFull: false
-        )
-        let s = String(data: truncated, encoding: .utf8) ?? ""
+        let logged = try LoggedRequest(result: Data(result.utf8))
+        let s = try logged.result()
         XCTAssertTrue(s.contains("…(truncated)"), "must mark truncated: \(s)")
 
         // Parse the output JSON and inspect the value field directly so we
         // don't conflate 'a's in the truncation marker word ("truncAted")
         // with 'a's preserved from the original payload.
         let dict = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: truncated, options: []) as? [String: Any]
+            logged.row["result"] as? [String: Any]
         )
         let outputValue = try XCTUnwrap(dict["output"] as? String)
         let aPrefixCount = outputValue.prefix(while: { $0 == "a" }).count
@@ -198,11 +169,8 @@ final class DaemonLogRedactionTests: XCTestCase {
     func testTruncateResult_logFullBypass_keepsFullPayload() throws {
         let long = String(repeating: "b", count: 512)
         let result = #"{"status":"ok","output":"\#(long)"}"#
-        let truncated = DaemonLog.truncateResult(
-            resultJSON: Data(result.utf8),
-            logFull: true
-        )
-        let s = String(data: truncated, encoding: .utf8) ?? ""
+        let logged = try LoggedRequest(result: Data(result.utf8), logFull: true)
+        let s = try logged.result()
         XCTAssertFalse(s.contains("…(truncated)"), "logFull bypass should not truncate: \(s)")
         let bCount = s.filter { $0 == "b" }.count
         XCTAssertEqual(bCount, 512, "full bypass must preserve all bytes: got \(bCount)")
@@ -214,11 +182,8 @@ final class DaemonLogRedactionTests: XCTestCase {
         // We achieve this by only truncating string fields longer than the
         // limit; short error messages always pass through.
         let result = #"{"status":"error","errorKind":"compileFailed","message":"unexpected end of script"}"#
-        let truncated = DaemonLog.truncateResult(
-            resultJSON: Data(result.utf8),
-            logFull: false
-        )
-        let s = String(data: truncated, encoding: .utf8) ?? ""
+        let logged = try LoggedRequest(result: Data(result.utf8))
+        let s = try logged.result()
         XCTAssertTrue(s.contains("compileFailed"), "errorKind must remain visible: \(s)")
         XCTAssertTrue(s.contains("unexpected end of script"), "error message must remain visible: \(s)")
     }
@@ -230,13 +195,19 @@ final class DaemonLogRedactionTests: XCTestCase {
         s += "中" // 3-byte UTF-8 char straddles bytes 254,255,256
         s += String(repeating: "b", count: 100)
         let result = #"{"status":"ok","output":"\#(s)"}"#
-        let truncated = DaemonLog.truncateResult(
-            resultJSON: Data(result.utf8),
-            logFull: false
-        )
-        // Must not produce invalid UTF-8 bytes — String() decoding succeeds
-        XCTAssertNotNil(String(data: truncated, encoding: .utf8),
-                        "truncation must preserve UTF-8 validity")
+        let logged = try LoggedRequest(result: Data(result.utf8))
+        // The character that byte 256 is in goes as a whole, without a U+FFFD in its place.
+        XCTAssertEqual(logged.row["result"] as? [String: String],
+                       ["status": "ok", "output": String(repeating: "a", count: 254) + "…(truncated)"])
+    }
+
+    // spectra-scenario: persistent-daemon / A result that is not JSON / a result that is not JSON
+    func testAResultThatIsNotJSONIsLoggedAsItsSize() throws {
+        for method in ["applescript.execute", "exec.runScript", "other"] {
+            let logged = try LoggedRequest(method: method, result: Data("s3cr3t {".utf8))
+            XCTAssertFalse(logged.line.contains("s3cr3t"), logged.line)
+            XCTAssertTrue(try logged.result().contains("<redacted 8 bytes"), logged.line)
+        }
     }
 
     // MARK: - Opt-out warning (3.2)
@@ -284,14 +255,15 @@ final class DaemonLogRedactionTests: XCTestCase {
     // MARK: - Format entry
 
     func testFormatEntry_includesRequestMetadata() {
-        let line = DaemonLog.formatEntry(
+        let line = DaemonLog.formatRequest(
             timestamp: Date(timeIntervalSince1970: 1_700_000_000),
             requestToken: UUID(uuidString: "00000000-0000-0000-0000-000000000205")!,
             method: "applescript.execute",
             requestId: 42,
             durationMs: 123,
-            paramsLog: #"{"source":"<redacted 40 bytes>"}"#,
-            resultLog: #"{"status":"ok","output":"hello"}"#,
+            params: Data(#"{"source":"\#(String(repeating: "x", count: 40))"}"#.utf8),
+            result: Data(#"{"status":"ok","output":"hello"}"#.utf8),
+            logFull: false,
             errorLog: nil
         )
         XCTAssertTrue(line.contains("applescript.execute"), "method must appear: \(line)")
@@ -303,14 +275,15 @@ final class DaemonLogRedactionTests: XCTestCase {
     }
 
     func testFormatEntry_errorReplacesResult() {
-        let line = DaemonLog.formatEntry(
+        let line = DaemonLog.formatRequest(
             timestamp: Date(timeIntervalSince1970: 1_700_000_000),
             requestToken: UUID(uuidString: "00000000-0000-0000-0000-000000000205")!,
             method: "applescript.execute",
             requestId: 7,
             durationMs: 5,
-            paramsLog: "{}",
-            resultLog: nil,
+            params: Data("{}".utf8),
+            result: nil,
+            logFull: false,
             errorLog: "compileFailed: unexpected token"
         )
         XCTAssertTrue(line.contains("compileFailed"), "error string must appear: \(line)")
@@ -443,13 +416,14 @@ final class DaemonLogRedactionTests: XCTestCase {
         XCTAssertEqual(DaemonLog.sanitizeForLog("plain 個人 áé"), "plain 個人 áé")
     }
 
-    func testTruncateResultLeavesNoRawEscByte() {
+    func testTruncateResultLeavesNoRawEscByte() throws {
         // Defense-in-depth guard: a result string carrying an ESC must not
         // leave a raw 0x1B byte in the logged payload.
-        let result = try! JSONSerialization.data(
+        let result = try JSONSerialization.data(
             withJSONObject: ["out": "danger\u{1B}[2J"], options: []
         )
-        let out = DaemonLog.truncateResult(resultJSON: result, logFull: false)
-        XCTAssertFalse(out.contains(0x1B), "raw ESC byte must not survive into the logged result")
+        let logged = try LoggedRequest(result: result)
+        XCTAssertEqual(logged.row["result"] as? [String: String], ["out": "danger\\x1B[2J"])
+        XCTAssertFalse(Data(logged.line.utf8).contains(0x1B), "raw ESC byte must not survive into the logged result")
     }
 }
