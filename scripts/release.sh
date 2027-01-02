@@ -358,7 +358,9 @@ BUNDLE_ID_SHAPE='^[A-Za-z0-9][A-Za-z0-9.-]*$'
 BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$SRC/$INFO_PLIST" 2>/dev/null)" && [[ "$BUNDLE_ID" =~ $BUNDLE_ID_SHAPE ]] \
   || die "CFBundleIdentifier in $INFO_PLIST of $TAG is not a plain identifier (got '$BUNDLE_ID')."
 # The linker embeds that file, and --version does not show it: an earlier version would ship unseen (#672).
-BUNDLE_VERSION="$(plutil -extract CFBundleVersion raw -o - "$SRC/$INFO_PLIST" 2>/dev/null)" && BUNDLE_VERSION="'$BUNDLE_VERSION'" || BUNDLE_VERSION="missing"
+# The dot keeps a newline at the end of the value, which $() would drop.
+BUNDLE_VERSION="$(plutil -extract CFBundleVersion raw -expect string -n -o - "$SRC/$INFO_PLIST" 2>/dev/null && printf .)" \
+  && BUNDLE_VERSION="'${BUNDLE_VERSION%.}'" || BUNDLE_VERSION="missing or not a string"
 [ "$BUNDLE_VERSION" = "'${TAG#v}'" ] || die "CFBundleVersion is $BUNDLE_VERSION in $INFO_PLIST of $TAG; it has to be '${TAG#v}'.
 Set it there, commit, and put the tag on that commit. Nothing was built."
 

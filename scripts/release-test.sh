@@ -1334,6 +1334,20 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
 assert_refused "28j an Info.plist without CFBundleVersion is refused" "$RC"
 assert_has "28j the refusal says it is missing" "CFBundleVersion is missing" "$C/stderr"
 nothing_built "28j (missing)" "$C"
+# What plutil prints for these two is the version; the value of the key is not.
+C="$(new_case version-with-newline)"
+set_version "$C" v1.2.3 "1.2.3
+"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j a version that ends with a newline is refused" "$RC"
+nothing_built "28j (newline)" "$C"
+C="$(new_case version-not-a-string)"
+write_plist "$C/repo/Sources/SafariBrowser/Info.plist" "<key>CFBundleIdentifier</key><string>$FIXTURE_BUNDLE_ID</string><key>CFBundleVersion</key><dict><key>1.2.3</key><true/></dict>"
+(cd "$C/repo" && "$REAL_GIT" commit -q -am "version in a dictionary" && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j a version that is not a string is refused" "$RC"
+assert_has "28j the refusal says so" "not a string" "$C/stderr"
+nothing_built "28j (not a string)" "$C"
 # spectra-scenario: build-and-install / The version was not changed / the version of the checkout
 C="$(new_case version-of-the-checkout)"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
