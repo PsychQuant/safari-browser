@@ -16,12 +16,12 @@ final class TabDeprecationTests: XCTestCase {
         XCTAssertNotNil(TargetOptions.deprecationMessage(tab: 42))
     }
 
-    func testDeprecationMessageMentionsV3Removal() {
+    func testDeprecationMessageSaysThatItGoesAwayLater() {
         guard let msg = TargetOptions.deprecationMessage(tab: 2) else {
             return XCTFail("Expected message for --tab 2")
         }
-        XCTAssertTrue(msg.contains("v3.0"),
-                      "Warning must advertise removal version")
+        XCTAssertTrue(msg.contains("a later major version"),
+                      "v3.0.0 still has the flag, so the warning names no version")
         XCTAssertTrue(msg.contains("deprecated"),
                       "Warning must use the word 'deprecated'")
     }

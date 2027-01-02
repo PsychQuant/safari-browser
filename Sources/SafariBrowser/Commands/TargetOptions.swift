@@ -203,7 +203,7 @@ struct TargetOptions: ParsableArguments {
     /// supplied. Kept pure so tests do not need to capture stderr.
     static func deprecationMessage(tab: Int?) -> String? {
         guard tab != nil else { return nil }
-        return "warning: --tab is deprecated and will be removed in v3.0. "
+        return "warning: --tab is deprecated and will be removed in a later major version. "
             + "Use --document N for the global document index (current behavior), "
             + "or --window M --tab-in-window N for a specific tab within a window.\n"
     }

@@ -71,9 +71,14 @@ may not pick others, and a tag that tracks a `.swiftpm/configuration` folder (mi
 it). git ignores the file, so two checkouts can hold different versions for the same tag.
 The output says which ones went in.
 
-Before tagging, make the commit describe the release: in `README.md`, the install
-section's "none has been published yet" line and the version it names; in `CHANGELOG.md`,
-the `## Unreleased` heading becomes the version. The tag is cut from that commit.
+Before tagging, make the commit describe the release. In `CHANGELOG.md`, the version gets
+a heading below an empty `## Unreleased`, and for a major version a list of what callers
+have to change. In `Sources/SafariBrowser/Info.plist`, `CFBundleVersion` is the version;
+nothing checks it. Look for sentences that promise something for this version, also in
+what the program prints (for v3.0.0: `git grep -nE 'v3(\.0)?\b' -- README.md Sources
+openspec/specs Tests`). The tag is cut from that commit. The `gh` line that the
+script prints has notes with the signing team only; for a major version give it
+`--notes-file` with the list and that line.
 
 The version and the commit are your decision. The commit must carry exactly ONE tag
 matching `v[0-9]*`: with several, git would pick one for you, so the script refuses.
