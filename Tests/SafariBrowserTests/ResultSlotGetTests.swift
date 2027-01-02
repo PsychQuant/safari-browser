@@ -66,8 +66,8 @@ final class ResultSlotGetTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    /// Only an answer that did not come leads to the parts: the content, its length, the store, the length of what is
-    /// stored, two parts and the removal.
+    /// Only an answer that did not come leads to the parts: the content, its length, the store that says how
+    /// much it holds, and two parts, of which the last removes what was stored (#680, #711).
     // spectra-scenario: page-info / One question for an element / a long content that Safari does not give
     func testLongContentThatSafariDoesNotGiveIsReadInParts() async throws {
         let value = String(repeating: "x", count: ResultSlot.chunkSize - 1) + "😀\u{301}\n"
@@ -82,7 +82,7 @@ final class ResultSlotGetTests: XCTestCase, @unchecked Sendable {
                 }
                 // The value loses one newline, and print puts one there.
                 XCTAssertTrue(output.utf8.elementsEqual(value.utf8), "\(transport) \(kind)")
-                XCTAssertEqual(page.javaScripts.count, 7, "\(transport) \(kind)")
+                XCTAssertEqual(page.javaScripts.count, 5, "\(transport) \(kind)")
                 XCTAssertEqual(page.keys(withPrefix: ResultSlot.keyPrefix), [])
             }
         }
