@@ -3,7 +3,7 @@
 From the repository root build the CLI with `swift build`. Run
 `swift scripts/benchmark-roundtrips.swift` for the offline call-count and event-order tests.
 Pass `--webkit-test` to run the same synthetic page in an off-screen WKWebView, including
-the event counts and large-response boundary. It exercises the JS through a simulated
+the event counts and the one call of a long content. It exercises the JS through a simulated
 bridge and leaves the user's Safari windows alone. URL-based reads keep their existing
 re-resolution steps if another tab can take over the match. The off-screen fixture stays
 on one tab throughout.

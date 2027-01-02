@@ -67,6 +67,7 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         } catch { return (requests.all, error) }
     }
 
+    // spectra-scenario: wait / The time between two polls / when a new address is seen
     func testURLDetectionLatencyAndReadCountOnTheSameTimeline() async {
         // The navigation occurs on the selected tab between polls. Only the interval changes.
         for navigation in [50, 150, 250, 450] {

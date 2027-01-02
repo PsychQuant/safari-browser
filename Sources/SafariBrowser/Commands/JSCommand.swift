@@ -325,7 +325,7 @@ struct JSCommand: AsyncParsableCommand {
     /// empty. An empty answer cannot tell "too long to hand back" from "the slot is gone", and a plain
     /// answer cannot be checked; chunks can, so every read is a chunk now (a result of 131073 to 262144
     /// units is one chunk, so one read, as before).
-    static func readStoredResult(
+    private static func readStoredResult(
         slot: ResultSlot,
         length: Int,
         target documentTarget: SafariBridge.TargetDocument,

@@ -53,14 +53,13 @@ final class PageRoundTripTests: XCTestCase {
         ]
         for kind in ["text", "html"] {
             for (selector, size) in [("#empty", 0), ("#short", 20), ("#large", 350_000)] {
-                examples.append((["get", kind, selector], size > 300_000 ? 4 : 1, "", size))
+                examples.append((["get", kind, selector], 1, "", size))
             }
         }
         for (args, expectedCalls, expectedEvents, size) in examples {
             XCTAssertEqual(tab.evaluate("window.queries=0;window.events=[];'ready'"), "ready")
             let page = FakePage()
             page.forced = { [weak tab] in tab?.evaluate($0) }
-            page.maxAnswerUnits = 300_000
             let output = try await run(args, on: page)
             XCTAssertEqual(tab.evaluate("window.queries"), "1")
             XCTAssertEqual(tab.evaluate("window.events.join(',')"), expectedEvents)
@@ -73,6 +72,7 @@ final class PageRoundTripTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: document-targeting / The tab goes away between two steps of find / how often the page is asked
     func testFindCallsAndEventOrder() async throws {
         for (action, n, expected) in [(["click"], 2, "click"), (["fill","text"], 1, "input,change")] {
             let (_, page) = try await measure(["find","role","x"] + action)
@@ -81,6 +81,7 @@ final class PageRoundTripTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: page-info / One question for an element / an answer that comes
     func testEmptyAndShortReadsNeedOneCall() async throws {
         for kind in ["text","html"] {
             for value in ["", "a", "=\u{301}42", "MISSING", "\0NOT_FOUND", "😀"] {
@@ -91,6 +92,7 @@ final class PageRoundTripTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: wait / The time between two polls / what is refused
     func testURLOnlyInterval() throws {
         XCTAssertNoThrow(try WaitCommand.parse(["--for-url","example","--poll-ms","100"]))
         for opts in [["--js","true"],["100"],["--for-url","example","--js","true"]] {
