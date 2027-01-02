@@ -2,7 +2,10 @@
 
 From the repository root build the CLI with `swift build`. Run
 `swift scripts/benchmark-roundtrips.swift` for the offline call-count and event-order tests.
-`--transport-test` starts its own daemon and persistent MCP server and checks a fixed delay without using a page.
+`--transport-test` starts a private daemon and persistent MCP server. It checks the MCP
+catalog and a fixed delay, verifies direct and daemon routing with an empty script,
+and fetches the synthetic page locally over IPv4 loopback without opening Safari.
+Direct CLI calls use a separate name because an existing socket opts a command into the daemon.
 
 Only pass `--live` with explicit permission to open a Safari window in a clear GUI session.
 Use a dedicated test profile. Allow Apple events and JavaScript ahead of time. The runner serves
@@ -11,7 +14,9 @@ Repeat once with a few tabs and once with many tabs. Keep the same tab populatio
 Set SAFARI_BROWSER_BIN to each release binary in turn. An unconfirmed fixture must be inspected manually.
 
 Use `--live --trace` separately for attribution. The first sample is shown apart from seven
-rotated repetitions. Times are milliseconds. Do not sum nested spans. Selector counters
+rotated repetitions. The failure rate covers those seven attempts only. First-sample
+success is reported separately. Times and individual trace span durations are in
+milliseconds. Do not sum nested spans. Selector counters
 count fixture DOM calls, not Apple events. Phase counts include only trace records available
 to that transport. An absent trace cannot be interpreted as zero calls. Failure of an action
 or loss of fixture identity stops the run to avoid replay. No raw command output is reported.

@@ -1616,6 +1616,7 @@ window in the target's place.
 ```bash
 safari-browser wait <ms>                 # wait milliseconds
 safari-browser wait --for-url <pattern>  # wait for URL match
+safari-browser wait --for-url "/done" --poll-ms 200  # URL checks only, 100–500 ms (default 500)
 safari-browser wait --js <expr>          # wait for JS truthy (one expression)
 safari-browser wait --timeout <ms>       # bounds when a poll after the first may start (default 30s); the command can end later
 

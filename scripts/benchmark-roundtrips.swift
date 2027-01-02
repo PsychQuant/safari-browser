@@ -26,7 +26,9 @@ func process(_ args: [String], path: String = binary, daemon: Bool = false, trac
   p.arguments = args
   var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("SAFARI_BROWSER_") }
   env["TMPDIR"] = scratch
-  env["SAFARI_BROWSER_NAME"] = ns
+  // A live socket opts the CLI in even if SAFARI_BROWSER_DAEMON is "0".
+  // Keep direct invocations away from the benchmark daemon's name.
+  env["SAFARI_BROWSER_NAME"] = daemon ? ns : "direct-" + String(nonce.prefix(10))
   env["SAFARI_BROWSER_DAEMON"] = daemon ? "1" : "0"
   env["SAFARI_BROWSER_TRACE_TIMING"] = trace ? "1" : "0"
   p.environment = env
@@ -183,9 +185,10 @@ func serve() throws -> NWListener {
   let server = try NWListener(using: params)
   server.newConnectionHandler = { c in
     c.start(queue: .global())
-    c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
+    let request = "GET /\(nonce)/ HTTP/"
+    c.receive(minimumIncompleteLength: request.utf8.count, maximumLength: 8192) { data, _, _, _ in
       let ok =
-        data.map { String(decoding: $0, as: UTF8.self).hasPrefix("GET /\(nonce)/ HTTP/") } ?? false
+        data.map { String(decoding: $0, as: UTF8.self).hasPrefix(request) } ?? false
       let body = ok ? html : ""
       let response =
         "HTTP/1.1 \(ok ? "200 OK" : "404 Not Found")\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n"
@@ -193,9 +196,20 @@ func serve() throws -> NWListener {
       c.send(content: Data(response.utf8), completion: .contentProcessed { _ in c.cancel() })
     }
   }
+  let ready = DispatchSemaphore(value: 0)
+  server.stateUpdateHandler = { state in
+    switch state {
+    case .ready, .failed: ready.signal()
+    default: break
+    }
+  }
   server.start(queue: .global())
-  for _ in 0..<200 where server.port == nil { usleep(10_000) }
-  guard server.port != nil else { throw Problem.unavailable }
+  guard ready.wait(timeout: .now() + 5) == .success, case .ready = server.state,
+    let port = server.port, port.rawValue > 0
+  else {
+    server.cancel()
+    throw Problem.unavailable
+  }
   return server
 }
 
@@ -207,6 +221,72 @@ func native(_ body: String) throws -> String {
     ],
     path: "/usr/bin/osascript"
   ).text.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+// Only phases defined by the tracing API reach the report. No raw diagnostic
+// strings or nested span sums are exported.
+func timings(_ reply: Reply) -> [(phase: String, ms: Double)] {
+  var values: [(String, Double)] = []
+  let prefix = "[safari-browser timing] "
+  let allowed: Set<String> = [
+    "command", "process.spawn", "process.wait", "target.resolve", "target.native",
+    "applescript.direct", "applescript.daemon", "applescript.inprocess",
+    "daemon.request", "daemon.compile", "daemon.execute", "daemon.cache_hit",
+  ]
+  for line in reply.diagnostics.split(separator: "\n") where line.hasPrefix(prefix) {
+    let bytes = Data(line.dropFirst(prefix.count).utf8)
+    guard let obj = try? JSONSerialization.jsonObject(with: bytes) as? Object,
+      let trace = obj["spans"] as? [Object]
+    else { continue }
+    for span in trace {
+      if let phase = span["phase"] as? String, allowed.contains(phase),
+        let ns = span["durationNanoseconds"] as? UInt64
+      {
+        values.append((phase, Double(ns) / 1_000_000))
+      }
+    }
+  }
+  return values
+}
+
+func checkRoutes() throws {
+  let file = URL(fileURLWithPath: scratch).appendingPathComponent("empty.json")
+  try Data("[]".utf8).write(to: file)
+  for daemon in [false, true] {
+    let reply = try invoke(["exec", "--script", file.path], daemon: daemon, trace: true)
+    let phases = timings(reply).map(\.phase)
+    guard reply.text.trimmingCharacters(in: .whitespacesAndNewlines) == "[]",
+      phases.contains("command"), phases.contains("daemon.request") == daemon,
+      !reply.diagnostics.contains("[daemon fallback:")
+    else { throw Problem.invalid }
+  }
+}
+
+func checkCatalog(_ client: Client) throws {
+  var required = fixtures()
+  var cursor: String?
+  var seen = Set<String>()
+  repeat {
+    let page = try client.request("tools/list", cursor.map { ["cursor": $0] } ?? [:])
+    guard let tools = page["tools"] as? [Object] else { throw Problem.invalid }
+    for tool in tools {
+      guard let name = tool["name"] as? String,
+        let schema = tool["inputSchema"] as? Object,
+        let groups = schema["properties"] as? Object,
+        let options = groups["options"] as? Object,
+        let flags = options["properties"] as? Object,
+        flags["url-exact"] != nil
+      else { continue }
+      let positionals = groups["positionals"] as? Object
+      let names = positionals?["properties"] as? Object ?? [:]
+      required.removeAll { item in
+        name == "safari." + item.tool && item.values.keys.allSatisfy { names[$0] != nil }
+      }
+    }
+    cursor = page["nextCursor"] as? String
+    if let cursor, !seen.insert(cursor).inserted { throw Problem.invalid }
+  } while cursor != nil && !required.isEmpty
+  guard required.isEmpty else { throw Problem.invalid }
 }
 
 func live(_ client: Client, samples: Int) throws {
@@ -250,6 +330,7 @@ func live(_ client: Client, samples: Int) throws {
     var results = [[Double](), [Double](), [Double]()]
     var counts = [[Int](), [Int](), [Int]()]
     var spans = [[String: Int](), [String: Int](), [String: Int]()]
+    var spanDurations = [[String: [Double]](), [String: [Double]](), [String: [Double]]()]
     var first = [Double?](repeating: nil, count: 3)
     for i in 0...samples {
       for offset in 0..<3 {
@@ -272,6 +353,7 @@ func live(_ client: Client, samples: Int) throws {
         }
         let elapsed = (now() - started) * 1000
         guard owned() else { throw Problem.changed }
+        guard !reply.diagnostics.contains("[daemon fallback:") else { throw Problem.invalid }
         let actual = reply.text.hasSuffix("\n") ? String(reply.text.dropLast()) : reply.text
         let ok =
           item.tool == "snapshot"
@@ -288,23 +370,9 @@ func live(_ client: Client, samples: Int) throws {
         }
         results[k].append(elapsed)
         counts[k].append(q)
-        for line in reply.diagnostics.split(separator: "\n")
-        where line.hasPrefix("[safari-browser timing] ") {
-          let bytes = Data(line.dropFirst("[safari-browser timing] ".count).utf8)
-          if let obj = try? JSONSerialization.jsonObject(with: bytes) as? Object,
-            let trace = obj["spans"] as? [Object]
-          {
-            for s in trace {
-              if let phase = s["phase"] as? String,
-                [
-                  "process.spawn", "target.resolve", "target.native", "applescript.direct",
-                  "applescript.daemon", "applescript.inprocess",
-                ].contains(phase)
-              {
-                spans[k][phase, default: 0] += 1
-              }
-            }
-          }
+        for timing in timings(reply) {
+          spans[k][timing.phase, default: 0] += 1
+          spanDurations[k][timing.phase, default: []].append(timing.ms)
         }
       }
     }
@@ -312,7 +380,9 @@ func live(_ client: Client, samples: Int) throws {
       let a = results[k].sorted()
       var row: Object = [
         "operation": item.name, "mode": modes[k], "samples": samples, "failures": samples - a.count,
-        "selectorCalls": counts[k], "spanCounts": spans[k], "traced": tracing,
+        "failureRate": Double(samples - a.count) / Double(samples),
+        "firstSucceeded": first[k] != nil, "selectorCalls": counts[k],
+        "spanCounts": spans[k], "spanMs": spanDurations[k], "traced": tracing,
       ]
       if let value = first[k] { row["firstMs"] = value }
       if !a.isEmpty {
@@ -334,7 +404,9 @@ func main() throws {
   if !flags.contains("--live") && !flags.contains("--transport-test") {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    p.arguments = ["swift", "test", "--filter", "PageRoundTripTests"]
+    p.arguments = [
+      "swift", "test", "--filter", "PageRoundTripTests|testURLDetectionLatency|testShortURLPolling",
+    ]
     try p.run()
     p.waitUntilExit()
     exit(p.terminationStatus)
@@ -351,7 +423,19 @@ func main() throws {
   _ = try invoke(["daemon", "start", "--name", ns])
   defer { _ = try? invoke(["daemon", "stop", "--name", ns]) }
   print("Daemon startup ms", (now() - began) * 1000)
+  try checkRoutes()
+  try checkCatalog(client)
   if flags.contains("--transport-test") {
+    // Fetch the synthetic page once over IPv4 loopback without opening Safari.
+    let server = try serve()
+    defer { server.cancel() }
+    guard let port = server.port else { throw Problem.unavailable }
+    let page = try invoke(
+      [
+        "--disable", "--silent", "--fail", "--noproxy", "*", "--max-time", "5",
+        "http://127.0.0.1:\(port.rawValue)/\(nonce)/",
+      ], path: "/usr/bin/curl")
+    guard page.text == html else { throw Problem.invalid }
     _ = try client.call("wait", ["milliseconds": "0"], options: [:])
     _ = try invoke(["wait", "0"])
     _ = try invoke(["daemon", "status", "--name", ns])
