@@ -363,7 +363,7 @@ bundle_version() { plutil -extract CFBundleVersion raw -expect string -n -o - "$
 if ! bundle_version | cmp -s - <(printf %s "${TAG#v}"); then
   TYPE="$(plutil -type CFBundleVersion "$SRC/$INFO_PLIST" 2>/dev/null)" || TYPE=""
   case "$TYPE" in
-    string) FOUND="'$(bundle_version | cat -et)'" ;;
+    string) FOUND="'$(bundle_version | LC_ALL=C cat -et)'" ;;
     "") FOUND="missing" ;;
     *) FOUND="of type $TYPE, not a string," ;;
   esac

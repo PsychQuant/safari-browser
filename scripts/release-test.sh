@@ -1356,6 +1356,12 @@ set_version "$C" v1.2.3 "1.2.3&#9;"
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
 assert_refused "28j a version with a tab is refused" "$RC"
 assert_has "28j the refusal shows the tab" "CFBundleVersion is '1.2.3^I' in" "$C/stderr"
+# A byte order mark is invisible: in a UTF-8 locale the message would say that 1.2.3 has to be 1.2.3.
+C="$(new_case version-with-bom)"
+set_version "$C" v1.2.3 "1.2.3&#xFEFF;"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" LC_ALL=en_US.UTF-8
+assert_refused "28j a version with a byte order mark is refused" "$RC"
+assert_has "28j the refusal shows it" "CFBundleVersion is '1.2.3M-oM-;M-?' in" "$C/stderr"
 # spectra-scenario: build-and-install / The version was not changed / not a string
 C="$(new_case version-not-a-string)"
 write_plist "$C/repo/Sources/SafariBrowser/Info.plist" "<key>CFBundleIdentifier</key><string>$FIXTURE_BUNDLE_ID</string><key>CFBundleVersion</key><dict><key>1.2.3</key><true/></dict>"
