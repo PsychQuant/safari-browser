@@ -19,6 +19,8 @@ enum CookieFetch {
         """
     }
 
+    /// `started` is a time from before the fetch was sent, so each call counts against `seconds`. No poll
+    /// starts at or after the deadline; a reply to an earlier one that says the fetch is done is used all the same.
     static func poll(url: String, seconds: Double, started: TimeInterval,
                      now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                      sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds:$0) },
@@ -28,13 +30,13 @@ enum CookieFetch {
             try Task.checkCancellation()
             let raw = try await read()
             try Task.checkCancellation()
-            let remaining = deadline - now()
             if raw == "gone" {
                 throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil,
                     reason: "the page was replaced before the fetch completed")
             }
-            guard remaining > 0 else { break }
             if raw == "wait" {
+                let remaining = deadline - now()
+                guard remaining > 0 else { break }
                 try await sleep(UInt64((min(0.1, remaining) * 1e9).rounded(.up)))
                 continue
             }
@@ -45,7 +47,8 @@ enum CookieFetch {
             }
             return result
         }
+        let limit = Int(exactly: seconds).map { "\($0)" } ?? "\(seconds)"
         throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil,
-            reason: "fetch did not complete within \(seconds) seconds")
+            reason: "fetch did not complete within \(limit) seconds")
     }
 }

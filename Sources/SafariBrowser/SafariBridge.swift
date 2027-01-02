@@ -2284,13 +2284,14 @@ enum SafariBridge {
     /// it used to be fixed page globals, `window.__sbResource*`):
     ///   1. JS start: async fetch → blob → FileReader.readAsDataURL →
     ///      writes the data URL to the slot (`text`, `len`), then `done`
-    ///   2. Swift poll: 100ms intervals until the slot says `done`
-    ///      (timeout at `timeoutSeconds`; a slot that is gone is an error)
+    ///   2. Swift poll (`CookieFetch`): 100ms intervals until the slot says
+    ///      `done`; that reply has the size, the length and the error (timeout at
+    ///      `timeoutSeconds`, the time of each call included; a slot that is gone is an error)
     ///   3. Swift size check: the slot's `actualBytes` vs hard cap;
     ///      throw `downloadSizeCapExceeded` if over
-    ///   4. Swift chunked read: `readResultSlot`, 256KB framed chunks
-    ///      (V8-safe; inverse of `upload --js`'s chunked write from #24)
-    ///   5. Swift parse: split data URL on first comma, base64 decode
+    ///   4. Swift chunked read: `readBase64`, 256KB framed chunks
+    ///      (V8-safe; inverse of `upload --js`'s chunked write from #24),
+    ///      each decoded as it arrives, from the first comma of the data URL on
     ///
     /// Size cap enforced in JS before FileReader runs: `Content-Length`
     /// header checked first, then `blob.size` as fallback. Avoids
@@ -2306,7 +2307,8 @@ enum SafariBridge {
     ///   - sizeHardCapBytes: bytes above which `downloadSizeCapExceeded`
     ///     throws (default 10 MB, matches `upload --js` #24 safety)
     ///   - sizeSoftWarnBytes: stderr warning threshold (default 5 MB)
-    ///   - timeoutSeconds: max wait for the async fetch to complete
+    ///   - timeoutSeconds: max wait for the async fetch to complete, counted from
+    ///     before it is sent; the chunked read is not under it
     static func fetchResourceWithCookies(
         url: String,
         target: TargetDocument = .frontWindow,
