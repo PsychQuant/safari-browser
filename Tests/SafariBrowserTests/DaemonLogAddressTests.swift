@@ -7,8 +7,8 @@ import XCTest
 final class DaemonLogAddressTests: XCTestCase {
 
     private func logged(_ result: String, full: Bool = false) throws -> String {
-        let data = DaemonLog.truncateResult(resultJSON: try JSONSerialization.data(withJSONObject: ["output": result]), logFull: full, method: "applescript.execute")
-        return try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Any])?["output"] as? String)
+        let logged = try LoggedRequest(method: "applescript.execute", result: try JSONSerialization.data(withJSONObject: ["output": result]), logFull: full)
+        return try XCTUnwrap((logged.row["result"] as? [String: Any])?["output"] as? String)
     }
 
     // spectra-scenario: persistent-daemon / An address in the log has no query / what the result of a request keeps
@@ -59,8 +59,8 @@ final class DaemonLogAddressTests: XCTestCase {
     // spectra-scenario: persistent-daemon / An address in the log has no query / the message of a failed request
     func testTheMessageOfAFailedRequestLosesTheQuery() throws {
         let result = ["status": "error", "errorKind": "executeFailed", "message": "Can't open https://h.example/p?page=SECRET (-1728)"]
-        let data = DaemonLog.truncateResult(resultJSON: try JSONSerialization.data(withJSONObject: result), logFull: false, method: "applescript.execute")
-        XCTAssertEqual(try JSONSerialization.jsonObject(with: data) as? [String: String],
+        let logged = try LoggedRequest(method: "applescript.execute", result: try JSONSerialization.data(withJSONObject: result))
+        XCTAssertEqual(logged.row["result"] as? [String: String],
                        ["status": "error", "errorKind": "executeFailed", "message": "Can't open https://h.example/p?… (-1728)"])
     }
 
@@ -83,7 +83,17 @@ final class DaemonLogAddressTests: XCTestCase {
     // spectra-scenario: persistent-daemon / An address in the log has no query / a large result that is read back in pieces
     func testALaterPieceOfALargeResultIsLoggedAsItsSize() throws {
         let slot = ResultSlot.make(), size = ResultSlot.chunkSize
-        XCTAssertTrue(slot.readScript(offset: 0, total: 1).contains(#"return e + ':' + t.substring(a, e) + '\u001e'"#), "the form of a piece")
+        let page = FakePage()
+        let tail = "f.pdf?X-Amz-Signature=SECRET"
+        _ = page.evaluate(slot.storeScript("'x'.repeat(\(size)) + '\(tail)'"))
+        let total = size + tail.utf16.count
+        for remove in [false, true] {
+            let raw = try XCTUnwrap(page.evaluate(slot.readScript(offset: size, total: total, removeAfterRead: remove)))
+            // Earlier daemons read the prefix with Int.init before sanitizing a later piece.
+            XCTAssertEqual(Int(raw.prefix(while: { $0 != ":" })), total)
+            XCTAssertEqual(try logged(raw), "<redacted \(raw.utf8.count) bytes>")
+            XCTAssertEqual(page.has(slot.key), !remove)
+        }
         for text in ["f.pdf?X-Amz-Signature=SECRET", "\u{301}?sig=SECRET", "SECRET"] {
             let piece = "\(size + text.utf16.count):\(text)\u{1E}"
             XCTAssertEqual(try logged(piece), "<redacted \(piece.utf8.count) bytes>", text)
@@ -99,9 +109,9 @@ final class DaemonLogAddressTests: XCTestCase {
 
     // spectra-scenario: persistent-daemon / An address in the log has no query / the target of a request
     func testAnAddressInTheTargetOfAnExecRequestIsShortened() throws {
-        let params = Data(#"{"steps":[],"targetArgs":["--url-exact","https://h.example/p?sig=SECRET"]}"#.utf8)
-        let shown = String(decoding: DaemonLog.redactParams(method: "exec.runScript", paramsJSON: params, logFull: false), as: UTF8.self)
-        XCTAssertFalse(shown.contains("SECRET"), shown)
+        let params = #"{"steps":[],"targetArgs":["--url-exact","https://h.example/p?sig=SECRET"]}"#
+        let logged = try LoggedRequest(method: "exec.runScript", params: params), shown = try logged.params()
+        XCTAssertFalse(logged.line.contains("SECRET"), logged.line)
         XCTAssertTrue(shown.contains("--url-exact") && shown.contains("h.example"), shown)
     }
 

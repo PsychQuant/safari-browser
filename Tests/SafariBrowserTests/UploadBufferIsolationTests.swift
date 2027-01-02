@@ -16,8 +16,13 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
     /// A page with file fields `#a` and `#b`. A `File` remembers its bytes as a string of one character per byte.
     private func makePage() -> FakePage {
         let page = FakePage()
+        furnish(page, at: "https://w1.example/form")
+        return page
+    }
+
+    private func furnish(_ page: FakePage, at address: String) {
         _ = page.evaluate("""
-            var location = { href: 'https://w1.example/form' };
+            var location = { href: '\(address)' };
             var __fields = { '#a': { files: [], dispatchEvent: function () {} }, '#b': { files: [], dispatchEvent: function () {} } };
             var document = { querySelector: function (s) { return __fields[s] || null; } };
             function atob(s) {
@@ -34,7 +39,6 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             function DataTransfer() { var f = this.files = []; this.items = { add: function (x) { f.push(x); } }; }
             function Event() {}
             """)
-        return page
     }
 
     private func upload(_ field: String, _ file: URL, _ page: FakePage) async throws {
@@ -69,7 +73,7 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         let recorded = makePage()
         try await upload("#b", second, recorded)
         let script = recorded.javaScripts
-        XCTAssertGreaterThan(script.count, 4, "the start, more than one chunk and the injection")
+        XCTAssertEqual(script.count, 4, "the start, which also reads the address, two chunks and the injection")
 
         // Its scripts run one by one between the first upload's.
         for start in 1...4 {
@@ -86,6 +90,112 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(held("#b", page), "second.txt 300000 B", "second upload from call \(start)")
             XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "second upload from call \(start)")
         }
+    }
+
+    func testChunksAndNavigationSignals() throws {
+        for count in [0,1,9,10,11,70] {
+            let text = Data(repeating:9,count:count * 3).base64EncodedString()
+            let chunks = Array(UploadChunks(text,size:4))
+            XCTAssertEqual(chunks.count, count)
+            XCTAssertEqual(chunks.joined(), text)
+        }
+        for size in [1,2,3,149999,150000,150001] {
+            let encoded = Data(repeating:33,count:size).base64EncodedString()
+            XCTAssertEqual(UploadChunks(encoded).joined(),encoded)
+        }
+        let buffer = UploadCommand.UploadBuffer()
+        let page = makePage()
+        XCTAssertEqual(page.evaluate(buffer.start),"https://w1.example/form")
+        _ = page.evaluate("location.href += '#a'")
+        for i in 0..<10 { XCTAssertEqual(page.evaluate(buffer.put("YWJj", at:i)), i == 9 ? "https://w1.example/form" : "OK") }
+        _ = page.evaluate("location.href = 'https://w1.example/new'")
+        XCTAssertEqual(page.evaluate(buffer.put("YWJj",at:19)), "https://w1.example/new")
+    }
+
+    /// Uploads a file whose page does `change` just before the chunk with the number `at` (from 1) is taken, or before
+    /// the file is put in the field when there is none. Gives back the error and how many chunks were sent.
+    private func failure(of count: Int, at: Int, _ page: FakePage, _ change: @escaping () -> Void) async throws -> (String?, Int) {
+        var chunks = 0
+        page.beforeRun = { script in
+            if Self.isChunk(script) { chunks += 1; if chunks == at { change() } }
+            else if script.contains("DataTransfer"), chunks < at { change() }
+        }
+        do { try await upload("#a", file("one.txt", "A", count), page) } catch { return ("\(error)", chunks) }
+        return (nil, chunks)
+    }
+
+    /// The new page has no slot, so the slot cannot be what says where the page went.
+    // spectra-scenario: file-upload / JS upload detects navigation / another page
+    func testAPageThatWasReplacedDuringTheUploadIsNamed() async throws {
+        let page = makePage()
+        let (error, chunks) = try await failure(of: 1_650_000, at: 5, page) {
+            page.replaceDocument()
+            self.furnish(page, at: "https://w1.example/login?next=SECRET#top")
+        }
+        let text = try XCTUnwrap(error, "reported success")
+        XCTAssertTrue(text.contains("was: https://w1.example/form, now: https://w1.example/login?…"), text)
+        XCTAssertFalse(text.contains("GONE") || text.contains("SECRET"), text)
+        XCTAssertEqual(chunks, 10)
+        XCTAssertEqual(held("#a", page), "nothing")
+    }
+
+    // spectra-scenario: file-upload / JS upload detects navigation / the page was reloaded
+    func testAPageThatWasReloadedDuringTheUploadIsSaidSo() async throws {
+        let page = makePage()
+        let (error, chunks) = try await failure(of: 1_650_000, at: 5, page) {
+            page.replaceDocument()
+            self.furnish(page, at: "https://w1.example/form")
+        }
+        let text = try XCTUnwrap(error, "reported success")
+        XCTAssertTrue(text.contains("the data of this upload is not in the page"), text)
+        XCTAssertFalse(text.contains("navigated away"), text)
+        XCTAssertEqual(chunks, 10)
+        XCTAssertEqual(held("#a", page), "nothing")
+    }
+
+    /// The document and the field are the same after `history.replaceState`.
+    // spectra-scenario: file-upload / The page changes during an upload of fewer than ten chunks / only its address
+    func testAPageThatChangesItsOwnAddressGetsASmallFile() async throws {
+        for at in [2, 99] {   // while a chunk is sent, and just before the field gets the file
+            let page = makePage()
+            let (error, _) = try await failure(of: 300_000, at: at, page) { _ = page.evaluate("location.href = 'https://w1.example/draft/7'") }
+            XCTAssertNil(error, "\(at)")
+            XCTAssertEqual(held("#a", page), "one.txt 300000 A", "\(at)")
+        }
+    }
+
+    // spectra-scenario: file-upload / The page changes during an upload of fewer than ten chunks / another page
+    func testASmallFileIsNotGivenToAnotherPage() async throws {
+        for at in [2, 99] {
+            let page = makePage()
+            let (error, _) = try await failure(of: 300_000, at: at, page) {
+                page.replaceDocument()
+                self.furnish(page, at: "https://w1.example/other")
+            }
+            XCTAssertTrue(error?.contains("the data of this upload is not in the page") == true, "\(at): \(error ?? "reported success")")
+            XCTAssertEqual(held("#a", page), "nothing", "\(at)")
+        }
+    }
+
+    func testModernAndLegacyDecodeIdentically() throws {
+        let page = makePage()
+        let decode = UploadChunks.decodeJS(realm: "window")
+        let js = "(function(){var full = 'YWI='; " + decode + " return bytes.join(',');})()"
+        _ = page.evaluate("Uint8Array.fromBase64=undefined")
+        XCTAssertEqual(page.evaluate(js),"97,98")
+        _ = page.evaluate("Uint8Array.fromBase64=function(x){__count();return new Uint8Array([97,98])}")
+        XCTAssertEqual(page.evaluate(js),"97,98")
+        XCTAssertEqual(page.executions,1)
+    }
+
+    // spectra-scenario: file-upload / A part of the file did not reach the page / the page decodes fewer bytes
+    func testAFileThatIsDecodedToFewerBytesIsNotPutInTheField() async throws {
+        let page = makePage()
+        _ = page.evaluate("Uint8Array.fromBase64 = function () { return new Uint8Array([65, 65]); }")
+        do { try await upload("#a", file("one.txt", "A", 300), page); XCTFail("reported success") }
+        catch { XCTAssertTrue("\(error)".contains("Incomplete file bytes"), "\(error)") }
+        XCTAssertEqual(held("#a", page), "nothing")
+        XCTAssertEqual(page.keys(withPrefix: "__sb"), [])
     }
 
     func testAnUploadLeavesNothingInThePage() async throws {
@@ -242,7 +352,7 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             do {
                 try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                        let ran = sent.scripts.filter { $0.0.contains("do JavaScript") }.count, failed = sent.scripts.contains { Self.isChunk($0.0) }
+                        let ran = sent.scripts.filter { $0.0.contains("do JavaScript") }.count, failed = sent.scripts.filter { Self.isChunk($0.0) }.count >= 2
                         sent.add(script)
                         if script.contains("set windowCount to count of windows") {
                             return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: closes && failed ? [other] : ran == 0 ? [other, form] : [form, other])])
@@ -251,7 +361,7 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
                         if closes && failed { throw SafariBrowserError.appleScriptFailed("Can’t get tab. (-1728)") }
                         if target == ["--url", "w1.example"], ran > 0, script.contains("tab 2 of window id 7") { throw SafariBrowserError.appleScriptFailed("SB_TARGET_CHANGED") }
                         let answer = try page.respond(script)
-                        if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
+                        if Self.isChunk(script), sent.scripts.filter({ Self.isChunk($0.0) }).count == 2 { throw SafariBrowserError.appleScriptFailed("lost") }
                         return answer
                     }) { try await command.run() }
                 }

@@ -500,8 +500,6 @@ struct UploadCommand: AsyncParsableCommand {
         }
 
         let buffer = UploadBuffer()
-        // Record initial URL (strip fragment) to detect page navigation during chunking
-        let initialURL = try await run("window.location.href.split('#')[0]")
 
         do {
             // #24: Transfer base64 in 200KB chunks into an array (NOT String +=).
@@ -509,28 +507,24 @@ struct UploadCommand: AsyncParsableCommand {
             // ~83 GB of transient garbage strings for a 131 MB file and crashed
             // Safari even on 128 GB RAM. Adding to an array is O(1) amortized; final
             // join is a single contiguous allocation.
-            guard try await run(buffer.start) == "OK" else {
+            let initialURL = try await run(buffer.start)
+            guard !initialURL.isEmpty else {
                 throw SafariBrowserError.appleScriptFailed("JS file injection failed: the page did not answer when the upload started")
             }
-            let chunkSize = 200_000
-            var offset = base64.startIndex
-            var chunkCount = 0
-            let totalChunks = (base64.count + chunkSize - 1) / chunkSize
-            while offset < base64.endIndex {
-                let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
-                let chunk = String(base64[offset..<end])
-                _ = try await run(buffer.put(chunk, at: chunkCount))
-                offset = end
-                chunkCount += 1
-
-                // Check URL every 10 chunks (strip fragment for comparison)
-                if chunkCount % 10 == 0 {
-                    let currentURL = try await run("window.location.href.split('#')[0]")
-                    if currentURL != initialURL {
-                        throw SafariBrowserError.appleScriptFailed(
-                            Self.navigatedAwayMessage(initialURL: initialURL, currentURL: currentURL)
-                        )
-                    }
+            let chunks = UploadChunks(base64)
+            let totalChunks = chunks.count
+            for (index, chunk) in chunks.enumerated() {
+                let reply = try await run(buffer.put(chunk, at: index))
+                let chunkCount = index + 1
+                if chunkCount % 10 == 0 && reply != initialURL {
+                    // The slot is gone with the page it was in. The address says which page is there now; when it is
+                    // the same one, the page was loaded again, and there is no other address to name.
+                    let gone = reply.hasPrefix(UploadBuffer.gone)
+                    let currentURL = gone ? String(reply.dropFirst(UploadBuffer.gone.count)) : reply
+                    throw SafariBrowserError.appleScriptFailed(
+                        gone && (currentURL == initialURL || currentURL.isEmpty)
+                            ? "JS file injection failed: \(UploadBuffer.goneReason)"
+                            : Self.navigatedAwayMessage(initialURL: initialURL, currentURL: currentURL))
                 }
 
                 // Progress indicator for large files
@@ -543,9 +537,10 @@ struct UploadCommand: AsyncParsableCommand {
             let jsResult = try await run("""
                 (function(){
                     var s = \(buffer.ref);
-                    if (!s) return 'JS_FAILED:the data of this upload is not in the page, so nothing was put in the field; the page may have been reloaded or replaced, or the upload may have stood still for more than ten minutes';
+                    // The slot, not the address: a page may change its own address and keep the document and the field.
+                    if (!s) return '\(UploadBuffer.goneReason)';
                     // Each chunk must be the array's own: a page can have put text at an index of every array.
-                    for (var c = 0; c < \(chunkCount); c++) {
+                    for (var c = 0; c < \(totalChunks); c++) {
                         if (!Object.prototype.hasOwnProperty.call(s.chunks, c)) return 'JS_FAILED:only part of the file reached the page, nothing was put in the field';
                     }
                     var el = \(selector.resolveRefJS);
@@ -555,11 +550,7 @@ struct UploadCommand: AsyncParsableCommand {
                         s.chunks = [];
                         \(buffer.delete);
                         if (full.length !== \(base64.utf8.count)) return 'JS_FAILED:only part of the file reached the page, nothing was put in the field';
-                        var bin = atob(full);
-                        full = null;
-                        var bytes = new Uint8Array(bin.length);
-                        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                        bin = null;
+                        \(UploadChunks.decodeJS(realm: "window"))
                         var blob = new Blob([bytes], {type: '\(mimeType)'});
                         var file = new File([blob], '\(fileName.escapedForJS)', {type: '\(mimeType)'});
                         var dt = new DataTransfer();
@@ -593,12 +584,22 @@ struct UploadCommand: AsyncParsableCommand {
     /// two uploads on one page do not share it. An upload that was killed leaves its slot behind; like every slot it
     /// is removed by a later call that makes one, once it was not used for ten minutes (`ResultSlot`, #193).
     struct UploadBuffer {
+        /// What a chunk answers when the slot is gone, with the address behind it for every tenth one. No address begins
+        /// with it: the scheme of one is in small letters.
+        static let gone = "GONE:"
+        static let goneReason = "JS_FAILED:the data of this upload is not in the page, so nothing was put in the field; the page may have been reloaded or replaced, or the upload may have stood still for more than ten minutes"
+        private static let address = "window.location.href.split('#')[0]"
+
         let ref = "window.\(ResultSlot.make().key)"
-        var start: String { "(\(ResultSlot.sweepExpression), \(ref) = { u: \(ResultSlot.stampExpression), chunks: [] }, 'OK')" }
+        /// Answers the address of the page, without the fragment.
+        var start: String { "(\(ResultSlot.sweepExpression), \(ref) = { u: \(ResultSlot.stampExpression), chunks: [] }, \(Self.address))" }
         /// Each chunk goes to its own index, so one that is sent twice is not in the file twice and cannot stand in
-        /// for one that is missing. Does nothing when the slot is gone; the last step then reports it.
+        /// for one that is missing. Does nothing when the slot is gone; the next tenth chunk, or the last step, reports it.
+        /// Every tenth chunk answers the address, so that it needs no script of its own.
         func put(_ chunk: String, at index: Int) -> String {
-            "(function(){ var s = \(ref); if (!s) { return; } s.chunks[\(index)] = '\(chunk.escapedForJS)'; \(ResultSlot.touchStatement) })()"
+            let checkpoint = (index + 1) % 10 == 0 ? Self.address : "'OK'"
+            let gone = (index + 1) % 10 == 0 ? "'\(Self.gone)' + \(Self.address)" : "'\(Self.gone)'"
+            return "(function(){ var s = \(ref); if (!s) return \(gone); s.chunks[\(index)] = '\(chunk.escapedForJS)'; \(ResultSlot.touchStatement) return \(checkpoint); })()"
         }
         var delete: String { "delete \(ref)" }
     }

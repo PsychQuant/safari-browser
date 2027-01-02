@@ -26,6 +26,16 @@ final class SnapshotLineTests: XCTestCase {
         return page
     }
 
+    func testWholeCharacterFallbackMatchesNative() async throws {
+        let field = #"fields[0].id='a\ud800b\udc00😀';"#
+        let normal = try await listing(["--json"], change: field)
+        XCTAssertTrue(normal.contains("a�b�😀"))
+        for alternative in ["undefined", "function(){throw new Error('disabled')}"] {
+            let other = try await listing(["--json"], change: field + "String.prototype.toWellFormed=" + alternative)
+            XCTAssertEqual(other, normal)
+        }
+    }
+
     private func listing(_ arguments: [String], change: String = "") async throws -> String {
         let page = page(), out = JSCommandRoundTripTests.FDCapture(STDOUT_FILENO)
         _ = page.evaluate(change)

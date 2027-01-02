@@ -28,7 +28,7 @@ The system SHALL pause execution for the specified non-negative number of millis
 ---
 ### Requirement: Wait for URL pattern
 
-The system SHALL poll the URL of the target tab every 500 ms until it matches the given pattern, then exit. The `--for-url` flag accepts the pattern. (The previous `--url` flag was repurposed as a global targeting flag in #23 — see the `document-targeting` capability.)
+The system SHALL poll the URL of the target tab until it matches the given pattern, then exit. The `--for-url` flag accepts the pattern. The wait SHALL sleep 500 ms between two polls, or the number of milliseconds of `--poll-ms`, a whole number from 100 to 500. `--poll-ms` SHALL be accepted only for a wait for a URL: with `--js`, a duration or `--jitter`, without `--for-url`, and with a number outside that range, it SHALL be refused before anything is read. (The previous `--url` flag was repurposed as a global targeting flag in #23 — see the `document-targeting` capability.)
 
 The target SHALL be resolved once, before the first poll. Resolution time counts against `--timeout`, and the first poll SHALL always run, even when resolution used up the timeout. `--timeout` bounds when a poll after the first may start, and after an unsatisfied poll the wait SHALL ask to sleep no longer than until the deadline. It does not bound how long the command takes: resolving the target and a poll that has started are not cut short by `--timeout`, so the command can end later than it. The calls a poll makes, their own limits and what happens when one fails are not changed by this requirement and are not stated here. The command's help SHALL say that the command can end later than `--timeout`. Which tab is read is decided by the target form, a closed list:
 
@@ -58,6 +58,28 @@ A poll that reads a window's tab URLs (forms 2 and 3) SHALL read them as one App
 
 - **WHEN** user runs `safari-browser wait --for-url "never-match" --timeout 5000` and the URL never matches within 5 seconds
 - **THEN** the CLI exits with non-zero status and stderr contains a timeout error
+
+#### Scenario: The time between two polls
+
+- **WHEN** user runs `safari-browser wait --for-url "/done"` with `--poll-ms`
+- **THEN** the URL is polled at that interval, and every other rule of this requirement holds as without the option
+
+##### Example: when a new address is seen
+
+- **GIVEN** a tab that goes to `/done` 250 ms after the first poll, and reads that take no time
+- **WHEN** the wait runs with the interval of the first column
+- **THEN** it ends after the time and the number of polls in that row, and the target was resolved once
+
+| `--poll-ms` | the wait ends after | polls |
+| ----------- | ------------------- | ----- |
+| `100` | 300 ms | 4 |
+| `200` | 400 ms | 3 |
+| not given | 500 ms | 2 |
+
+##### Example: what is refused
+
+- **WHEN** user runs `safari-browser wait` with `--for-url example --poll-ms` and `-1`, `0`, `1` or `501`, or with `--poll-ms 100` and `--js true`, `100`, or `--for-url example --js true`
+- **THEN** the CLI exits with non-zero status and reads nothing
 
 #### Scenario: Legacy `--url` syntax gets rename hint
 
@@ -168,6 +190,17 @@ A poll that reads a window's tab URLs (forms 2 and 3) SHALL read them as one App
 - **GIVEN** two windows without an id, and a condition or address that holds in neither
 - **WHEN** user runs `safari-browser wait --window 2`, and the second window closes after the first poll
 - **THEN** the wait fails with the target-tab-changed error, which names window 2 and no address of the other window
+
+<!-- @trace
+source: fix-pr-714-review
+updated: 2027-01-02
+code:
+  - docs/roundtrip-benchmark.md
+  - Tests/SafariBrowserTests/ResultSlotGetTests.swift
+  - Sources/SafariBrowser/Commands/JSCommand.swift
+  - Sources/SafariBrowser/Commands/GetCommand.swift
+  - Tests/SafariBrowserTests/PageRoundTripTests.swift
+-->
 
 ---
 ### Requirement: Wait for JS condition

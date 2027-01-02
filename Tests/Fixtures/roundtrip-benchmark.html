@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>roundtrip-__NONCE__</title>
+<button role="button" onclick="events.push('click')">test</button>
+<input placeholder="bench" oninput="events.push('input')" onchange="events.push('change')">
+<p id="empty"></p><p id="short"></p><p id="large"></p>
+<script>window.events=[];window.queries=0;
+document.getElementById('short').textContent='x'.repeat(20);
+document.getElementById('large').textContent='x'.repeat(350000);
+for(const root of [document,document.body]) for(const key of ['querySelector','querySelectorAll']){
+ const original=root[key].bind(root);root[key]=(...args)=>{queries++;return original(...args)}
+}
+</script>

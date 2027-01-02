@@ -145,7 +145,10 @@ enum URLText {
             marker = scalars[cut] == "?" ? "?…" : "#…"
             scalars.removeSubrange(cut...)
         }
-        scalars = removingPathParameters(removingUserinfo(scalars))
+        // Only inspect the part left after secrets, controls, query and
+        // fragment were handled. Neither transform introduces the other delimiter.
+        if scalars.contains("@") { scalars = removingUserinfo(scalars) }
+        if scalars.contains(";") { scalars = removingPathParameters(scalars) }
         if scalars.count > limit {
             scalars = Array(scalars[..<(limit - 1)]) + ["…"]
         }
