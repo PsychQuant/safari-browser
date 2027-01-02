@@ -458,7 +458,7 @@ safari-browser get text "h1" "${TAB[@]}"
 TOKEN=$(safari-browser js "localStorage.getItem('token')" "${TAB[@]}")
 ```
 
-## Commands (47)
+## Commands
 
 ### Navigation
 
@@ -1277,7 +1277,7 @@ safari-browser <cmd> --window <n>       # current document of the Nth window (1-
 safari-browser <cmd> --window <n> --tab-in-window <m>   # window N's Mth tab — "wN.tM"
 safari-browser <cmd> --window-id <id>   # current tab of the window with this stable id (#352)
 safari-browser <cmd> --window-id <id> --tab-in-window <m>
-safari-browser <cmd> --tab <n>          # document N (alias for --document)
+safari-browser <cmd> --tab <n>          # deprecated: the same as --document
 safari-browser <cmd> --document <n>     # document N in Safari's document collection
 safari-browser <cmd> --profile <name>   # restrict to windows of named Safari profile (#47)
 ```
@@ -1364,43 +1364,12 @@ or Safari cut one of the two), the profile is what is in front of the first
 ` — `; a window whose title holds ` — ` itself then counts as one without a
 profile, so `--profile` does not select it. AppleScript has no `current profile`
 property (verified Safari 18), so this is the only reliable mechanism.
-Currently honored by `js`, `get url / title`, `screenshot`, `documents`;
-other commands accept the flag but the filter is a no-op (broader rollout
-tracked).
-
-**Stderr warning for unhonored commands (#54)**: when `--profile` is passed
-to a command that doesn't yet enforce the filter, `safari-browser` emits a
-single stderr line before execution to prevent silent wrong-profile
-dispatch:
-
-```
-$ safari-browser click --profile work "#delete"
-warning: --profile 'work' is parsed but not yet enforced for 'click'. Tracked in #51.
-  → Falling back: all profiles considered.
-```
-
-The warning goes to stderr only — stdout (e.g. `get text` body content) is
-unaffected. To filter from a pipeline, redirect stderr: `safari-browser
-click --profile work "#x" 2>/dev/null`. Per `#51` plumb-rollout, individual
-commands graduate to honored over time; the warning helper exists only for
-the transitional period.
-
-**Exec sub-step double-warning (#62, by design)**: a pathological invocation
-that passes `--profile` to BOTH the exec parent and a sub-step with its own
-`--profile` emits **two** warnings — one for the parent `exec`, one for the
-child command — e.g.:
-
-```
-safari-browser exec --profile A --script '[{"cmd":"click","args":["x","--profile","B"]}]'
-# warning: --profile 'A' is parsed but not yet enforced for 'exec'. ...
-# warning: --profile 'B' is parsed but not yet enforced for 'click'. ...
-```
-
-This is intentional: each unhonored command that receives a `--profile` warns,
-and an explicit sub-step `--profile` is a distinct override (it rides as its own
-target per `#60`), so the dual warning is *more* informative, not a bug. A
-sub-step with no `--profile` inherits the parent's profile silently (one warning
-at the parent only).
+Every command that works on a page or a window honours it. Three do not take it as
+it is: `open --new-window --profile P` needs `--allow-hid` or
+`--allow-unscoped-window`; `pdf-cache get` refuses it, because it reads only the
+cache of the default profile; and `is dialog` has no such flag (use `dialog list
+--profile P`). A step of `exec` without a target of its own
+uses the profile of the run.
 
 **With several windows open, a command has to say which one it is for** (#287). Without a
 target flag it does nothing, fails, and lists the windows with the flags that name them.
@@ -2039,25 +2008,39 @@ Marker is hardcoded zero-width characters (no caller-supplied content — securi
 | Element discovery | CDP accessibility tree | JS DOM scan (snapshot) |
 | Parallel sessions | Isolated instances | Shared Safari (multi-tab) |
 
-## Migrating to commands that name their window (#287)
+## Migrating from v2.9 to v3.0
+
+[CHANGELOG.md](CHANGELOG.md) has the whole list under "What you have to change". The
+three parts below are the ones that most scripts meet.
+
+### Scripts of `exec`, and pages that do not answer
 
 | Before | Now | Migration |
 |---|---|---|
-| With several windows open, a command without a target used the one in front. | It fails, does nothing, and lists the windows. | Set a preferred profile once (`safari-browser config` shows where), or add `--profile`, `--url` or `--window-id` to each command. |
-| `open <url>`, with `--new-tab` or without, opened the page in the window in front. | It fails, also when the page is open already. | `open <url> --profile Work`, or `--new-tab --window-id <id>`. |
+| `exec` ended with 0 although a step had failed. | It ends with 1 (#558), also with `"onError": "continue"`. | Read the JSON and ignore the exit status where a failed step is fine. |
+| `$name` in the code of a `js` step or of `wait --js` was put in as it was. | It is a JavaScript string (#286). | `'Title: ' + $title`, `Number($n) + 1`, `$ok === 'true'`. `${raw:name}` for code that the script builds itself. |
+| A `js` step in the daemon gave back its last value without `return`. | It answers as the `js` command does (#283). | `return` at the end of code with several statements. |
+| `click` and others ended with 0 when the page gave no answer: a selector that is not valid (`a[`), or a page that was loading. | They fail (#569). | Correct the selector, and wait for the page first, for example with `wait --js`. |
+
+### Commands that name their window (#287)
+
+| Before | Now | Migration |
+|---|---|---|
+| With several windows open, a command without a target used the one in front. | It fails, does nothing, and lists the windows. | Set a preferred profile once (`SAFARI_BROWSER_PROFILE=Work`, or `{"profile": "Work"}` in `~/.config/safari-browser/config.json`; `safari-browser config` shows what is set), or add `--profile`, `--url` or `--window-id` to each command. |
+| With several windows open, `open <url>`, with `--new-tab` or without, opened the page in the window in front. | It fails, also when the page is open already. | `open <url> --profile Work`, or `--new-tab --window-id <id>`. `--window-id` alone replaces the page that the window shows. |
 | A script means the window in front, whichever it is. | It has to say so. | `--window 1`. With a preferred profile this is the first window of that profile. |
-| `open <url> --new-window` opened a window in the profile that Safari picks. | It fails. | `--new-tab --profile Work`, `--new-window --profile Work --allow-hid` (it comes to the front), or `--new-window --allow-unscoped-window`. |
+| `open <url> --new-window` opened a window in the profile that Safari picks. | It fails when several windows are open, and with a profile always. | `--new-tab --profile Work`, `--new-window --profile Work --allow-hid` (it comes to the front), or `--new-window --allow-unscoped-window`. |
 | `open <url> --new-tab --new-window` opened a window. | It fails with a usage error. | Give one of them. |
 | With one window, a command without a target asked Safari only for what it needs. | It asks first which windows there are, and fails when Safari does not answer that, as with a file sheet open. | Name a target. |
 
-## Migrating to pages that open in the background (#494)
+### Pages that open in the background (#494)
 
 | Before | Now | Migration |
 |---|---|---|
-| `open <url>` and `tab new` made the new tab the current one and brought Safari to the front. | They make it behind the current tab, and print `--window-id <id> --tab-in-window <n>`. | `TAB=($(safari-browser open "<url>"))`, then `"${TAB[@]}"` on every command for that page, or `--url`. |
-| `open <url>`, then `click`, `fill`, `js` … without a target acted on the new page. | Those that change a page fail and name the flags, `open --replace-tab` and `wait --js` included; those that read say which tab they read. | As above. For the tab in front: `--window 1`. |
+| `open <url>` and `tab new` made the new tab the current one and brought Safari to the front. | They make it behind the current tab, and print `--window-id <id> --tab-in-window <n>`. | `TAB=($(safari-browser open "<url>")) \|\| exit 1`, then `"${TAB[@]}"` on every command for that page, or `--url`. |
+| `open <url>`, then `click`, `fill`, `js` … without a target acted on the new page. | For 30 minutes, those that change a page fail and name the flags, `open --replace-tab` and `wait --js` included; those that read say which tab they read. | As above. For the tab in front: `--window 1`. |
 | A script read nothing from the stdout of `open`. | It has one line, the flags. | `>/dev/null` where the line is in the way. |
-| The page had to be seen, by a person or for a screenshot of the window. | It is a hidden page behind another tab. | `--foreground`, after the person agreed. |
+| The page had to be seen, by a person or for a screenshot of the window. | It is a hidden page behind another tab. | `tab focus "${TAB[@]}"` makes it the current tab of its window; `--foreground` brings Safari to the front too. Ask the person first. |
 | `upload` took the file dialog when Accessibility was granted. | It goes through JavaScript, up to 10 MB. | `--native` for a larger file, after the person agreed. |
 
 ## Migrating from v2.4 to v2.5 (tab-targeting-v2)
@@ -2068,7 +2051,7 @@ Four breaking changes. Each has a simple opt-out for scripts that cannot migrate
 |---|---|---|
 | `open <url>` navigates the front window's current tab via JavaScript, regardless of whether that URL is already open elsewhere. | `open <url>` focuses the existing tab if any tab's URL exactly matches; otherwise opens a new tab. Cross-window focus uses the spatial interaction gradient; since #494 only with `--foreground`. | Need the navigate-front-tab semantics? Use `safari-browser open --replace-tab <url>`. |
 | `js --url plaud "..."` with two matching tabs silently picks the first. | `js --url plaud "..."` with two matching tabs exits with `ambiguousWindowMatch` listing every candidate. | Need silent first-match? Add `--first-match` (emits a stderr warning enumerating all matches and the chosen one). Or target a specific tab: `--window M --tab-in-window N`. |
-| `--tab N` aliases `--document N` (global document index). | `--tab N` still works but emits a stderr deprecation warning. Will be removed in v3.0. | Rename to `--document N` for identical semantics, or rewrite as `--window M --tab-in-window N` to address a specific tab within a window. |
+| `--tab N` aliases `--document N` (global document index). | `--tab N` still works but emits a stderr deprecation warning. It will be removed in a later major version. | Rename to `--document N` for identical semantics, or rewrite as `--window M --tab-in-window N` to address a specific tab within a window. |
 | `safari-browser documents` prints one line per Safari window (each window's front tab). | Prints one line per tab across all windows. Format: `[global] <current-marker> w<window>.t<tab>  <url> — <title>`. `--json` adds `window` / `tab_in_window` / `is_current` fields. | Shell parsers counting document lines as "number of windows" must switch to grouping by the `w{N}` prefix or use `--json`. The `--document N` semantic is unchanged — it still targets the Nth tab in enumeration order. |
 
 New flags:
@@ -2077,7 +2060,7 @@ New flags:
 - **`--first-match`** — accepts first `--url` match when multiple tabs match (paired with stderr warning).
 - **`--replace-tab`** — on `open`, restores v2.4 navigate-front-tab behavior. Mutually exclusive with `--new-tab` / `--new-window`.
 
-Design rationale lives in `openspec/changes/archive/*-tab-targeting-v2/` after archive (or `openspec/changes/tab-targeting-v2/` while in-flight). The new `human-emulation` principle is documented alongside `non-interference` in `CLAUDE.md`.
+Design rationale lives in `openspec/changes/archive/*-tab-targeting-v2/`. The new `human-emulation` principle is documented alongside `non-interference` in `CLAUDE.md`.
 
 ## Development
 
@@ -2116,7 +2099,7 @@ setup and cleanup perform those explicit actions.
 Native upload acceptance uses owned localhost fixtures and requires an explicit quiet Safari session:
 
 ```bash
-python3 Tests/native-upload-live.py --live-gui --binary .build/debug/safari-browser --profile 個人
+python3 Tests/native-upload-live.py --live-gui --binary .build/debug/safari-browser --profile "<your profile>"
 ```
 
 With more than one Safari profile, name yours with `--profile`; without it, the test window opens in the profile of the window in front, which can be another person's. Without `--live-gui`, the harness exits 77 without opening Safari or reading the clipboard. It checks success, cancellation and a short deadline; a chooser that was never observed is a skipped acceptance case. Unknown cancellation or window cleanup is retained for inspection and is never retried automatically. Pure harness checks are part of `make test-all`.

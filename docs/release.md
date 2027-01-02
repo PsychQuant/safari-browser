@@ -71,9 +71,14 @@ may not pick others, and a tag that tracks a `.swiftpm/configuration` folder (mi
 it). git ignores the file, so two checkouts can hold different versions for the same tag.
 The output says which ones went in.
 
-Before tagging, make the commit describe the release: in `README.md`, the install
-section's "none has been published yet" line and the version it names; in `CHANGELOG.md`,
-the `## Unreleased` heading becomes the version. The tag is cut from that commit.
+Before tagging, make the commit describe the release. In `CHANGELOG.md`, the version gets
+a heading below an empty `## Unreleased`, and for a major version a list of what callers
+have to change. In `Sources/SafariBrowser/Info.plist`, `CFBundleVersion` is the version;
+nothing checks it. Look for sentences that promise something for this version, also in
+what the program prints (for v3.0.0: `git grep -nE 'v3(\.0)?\b' -- README.md Sources
+openspec/specs Tests`). The tag is cut from that commit. The `gh` line that the
+script prints has notes with the signing team only; for a major version give it
+`--notes-file` with the list and that line.
 
 The version and the commit are your decision. The commit must carry exactly ONE tag
 matching `v[0-9]*`: with several, git would pick one for you, so the script refuses.
@@ -282,10 +287,14 @@ script still refuses a `BINARY_NAME` with a `/`, any of them (or `VERIFY_BIN`,
 `NOTARY_PROFILE`) starting with `-`, and a `VERIFY_BIN` without a `/`.
 
 Measured: the rehearsal of v2.10.0 (2026-12-20, `RELEASE_TIMESTAMP=none`, nothing
-submitted) was the first run in which these checks met a real Developer ID signature, and
+submitted; that version was not published) was the first run in which these checks met a real Developer ID signature, and
 it passed all of them. Before that they had run against the test suite's stand-ins for
 `codesign`, with the forms they rely on read from the real `plutil` and `codesign` on a CI
 Mac.
+
+The rehearsal of v3.0.0 (2027-01-02, `RELEASE_TIMESTAMP=none`) was the first real one that
+built in a clone of the tag (#309). It passed, its designated requirement is the one of the
+published v2.9.0, and its binary was tried in Safari, the x86_64 half under Rosetta.
 
 ## Why a zip is built and then thrown away
 
