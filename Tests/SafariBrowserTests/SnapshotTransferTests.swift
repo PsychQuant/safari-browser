@@ -39,6 +39,28 @@ final class SnapshotTransferTests: XCTestCase {
         }
     }
 
+    func testTailFormatsOnlyTheLastMessagesOfALargeBuffer() throws {
+        let page = FakePage()
+        _ = page.evaluate("""
+            var reads = 0, msgs = [];
+            function msg(n) { return {toString:function() { reads++; return n + ':😀\\r\\nx\\x1b'; }} }
+            for (var i = 0; i < 10000; i++) msgs.push(msg(i));
+            """)
+        let all = try XCTUnwrap(page.evaluate(PageLog.script(reading: "msgs")))
+        XCTAssertEqual(page.evaluate("reads"), "10000")
+        _ = page.evaluate("reads = 0")
+        let last = try XCTUnwrap(page.evaluate(PageLog.script(reading: "msgs", tail: 2)))
+        XCTAssertEqual(page.evaluate("reads"), "2")
+        XCTAssertEqual(last, "9998:😀\n    x\u{1b}\n9999:😀\n    x\u{1b}")
+        XCTAssertTrue(all.hasSuffix(last))
+        XCTAssertTrue(PageLog.text(all).hasSuffix(PageLog.text(last)))
+        XCTAssertFalse(PageLog.text(last).contains("\u{1b}"))
+        _ = page.evaluate("msgs.push('a'.repeat(70000))")
+        XCTAssertEqual(page.evaluate(PageLog.script(reading: "msgs", tail: 1)), String(repeating: "a", count: 70000))
+        XCTAssertEqual(page.evaluate("msgs.length"), "10001")
+        XCTAssertEqual(page.evaluate("reads"), "2")
+    }
+
     func testRecentMessagesAreSlicedBeforeJoining() throws {
         let page = FakePage()
         _ = page.evaluate("var msgs = ['old','two\\nlines','last']")
