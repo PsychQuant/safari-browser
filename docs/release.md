@@ -287,10 +287,14 @@ script still refuses a `BINARY_NAME` with a `/`, any of them (or `VERIFY_BIN`,
 `NOTARY_PROFILE`) starting with `-`, and a `VERIFY_BIN` without a `/`.
 
 Measured: the rehearsal of v2.10.0 (2026-12-20, `RELEASE_TIMESTAMP=none`, nothing
-submitted) was the first run in which these checks met a real Developer ID signature, and
+submitted; that version was not published) was the first run in which these checks met a real Developer ID signature, and
 it passed all of them. Before that they had run against the test suite's stand-ins for
 `codesign`, with the forms they rely on read from the real `plutil` and `codesign` on a CI
 Mac.
+
+The rehearsal of v3.0.0 (2027-01-02, `RELEASE_TIMESTAMP=none`) was the first real one that
+built in a clone of the tag (#309). It passed, its designated requirement is the one of the
+published v2.9.0, and its binary was tried in Safari, the x86_64 half under Rosetta.
 
 ## Why a zip is built and then thrown away
 
