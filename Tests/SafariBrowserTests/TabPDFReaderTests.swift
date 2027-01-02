@@ -679,13 +679,12 @@ final class SavePDFPublishTests: XCTestCase {
 
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: folder) }
 
-    private var staging: URL { folder.appendingPathComponent("staging") }
+    private func names() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() }
 
     private func publish(
         _ bytes: Data, to name: String = "out.pdf", force: Bool = false, protectedFolder: URL? = nil
     ) throws -> PDFCacheOutput.Result {
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-        return try TabPDFReader.publish(.init(bytes: bytes, url: TabPDFFixture.signedURL),
+        try TabPDFReader.publish(.init(bytes: bytes, url: TabPDFFixture.signedURL),
                                         to: folder.appendingPathComponent(name).path, force: force,
                                         protectedFolder: protectedFolder ?? folder.appendingPathComponent("no-such-folder"))
     }
@@ -737,7 +736,7 @@ final class SavePDFPublishTests: XCTestCase {
                        canonical(containers).path + "/com.apple.Safari/Data/Library/Caches/com.apple.Safari/WebKitCache")
     }
 
-    /// A temporary folder can hand down an inheritable ACL; the mode bits alone would not keep other users out.
+    /// The destination's folder can hand down an inheritable ACL; the mode bits alone would not keep other users out.
     func testTheStagedFileDropsAnInheritedACL() throws {
         func lines(_ path: String) throws -> String {
             let ls = Process()
@@ -775,14 +774,14 @@ final class SavePDFPublishTests: XCTestCase {
         }
     }
 
-    func testAReadablePDFIsPublishedOwnerOnlyAndTheStagingFolderIsGone() throws {
+    func testAReadablePDFIsPublishedOwnerOnlyAndNoTemporaryFileIsLeft() throws {
         let bytes = TabPDFFixture.pdf()
         let result = try publish(bytes)
         XCTAssertEqual(result.pages, 1)
         XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("out.pdf")), bytes)
         let mode = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("out.pdf").path)[.posixPermissions] as? Int
         XCTAssertEqual(mode, 0o600)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging.path), [])
+        XCTAssertEqual(try names(), ["out.pdf"])
     }
 
     func testStageInUnicodeDestinationOnly() throws {
@@ -828,6 +827,25 @@ final class SavePDFPublishTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: save-pdf / the file before it has its name / an existing destination
+    func testTheBytesWaitInAnOwnerOnlyFileBesideTheDestination() throws {
+        let destination = folder.appendingPathComponent("out.pdf"), bytes = TabPDFFixture.pdf()
+        try Data("old".utf8).write(to: destination)
+        var seen = 0
+        _ = try PDFCacheOutput.writeVerified(bytes, to: destination.path, force: true, protectedFolders: [], beforePublish: { name in
+            seen += 1
+            let waiting = self.folder.appendingPathComponent(name)
+            XCTAssertEqual(try? Data(contentsOf: waiting), bytes)
+            XCTAssertEqual((try? FileManager.default.attributesOfItem(atPath: waiting.path))?[.posixPermissions] as? Int, 0o600)
+            XCTAssertEqual(try? Data(contentsOf: destination), Data("old".utf8))
+            XCTAssertEqual(try? self.names(), [name, "out.pdf"])
+        })
+        XCTAssertEqual(seen, 1)
+        XCTAssertEqual(try Data(contentsOf: destination), bytes)
+        XCTAssertEqual(try names(), ["out.pdf"])
+    }
+
+    // spectra-scenario: save-pdf / an existing destination / --force and a PDF that cannot be read
     func testMemoryPublicationKeepsAnExistingFileOnFailure() throws {
         let destination = folder.appendingPathComponent("old.pdf")
         try Data("old".utf8).write(to: destination)
@@ -842,8 +860,7 @@ final class SavePDFPublishTests: XCTestCase {
             guard case SafariBrowserError.savePDF(.bytesNotPDF) = error else { return XCTFail("\(error)") }
             XCTAssertFalse(error.localizedDescription.contains("tab-document"), error.localizedDescription)
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("out.pdf").path))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging.path), [])
+        XCTAssertEqual(try names(), [])
     }
 
     func testAnExistingDestinationIsRefusedUnlessForced() throws {

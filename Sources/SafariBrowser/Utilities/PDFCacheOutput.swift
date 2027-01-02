@@ -59,6 +59,8 @@ enum PDFCacheOutput {
                     expectedKey: expectedKey, afterParentOpened: afterParentOpened, beforePublish: beforePublish)
     }
 
+    /// The same publication for bytes in memory (`save-pdf`): no other file is written than the temporary one in the
+    /// destination's folder. The protected folders are compared by path only.
     static func writeVerified(_ bytes: Data, to destination: String, force: Bool,
                               protectedFolders: [URL], beforePublish: (String) -> Void = { _ in }) throws -> Result {
         try publish(source: .bytes(bytes), to: destination, force: force, protectedFolders: protectedFolders,
@@ -230,8 +232,8 @@ enum PDFCacheOutput {
         return (parent.isEmpty ? "/" : parent, name)
     }
 
-    /// A first look, for a caller about to do something expensive before `copyVerified` (#338). The
-    /// decision that counts is still the one `copyVerified` makes on the opened folder.
+    /// A first look, for a caller about to do something expensive before `writeVerified` (#338). The
+    /// decision that counts is still the one `writeVerified` makes on the opened folder.
     static func refuseExistingDestination(_ destination: String, force: Bool) throws {
         let split = try splitDestination(destination)
         var folder = stat()
