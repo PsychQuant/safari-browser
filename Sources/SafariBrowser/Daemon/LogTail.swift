@@ -7,11 +7,12 @@ enum LogTail {
     static func read(path: String, count: Int, blockSize: Int = 32_768) throws -> String {
         guard count > 0 else { return "" }
         guard blockSize > 0 else { throw POSIXError(.EINVAL) }
-        let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        // A link at the place of the log is followed, as `DaemonLogFile.open` does and `daemon logs` alone.
+        let fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else {
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
             throw POSIXError(.EACCES)
         }
         var end = info.st_size
