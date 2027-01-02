@@ -375,7 +375,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                         // Table
                         if (role === 'table') {
                             var caption = node.querySelector('caption');
-                            addLine(depth, '[table' + (caption ? ' "' + caption.textContent.trim().replace(/\\s+/g, ' ').substring(0, 60) + '"' : '') + ']', {type: 'table', depth: depth});
+                            addLine(depth, '[table' + (caption ? ' "' + caption.textContent.trim().substring(0, 60) + '"' : '') + ']', {type: 'table', depth: depth});
                             walk(node, depth + 1);
                             continue;
                         }

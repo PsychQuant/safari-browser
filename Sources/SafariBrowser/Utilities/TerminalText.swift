@@ -9,9 +9,12 @@ enum TerminalText {
 
     /// A text of a page for an error (#581): each control character, line breaks included, as an escape, and all else as it
     /// is. A backslash stays one, so a text that is shown twice, as one that crosses the daemon can be, is escaped once.
-    static func visible(_ raw: String) -> String {
+    static func visible(_ raw: String) -> String { visible(raw, keeping: []) }
+
+    /// The same, and the characters in `kept` stay as they are.
+    static func visible(_ raw: String, keeping kept: Set<UnicodeScalar>) -> String {
         var text = String.UnicodeScalarView()
-        for scalar in raw.unicodeScalars { if let escape = escape(for: scalar) { text.append(contentsOf: escape.unicodeScalars) } else { text.append(scalar) } }
+        for scalar in raw.unicodeScalars { if !kept.contains(scalar), let escape = escape(for: scalar) { text.append(contentsOf: escape.unicodeScalars) } else { text.append(scalar) } }
         return String(text)
     }
 

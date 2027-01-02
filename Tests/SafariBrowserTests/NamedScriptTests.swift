@@ -721,6 +721,24 @@ final class NamedScriptTests: XCTestCase {
         XCTAssertFalse(ScriptSecrets(["a\u{1B}b"]).isIn(#"a\u{1B}b"#))
     }
 
+    /// `snapshot` shows the control characters of a label as escapes, and a script can capture what it prints (#664).
+    // spectra-scenario: script-library / Secrets / a captured listing that shows the secret with escapes
+    func testASecretThatACapturedListingShowsWithEscapesStartsNoProcess() async {
+        for secret in ["a\u{1B}b", "a\u{202E}b", "a\tb", "a\nb"] {
+            final class Started: @unchecked Sendable { var arguments: [[String]] = [] }
+            let started = Started()
+            var processes = ScriptProcesses()
+            processes.step = { _, arguments, _ in started.arguments.append(arguments); return "" }
+            let dispatcher = SecretStepDispatcher(secrets: ScriptSecrets([secret], named: ["key": secret]), processes: processes, note: { _ in }, environment: [:])
+            let captured = #"@e1  button  aria-label=""# + TerminalText.visible(secret) + "\""
+            do {
+                _ = try await dispatcher.dispatch(cmd: "wait", args: ["--for-url", captured], sharedTargetArgs: [])
+                XCTFail("ran with \(captured)")
+            } catch { XCTAssertTrue("\(error)".contains("cannot take a secret") && "\(error)".contains("`key`"), "\(error)") }
+            XCTAssertEqual(started.arguments, [], captured)
+        }
+    }
+
     /// What one form takes is still there for the others.
     // spectra-scenario: script-library / Secrets / forms that overlap
     func testFormsThatOverlapLeaveNoPartOfASecret() {

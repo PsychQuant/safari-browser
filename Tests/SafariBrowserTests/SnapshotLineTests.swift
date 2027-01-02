@@ -59,7 +59,7 @@ final class SnapshotLineTests: XCTestCase {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).dropLast().map { $0.trimmingCharacters(in: .whitespaces) }
         XCTAssertEqual(lines.map { String($0.prefix(4)) },
                        ["URL:", "Titl", "Load", "", "@e1 ", "@e2 ", "[inv", "@e3 ", "[nav", "[tab", #"[x\n"#], text)
-        XCTAssertEqual(lines[9], #"[table "a b"]"#)
+        XCTAssertEqual(lines[9], #"[table "a\n  b"]"#)
         XCTAssertFalse(text.unicodeScalars.contains(where: acts), text)
     }
 

@@ -413,7 +413,7 @@ The texts of the page are these, a closed list:
 - The address of a resource in the errors of `save-image`, and its scheme by itself.
 - The titles of the windows that `screenshot` cannot tell apart.
 
-The texts of the tool in the same error, such as the hint about `eval()`, SHALL stay as they are, and SHALL be chosen by what the page said, before it is escaped. The text that a command prints on stdout as its answer SHALL be the one that the page gave, without escapes. A listing with one line for each thing, as `snapshot`, `documents` and `tabs` print, is no such answer: what the page wrote in it has escapes (requirement "One line for each element" of `snapshot`). An answer whose text begins with a character that joins the one in front of it, such as a combining accent, SHALL be read as an answer.
+The texts of the tool in the same error, such as the hint about `eval()`, SHALL stay as they are, and SHALL be chosen by what the page said, before it is escaped. The text that a command prints on stdout as its answer SHALL be the one that the page gave, without escapes. A listing with one line for each thing, as `snapshot`, `documents` and `tabs` print, is no such answer: what the page wrote in it has escapes (requirement "One line for each element" of `snapshot`). The messages that `console` and `errors` print are none either (requirement "A message of a page is told from the next one" of `debug-tools`). An answer whose text begins with a character that joins the one in front of it, such as a combining accent, SHALL be read as an answer.
 
 #### Scenario: A page throws control characters
 
@@ -467,12 +467,20 @@ The texts of the tool in the same error, such as the hint about `eval()`, SHALL 
 
 
 <!-- @trace
-source: idd-664-one-line
+source: idd-667-page-log
 updated: 2027-01-02
 code:
-  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
-  - CHANGELOG.md
+  - Sources/SafariBrowser/Commands/ErrorsCommand.swift
   - Tests/SafariBrowserTests/SnapshotLineTests.swift
+  - README.md
+  - Tests/SafariBrowserTests/PageLogTests.swift
+  - Sources/SafariBrowser/Commands/ConsoleCommand.swift
+  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
+  - Sources/SafariBrowser/Utilities/PageLog.swift
+  - Sources/SafariBrowser/Utilities/TerminalText.swift
+  - Tests/SafariBrowserTests/NamedScriptTests.swift
+  - Sources/SafariBrowser/Scripts/ScriptSecrets.swift
+  - CHANGELOG.md
 -->
 
 ---

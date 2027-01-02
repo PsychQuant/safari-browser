@@ -1816,7 +1816,7 @@ safari-browser console --start         # capture log/warn/error/info/debug
 safari-browser console                 # read ([warn], [error] prefixed)
 safari-browser console --clear
 safari-browser errors --start          # capture JS errors
-safari-browser errors
+safari-browser errors                  # a message with several lines: the further ones are indented
 safari-browser mouse move <x> <y>     # mouse events
 safari-browser mouse down / up / wheel <dy>
 ```

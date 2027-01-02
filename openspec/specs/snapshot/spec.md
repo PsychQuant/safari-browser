@@ -320,7 +320,7 @@ code:
 ---
 ### Requirement: One line for each element
 
-The text of a snapshot, with and without `--page`, SHALL have one line for each thing that it lists, whatever the page wrote in it. A line end, another control character, and a character that changes the direction of text SHALL be shown as an escape, such as `\n` or `\u{1B}`. Where the listing folds a run of whitespace into one space, as in the text of an element, a heading, the name of a table or an address, a line end is such a space. Other text SHALL be printed as it is. With `--json` none of these escapes is used: a line end or a control character in a value stays the one that the page wrote.
+The text of a snapshot, with and without `--page`, SHALL have one line for each thing that it lists, whatever the page wrote in it. A line end, another control character, and a character that changes the direction of text SHALL be shown as an escape, such as `\n` or `\u{1B}`. Where the listing folds a run of whitespace into one space, as in the text of an element, a heading or an address, a line end is such a space. Other text SHALL be printed as it is. With `--json` none of these escapes is used: a line end or a control character in a value stays the one that the page wrote.
 
 #### Scenario: A label with a line end
 
@@ -338,13 +338,22 @@ The text of a snapshot, with and without `--page`, SHALL have one line for each 
 - **WHEN** the same page is read with `--json`
 - **THEN** the label in the value is the one of the page, with the line end
 
+
 <!-- @trace
-source: idd-664-one-line
+source: idd-667-page-log
 updated: 2027-01-02
 code:
-  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
-  - CHANGELOG.md
+  - Sources/SafariBrowser/Commands/ErrorsCommand.swift
   - Tests/SafariBrowserTests/SnapshotLineTests.swift
+  - README.md
+  - Tests/SafariBrowserTests/PageLogTests.swift
+  - Sources/SafariBrowser/Commands/ConsoleCommand.swift
+  - Sources/SafariBrowser/Commands/SnapshotCommand.swift
+  - Sources/SafariBrowser/Utilities/PageLog.swift
+  - Sources/SafariBrowser/Utilities/TerminalText.swift
+  - Tests/SafariBrowserTests/NamedScriptTests.swift
+  - Sources/SafariBrowser/Scripts/ScriptSecrets.swift
+  - CHANGELOG.md
 -->
 
 ---

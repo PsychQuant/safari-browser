@@ -37,11 +37,11 @@ struct ErrorsCommand: AsyncParsableCommand {
             try await SafariBridge.carryOut("window.__sbErrors = []", target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
         } else {
             let result = try await SafariBridge.value(
-                of: "(window.__sbErrors || []).join('\\n')",
+                of: PageLog.script(reading: "window.__sbErrors"),
                 target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile
             )
             if !result.isEmpty {
-                print(result)
+                print(PageLog.text(result))
             }
         }
     }
