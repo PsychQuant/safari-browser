@@ -121,6 +121,15 @@ struct WaitCommand: AsyncParsableCommand {
         }
     }
 
+    /// How long the arguments of a `wait` sleep when they are a plain delay: one argument, of the digits 0 to 9 only,
+    /// that is a valid number of milliseconds. Such a wait asks nothing of Safari or of macOS, so it needs no permission
+    /// (`OwnGrant`), and `exec` can perform it itself (`SubprocessStepDispatcher`). nil for every other wait.
+    static func plainDelay(_ arguments: [String]) -> UInt64? {
+        guard arguments.count == 1, arguments[0].utf8.allSatisfy({ (48...57).contains($0) }),
+              let milliseconds = Int(arguments[0]) else { return nil }
+        return try? nanoseconds(forMilliseconds: milliseconds)
+    }
+
     static func nanoseconds(forMilliseconds milliseconds: Int) throws -> UInt64 {
         guard milliseconds >= 0 else {
             throw ValidationError("Milliseconds must be non-negative, got \(milliseconds)")

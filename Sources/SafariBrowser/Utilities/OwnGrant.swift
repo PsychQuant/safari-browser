@@ -92,14 +92,9 @@ enum OwnGrant {
     /// `setup` starts itself anew. Workers belong to a run that has decided.
     static func needsNone(_ arguments: [String]) -> Bool {
         guard let first = arguments.first else { return true }
-        // This exact timer shape only sleeps. A wait with flags can read
+        // A plain delay only sleeps. A wait with flags can read
         // Safari or execute JavaScript, so it still needs the usual decision.
-        if first == "wait", arguments.count == 2,
-           arguments[1].utf8.allSatisfy({ (48...57).contains($0) }),
-           let delay = Int(arguments[1]),
-           (try? WaitCommand.nanoseconds(forMilliseconds: delay)) != nil {
-            return true
-        }
+        if first == "wait", WaitCommand.plainDelay(Array(arguments.dropFirst())) != nil { return true }
         return first.hasPrefix("__") || ["setup", "help", "--version", "--generate-completion-script"].contains(first)
             || arguments.contains("--help") || arguments.contains("-h")
     }
