@@ -1334,19 +1334,41 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
 assert_refused "28j an Info.plist without CFBundleVersion is refused" "$RC"
 assert_has "28j the refusal says it is missing" "CFBundleVersion is missing" "$C/stderr"
 nothing_built "28j (missing)" "$C"
-# What plutil prints for these two is the version; the value of the key is not.
+assert_has "28j and nothing about a type" "is missing in" "$C/stderr"
+# The shell drops a newline at the end and a NUL, and raw prints the key of a dictionary (#725).
+# spectra-scenario: build-and-install / The version was not changed / a newline at the end
 C="$(new_case version-with-newline)"
 set_version "$C" v1.2.3 "1.2.3
 "
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
 assert_refused "28j a version that ends with a newline is refused" "$RC"
+assert_has "28j the refusal shows the newline" "CFBundleVersion is '1.2.3\$' in" "$C/stderr"
 nothing_built "28j (newline)" "$C"
+# spectra-scenario: build-and-install / The version was not changed / a NUL character
+C="$(new_case version-with-nul)"
+set_version "$C" v1.2.3 "1.2.3&#0;"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j a version with a NUL is refused" "$RC"
+assert_has "28j the refusal shows the NUL" "CFBundleVersion is '1.2.3^@' in" "$C/stderr"
+nothing_built "28j (NUL)" "$C"
+C="$(new_case version-with-tab)"
+set_version "$C" v1.2.3 "1.2.3&#9;"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j a version with a tab is refused" "$RC"
+assert_has "28j the refusal shows the tab" "CFBundleVersion is '1.2.3^I' in" "$C/stderr"
+# A byte order mark is invisible: in a UTF-8 locale the message would say that 1.2.3 has to be 1.2.3.
+C="$(new_case version-with-bom)"
+set_version "$C" v1.2.3 "1.2.3&#xFEFF;"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" LC_ALL=en_US.UTF-8
+assert_refused "28j a version with a byte order mark is refused" "$RC"
+assert_has "28j the refusal shows it" "CFBundleVersion is '1.2.3M-oM-;M-?' in" "$C/stderr"
+# spectra-scenario: build-and-install / The version was not changed / not a string
 C="$(new_case version-not-a-string)"
 write_plist "$C/repo/Sources/SafariBrowser/Info.plist" "<key>CFBundleIdentifier</key><string>$FIXTURE_BUNDLE_ID</string><key>CFBundleVersion</key><dict><key>1.2.3</key><true/></dict>"
 (cd "$C/repo" && "$REAL_GIT" commit -q -am "version in a dictionary" && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
 run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
 assert_refused "28j a version that is not a string is refused" "$RC"
-assert_has "28j the refusal says so" "not a string" "$C/stderr"
+assert_has "28j the refusal names the type" "CFBundleVersion is of type dictionary, not a string, in" "$C/stderr"
 nothing_built "28j (not a string)" "$C"
 # spectra-scenario: build-and-install / The version was not changed / the version of the checkout
 C="$(new_case version-of-the-checkout)"
