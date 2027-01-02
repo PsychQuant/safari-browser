@@ -86,7 +86,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                     if (href && typeof href === 'object') href = href.baseVal;
                     return typeof href === 'string' ? href : '';
                 }
-                var href;
+                var href, shortText;
                 window.__sbRefs = [];
                 var results = [];
                 var jsonResults = [];
@@ -102,7 +102,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                     window.__sbRefs.push(el);
                     var idx = window.__sbRefs.length;
                     var tag = el.tagName.toLowerCase();
-                    var clsArr = Array.prototype.slice.call(el.classList).slice(0, 3);
+                    var clsArr = Array.prototype.slice.call(el.classList, 0, 3);
                     if (wantJSON) {
                         var jo = {ref: '@e' + idx, tag: tag};
                         if (el.type) jo.type = el.type;
@@ -111,7 +111,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                         if (el.disabled) jo.disabled = true;
                         if (el.placeholder) jo.placeholder = el.placeholder;
                         else if (el.getAttribute('aria-label')) jo.ariaLabel = el.getAttribute('aria-label');
-                        else if (el.textContent && el.textContent.trim().length > 0 && el.textContent.trim().length < 60) jo.text = el.textContent.trim().replace(/\\s+/g, ' ');
+                        else if ((shortText = (el.textContent || "").trim()) && shortText.length < 60) jo.text = shortText.replace(/\\s+/g, ' ');
                         else if (href = addressOf(el)) jo.href = href;
                         jsonResults.push(jo);
                     } else {
@@ -124,7 +124,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                         var label = '';
                         if (el.placeholder) label = 'placeholder="' + el.placeholder + '"';
                         else if (el.getAttribute('aria-label')) label = 'aria-label="' + el.getAttribute('aria-label') + '"';
-                        else if (el.textContent && el.textContent.trim().length > 0 && el.textContent.trim().length < 60) label = '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
+                        else if ((shortText = (el.textContent || "").trim()) && shortText.length < 60) label = '"' + shortText.replace(/\\s+/g, ' ') + '"';
                         else if (el.value && tag === 'input') label = \(Self.valueLabelJS);
                         else if (href = addressOf(el)) label = 'href="' + href.replace(/\\s+/g, ' ').substring(0, 60) + '"';
                         results.push('@e' + idx + '  ' + tag + desc + idStr + clsStr + (label ? '  ' + label : ''));
@@ -157,7 +157,7 @@ struct SnapshotCommand: AsyncParsableCommand {
 
     /// JavaScript, for what a scan answers. A text that is cut can end with one half of an emoji, and a page can write such
     /// a half as well. JSON with a half in it cannot be read, and the whole listing was lost (#666).
-    private static let wholeCharactersJS = #"function(k, v) { return typeof v === 'string' ? v.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, function(c) { return c.length === 2 ? c : '\uFFFD'; }) : v; }"#
+    private static let wholeCharactersJS = #"function(k, v) { if (typeof v !== 'string') return v; if (typeof v.toWellFormed === 'function') { try { return v.toWellFormed(); } catch (_) {} } return v.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, function(c) { return c.length === 2 ? c : '\uFFFD'; }); }"#
 
     /// A page writes the labels, and the reader of a listing acts on its lines. A line end in a label would begin a line
     /// that looks like an element, and an escape sequence can write over the lines above, so both are shown, not done (#664).
@@ -172,8 +172,26 @@ struct SnapshotCommand: AsyncParsableCommand {
         var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         let profile = target.resolveProfile()
         let given = resolvedTarget
+        // Only oversized strings use the existing one-call slot protocol.
+        // The scan itself runs outside the wrapper's scope.
+        let wrapped = """
+            (function(payload) {
+                if (payload.length <= \(JSWrapper.inlineResultLimit)) return payload;
+                return \(JSWrapper.inlineExpression("payload"));
+            })(\(js))
+            """
         let inline = try await SafariBridge.doJavaScript(
-            js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+            wrapped, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+        if inline.hasPrefix("SB1:BIG:") {
+            guard case .stored(let slot, let length) = JSWrapper.parseInline(inline) else {
+                throw SafariBrowserError.appleScriptFailed("Invalid snapshot slot reply.")
+            }
+            let result = try await JSCommand.readStoredResult(slot: slot, length: length, target: resolvedTarget, firstMatch: firstMatch)
+            guard let value = decode(result) as? [String: Any] else {
+                throw SafariBrowserError.appleScriptFailed("Invalid stored snapshot.")
+            }
+            return value
+        }
         if let decoded = decode(inline) { return decoded as? [String: Any] }
 
         // Empty or malformed replies may be truncated. Stay on the tab that answered.
@@ -249,8 +267,10 @@ struct SnapshotCommand: AsyncParsableCommand {
                 function getLabel(el) {
                     if (el.getAttribute('aria-label')) return el.getAttribute('aria-label');
                     if (el.placeholder) return 'placeholder="' + el.placeholder + '"';
-                    if (el.tagName === 'A' && el.textContent.trim().length < 60) return '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
-                    if (el.tagName === 'BUTTON' && el.textContent.trim().length < 60) return '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
+                    if (el.tagName === 'A' || el.tagName === 'BUTTON') {
+                        var shortText = el.textContent.trim();
+                        if (shortText.length < 60) return '"' + shortText.replace(/\\s+/g, ' ') + '"';
+                    }
                     if (el.tagName === 'INPUT' && el.value) return \(Self.valueLabelJS);
                     return '';
                 }
