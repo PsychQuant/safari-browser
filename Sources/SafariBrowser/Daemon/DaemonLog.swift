@@ -25,6 +25,17 @@ import Foundation
 ///    for local-debugging sessions; the daemon SHALL emit a single
 ///    stderr warning at startup when that opt-out is active.
 enum DaemonLog {
+    private final class Timestamp: @unchecked Sendable {
+        private let lock = NSLock()
+        private let formatter: ISO8601DateFormatter
+        init() {
+            formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        }
+        func string(from time: Date) -> String { lock.withLock { formatter.string(from: time) } }
+    }
+    private static let formatter = Timestamp()
+
     enum ResponseOutcome: String, Sendable, CaseIterable {
         case result, cancelled
         case parseError = "parse_error"
@@ -61,8 +72,6 @@ enum DaemonLog {
     private static func formatOutcome(
         timestamp: Date, requestToken: UUID, event: String, outcome: String, selection: String?
     ) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var envelope: [String: Any] = [
             "ts": formatter.string(from: timestamp), "event": event,
             "requestToken": requestToken.uuidString, "peerReceipt": "unconfirmed", "outcome": outcome,
@@ -103,14 +112,10 @@ enum DaemonLog {
     /// table above, the key-based fallback still scrubs the payload.
     private static let unconditionallySensitiveKeys: Set<String> = ["source", "code"]
 
-    /// Return a logger-safe rendering of the params payload. When
-    /// `logFull` is true, the input is returned unchanged (operator
-    /// opt-out). When false, sensitive fields are replaced with the
-    /// `<redacted N bytes>` placeholder. Malformed JSON produces a
-    /// safe placeholder rather than leaking the raw bytes.
-    static func redactParams(method: String, paramsJSON: Data, logFull: Bool) -> Data {
-        if logFull { return paramsJSON }
-
+    /// A logger-safe rendering of the params payload: sensitive fields are replaced with the
+    /// `<redacted N bytes>` placeholder. Malformed JSON produces a safe placeholder rather than
+    /// leaking the raw bytes.
+    private static func safeParams(method: String, paramsJSON: Data) -> [String: Any] {
         // Parse first; if it's not a JSON object we cannot redact
         // structurally, so emit a safe placeholder.
         guard let parsed = try? JSONSerialization.jsonObject(with: paramsJSON, options: [.fragmentsAllowed]),
@@ -118,8 +123,7 @@ enum DaemonLog {
             let placeholder: [String: Any] = [
                 "_log": "<redacted \(paramsJSON.count) bytes; malformed params>",
             ]
-            return (try? JSONSerialization.data(withJSONObject: placeholder, options: []))
-                ?? Data(#"{"_log":"<redacted; serialization failed>"}"#.utf8)
+            return placeholder
         }
 
         let methodKeys = sensitiveParamKeys[method] ?? []
@@ -148,8 +152,7 @@ enum DaemonLog {
         // that surface params such as exec.runScript's targetArgs. #230: a target can be a whole address.
         let sanitized = (sanitizeAny(dict) as? [String: Any]) ?? dict
 
-        return (try? JSONSerialization.data(withJSONObject: sanitized, options: []))
-            ?? Data(#"{"_log":"<redacted; serialization failed>"}"#.utf8)
+        return sanitized
     }
 
     /// A value replaced by a placeholder that keeps only its size: a string by its byte count, a number,
@@ -179,31 +182,13 @@ enum DaemonLog {
 
     // MARK: - Truncation
 
-    /// Return a logger-safe rendering of the result payload. When
-    /// `logFull` is true, the input is returned unchanged. When false,
-    /// each address in a string value is shortened (#230), and what is then
-    /// longer than `truncationLimit` bytes is truncated with a trailing
-    /// `…(truncated)` marker.
-    static func truncateResult(resultJSON: Data, logFull: Bool, method: String = "") -> Data {
-        if logFull { return resultJSON }
-        if method == "exec.runScript" { return redactedExecResult(resultJSON) }
-
-        guard let parsed = try? JSONSerialization.jsonObject(with: resultJSON, options: [.fragmentsAllowed]) else {
-            return resultJSON
-        }
-
-        let truncated = truncateAny(parsed)
-        return (try? JSONSerialization.data(withJSONObject: truncated, options: [.fragmentsAllowed]))
-            ?? resultJSON
-    }
-
     /// An `exec.runScript` result is `{"results": "<a JSON array as text>"}`; each step's `value` is what the
     /// step returned (a stored token, the page's text) and its error message can quote the selector or the
     /// typed text. Both are replaced by their size; the step number, status, variable name, skip reason and
     /// error code stay, since they say which step failed and why. A result that is not that shape is
     /// replaced whole.
-    private static func redactedExecResult(_ resultJSON: Data) -> Data {
-        func placeholder(_ count: Int) -> Data { Data(#"{"results":"<redacted \#(count) bytes>"}"#.utf8) }
+    private static func redactedExecResult(_ resultJSON: Data) -> [String: String] {
+        func placeholder(_ count: Int) -> [String: String] { ["results": "<redacted \(count) bytes>"] }
         guard let object = try? JSONSerialization.jsonObject(with: resultJSON) as? [String: Any],
               let text = object["results"] as? String,
               let rows = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]]
@@ -218,13 +203,13 @@ enum DaemonLog {
             return out
         }
         guard let data = try? JSONSerialization.data(withJSONObject: redactedRows, options: [.sortedKeys]),
-              let encoded = String(data: data, encoding: .utf8),
-              let wrapped = try? JSONSerialization.data(withJSONObject: ["results": encoded], options: [])
+              let encoded = String(data: data, encoding: .utf8)
         else { return placeholder(resultJSON.count) }
-        return wrapped
+        return ["results": encoded]
     }
 
-    /// Recursive helper: walks dicts / arrays, truncates long strings.
+    /// Recursive helper: walks dicts / arrays. Each address in a string is shortened (#230), and what is
+    /// then longer than `truncationLimit` bytes is cut, with a trailing `…(truncated)` marker.
     /// Non-string scalars (numbers, bool, null) pass through.
     private static func truncateAny(_ value: Any) -> Any {
         if let s = value as? String {
@@ -348,8 +333,6 @@ enum DaemonLog {
             ["event": event.kind.rawValue, "errno": Int(event.errno),
              "disposition": event.disposition.rawValue, "count": event.count]
         }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var object: [String: Any] = emission.event.map(fields) ?? [
             "event": "diagnostics_suppressed", "errno": 0,
             "disposition": "suppressed", "count": emission.suppressed?.total ?? 0
@@ -383,32 +366,33 @@ enum DaemonLog {
     ///  "params":<redacted JSON or null>,"result":<truncated JSON or null>,
     ///  "error":"<message or null>"}
     /// ```
-    static func formatEntry(
-        timestamp: Date,
-        requestToken: UUID,
-        method: String,
-        requestId: Any?,
-        durationMs: Int,
-        paramsLog: String,
-        resultLog: String?,
-        errorLog: String?
-    ) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    ///
+    /// Keep sanitization here so no caller can pass an unredacted object by mistake. With `logFull`, the
+    /// operator's opt-out, params and result are written as they are.
+    static func formatRequest(timestamp: Date, requestToken: UUID, method: String, requestId: Any?,
+                              durationMs: Int, params: Data, result: Data?, logFull: Bool, errorLog: String?) -> String {
+        func parsed(_ data: Data) -> Any {
+            if let object = try? JSONSerialization.jsonObject(with:data, options:[.fragmentsAllowed]) { return object }
+            if let text = String(data:data, encoding:.utf8) { return text }
+            return NSNull()
+        }
+        let paramsAny: Any = logFull ? parsed(params) : safeParams(method: method, paramsJSON: params)
+        let resultAny: Any
+        if let result {
+            if logFull { resultAny = parsed(result) }
+            else if method == "exec.runScript" { resultAny = redactedExecResult(result) }
+            else if let object = try? JSONSerialization.jsonObject(with:result, options:[.fragmentsAllowed]) {
+                resultAny = truncateAny(object)
+            } else {
+                resultAny = "<redacted \(result.count) bytes; malformed result>"
+            }
+        } else { resultAny = NSNull() }
+        return render(timestamp:timestamp, requestToken:requestToken, method:method, requestId:requestId,
+                      durationMs:durationMs, paramsAny:paramsAny, resultAny:resultAny, errorLog:errorLog)
+    }
 
-        // Re-parse the redacted params/result strings so they appear
-        // as nested JSON in the log line, not as escaped string blobs.
-        let paramsAny: Any = (try? JSONSerialization.jsonObject(
-            with: Data(paramsLog.utf8), options: [.fragmentsAllowed]
-        )) ?? paramsLog
-
-        let resultAny: Any = {
-            guard let r = resultLog else { return NSNull() }
-            return (try? JSONSerialization.jsonObject(
-                with: Data(r.utf8), options: [.fragmentsAllowed]
-            )) ?? r
-        }()
-
+    private static func render(timestamp: Date, requestToken: UUID, method: String, requestId: Any?,
+                               durationMs: Int, paramsAny: Any, resultAny: Any, errorLog: String?) -> String {
         let envelope: [String: Any] = [
             "ts": formatter.string(from: timestamp),
             "event": "request_response_prepared",
