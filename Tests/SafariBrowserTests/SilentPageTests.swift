@@ -240,7 +240,7 @@ final class SilentPageTests: XCTestCase, @unchecked Sendable {
                     guard script.contains("window 2") else { sent.strayed.append(script); return "" }
                     sent.here += 1; return nil
                 }
-                XCTAssertEqual(sent.strayed, [], what); XCTAssertGreaterThan(sent.here, 1, "\(what): it asks more than once")
+                XCTAssertEqual(sent.strayed, [], what); XCTAssertGreaterThanOrEqual(sent.here, args.last == "v" ? 1 : 2, what)
                 if args[0] != "snapshot" { XCTAssertNil(done.error, "\(what): \(says(done.error))") }
             }
         }

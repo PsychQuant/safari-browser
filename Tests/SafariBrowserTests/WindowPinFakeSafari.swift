@@ -153,6 +153,7 @@ final class PinFakeSafari: @unchecked Sendable {
             }
             // `tabListsScript`: the addresses and the titles.
             if script.contains("return {urls, names}") { return Self.tabLists(window) }
+            if script.contains("return ' SB1:OK:'") { return answer }
             if script.contains("URL of") { return window.tabs.first ?? "" }
             // The page of a tab that `--mark-tab` marked says that it is that page, before what the step answers.
             if script.contains("return 'HERE' + ") { return "HERE" + answer }

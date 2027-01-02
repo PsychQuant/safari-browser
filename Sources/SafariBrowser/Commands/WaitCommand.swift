@@ -23,6 +23,9 @@ struct WaitCommand: AsyncParsableCommand {
         discussion: "Bounds when a poll after the first may start, not how long the command takes: resolving the target and a poll that has started are not cut short by --timeout, and the first poll runs even when resolution used up the timeout, so the command can end later than --timeout. For a hard limit, run the command under an external timeout."))
     var timeout: Int = 30000
 
+    @Option(name: .long, help: "Interval in milliseconds for --for-url only (100...500, default 500). Shorter intervals increase Safari traffic.")
+    var pollMs: Int?
+
     // #182: randomized wait. One duration is drawn from a Cauchy distribution
     // doubly truncated to [--min, --max]; --median is the median of the
     // truncated distribution. See TruncatedCauchy for why this truncates
@@ -100,6 +103,11 @@ struct WaitCommand: AsyncParsableCommand {
     }
 
     func validate() throws {
+        if let pollMs {
+            guard forUrl != nil, js == nil, jitter == nil, milliseconds == nil, (100...500).contains(pollMs) else {
+                throw ValidationError("--poll-ms requires --for-url alone and a value from 100 to 500")
+            }
+        }
         try validateJitter()
         // #481: an unset shell variable gives them, and neither says what to wait for.
         for (flag, value) in [("--js", js), ("--for-url", forUrl)] {
@@ -391,7 +399,7 @@ struct WaitCommand: AsyncParsableCommand {
         // read with the current-tab check.
         var watched = try await resolveOnce()
         // #321: the address does not depend on drawing, but what changes it may: a page that goes on once it is drawn.
-        try await pollUntilDeadline(deadline, sleep: sleep, now: now, state: { await Self.visibility(of: watched) }) {
+        try await pollUntilDeadline(deadline, sleep: sleep, now: now, interval: Double(pollMs ?? 500) / 1000, state: { await Self.visibility(of: watched) }) {
             if let url = try await watched.currentURL() { return url.contains(pattern) }
             do {
                 // The default target and `--window N` come here: the current-tab
@@ -430,17 +438,17 @@ struct WaitCommand: AsyncParsableCommand {
     /// `sleep` and `now` are seams: a test records what is asked for and moves the clock itself.
     private func pollUntilDeadline(
         _ deadline: Date, sleep: (UInt64) async throws -> Void, now: () -> Date,
-        state: () async -> PageVisibility, _ satisfied: () async throws -> Bool
+        interval: Double = 0.5, state: () async -> PageVisibility, _ satisfied: () async throws -> Bool
     ) async throws {
         var first = true
         while first || now() < deadline {
             first = false
             if try await satisfied() { return }
-            // Poll every 500 ms, but never ask to sleep past the deadline (#221): a sleep that runs
+            // Poll every 500 ms by default, but never ask to sleep past the deadline (#221): a sleep that runs
             // out the clock only delays the timeout it is about to report.
             let remaining = deadline.timeIntervalSince(now())
             guard remaining > 0 else { break }
-            try await sleep(UInt64(min(0.5, remaining) * 1_000_000_000))
+            try await sleep(UInt64((min(interval, remaining) * 1_000_000_000).rounded(.up)))
         }
         // The timeout as it was given (#232): an integer division here reported 200 ms as 0 seconds.
         throw SafariBrowserError.timeout(

@@ -24,6 +24,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
                 try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
                     let reply = try fake.respond(script)
                     if script.contains("set windowCount to count of windows") { once.run { afterEnumeration(fake) } }
+                    if script.contains("return ' SB1:OK:'") { return " SB1:OK:2:ok\u{1e}" }
                     if script.contains("kind: 'inline_svg'") { return #"{"kind":"inline_svg","data":"<svg></svg>"}"# }
                     return reply
                 }) { try await body() }
@@ -902,10 +903,10 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     /// nothing is done in the other one, not to an element that an earlier `find` left there either.
     // spectra-scenario: document-targeting / The tab goes away between two steps of find / click and fill
     func testFindActsOnlyOnTheElementItFound() async throws {
-        for (args, steps) in [(["find", "role", "x", "click"], 3), (["find", "role", "x", "fill", "hello"], 2)] {
+        for (args, steps) in [(["find", "role", "x", "click"], 2), (["find", "role", "x", "fill", "hello"], 1)] {
             func done(_ page: FakePage) -> String? { page.evaluate("clicks + el.value") }
             let result = args.contains("click") ? "1" : "0hello"
-            for step in 2...steps {
+            for step in 2..<(steps + 1) {
                 for stale in [false, true] {
                     let first = pageWithAnElement(), second = pageWithAnElement(found: stale)
                     let got = try await inTwoPages(args, leaves: step, first, second)
@@ -926,7 +927,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             assertNamedOnce(left, "\(args)")
             // The page took the element out in the meantime.
             let gone = pageWithAnElement()
-            _ = gone.evaluate("var asked = 0; Object.defineProperty(el, 'isConnected', { get: function() { return ++asked < \(steps - 1); } })")
+            _ = gone.evaluate("var asked = 0; Object.defineProperty(el, 'isConnected', { get: function() { return ++asked < \(steps); } })")
             let failed = try await inTwoPages(args, leaves: 0, gone, FakePage())
             guard case SafariBrowserError.foundNothing? = failed.error else { XCTFail("\(args): \(String(describing: failed.error))"); continue }
             XCTAssertEqual(done(gone), "0")
@@ -986,7 +987,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
     /// A page that says nothing at a step of `find`, as one that begins to load does, is an error at each of them.
     // spectra-scenario: find-elements / The page does not answer the search / a page that says nothing at a later step
     func testAPageThatSaysNothingAtAStepOfFindIsAnError() async throws {
-        for (args, steps) in [(["click"], 3), (["fill", "hello"], 2)] {
+        for (args, steps) in [(["click"], 2), (["fill", "hello"], 1)] {
             for step in 1...steps {
                 let page = pageWithAnElement(); var asked = 0
                 page.forced = { _ in asked += 1; return asked >= step ? "" : nil }

@@ -78,35 +78,8 @@ struct GetText: AsyncParsableCommand {
         // flag was given (`resolveFirstMatchOnce` says why, and `get html` had the same, #231).
         var documentTarget = try await target.resolveFirstMatchOnce()
         if let selector {
-            let result = try await SafariBridge.doJavaScript(
-                "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; return el.textContent; })()",
-                following: &documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
-            )
-            if result == "\0NOT_FOUND" {
-                throw SafariBrowserError.elementNotFound(selector)
-            }
-            // Check if empty is genuine or truncation
-            if result.isEmpty {
-                let lenStr = try await SafariBridge.answer(
-                    to: "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.textContent.length) : '\\0NOT_FOUND'; })()",
-                    following: &documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
-                )
-                // The tab may be another one by now (#233), and that one may have no such element.
-                if lenStr == "\0NOT_FOUND" { throw SafariBrowserError.elementNotFound(selector) }
-                let len = Int(lenStr.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-                if len > 0 {
-                    // Truncated — use chunked read. The element is looked up again (a read, with no
-                    // effect); the chunked read parks the text in a slot of its own (#190).
-                    let text = try await SafariBridge.doJavaScriptLarge(
-                        "(function(){ var el = \(selector.resolveRefJS); return el ? el.textContent : '\\0NOT_FOUND'; })()",
-                        target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
-                    if text == "\0NOT_FOUND" { throw SafariBrowserError.elementNotFound(selector) }
-                    print(text)
-                }
-                // else genuinely empty — print nothing
-            } else {
-                print(result)
-            }
+            let result = try await elementContent(.textContent, selector: selector, target: documentTarget, firstMatch: target.firstMatch)
+            if !result.isEmpty { print(result) }
         } else {
             // Try native property first
             let nativeResult = try await SafariBridge.getCurrentText(following: &documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
@@ -154,33 +127,45 @@ struct GetHTML: AsyncParsableCommand {
     private func read() async throws {
         // #354: --window N becomes the id of that window, once, before anything reaches Safari.
         let target = try await self.target.pinWindowAtStart(for: .reads)
-        var documentTarget = try await target.resolveFirstMatchOnce()
-        let result = try await SafariBridge.doJavaScript(
-            "(function(){ var el = \(selector.resolveRefJS); if (!el) return '\\0NOT_FOUND'; return el.innerHTML; })()",
-            following: &documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
-        )
-        if result == "\0NOT_FOUND" {
-            throw SafariBrowserError.elementNotFound(selector)
-        }
-        if result.isEmpty {
-            // May be truncated — check length and use chunked read
-            let lenStr = try await SafariBridge.answer(
-                to: "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.innerHTML.length) : '\\0NOT_FOUND'; })()",
-                following: &documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter
-            )
-            if lenStr == "\0NOT_FOUND" { throw SafariBrowserError.elementNotFound(selector) }
-            let len = Int(lenStr.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-            if len > 0 {
-                let html = try await SafariBridge.doJavaScriptLarge(
-                    "(function(){ var el = \(selector.resolveRefJS); return el ? el.innerHTML : '\\0NOT_FOUND'; })()",
-                    target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
-                if html == "\0NOT_FOUND" { throw SafariBrowserError.elementNotFound(selector) }
-                print(html)
-                return
-            }
-        }
-        print(result)
+        let documentTarget = try await target.resolveFirstMatchOnce()
+        print(try await elementContent(.innerHTML, selector: selector, target: documentTarget, firstMatch: target.firstMatch))
     }
+}
+
+private enum ContentField: String { case innerHTML, textContent }
+
+/// Frame even the empty value. A missing element is a separate response,
+/// never a magic string that can also occur in the element's text.
+private func elementContent(_ field: ContentField, selector: String,
+                            target: SafariBridge.TargetDocument, firstMatch: Bool) async throws -> String {
+    var tab = target
+    // The whole content, however long it is: Safari hands back 30 MB in one answer (#190).
+    let query = """
+        (function(){ var el = \(selector.resolveRefJS); if (!el) return 'absent';
+            var v = el.\(field.rawValue);
+            return ' SB1:OK:' + v.length + ':' + v + '\\u001e'; })()
+        """
+    let inline = try await SafariBridge.doJavaScript(query, following: &tab, firstMatch: firstMatch,
+                                                    warnWriter: TargetOptions.stderrWarnWriter)
+    if inline == "absent" { throw SafariBrowserError.elementNotFound(selector) }
+    // The daemon trims both ends. A leading space identifies replies
+    // that kept their whitespace, as in PageVisibilityWatch.take.
+    let keptSpace = inline.utf8.first == 32
+    if case .value(let value) = JSWrapper.parseInline(keptSpace ? String(inline.dropFirst()) : inline) {
+        return keptSpace ? value : value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    // Preserve the bounded lookup and the concrete target on a lost reply.
+    let size = try await SafariBridge.answer(
+        to: "(function(){ var el = \(selector.resolveRefJS); return el ? String(el.\(field.rawValue).length) : 'absent'; })()",
+        following: &tab, firstMatch: firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
+    if size == "absent" { throw SafariBrowserError.elementNotFound(selector) }
+    // The page answered now, so a length of 0 is an empty element, as in `SafariBridge.value`.
+    guard size != "0" else { return "" }
+    let large = try await SafariBridge.doJavaScriptLarge(query, target: tab, firstMatch: firstMatch,
+                                                          warnWriter: TargetOptions.stderrWarnWriter)
+    if large == "absent" { throw SafariBrowserError.elementNotFound(selector) }
+    guard case .value(let value) = JSWrapper.parseInline(large.utf8.first == 32 ? String(large.dropFirst()) : large) else { throw PageAnswer.threwWhenRead }
+    return value
 }
 
 struct GetValue: AsyncParsableCommand {
