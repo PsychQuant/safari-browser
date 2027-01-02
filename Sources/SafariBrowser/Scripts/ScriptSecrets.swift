@@ -19,12 +19,13 @@ struct ScriptSecrets: Sendable {
 
     init(_ values: [String], named: [String: String] = [:]) {
         self.named = named
-        forms = Self.written(values.flatMap(Self.asGivenBack))
-        let all = Self.written(values.flatMap { value in
-            let given = Self.asGivenBack(value)
-            return given + given.map(BlockingDialogWarning.oneLine) + given.map(Self.folded)
-        })
-        let written = all + all.map(\.escapedForSingleQuotes), texts = written + written.map(BlockingDialogWarning.oneLine) + written.map(Self.folded)
+        // Remove only byte-identical duplicates before expanding spellings.
+        // Do not collapse canonically equivalent Unicode or different contexts.
+        let given = Self.longestFirst(values.flatMap(Self.asGivenBack))
+        forms = Self.written(given)
+        let all = Self.written(Self.longestFirst(given + given.map(BlockingDialogWarning.oneLine) + given.map(Self.folded)))
+        let written = Self.longestFirst(all + all.map(\.escapedForSingleQuotes))
+        let texts = Self.longestFirst(written + written.map(BlockingDialogWarning.oneLine) + written.map(Self.folded))
         let escaped = texts.map(TerminalText.visible) + texts.map(UploadFrame.oneLine) + texts.map { TerminalText.escaped($0) }
         // The message of a step loses the spaces at its ends after that.
         shown = Self.longestFirst(texts + escaped + escaped.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })

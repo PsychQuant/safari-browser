@@ -40,7 +40,14 @@ struct StepResult: Equatable {
 
     /// Whether a printed result array has a step that failed. It is asked of the text, because the daemon sends no other form.
     static func hasError(in results: String) -> Bool {
-        let rows = (try? JSONSerialization.jsonObject(with: Data(results.utf8))) as? [Any] ?? []
+        hasError(inRows: decodeRows(results))
+    }
+
+    static func decodeRows(_ results: String) -> [Any] {
+        (try? JSONSerialization.jsonObject(with: Data(results.utf8))) as? [Any] ?? []
+    }
+
+    static func hasError(inRows rows: [Any]) -> Bool {
         return rows.contains { ($0 as? [String: Any])?["status"] as? String == Status.error.rawValue }
     }
 

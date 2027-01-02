@@ -40,7 +40,7 @@ struct ScriptInterpreter {
     /// Run an already-parsed step list. Used by the daemon
     /// `exec.runScript` handler which receives steps as JSON objects
     /// already validated against `ScriptStep`.
-    func runSteps(_ steps: [ScriptStep], target: TargetOptions) async throws -> [StepResult] {
+    func runSteps(_ steps: [ScriptStep], target: TargetOptions, conditions: [Int: ExpressionEvaluator.Condition] = [:]) async throws -> [StepResult] {
         let sharedTargetArgs = Self.encodeTargetArgs(target)
         let store = VariableStore()
         for (name, value) in values { await store.bind(name: name, value: value) }
@@ -61,7 +61,8 @@ struct ScriptInterpreter {
             // Evaluate `if:` first — skipped steps never substitute or run.
             if let condition = step.ifExpression {
                 do {
-                    let pass = try await ExpressionEvaluator.evaluate(condition, store: store)
+                    let parsed = try conditions[index] ?? ExpressionEvaluator.parse(condition)
+                    let pass = await ExpressionEvaluator.evaluate(parsed, store: store)
                     if !pass {
                         results.append(.skipped(step: index, reason: "if:false"))
                         continue
@@ -217,6 +218,10 @@ struct ScriptInterpreter {
             throw ScriptParseError.invalidScriptFormat("not valid JSON: \(error.localizedDescription)")
         }
 
+        return try parseSteps(raw, maxSteps: maxSteps)
+    }
+
+    static func parseSteps(_ raw: Any, maxSteps: Int) throws -> [ScriptStep] {
         guard let arr = raw as? [Any] else {
             throw ScriptParseError.invalidScriptFormat("script root must be a JSON array")
         }

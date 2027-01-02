@@ -73,17 +73,17 @@ struct ScriptCommand: AsyncParsableCommand {
             let script = try NamedScript(Data(contentsOf: entry.file), maxSteps: maxSteps)
             try ExecCommand.checkPacing(of: script.steps, environment: environment)
             let given = try script.values(arguments: arg, fromEnvironment: argEnv, environment: environment)
-            try await script.check(given)
-            let secrets = ScriptSecrets(given)
+            let secrets = try await script.check(given)
             let target = ExecCommand.usesExecLevelTarget(script.steps, marked: false) ? try await self.target.pinWindowAtStart(for: .stepsDecide) : self.target
             return try await PreferredProfile.$setting.withValue(PreferredProfile.forSteps(of: target)) {
                 let results = try await URLText.$secretsOut.withValue(secrets.redactedInAddress) {
                     try await ScriptInterpreter(
                         maxSteps: maxSteps, dispatcher: SecretStepDispatcher(secrets: secrets, processes: processes, note: note, environment: environment),
-                        values: given.values, redact: secrets.redacted).runSteps(script.steps, target: target)
+                        values: given.values, redact: secrets.redacted).runSteps(script.steps, target: target, conditions: script.conditions)
                 }
-                let output = StepResult.encodeArray(secrets.redacted(results))
-                if let line = PreferredProfile.note(afterResults: output, of: script.steps) { note(secrets.redacted(line)) }
+                let safe = secrets.redacted(results)
+                let output = StepResult.encodeArray(safe)
+                if let line = PreferredProfile.note(afterResults: safe, of: script.steps) { note(secrets.redacted(line)) }
                 return (output, Self.stopped(script.steps, results))
             }
         }

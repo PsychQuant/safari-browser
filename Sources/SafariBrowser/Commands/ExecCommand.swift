@@ -93,8 +93,9 @@ struct ExecCommand: AsyncParsableCommand {
         if case .daemon(let parsed) = Self.route(
             steps: steps, pacingEnabled: pacingEnabled, daemonOptedIn: daemonOptedIn),
            let scoped = PreferredProfile.forDaemon(parsed, of: target), let results = try await viaDaemon(command, scoped) {
-            if target.profileFlag == nil, let line = PreferredProfile.note(afterResults: results, of: parsed) { note(line) }
-            return try Self.finish(results)
+            let rows = StepResult.decodeRows(results)
+            if target.profileFlag == nil, let line = PreferredProfile.note(afterRows: rows, of: parsed) { note(line) }
+            return try Self.finish(results, failed: StepResult.hasError(inRows: rows))
         }
 
         // What stays true when the attempt of a step succeeds: the steps do not share it (#563).
@@ -115,7 +116,7 @@ struct ExecCommand: AsyncParsableCommand {
         let results = try await PreferredProfile.$setting.withValue(PreferredProfile.forSteps(of: target)) {
             try await interpreter.runSteps(steps, target: target)
         }
-        try Self.finish(StepResult.encodeArray(results))
+        try Self.finish(StepResult.encodeArray(results), failed: results.contains { $0.status == .error })
     }
 
     /// A number that a paced step cannot use is an error before the first step, not when that step is reached (#289).
@@ -127,9 +128,9 @@ struct ExecCommand: AsyncParsableCommand {
 
     /// Prints the result array, and ends with an exit code that is not 0 when a step failed, whatever its `onError` said
     /// (#558). The array has the reason, so nothing is said on stderr.
-    private static func finish(_ results: String) throws {
+    private static func finish(_ results: String, failed: Bool) throws {
         print(results)
-        if StepResult.hasError(in: results) { throw ExitCode.failure }
+        if failed { throw ExitCode.failure }
     }
 
     /// Of the steps with the exec-level target, `documents` lists every tab, a `wait` for a time alone asks Safari for

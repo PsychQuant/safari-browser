@@ -35,8 +35,9 @@ actor VariableStore {
     /// Throws `ScriptDispatchError.undefinedVariable` when a reference is
     /// well-formed but the name is not bound.
     func substitute(_ input: String) throws -> String {
+        guard input.utf8.contains(36) else { return input }
         var result = ""
-        result.reserveCapacity(input.count)
+        result.reserveCapacity(input.utf8.count)
 
         let chars = Array(input)
         var i = 0
@@ -73,10 +74,15 @@ actor VariableStore {
     /// after it. The scanner `substitute` and the exec pre-flight share. (The expression
     /// evaluator of an `if:` condition has a scanner of its own for the name it reads.)
     static func reference(in chars: [Character], at index: Int) -> (name: String, end: Int)? {
-        guard index < chars.count, chars[index] == "$", index + 1 < chars.count, isIdentStart(chars[index + 1]) else { return nil }
-        var j = index + 1
-        while j < chars.count, isIdentContinue(chars[j]) { j += 1 }
-        return (String(chars[(index + 1)..<j]), j)
+        guard index < chars.count, chars[index] == "$" else { return nil }
+        return identifier(in: chars, at: index + 1)
+    }
+
+    static func identifier(in chars: [Character], at start: Int) -> (name: String, end: Int)? {
+        guard chars.indices.contains(start), isIdentStart(chars[start]) else { return nil }
+        var end = start + 1
+        while end < chars.count, isIdentContinue(chars[end]) { end += 1 }
+        return (String(chars[start..<end]), end)
     }
 
     /// Whether an argument begins with a `$name` reference (#220). Substitution can turn such an
@@ -86,13 +92,14 @@ actor VariableStore {
     /// character whatever a later reference is replaced by, so the shape rules (a `-` prefix, a
     /// flag's value) cannot change under it. A leading `\\$` is a literal, not a reference.
     static func beginsWithReference(_ input: String) -> Bool {
-        reference(in: Array(input), at: 0) != nil
+        input.utf8.first == 36 && reference(in: Array(input), at: 0) != nil
     }
 
     /// Whether an argument has a `$name` reference anywhere (a `\\$` is a literal and does not count). Only
     /// a step whose shape depends on every character of an argument needs this: a `press` key made only of
     /// `+` has no name, and `+$k` becomes one when `$k` is empty (#219).
     static func containsReference(_ input: String) -> Bool {
+        guard input.utf8.contains(36) else { return false }
         let chars = Array(input)
         var i = 0
         while i < chars.count {
@@ -105,6 +112,7 @@ actor VariableStore {
 
     /// What stands in front of the first `$name` whose name is not one of `names`; the whole text when there is none (#493).
     static func part(of input: String, before names: Set<String>) -> String {
+        guard input.utf8.contains(36) else { return input }
         let chars = Array(input)
         var i = 0
         while i < chars.count {
@@ -123,6 +131,7 @@ actor VariableStore {
     static func rawReferences(in input: String) -> [String] { scan(input).filter(\.isRaw).map(\.name) }
 
     private static func scan(_ input: String) -> [(name: String, isRaw: Bool)] {
+        guard input.utf8.contains(36) else { return [] }
         let chars = Array(input)
         var names: [(name: String, isRaw: Bool)] = [], i = 0
         while i < chars.count {

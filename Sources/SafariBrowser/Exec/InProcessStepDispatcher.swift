@@ -23,12 +23,24 @@ struct InProcessStepDispatcher: StepDispatcher {
     /// #354 verify F20: the exec-level `--window N`, pinned on the first step that needs it (see `SharedWindowPin`).
     private let sharedWindowPin: SharedWindowPin
 
+    // Pair the validated options with the exact words the request parsed.
+    // Re-encoding can change their spelling or turn one word into two.
+    private let validated: (arguments: [String], options: TargetOptions)?
+
+    func sharedOptions(for arguments: [String], hasOverride: Bool) -> TargetOptions? {
+        guard !hasOverride, let validated,
+              validated.arguments.elementsEqual(arguments, by: { $0.utf8.elementsEqual($1.utf8) }) else { return nil }
+        return validated.options
+    }
+
     /// `sharedTarget` (#354): the exec-level target when the request already made its one attempt before the
     /// run — the daemon's whole-run marker pins, or checks an id against `--profile`, before it wraps the title.
     /// Steps that use the exec-level arguments then get exactly that value (the id with its profile check, or
     /// the position if the id could not be read) and make no attempt of their own, so a read that succeeds
     /// later cannot move them to a window the marker was not wrapped on.
-    init(sharedTarget: TargetOptions? = nil, tellsOfSeveralMatches: Bool = false) {
+    init(sharedTarget: TargetOptions? = nil, validatedTarget: (arguments: [String], options: TargetOptions)? = nil,
+         tellsOfSeveralMatches: Bool = false) {
+        validated = validatedTarget
         sharedWindowPin = SharedWindowPin(settled: sharedTarget)
         self.tellsOfSeveralMatches = tellsOfSeveralMatches
     }
@@ -283,7 +295,10 @@ struct InProcessStepDispatcher: StepDispatcher {
             throw ScriptDispatchError.unsupportedArguments(cmd)
         }
 
-        let target = try Self.parseTargetOptions(from: effectiveTargetArgs)
+        // Reuse only the parsed flags. Pinning, URL revalidation and the
+        // command-specific background checks still run below.
+        let target = try sharedOptions(for: effectiveTargetArgs, hasOverride: stepHasTargetFlag)
+            ?? Self.parseTargetOptions(from: effectiveTargetArgs)
         // #170: resolve to a concrete target (a `--url` / `--document` target
         // becomes an identity-anchored `.resolvedTab` with its URL guard and
         // bounded retry, #79). Steps without their own target flags share one

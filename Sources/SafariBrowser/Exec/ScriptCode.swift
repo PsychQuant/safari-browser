@@ -25,6 +25,7 @@ struct ScriptCode {
     /// The code of a step with its references. `$name` is a value; `${raw:name}` is the captured text as it is, for a
     /// script that builds code on purpose.
     init(_ source: String, value: (String) throws -> String) rethrows {
+        guard source.utf8.contains(36) else { parts = [.text(source)]; return }
         let characters = Array(source)
         var text = "", index = 0
         while index < characters.count {
@@ -47,13 +48,12 @@ struct ScriptCode {
     }
 
     /// `${raw:name}`. It is not JavaScript, so no template of a page's own code reads as one.
+    private static let rawOpening = Array("${raw:")
+
     static func rawReference(in characters: [Character], at index: Int) -> (name: String, end: Int)? {
-        let opening = Array("${raw:")
-        guard index + opening.count < characters.count, characters[index] == "$",
-              Array(characters[index..<(index + opening.count)]) == opening,
-              // The name has the grammar of `$name`, whose scanner starts at a `$`.
-              let (name, end) = VariableStore.reference(in: ["$"] + characters[(index + opening.count)...], at: 0) else { return nil }
-        let close = index + opening.count + end - 1
+        guard characters.indices.contains(index), characters[index] == "$",
+              characters[index...].starts(with: rawOpening),
+              let (name, close) = VariableStore.identifier(in: characters, at: index + rawOpening.count) else { return nil }
         guard close < characters.count, characters[close] == "}" else { return nil }
         return (name, close + 1)
     }

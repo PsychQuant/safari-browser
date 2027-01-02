@@ -20,7 +20,10 @@ enum ExpressionEvaluator {
         _ expression: String,
         store: VariableStore
     ) async throws -> Bool {
-        let condition = try parse(expression)
+        await evaluate(try parse(expression), store: store)
+    }
+
+    static func evaluate(_ condition: Condition, store: VariableStore) async -> Bool {
         if condition.op == "exists" { return await store.contains(name: condition.name) }
         let value = await store.lookup(name: condition.name) ?? ""
         return condition.op == "contains" ? value.contains(condition.literal) : value == condition.literal
