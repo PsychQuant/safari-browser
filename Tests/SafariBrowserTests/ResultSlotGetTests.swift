@@ -47,6 +47,29 @@ final class ResultSlotGetTests: XCTestCase, @unchecked Sendable {
         for script in page.javaScripts { XCTAssertFalse(script.contains("__sbResult"), "a name every call shares (#190)") }
     }
 
+    func testOversizedSelectorReadsTheElementOnlyOnceOnBothTransports() async throws {
+        let value = String(repeating: "x", count: ResultSlot.chunkSize - 1) + "😀\u{301}\n"
+        for transport in [FakePage.Transport.stateless, .daemon] {
+            for kind in ["text", "html"] {
+                let page = page(text: value, html: value)
+                page.transport = transport
+                page.maxAnswerUnits = ResultSlot.chunkSize + 10
+                _ = page.evaluate("""
+                    var reads = 0, original = document.querySelector;
+                    document.querySelector = function() { reads++; return original(); };
+                    """)
+                let output = try await printed(page) {
+                    if kind == "text" { try await GetText.parse(["#big"]).run() }
+                    else { try await GetHTML.parse(["#big"]).run() }
+                }
+                // The stateless and daemon chunk readers each drop one newline before print restores it.
+                XCTAssertTrue(output.utf8.elementsEqual(value.utf8))
+                XCTAssertEqual(page.evaluate("reads"), "1")
+                XCTAssertEqual(page.keys(withPrefix: ResultSlot.keyPrefix), [])
+            }
+        }
+    }
+
     func testAnotherCallStoringInTheMiddleDoesNotChangeWhatGetTextPrints() async throws {
         let text = String(repeating: "t", count: 2 * ResultSlot.chunkSize + 500)
         let page = page(text: text, html: "")

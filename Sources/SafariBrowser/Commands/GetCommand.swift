@@ -139,13 +139,33 @@ private enum ContentField: String { case innerHTML, textContent }
 private func elementContent(_ field: ContentField, selector: String,
                             target: SafariBridge.TargetDocument, firstMatch: Bool) async throws -> String {
     var tab = target
-    let js = """
-        (function(){ var el = \(selector.resolveRefJS); if (!el) return 'absent';
-            var v = el.\(field.rawValue);
-            return ' SB1:OK:' + v.length + ':' + v + '\\u001e'; })()
-        """
-    let inline = try await SafariBridge.doJavaScript(js, following: &tab, firstMatch: firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
+    // A reply larger than one chunk can be kept on the page during the first
+    // lookup. A fallback already owns its own slot, so never nest another in it.
+    func query(parkLarge: Bool) -> String {
+        let park = parkLarge ? "if (v.length > \(ResultSlot.chunkSize)) return \(JSWrapper.inlineExpression("v"));" : ""
+        return """
+            (function(){ var el = \(selector.resolveRefJS); if (!el) return 'absent';
+                var v = el.\(field.rawValue);
+                \(park)
+                return ' SB1:OK:' + v.length + ':' + v + '\\u001e'; })()
+            """
+    }
+    // A URL match can move to a different tab on the next read (#220, #231).
+    // In that case the element itself must be queried again on the matching tab.
+    let mayPark: Bool
+    switch target {
+    case .urlMatch, .resolvedTab(_, _, .some, _): mayPark = false
+    default: mayPark = true
+    }
+    let inline = try await SafariBridge.doJavaScript(query(parkLarge: mayPark), following: &tab, firstMatch: firstMatch,
+                                                    warnWriter: TargetOptions.stderrWarnWriter)
     if inline == "absent" { throw SafariBrowserError.elementNotFound(selector) }
+    if mayPark, inline.hasPrefix("SB1:BIG:") {
+        guard case .stored(let slot, let length) = JSWrapper.parseInline(inline), length > ResultSlot.chunkSize else {
+            throw PageAnswer.threwWhenRead
+        }
+        return try await JSCommand.readStoredResult(slot: slot, length: length, target: tab, firstMatch: firstMatch)
+    }
     // The daemon trims both ends. A leading space identifies replies
     // that kept their whitespace, as in PageVisibilityWatch.take.
     let keptSpace = inline.utf8.first == 32
@@ -158,7 +178,7 @@ private func elementContent(_ field: ContentField, selector: String,
         following: &tab, firstMatch: firstMatch, warnWriter: TargetOptions.stderrWarnWriter)
     if size == "absent" { throw SafariBrowserError.elementNotFound(selector) }
     guard let length = ResultSlot.parseLength(size), length > 0 else { throw PageAnswer.silentWhenRead }
-    let large = try await SafariBridge.doJavaScriptLarge(js, target: tab, firstMatch: firstMatch,
+    let large = try await SafariBridge.doJavaScriptLarge(query(parkLarge: false), target: tab, firstMatch: firstMatch,
                                                           warnWriter: TargetOptions.stderrWarnWriter)
     if large == "absent" { throw SafariBrowserError.elementNotFound(selector) }
     guard case .value(let value) = JSWrapper.parseInline(large.utf8.first == 32 ? String(large.dropFirst()) : large) else { throw PageAnswer.threwWhenRead }
