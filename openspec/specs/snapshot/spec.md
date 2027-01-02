@@ -251,30 +251,31 @@ The snapshot output SHALL include element id (if present), first 3 CSS classes (
 - **WHEN** a button has the `disabled` attribute
 - **THEN** the snapshot line includes `[disabled]`
 
+#### Scenario: A link of an SVG without text
+
+- **WHEN** a page has a link inside an SVG that has neither text nor an `aria-label`, and other elements
+- **THEN** the link is listed with its address as the page wrote it, in the text and with `--json`, and the other elements are listed as well
+- **AND** in the text a run of whitespace in the address is one space, so that the address stays in the line of its element
+
+##### Example: what a link shows
+
+| Link | Text | `href` with `--json` |
+| ---- | ---- | -------------------- |
+| `<svg><a href="/chart#part">` | `href="/chart#part"` | `/chart#part` |
+| `<a href="/a">` on `https://w1.example/` | `href="https://w1.example/a"` | `https://w1.example/a` |
+| `<svg><a href="">` | no label | left out |
+
+
 <!-- @trace
-source: parity-with-agent-browser
-updated: 2026-03-28
+source: idd-663-svg-link
+updated: 2027-01-02
 code:
-  - Sources/SafariBrowser/Commands/TabsCommand.swift
-  - Tests/SafariBrowserTests/CommandParsingTests.swift
-  - Sources/SafariBrowser/SafariBridge.swift
-  - Sources/SafariBrowser/Commands/ConsoleCommand.swift
-  - Sources/SafariBrowser/Commands/CookiesCommand.swift
-  - Sources/SafariBrowser/SafariBrowser.swift
-  - README.md
-  - Tests/Fixtures/test-page.html
-  - Makefile
-  - Sources/SafariBrowser/Commands/DragCommand.swift
-  - Sources/SafariBrowser/Commands/SetCommand.swift
-  - Sources/SafariBrowser/Commands/PdfCommand.swift
-  - Tests/SafariBrowserTests/E2E/E2ETests.swift
-  - Sources/SafariBrowser/Commands/GetCommand.swift
-  - Tests/SafariBrowserTests/ErrorsTests.swift
+  - Sources/SafariBrowser/Utilities/OwnGrant.swift
   - Sources/SafariBrowser/Commands/SnapshotCommand.swift
-  - Tests/e2e-test.sh
-  - LICENSE
-  - Sources/SafariBrowser/Commands/JSCommand.swift
-  - Tests/SafariBrowserTests/StringExtensionsTests.swift
+  - Sources/SafariBrowser/Exec/CommandDispatch.swift
+  - Sources/SafariBrowser/Commands/WaitCommand.swift
+  - CHANGELOG.md
+  - Tests/SafariBrowserTests/SnapshotSVGLinkTests.swift
 -->
 
 ---
