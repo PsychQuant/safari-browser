@@ -18,6 +18,22 @@ indirect enum JSONValue: Codable, Sendable, Equatable {
         else if let v = try? c.decode(Int64.self) { self = .int(v) }
         else if let v = try? c.decode(Double.self) { self = .double(v) }
         else if let v = try? c.decode(String.self) { self = .string(v) }
+        else if var items = try? decoder.unkeyedContainer(), (items.count ?? 0) >= 8,
+                let first = try? items.decode(String.self) {
+            // Only speculate while a run of strings continues. Decode mixed
+            // suffixes with the original numeric order, without re-reading the prefix.
+            var values: [JSONValue] = [.string(first)]
+            values.reserveCapacity(items.count ?? 1)
+            var textRun = true
+            while !items.isAtEnd {
+                if textRun, let text = try? items.decode(String.self) { values.append(.string(text)) }
+                else {
+                    textRun = false
+                    values.append(try items.decode(JSONValue.self))
+                }
+            }
+            self = .array(values)
+        }
         else if let v = try? c.decode([JSONValue].self) { self = .array(v) }
         else { self = .object(try c.decode([String: JSONValue].self)) }
     }
@@ -37,20 +53,22 @@ indirect enum JSONValue: Codable, Sendable, Equatable {
         // Foundation accepts trailing commas on some supported systems.
         // Reject that extension for the JSON-RPC wire, without interpreting
         // commas/brackets that occur inside JSON strings.
-        var quoted = false, escaped = false
-        var previous: UInt8?
-        for byte in data {
-            if quoted {
-                if escaped { escaped = false }
-                else if byte == 92 { escaped = true }
-                else if byte == 34 { quoted = false; previous = 34 }
-            } else if byte == 34 {
-                quoted = true
-            } else if ![9, 10, 13, 32].contains(byte) {
-                if (byte == 93 || byte == 125) && previous == 44 {
-                    throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Trailing JSON comma"))
+        try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var quoted = false, escaped = false
+            var previous: UInt8?
+            for byte in bytes {
+                if quoted {
+                    if escaped { escaped = false }
+                    else if byte == 92 { escaped = true }
+                    else if byte == 34 { quoted = false; previous = 34 }
+                } else if byte == 34 {
+                    quoted = true
+                } else if ![9, 10, 13, 32].contains(byte) {
+                    if (byte == 93 || byte == 125) && previous == 44 {
+                        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Trailing JSON comma"))
+                    }
+                    previous = byte
                 }
-                previous = byte
             }
         }
         return try JSONDecoder().decode(Self.self, from: data)

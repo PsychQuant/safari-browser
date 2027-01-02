@@ -212,12 +212,41 @@ actor MCPSession {
         try await output(data)
     }
 
+    // Each stream is sent both as text and as structured data. Count only
+    // certain expansion. The final encoded frame is always checked as well.
+    private static func definitelyOversized(_ streams: [JSONValue]) -> Bool {
+        let budget = maximumFrameBytes / 2
+        var remaining = budget
+        for stream in streams {
+            guard let text = stream["data"]?.stringValue else { continue }
+            remaining -= text.utf8.count
+            if remaining < 0 { return true }
+        }
+        let count = budget - remaining
+        guard count > budget / 6 else { return false }
+        for stream in streams {
+            guard stream["encoding"] == .string("utf-8"), let text = stream["data"]?.stringValue else { continue }
+            for byte in text.utf8 {
+                switch byte {
+                case 8, 9, 10, 12, 13, 34, 92: remaining -= 1
+                case 0...31: remaining -= 5
+                default: continue
+                }
+                if remaining < 0 { return true }
+            }
+        }
+        return false
+    }
+
     static func toolResult(_ command: MCPCommandResult) -> [String: JSONValue] {
         func stream(_ data: Data) -> JSONValue {
             if let text = String(data: data, encoding: .utf8) { return .object(["encoding": .string("utf-8"), "data": .string(text)]) }
             return .object(["encoding": .string("base64"), "data": .string(data.base64EncodedString())])
         }
         let out = stream(command.stdout), err = stream(command.stderr)
+        if definitelyOversized([out, err]) {
+            return toolResult(MCPCommandResult(truncated: true, failure: "Encoded tool output exceeds the MCP frame limit. Output is incomplete; the command may already have run."))
+        }
         let complete = command.exitCode != nil && !command.truncated && !command.cancelled && command.failure == nil
         let structured: JSONValue = .object(["stdout": out, "stderr": err,
             "exit_code": command.exitCode.map { .int(Int64($0)) } ?? .null,

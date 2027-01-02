@@ -9,7 +9,10 @@ struct MCPToolBinding: Sendable {
     let name: String
     let path: [String]
     let descriptor: JSONValue
-    fileprivate let definitions: [MCPArgumentDefinition]
+    fileprivate let positionals: [MCPArgumentDefinition]
+    fileprivate let options: [MCPArgumentDefinition]
+    fileprivate let positionalKeys: Set<String>
+    fileprivate let optionKeys: Set<String>
 }
 
 struct MCPToolCatalogError: Error, LocalizedError, Sendable {
@@ -48,19 +51,20 @@ struct MCPToolCatalog: Sendable {
             // -h/--help stays: Tests/mcp-stdio.py routes every tool through it without side effects.
             let definitions = try (node.arguments ?? []).filter { $0.shouldDisplay && !$0.isBuiltInVersionFlag }.map(MCPArgumentDefinition.init)
             let positionals = definitions.filter { $0.kind == "positional" }
+            let options = definitions.filter { $0.kind != "positional" }
             // A repeating positional consumes the remainder. Other arrangements
             // require metadata semantics that this adapter cannot safely infer.
             if positionals.dropLast().contains(where: \.repeating) {
                 throw MCPToolCatalogError(message: "A repeating positional must be last: \(currentPath.joined(separator: " "))")
             }
-            for group in [positionals, definitions.filter { $0.kind != "positional" }] {
-                guard Set(group.map(\.key)).count == group.count else {
-                    throw MCPToolCatalogError(message: "Duplicate argument key: \(currentPath.joined(separator: " "))")
-                }
+            let positionalKeys = Set(positionals.map(\.key))
+            let optionKeys = Set(options.map(\.key))
+            guard positionalKeys.count == positionals.count, optionKeys.count == options.count else {
+                throw MCPToolCatalogError(message: "Duplicate argument key: \(currentPath.joined(separator: " "))")
             }
             let name = "safari." + currentPath.joined(separator: ".")
             let positionalSchema = Self.objectSchema(positionals)
-            let optionsSchema = Self.objectSchema(definitions.filter { $0.kind != "positional" })
+            let optionsSchema = Self.objectSchema(options)
             var schema: [String: JSONValue] = [
                 "$schema": .string("https://json-schema.org/draft/2020-12/schema"),
                 "type": .string("object"), "additionalProperties": .bool(false),
@@ -71,13 +75,15 @@ struct MCPToolCatalog: Sendable {
             ]
             var required: [JSONValue] = []
             if positionals.contains(where: { !$0.optional }) { required.append(.string("positionals")) }
-            if definitions.contains(where: { $0.kind != "positional" && !$0.optional }) { required.append(.string("options")) }
+            if options.contains(where: { !$0.optional }) { required.append(.string("options")) }
             if !required.isEmpty { schema["required"] = .array(required) }
             let descriptor: JSONValue = .object([
                 "name": .string(name), "description": .string(node.abstract ?? currentPath.joined(separator: " ")),
                 "inputSchema": .object(schema)
             ])
-            bindings.append(MCPToolBinding(name: name, path: currentPath, descriptor: descriptor, definitions: definitions))
+            bindings.append(MCPToolBinding(name: name, path: currentPath, descriptor: descriptor,
+                positionals: positionals, options: options,
+                positionalKeys: positionalKeys, optionKeys: optionKeys))
         }
         guard let children = document.command.subcommands, !children.isEmpty else {
             throw MCPToolCatalogError(message: "ArgumentParser metadata has no root subcommands")
@@ -93,10 +99,10 @@ struct MCPToolCatalog: Sendable {
     func invocation(toolName: String, input: JSONValue) throws -> MCPInvocation {
         guard let binding = byName[toolName] else { throw MCPToolCatalogError(message: "Unknown tool: \(toolName)") }
         let root = try Self.object(input, allowed: ["positionals", "options", "stdin"], context: "arguments")
-        let positionalDefinitions = binding.definitions.filter { $0.kind == "positional" }
-        let optionDefinitions = binding.definitions.filter { $0.kind != "positional" }
-        let positionals = try Self.object(root["positionals"] ?? .object([:]), allowed: Set(positionalDefinitions.map(\.key)), context: "positionals")
-        let options = try Self.object(root["options"] ?? .object([:]), allowed: Set(optionDefinitions.map(\.key)), context: "options")
+        let positionalDefinitions = binding.positionals
+        let optionDefinitions = binding.options
+        let positionals = try Self.object(root["positionals"] ?? .object([:]), allowed: binding.positionalKeys, context: "positionals")
+        let options = try Self.object(root["options"] ?? .object([:]), allowed: binding.optionKeys, context: "options")
         var argv = binding.path
         for definition in optionDefinitions {
             guard let value = options[definition.key] else {
@@ -149,7 +155,7 @@ struct MCPToolCatalog: Sendable {
 
     private static func object(_ value: JSONValue, allowed: Set<String>, context: String) throws -> [String: JSONValue] {
         guard let result = value.objectValue else { throw MCPToolCatalogError(message: "\(context) must be an object") }
-        if let unknown = result.keys.sorted().first(where: { !allowed.contains($0) }) {
+        if let unknown = result.keys.lazy.filter({ !allowed.contains($0) }).min() {
             throw MCPToolCatalogError(message: "Unknown \(context) key: \(unknown)")
         }
         return result
