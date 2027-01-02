@@ -397,8 +397,30 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(refused, .serviceWorker)
         let quiet = try await flushThroughServiceWorker(tab, since: before)
         XCTAssertTrue(Self.onlySentinel(quiet), "without the flag the log gained more than the sentinel: \(quiet)")
+        // #723: a 404 can reach fetch before WebKit publishes its resource timing.
+        // Observe the actual list returned to the page. Asking again after waiting
+        // for the server would answer a different question.
+        let installed = tab.evaluate("""
+            (function(){
+              const now = performance.now.bind(performance);
+              const entries = performance.getEntriesByType.bind(performance);
+              const record = window.__timing404 = {}, address = location.href;
+              performance.now = function() { record.start = now(); return record.start; };
+              performance.getEntriesByType = function(kind) {
+                const list = entries(kind);
+                if (kind === 'resource') {
+                  record.rows = list.filter(e => e.name === address && e.initiatorType === 'fetch')
+                    .map(e => ({ start: e.startTime, worker: e.workerStart }));
+                }
+                return list;
+              };
+              return 'ready';
+            })()
+            """)
+        XCTAssertEqual(installed, "ready")
         let start = log.count
         let got = await saveFailure(tab, allow: true, as: "never-loaded.pdf")
+        let evidence = tab.evaluate("JSON.stringify(window.__timing404)")
         for _ in 0..<20 {
             let added = log.dropFirst(start)
             if added.contains(where: { $0.hasPrefix("GET /sw/never-loaded.pdf") }),
@@ -406,10 +428,21 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
             try await Task.sleep(nanoseconds: 250_000_000)
         }
         let added = Array(log.dropFirst(start))
-        XCTAssertEqual(got, .badStatus(code: 404, serviceWorker: .verdict(.seen)))
         XCTAssertTrue(added.contains { $0.hasPrefix("GET /sw-saw") && $0.contains("never-loaded.pdf") }, "\(added)")
         XCTAssertTrue(added.contains { $0.hasPrefix("GET /sw/never-loaded.pdf") }, "\(added)")
-        XCTAssertTrue(got?.message.contains("service worker: seen") ?? false, got?.message ?? "nil")
+        struct Evidence: Decodable {
+            struct Entry: Decodable { let start: Double, worker: Double? }
+            let start: Double, rows: [Entry]
+        }
+        // A missing probe is a failure. Only a recorded empty list means no timing entry.
+        let record = try JSONDecoder().decode(Evidence.self, from: Data(evidence.utf8))
+        let workers = record.rows.filter { $0.start >= record.start }.map(\.worker)
+        let expected: TabPDFReader.ServiceWorkerVerdict
+        if workers.contains(where: { ($0 ?? 0) > 0 }) { expected = .seen }
+        else if !workers.isEmpty && workers.allSatisfy({ $0 == 0 }) { expected = .notSeen }
+        else { expected = .unconfirmed }
+        XCTAssertEqual(got, .badStatus(code: 404, serviceWorker: .verdict(expected)))
+        XCTAssertTrue(got?.message.contains("service worker: " + expected.rawValue) ?? false, got?.message ?? "nil")
     }
 
     /// The same tab when the service worker's answer is a PDF: with the flag it is saved and the verdict says the
