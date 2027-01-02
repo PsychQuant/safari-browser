@@ -18,24 +18,20 @@ indirect enum JSONValue: Codable, Sendable, Equatable {
         else if let v = try? c.decode(Int64.self) { self = .int(v) }
         else if let v = try? c.decode(Double.self) { self = .double(v) }
         else if let v = try? c.decode(String.self) { self = .string(v) }
-        else if var items = try? decoder.unkeyedContainer(), (items.count ?? 0) >= 8,
-                let first = try? items.decode(String.self) {
-            // Only speculate while a run of strings continues. Decode mixed
-            // suffixes with the original numeric order, without re-reading the prefix.
-            var values: [JSONValue] = [.string(first)]
-            values.reserveCapacity(items.count ?? 1)
-            var textRun = true
-            while !items.isAtEnd {
-                if textRun, let text = try? items.decode(String.self) { values.append(.string(text)) }
-                else {
-                    textRun = false
-                    values.append(try items.decode(JSONValue.self))
-                }
-            }
-            self = .array(values)
-        }
-        else if let v = try? c.decode([JSONValue].self) { self = .array(v) }
+        else if let v = try? c.decode(Items.self) { self = .array(v.values) }
         else { self = .object(try c.decode([String: JSONValue].self)) }
+    }
+    /// The elements of an array. While they are strings, each is read as one at
+    /// once, without the types that `init(from:)` tries first. This is a type,
+    /// not a container in `init(from:)`: an object then asks for an array only
+    /// once, and the frame that nesting repeats stays small.
+    private struct Items: Decodable {
+        var values: [JSONValue] = []
+        init(from decoder: Decoder) throws {
+            var items = try decoder.unkeyedContainer()
+            while !items.isAtEnd, let text = try? items.decode(String.self) { values.append(.string(text)) }
+            while !items.isAtEnd { values.append(try items.decode(JSONValue.self)) }
+        }
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
