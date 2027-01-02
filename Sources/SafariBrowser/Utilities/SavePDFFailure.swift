@@ -49,8 +49,6 @@ enum SavePDFFailure: Equatable, Sendable {
     case timedOut(seconds: Double)
     /// A reply outside the closed format, a transfer that did not check out, or a byte count that differs.
     case damagedReply(detail: String)
-    /// The private temporary copy could not be written.
-    case stagingFailed(detail: String)
 
     var message: String {
         func t(_ text: String) -> String { TerminalText.escaped(text) }
@@ -83,8 +81,6 @@ enum SavePDFFailure: Equatable, Sendable {
             return "The tab did not finish reading the PDF within \(seconds) seconds, so nothing was saved."
         case .damagedReply(let detail):
             return "The reply from the tab was damaged (\(t(detail))), so nothing was saved."
-        case .stagingFailed(let detail):
-            return "Could not write the temporary copy (\(t(detail))), so nothing was saved."
         }
     }
 

@@ -52,9 +52,15 @@ enum PreCompiledScripts {
         /// one. The least recently used handle is evicted past this capacity.
         nonisolated static let defaultCapacity = 256
 
-        private struct Entry {
+        // The cache owns each entry. Touching one does not mutate the
+        // dictionary or update its independently readable count.
+        private final class Entry {
             let script: NSAppleScript
             var lastUse: UInt64
+            init(script: NSAppleScript, lastUse: UInt64) {
+                self.script = script
+                self.lastUse = lastUse
+            }
         }
         private let capacity: Int
         /// Keyed by the source's UTF-8 bytes: `String` equality treats canonically equivalent text
@@ -140,9 +146,8 @@ enum PreCompiledScripts {
         private func compiledLocked(for source: String) throws -> NSAppleScript {
             useClock &+= 1
             let key = Array(source.utf8)
-            if var existing = cache[key] {
+            if let existing = cache[key] {
                 existing.lastUse = useClock
-                cache[key] = existing
                 return PerformanceTrace.span(.daemonCacheHit) { existing.script }
             }
             return try PerformanceTrace.span(.daemonCompile) {

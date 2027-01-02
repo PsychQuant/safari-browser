@@ -339,27 +339,14 @@ enum TabPDFReader {
 
     // MARK: - publishing
 
-    /// Writes the bytes owner-only into a private folder and hands that file to `PDFCacheOutput.copyVerified`,
-    /// which is the same path a cached PDF takes: `%PDF-`, readable pages, `--force`, one anchored folder.
-    /// The private folder is removed whatever happens. This command needs no Full Disk Access, so Safari's
-    /// cache folder is compared by its path and never opened: without the permission that is another app's
-    /// data, and touching it can raise a dialog.
+    /// Write the in-memory response into the owner-only destination stage.
+    /// The path-only cache check keeps this operation independent of Full Disk Access.
     static func publish(
         _ read: Read, to destination: String, force: Bool,
-        stagingRoot: URL = FileManager.default.temporaryDirectory,
         protectedFolder: URL = TabPDFReader.cacheFolderPath
     ) throws -> PDFCacheOutput.Result {
-        var template = Array(stagingRoot.appendingPathComponent("safari-browser-save-pdf-XXXXXX").path.utf8CString)
-        guard mkdtemp(&template) != nil else {
-            throw SafariBrowserError.savePDF(.stagingFailed(detail: String(cString: strerror(errno))))
-        }
-        let folder = URL(fileURLWithPath: String(nulTerminated: template), isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let staged = try stage(read.bytes, in: folder)
         do {
-            return try PDFCacheOutput.copyVerified(
-                from: staged, to: destination, force: force, protectedFolders: [protectedFolder],
-                protectedFoldersByPathOnly: true, expectedSize: Int64(read.bytes.count))
+            return try PDFCacheOutput.writeVerified(read.bytes, to: destination, force: force, protectedFolders: [protectedFolder])
         } catch SafariBrowserError.pdfCache(.notAPDF) {
             // Its message names the staged file, which the caller never heard of.
             throw SafariBrowserError.savePDF(.bytesNotPDF(serviceWorker: read.serviceWorker == .none ? .none : .verdict(read.serviceWorker)))
@@ -368,22 +355,6 @@ enum TabPDFReader {
             // The bytes may be the service worker's answer, so the verdict goes with them; the message keeps its opening.
             throw SafariBrowserError.savePDF(.unreadablePDF(detail: detail, serviceWorker: .verdict(read.serviceWorker)))
         }
-    }
-
-    /// Owner-only before a byte is written: a temporary folder can hand down an inheritable ACL.
-    static func stage(_ bytes: Data, in folder: URL) throws -> URL {
-        let staged = folder.appendingPathComponent("tab-document.pdf")
-        let fd = open(staged.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw SafariBrowserError.savePDF(.stagingFailed(detail: String(cString: strerror(errno)))) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        do {
-            try PDFCacheOutput.restrictToOwner(fd, destination: staged.path)
-            try handle.write(contentsOf: bytes)
-            try handle.close()
-        } catch {
-            throw SafariBrowserError.savePDF(.stagingFailed(detail: error.localizedDescription))
-        }
-        return staged
     }
 
     /// Safari's cache folder spelled as `F_GETPATH` reports a folder under it. Only the folders above the app
