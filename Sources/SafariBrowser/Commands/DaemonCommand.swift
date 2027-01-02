@@ -266,6 +266,13 @@ struct DaemonLogsCommand: AsyncParsableCommand {
         abstract: "Print the daemon log file contents"
     )
 
+    @Option(name: .long, help: "Print only the last N lines of the current log")
+    var tail: Int?
+
+    func validate() throws {
+        if let tail, tail < 0 { throw ValidationError("--tail must be non-negative") }
+    }
+
     @OptionGroup var nameFlag: DaemonNameFlag
     @OptionGroup var socketDirFlags: DaemonSocketDirFlags
 
@@ -279,7 +286,9 @@ struct DaemonLogsCommand: AsyncParsableCommand {
             print("daemon \(resolvedName): no log file at \(logPath)")
             return
         }
-        if let contents = try? String(contentsOfFile: logPath, encoding: .utf8) {
+        if let tail {
+            print(try LogTail.read(path: logPath, count: tail), terminator: "")
+        } else if let contents = try? String(contentsOfFile: logPath, encoding: .utf8) {
             print(contents, terminator: "")
         }
     }
