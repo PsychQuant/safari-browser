@@ -86,13 +86,6 @@ enum ImageCropping {
             throw SafariBrowserError.imageCroppingFailed(reason: "could not decode PNG at \(path)")
         }
 
-        try writeCrop(cgImage, to: url, rectPoints: rectPoints, windowWidthPoints: windowWidthPoints)
-    }
-
-    /// Share the pixel conversion, bounds checks and PNG writer with the
-    /// in-memory capture experiment. Production still captures a window by ID.
-    static func writeCrop(_ cgImage: CGImage, to url: URL, rectPoints: CGRect, windowWidthPoints: Double) throws {
-        let path = url.path
         let scale = Self.scale(imagePixelWidth: cgImage.width, windowPointWidth: windowWidthPoints)
         let pxRect = Self.pixelRect(from: rectPoints, scale: scale)
 

@@ -92,8 +92,10 @@ struct ScreenshotCommand: AsyncParsableCommand {
         })()
         """
 
-    static func unneededResize(_ rect: CGRect?, width: Int, height: Int, ready: Bool) -> Bool {
-        ready && rect == CGRect(x: 0, y: 0, width: width, height: height)
+    /// Whether `--full` waits after `scrollForCapture`. `x` and `y` are where the page was when its
+    /// size was read; a page that went to the top since then may still be moving.
+    static func waitsAfterScroll(state: String, x: Int?, y: Int?) -> Bool {
+        !(state == "ready" && x == 0 && y == 0)
     }
 
     /// The window a targeted screenshot captures, as its AppleScript reads name it.
@@ -402,32 +404,22 @@ struct ScreenshotCommand: AsyncParsableCommand {
         // the new strict `setAXWindowBounds` (R8 F54) throws on
         // fullscreen / minimized targets.
         var resizeError: Error?
-        var changedBounds = false
         if let targetW, let targetH {
             do {
                 let state = try await Self.runPageJS(Self.scrollForCapture, docTarget: docTarget, capture: capture)
-                let ready = state == "ready" && scrollX == 0 && scrollY == 0
-                if !ready { try await Task.sleep(nanoseconds: 300_000_000) }
-                try Task.checkCancellation()
-                var unchanged = false
-                if let axWindow, Self.unneededResize(savedRect, width: targetW, height: targetH, ready: ready) {
-                    // A move since the initial measurement invalidates the no-op decision.
-                    unchanged = (try? SafariBridge.getAXWindowBounds(axWindow)) == savedRect
+                if Self.waitsAfterScroll(state: state, x: scrollX, y: scrollY) {
+                    try await Task.sleep(nanoseconds: 300_000_000)
                 }
-                if !unchanged {
-                    // Set this before the first mutation: a resize can fail halfway.
-                    changedBounds = true
-                    if let axWindow {
-                        try SafariBridge.setAXWindowBounds(axWindow, x: 0, y: 0, width: Double(targetW), height: Double(targetH))
-                    } else {
-                        try await SafariBridge.runShell("/usr/bin/osascript", ["-e", """
-                            tell application "Safari"
-                                set bounds of front window to {0, 0, \(targetW), \(targetH)}
-                            end tell
-                            """])
-                    }
-                    try await Task.sleep(nanoseconds: 500_000_000)
+                if let axWindow {
+                    try SafariBridge.setAXWindowBounds(axWindow, x: 0, y: 0, width: Double(targetW), height: Double(targetH))
+                } else {
+                    try await SafariBridge.runShell("/usr/bin/osascript", ["-e", """
+                        tell application "Safari"
+                            set bounds of front window to {0, 0, \(targetW), \(targetH)}
+                        end tell
+                        """])
                 }
+                try await Task.sleep(nanoseconds: 500_000_000)
             } catch {
                 resizeError = error
             }
@@ -504,7 +496,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
         // capture restoreError separately so we can warn the user when
         // the window is left in a non-original state.
         var restoreError: Error?
-        if changedBounds, let axWindow, let rect = savedRect {
+        if let axWindow, let rect = savedRect {
             do {
                 try SafariBridge.setAXWindowBounds(
                     axWindow,
@@ -516,7 +508,7 @@ struct ScreenshotCommand: AsyncParsableCommand {
             } catch {
                 restoreError = error
             }
-        } else if changedBounds, let asBoundsRaw {
+        } else if let asBoundsRaw {
             do {
                 _ = try await SafariBridge.runShell("/usr/bin/osascript", ["-e", """
                     tell application "Safari"
