@@ -12,7 +12,7 @@ by Apple's notary service. `--version` on it prints the tag it was built from (#
 
 | Does | Never does |
 |---|---|
-| Refuses early: `DEVELOPER_ID` not the 40-hex SHA-1 of a valid *Developer ID Application* certificate in the keychain, that certificate not of the team `EXPECTED_TEAM_ID` names (or no `EXPECTED_TEAM_ID` at all), `Entitlements.plist` not exactly the entitlements the script expects, tree not clean (untracked files count, and so do untracked files under `Sources/` that git ignores, because SwiftPM compiles them), `HEAD` without exactly one tag matching `v[0-9]*` (which must then have the `vX.Y.Z` shape), notary profile not answering | Create or push a tag |
+| Refuses early: `DEVELOPER_ID` not the 40-hex SHA-1 of a valid *Developer ID Application* certificate in the keychain, that certificate not of the team `EXPECTED_TEAM_ID` names (or no `EXPECTED_TEAM_ID` at all), `Entitlements.plist` not exactly the entitlements the script expects, tree not clean (untracked files count, and so do untracked files under `Sources/` that git ignores, because SwiftPM compiles them), `HEAD` without exactly one tag matching `v[0-9]*` (which must then have the `vX.Y.Z` shape), `CFBundleVersion` in the tag's `Info.plist` not that tag without its `v` (#672), notary profile not answering | Create or push a tag |
 | Builds both architectures from that commit, stamping the tag into the binary | Call `gh`, or publish anything |
 | Signs, then verifies: `codesign --verify`, the install-signature guard (`#119`), that each slice carries exactly the expected entitlements, that the signature has `Info.plist`'s identifier and the pinned team (#310), and that the binary reports the tag | Submit anything for notarization unless `NOTARIZE=1` (signing still asks Apple's *timestamp* server for a timestamp, see below) |
 | With `NOTARIZE=1`: submits and waits; only `Accepted` passes, anything else prints the failure (and Apple's log when the answer carried a submission id) and fails. An accepted submission's id is printed at once, so it survives a failure later in the run | Leave a half-built `dist/` behind when it fails or is stopped with Ctrl-C: the output name is reserved first and the result is staged and moved in last. (A SIGKILL or a power cut is the exception: it can leave a `dist/.staging.*` directory, which holds a signed binary, and the reserved, empty output directory; remove both by hand. A directory the cleanup cannot remove is reported.) |
@@ -73,8 +73,9 @@ The output says which ones went in.
 
 Before tagging, make the commit describe the release. In `CHANGELOG.md`, the version gets
 a heading below an empty `## Unreleased`, and for a major version a list of what callers
-have to change. In `Sources/SafariBrowser/Info.plist`, `CFBundleVersion` is the version;
-nothing checks it. Look for sentences that promise something for this version, also in
+have to change. In `Sources/SafariBrowser/Info.plist`, `CFBundleVersion` is the version,
+exactly the tag without its `v` (`2.7.0-rc.1` for `v2.7.0-rc.1`); with another value the
+script stops before the build. Look for sentences that promise something for this version, also in
 what the program prints (for v3.0.0: `git grep -nE 'v3(\.0)?\b' -- README.md Sources
 openspec/specs Tests`). The tag is cut from that commit. The `gh` line that the
 script prints has notes with the signing team only; for a major version give it
