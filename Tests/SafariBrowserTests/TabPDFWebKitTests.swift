@@ -328,7 +328,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
     private func save(_ tab: Tab, allow: Bool = false, as name: String) async throws -> (read: TabPDFReader.Read, path: String) {
         let read = try await read(tab, allow: allow)
         let path = root.appendingPathComponent(name).path
-        _ = try TabPDFReader.publish(read, to: path, force: false, stagingRoot: root)
+        _ = try TabPDFReader.publish(read, to: path, force: false)
         return (read, path)
     }
 
@@ -525,10 +525,10 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         let result = try await read(tab)
         XCTAssertEqual(result.bytes, first, "the tab holds what the server sent, not the whole file")
         let out = root.appendingPathComponent("revision-out.pdf")
-        let published = try TabPDFReader.publish(result, to: out.path, force: false, stagingRoot: root)
+        let published = try TabPDFReader.publish(result, to: out.path, force: false)
         XCTAssertEqual(published.pages, 3)
         let whole = try TabPDFReader.publish(.init(bytes: full, url: ""), to: root.appendingPathComponent("revision-whole.pdf").path,
-                                             force: false, stagingRoot: root)
+                                             force: false)
         XCTAssertEqual(whole.pages, 4, "the whole file has one page more, so the cut one really has fewer")
         print("MEASURED revision: \(first.count) of \(full.count) bytes saved with \(published.pages) of \(whole.pages) pages, exit 0")
     }
@@ -540,7 +540,7 @@ final class TabPDFWebKitTests: XCTestCase, @unchecked Sendable {
         do {
             let result = try await read(tab)
             print("MEASURED short: answered \(result.bytes.count) of \(try data("plain.pdf").count) bytes")
-            XCTAssertThrowsError(try TabPDFReader.publish(result, to: out.path, force: false, stagingRoot: root)) { error in
+            XCTAssertThrowsError(try TabPDFReader.publish(result, to: out.path, force: false)) { error in
                 guard case SafariBrowserError.pdfCache(.unreadablePDF) = error else { return XCTFail("\(error)") }
             }
         } catch let SafariBrowserError.savePDF(failure) {

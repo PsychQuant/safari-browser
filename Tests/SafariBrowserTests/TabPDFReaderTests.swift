@@ -686,7 +686,7 @@ final class SavePDFPublishTests: XCTestCase {
     ) throws -> PDFCacheOutput.Result {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         return try TabPDFReader.publish(.init(bytes: bytes, url: TabPDFFixture.signedURL),
-                                        to: folder.appendingPathComponent(name).path, force: force, stagingRoot: staging,
+                                        to: folder.appendingPathComponent(name).path, force: force,
                                         protectedFolder: protectedFolder ?? folder.appendingPathComponent("no-such-folder"))
     }
 
@@ -759,7 +759,8 @@ final class SavePDFPublishTests: XCTestCase {
         let control = inheriting.appendingPathComponent("control")
         try Data("x".utf8).write(to: control)
         XCTAssertTrue(try lines(control.path).contains("group:everyone"), "the fixture hands down no ACL")
-        let staged = try TabPDFReader.stage(TabPDFFixture.pdf(), in: inheriting)
+        let staged = inheriting.appendingPathComponent("out.pdf")
+        _ = try PDFCacheOutput.writeVerified(TabPDFFixture.pdf(), to: staged.path, force: false, protectedFolders: [])
         XCTAssertFalse(try lines(staged.path).contains("group:everyone"))
     }
 
@@ -784,34 +785,56 @@ final class SavePDFPublishTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging.path), [])
     }
 
-    /// `mkdtemp` writes the private folder's name into a C buffer, and the path read back from that buffer is
-    /// the folder that is staged in and removed (#393). A root whose name is not ASCII puts bytes above 0x7F
-    /// in the buffer: the document is still published, and the root is left empty, so the path read back was
-    /// the folder `mkdtemp` made.
-    func testThePrivateFolderIsMadeUsedAndRemovedUnderARootWhoseNameIsNotASCII() throws {
-        let root = folder.appendingPathComponent("暫存 é ü")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func testStageInUnicodeDestinationOnly() throws {
+        let root = try makeFolder("檔案", mode: 0o700)
         let bytes = TabPDFFixture.pdf()
         let result = try TabPDFReader.publish(.init(bytes: bytes, url: TabPDFFixture.signedURL),
-                                              to: folder.appendingPathComponent("out.pdf").path, force: false, stagingRoot: root,
-                                              protectedFolder: folder.appendingPathComponent("no-such-folder"))
+            to: root.appendingPathComponent("out.pdf").path, force: false,
+            protectedFolder: folder.appendingPathComponent("no-such-folder"))
         XCTAssertEqual(result.pages, 1)
-        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("out.pdf")), bytes)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("out.pdf")), bytes)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["out.pdf"])
     }
 
-    /// A root that is not there fails in `mkdtemp`, with the system's own words and nothing written.
-    func testARootThatIsNotThereIsAStagingFailure() {
+    func testMissingDestinationLeavesNothing() {
         let missing = folder.appendingPathComponent("no-such-root")
         XCTAssertThrowsError(try TabPDFReader.publish(
             .init(bytes: TabPDFFixture.pdf(), url: TabPDFFixture.signedURL),
-            to: folder.appendingPathComponent("out.pdf").path, force: false, stagingRoot: missing,
+            to: missing.appendingPathComponent("out.pdf").path, force: false,
             protectedFolder: folder.appendingPathComponent("no-such-folder"))) { error in
-            guard case SafariBrowserError.savePDF(.stagingFailed(let detail)) = error else { return XCTFail("\(error)") }
-            XCTAssertEqual(detail, String(cString: strerror(ENOENT)))
+            guard case SafariBrowserError.pdfCache(.destinationDirectoryMissing) = error else { return XCTFail("\(error)") }
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("out.pdf").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
+    }
+
+    func testMemoryAndFileSourcesProduceIdenticalFiles() throws {
+        let benchmark = ProcessInfo.processInfo.environment["SAVE_PDF_WEBKIT"] == "1"
+        for size in benchmark ? [1,10,50] : [1] {
+            let bytes = TabPDFFixture.pdf(padding: size * 1_048_576)
+            let first = folder.appendingPathComponent("memory.pdf")
+            let second = folder.appendingPathComponent("file.pdf")
+            let source = folder.appendingPathComponent("in.pdf")
+            let t = ProcessInfo.processInfo.systemUptime
+            try bytes.write(to: source)
+            let a = try PDFCacheOutput.copyVerified(from: source, to: second.path, force: true)
+            let split = ProcessInfo.processInfo.systemUptime
+            let b = try PDFCacheOutput.writeVerified(bytes, to: first.path, force:true, protectedFolders:[])
+            let end = ProcessInfo.processInfo.systemUptime
+            if benchmark { print("PDF-PUBLISH", size, split - t, end - split) }
+            XCTAssertEqual(a.pages, b.pages)
+            XCTAssertEqual(a.size, b.size)
+            XCTAssertEqual(try Data(contentsOf:first), bytes)
+            XCTAssertEqual(try Data(contentsOf:second), bytes)
+        }
+    }
+
+    func testMemoryPublicationKeepsAnExistingFileOnFailure() throws {
+        let destination = folder.appendingPathComponent("old.pdf")
+        try Data("old".utf8).write(to: destination)
+        XCTAssertThrowsError(try PDFCacheOutput.writeVerified(Data("%PDF-broken".utf8),
+            to: destination.path, force:true, protectedFolders:[]))
+        XCTAssertEqual(try Data(contentsOf: destination), Data("old".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath:folder.path), ["old.pdf"])
     }
 
     func testBytesThatAreNotAPDFLeaveNothing() throws {

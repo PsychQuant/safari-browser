@@ -54,6 +54,26 @@ enum PDFCacheOutput {
         protectedFoldersByPathOnly: Bool = false, expectedSize: Int64? = nil, expectedKey: String = "",
         afterParentOpened: () -> Void = {}, beforePublish: (String) -> Void = { _ in }
     ) throws -> Result {
+        try publish(source: .file(source), to: destination, force: force, protectedFolders: protectedFolders,
+                    protectedFoldersByPathOnly: protectedFoldersByPathOnly, expectedSize: expectedSize,
+                    expectedKey: expectedKey, afterParentOpened: afterParentOpened, beforePublish: beforePublish)
+    }
+
+    static func writeVerified(_ bytes: Data, to destination: String, force: Bool,
+                              protectedFolders: [URL], beforePublish: (String) -> Void = { _ in }) throws -> Result {
+        try publish(source: .bytes(bytes), to: destination, force: force, protectedFolders: protectedFolders,
+                    protectedFoldersByPathOnly: true, expectedSize: Int64(bytes.count), expectedKey: "",
+                    afterParentOpened: {}, beforePublish: beforePublish)
+    }
+
+    private enum Source {
+        case file(URL)
+        case bytes(Data)
+    }
+
+    private static func publish(source: Source, to destination: String, force: Bool, protectedFolders: [URL],
+                                protectedFoldersByPathOnly: Bool, expectedSize: Int64?, expectedKey: String,
+                                afterParentOpened: () -> Void, beforePublish: (String) -> Void) throws -> Result {
         let split = try splitDestination(destination)
         let typedPath = destination
 
@@ -90,9 +110,13 @@ enum PDFCacheOutput {
             if !force { throw SafariBrowserError.pdfCache(.destinationExists(path: destinationPath)) }
         }
 
-        let sourceFD = try SafariDataStore.openSource(source)
-        defer { close(sourceFD) }
-        try refuseIfSameFile(sourceFD: sourceFD, parentFD: parentFD, name: name, destination: destinationPath)
+        let sourceFD: Int32?
+        switch source {
+        case .file(let url): sourceFD = try SafariDataStore.openSource(url)
+        case .bytes: sourceFD = nil
+        }
+        defer { if let sourceFD { close(sourceFD) } }
+        if let sourceFD { try refuseIfSameFile(sourceFD: sourceFD, parentFD: parentFD, name: name, destination: destinationPath) }
 
         // Fixed length: a name derived from the destination's could exceed NAME_MAX.
         let temporaryName = ".pdf-cache-\(UUID().uuidString).tmp"
@@ -102,7 +126,26 @@ enum PDFCacheOutput {
         var published = false
         do {
             try restrictToOwner(temporaryFD, destination: destinationPath)
-            let size = try copy(from: sourceFD, to: temporaryFD, sourceName: source.lastPathComponent, destination: destinationPath)
+            let size: Int64
+            switch source {
+            case .file(let url):
+                guard let sourceFD else { throw writeFailure(destinationPath, EBADF) }
+                size = try copy(from: sourceFD, to: temporaryFD, sourceName: url.lastPathComponent, destination: destinationPath)
+            case .bytes(let bytes):
+                guard bytes.starts(with: WebKitCacheReader.pdfMagic) else {
+                    throw SafariBrowserError.pdfCache(.notAPDF(name: "tab-document.pdf"))
+                }
+                try bytes.withUnsafeBytes { raw in
+                    var offset = 0
+                    while offset < raw.count {
+                        let n = write(temporaryFD, raw.baseAddress!.advanced(by: offset), min(chunkSize, raw.count - offset))
+                        if n < 0 && errno == EINTR { continue }
+                        guard n > 0 else { throw writeFailure(destinationPath, n == 0 ? EIO : errno) }
+                        offset += n
+                    }
+                }
+                size = Int64(bytes.count)
+            }
             // What was copied must be as long as the record said the body is. A body that was replaced
             // after the scan and has another length is refused; one of the same length is not caught.
             if let expectedSize, size != expectedSize { throw SafariBrowserError.pdfCache(.recordDisagrees(key: expectedKey)) }
@@ -125,7 +168,7 @@ enum PDFCacheOutput {
             // A destination that became the cached file between the first look and now (a link
             // made in the meantime) is still refused, with or without --force; the window that
             // remains is the one between this call and the rename.
-            try refuseIfSameFile(sourceFD: sourceFD, parentFD: parentFD, name: name, destination: destinationPath)
+            if let sourceFD { try refuseIfSameFile(sourceFD: sourceFD, parentFD: parentFD, name: name, destination: destinationPath) }
 
             // Darwin releases the descriptor even when close() reports an error, so it
             // is never closed again or retried (the number may already belong to
