@@ -22,6 +22,10 @@ or loss of fixture identity stops the run to avoid replay. No raw command output
   with an independent tab guard and an element token.
 - URL waits accept `--poll-ms 100...500` with a 500 ms default. The 100 and 200 ms settings trade
   more read requests for shorter detection intervals. JavaScript waits retain their cadence.
+  With a virtual clock and a navigation 250 ms after the initial read, the 100, 200 and
+  500 ms intervals detect the change at 300, 400 and 500 ms after 4, 3 and 2 URL reads
+  respectively. All three resolve the target once. These are deterministic scheduling
+  examples without transport time. See `testURLDetectionLatencyAndReadCountOnTheSameTimeline`.
 - Keep the separate marked visibility probe for numeric `get count` (#709).
   On macOS, `osascript -e 'return 3.0'` prints `3.0`, whereas
   NSAppleScript's result descriptor stringValue for the same script is `3`.

@@ -39,7 +39,8 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
 
     /// Runs the wait on a virtual clock and returns what it asked to sleep for. The error, if any,
     /// is the wait's own (a timeout, for a condition that never holds).
-    private func virtualRun(_ args: [String], on fake: FakeSafari, pollCost: UInt64 = 0, lookupCost: UInt64 = 0) async -> (requests: [UInt64], error: Error?) {
+    private func virtualRun(_ args: [String], on fake: FakeSafari, pollCost: UInt64 = 0, lookupCost: UInt64 = 0,
+                            navigationMS: Int? = nil) async -> (requests: [UInt64], error: Error?) {
         let requests = SleepRequests()
         let clock = VirtualClock()
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
@@ -53,11 +54,35 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
                     if lookupCost > 0, source.contains("set windowCount to count of windows") { clock.advance(nanoseconds: lookupCost) }
                     return try fake.respond(source)
                 }) {
-                    try await command.run(sleep: { requests.add($0); clock.advance(nanoseconds: $0) }, now: { clock.now })
+                    try await command.run(sleep: {
+                        requests.add($0)
+                        clock.advance(nanoseconds: $0)
+                        if let navigationMS, clock.now.timeIntervalSinceReferenceDate * 1_000 >= Double(navigationMS) {
+                            fake.navigatedURL = "https://w1.example/done"
+                        }
+                    }, now: { clock.now })
                 }
             }
             return (requests.all, nil)
         } catch { return (requests.all, error) }
+    }
+
+    func testURLDetectionLatencyAndReadCountOnTheSameTimeline() async {
+        // The navigation occurs on the selected tab between polls. Only the interval changes.
+        for navigation in [50, 150, 250, 450] {
+            for interval in [100, 200, 500] {
+                let fake = FakeSafari()
+                var args = ["--for-url", "/done", "--url", "w1.example/53", "--timeout", "1000"]
+                if interval != 500 { args += ["--poll-ms", String(interval)] }
+                let result = await virtualRun(args, on: fake, navigationMS: navigation)
+                XCTAssertNil(result.error)
+                let sleeps = (navigation + interval - 1) / interval
+                XCTAssertEqual(result.requests, Array(repeating: UInt64(interval) * 1_000_000, count: sleeps))
+                XCTAssertEqual(fake.windowURLReads.count, sleeps + 1)
+                XCTAssertEqual(fake.enumerations, 1)
+                XCTAssertTrue(fake.javaScripts.isEmpty)
+            }
+        }
     }
 
     func testShortURLPollingUsesTheSameDeadline() async {
