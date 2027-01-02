@@ -418,6 +418,7 @@ final class TabPDFReaderFlowTests: XCTestCase, @unchecked Sendable {
         let result = try await read(page)
         XCTAssertEqual(result.bytes, bytes)
         XCTAssertEqual(result.url, "https://cdn.example.org/1-s2.0/main.pdf")
+        XCTAssertFalse(page.javaScripts.contains { $0.contains("return s && s.shown") })
         XCTAssertFalse(page.sent.contains { $0.contains("SECRET") }, "the signed query must not be in any script")
         XCTAssertEqual(page.keys(withPrefix: ResultSlot.keyPrefix), [])
         XCTAssertGreaterThan(page.javaScripts.filter { $0.contains("substring(") }.count, 1)

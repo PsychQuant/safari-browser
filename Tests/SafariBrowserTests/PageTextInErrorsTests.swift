@@ -152,9 +152,8 @@ final class PageTextInErrorsTests: XCTestCase, @unchecked Sendable {
         let other = FakePage()
         var said = Self.raw + "."
         other.forced = { js in
-            if js.contains("s.done ?") { return "true" }
-            if js.contains("'E:' + s.error") { return "E:" + said }
-            return js.contains("s.actualBytes : ") ? "0" : "started"
+            if js.contains("I1:") { return "I1:{\"bytes\":0,\"length\":0,\"error\":" + String(decoding: try! JSONEncoder().encode(said), as: UTF8.self) + "}" }
+            return "started"
         }
         func download() async -> String {
             do {

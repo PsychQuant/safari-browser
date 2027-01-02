@@ -51,12 +51,14 @@ struct SaveImageCommand: AsyncParsableCommand {
         // #231: and `--first-match` is honoured (`resolveFirstMatchOnce` says how).
         let docTarget = try await target.resolveFirstMatchOnce()
 
-        // Resolve the target window (validates target options + raises
-        // background-tab error if applicable — reuse #26 machinery).
-        // We don't actually need the window handle for save-image since
-        // we only eval JS on the document, but running the resolver
-        // surfaces targeting errors early.
-        _ = try await SafariBridge.resolveNativeTarget(from: docTarget)
+        // The resolver that produced an identity-anchored tab already checked
+        // its profile and dialog. The page read still performs its URL guard.
+        switch docTarget {
+        case .resolvedTab(let id, _, _, _), .anchoredCurrentTab(let id, _, _):
+            BlockingDialogGate.shared.check(.id(id))
+        default:
+            _ = try await SafariBridge.resolveNativeTarget(from: docTarget)
+        }
 
         // Resolve element → ElementResource (throws element errors)
         let resource = try await SafariBridge.resolveElementResource(

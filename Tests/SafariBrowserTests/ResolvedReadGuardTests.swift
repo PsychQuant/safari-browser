@@ -213,6 +213,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
 
     /// The Referer and the User-Agent come with the element, from the page it was found in: asking for them
     /// afterwards could reach another tab, or none.
+    // spectra-scenario: save-image / The tab is known before the element is read / --first-match
     func testTheDownloadIsMadeForThePageTheElementWasReadFrom() async throws {
         let fake = FakeSafari()
         let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
@@ -227,6 +228,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             }
             XCTFail("nothing listens there")
         } catch {}
+        XCTAssertEqual(fake.enumerations, 2, "initial resolution and one real retry only")
         XCTAssertTrue(try XCTUnwrap(fake.scripts.last).contains("kind: 'url'"), "the page is not asked again:\n\(fake.scripts.last ?? "")")
     }
 
