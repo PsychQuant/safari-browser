@@ -31,9 +31,9 @@ The `--js` flag names the default and SHALL be kept for scripts that give it. `-
 
 A `--js` upload SHALL send only a regular file, also when it is reached through a symbolic link, with and without `--frame`. A pipe, a device or a folder, and a file that cannot be read, SHALL be refused with an error that says which it is and exit status 1, as for a file that does not exist (one above the 10 MB limit is refused for its size first, as a usage error), without waiting for a pipe that nobody writes to, and nothing SHALL be sent to the page. The path in such an error SHALL be written as the requirement "Upload into a file field inside a frame of the page" says for the lines of `--frame`, with and without `--frame`: a control character as `\u{…}`, and a `\u{` of the path itself with its backslashes doubled.
 
-When using the `--js` path without `--frame`, the system SHALL check `window.location.href` every 10 chunks (not every chunk) to detect page navigation, comparing only the portion before the `#` fragment. On navigation detection, the system SHALL try to remove the chunk buffer before aborting. The error SHALL show the old and new URLs redacted as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, and SHALL say so when the two look the same once redacted. With `--frame` the address is not compared: the field and its document, which the buffer holds, take the place of the check ("Upload into a file field inside a frame of the page"), and the error shows no URL.
+When using the `--js` path without `--frame`, the system SHALL check `window.location.href` every 10 chunks (not every chunk) to detect page navigation, comparing only the portion before the `#` fragment. The script that makes the buffer SHALL answer the first address, and that of every tenth chunk the one to compare, also when the buffer is gone because another page took the place of the first one: no script is sent for the address alone. On navigation detection, the system SHALL try to remove the chunk buffer before aborting. The error SHALL show the old and new URLs redacted as the requirement "URLs of tabs in targeting errors, warnings and navigation notes are shown without query or fragment" says, and SHALL say so when the two look the same once redacted. When the buffer is gone and the address is the same, as after a reload, there is no other address to show: the error SHALL be the one for a buffer that is gone at the last step. At the last step, when the file is put in the field, the address SHALL NOT be compared, whatever the number of chunks: a page can change its own address and keep the document and the field, and the buffer, which a new page does not have, says whether it is the same page. With `--frame` the address is not compared: the field and its document, which the buffer holds, take the place of the check ("Upload into a file field inside a frame of the page"), and the error shows no URL.
 
-Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, a slot as the js-execution requirement on result slots describes it, so that uploads on one page at the same time do not read, empty or remove each other's chunks. When the page does not answer that the buffer was made, the command SHALL fail before it sends a chunk. Before the file is put in the field, the system SHALL check for each chunk that it reached the page; when one is missing, the command SHALL fail with that reason, also when the field is missing, and leave the field as it was. A chunk that is sent twice SHALL NOT stand in for one that is missing. When the upload succeeds, the chunks SHALL be dropped and the buffer removed; a page that made the buffer permanent keeps an empty one. When the upload fails, the system SHALL try to remove it, except after a timeout, that of a request to a daemon included, and except when the upload failed because Safari has no tab in front any more. The removal, and nothing else of the upload, is owed to the page (requirement "A request whose client is gone is cancelled" of `persistent-daemon`): a daemon in which it waits for longer than the command does runs it all the same. This holds with `--frame` too. For a target that names a tab (a URL flag, `--document`, `--tab` or `--tab-in-window`), the attempt goes to the place in which the last script of the upload that answered ran, whatever address that place shows now, and the target SHALL NOT be looked up again for it, because that lookup can wait in a daemon for longer than the command does, and the removal would then not be sent. Two cases are looked up again: when no script of the upload has answered and the target was not a fixed tab from the start (a URL flag with `--first-match`, any target with `--profile`, and `--window` or `--window-id` with `--tab-in-window` are, when the id of the window could be read), and when the window of the tab had no id that could be read. That lookup belongs to the removal, which could not reach the page without it. When the tab is gone, the windows that are listed for the error message are not owed to the page either. For a target that names only a window, the attempt goes to the tab that is the current one of that window by then, as every script of such an upload does; with `--profile` alone that is the window that was found at the start. Without a target and without `--profile`, the id of the front window is read first, and that read belongs to the removal; what is asked for the error message, when nothing is in front by then, does not. When another page is at that place, also because the tab was moved, the buffer stays where it is, and nothing else is removed: its name is its own. A buffer that stays, also because the process was killed, is reclaimed as any other slot is. That reclaim also removes the buffer of an upload that stood still for more than 600000 milliseconds of page time. When the buffer is gone at the last step, the command SHALL fail, say that the data is not in the page and what may have happened, and leave the field as it was.
+Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, a slot as the js-execution requirement on result slots describes it, so that uploads on one page at the same time do not read, empty or remove each other's chunks. When the page does not answer that the buffer was made, the command SHALL fail before it sends a chunk. Before the file is put in the field, the system SHALL check for each chunk that it reached the page; when one is missing, the command SHALL fail with that reason, also when the field is missing, and leave the field as it was. The command SHALL also fail, and leave the field as it was, when the page decodes the chunks to another number of bytes than they hold. A chunk that is sent twice SHALL NOT stand in for one that is missing. When the upload succeeds, the chunks SHALL be dropped and the buffer removed; a page that made the buffer permanent keeps an empty one. When the upload fails, the system SHALL try to remove it, except after a timeout, that of a request to a daemon included, and except when the upload failed because Safari has no tab in front any more. The removal, and nothing else of the upload, is owed to the page (requirement "A request whose client is gone is cancelled" of `persistent-daemon`): a daemon in which it waits for longer than the command does runs it all the same. This holds with `--frame` too. For a target that names a tab (a URL flag, `--document`, `--tab` or `--tab-in-window`), the attempt goes to the place in which the last script of the upload that answered ran, whatever address that place shows now, and the target SHALL NOT be looked up again for it, because that lookup can wait in a daemon for longer than the command does, and the removal would then not be sent. Two cases are looked up again: when no script of the upload has answered and the target was not a fixed tab from the start (a URL flag with `--first-match`, any target with `--profile`, and `--window` or `--window-id` with `--tab-in-window` are, when the id of the window could be read), and when the window of the tab had no id that could be read. That lookup belongs to the removal, which could not reach the page without it. When the tab is gone, the windows that are listed for the error message are not owed to the page either. For a target that names only a window, the attempt goes to the tab that is the current one of that window by then, as every script of such an upload does; with `--profile` alone that is the window that was found at the start. Without a target and without `--profile`, the id of the front window is read first, and that read belongs to the removal; what is asked for the error message, when nothing is in front by then, does not. When another page is at that place, also because the tab was moved, the buffer stays where it is, and nothing else is removed: its name is its own. A buffer that stays, also because the process was killed, is reclaimed as any other slot is. That reclaim also removes the buffer of an upload that stood still for more than 600000 milliseconds of page time. When the buffer is gone at the last step, the command SHALL fail, say that the data is not in the page and what may have happened, and leave the field as it was.
 
 #### Scenario: A relative path
 
@@ -222,6 +222,35 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **THEN** the system tries to remove its chunk buffer from the page and aborts with an error message showing the old and new URLs without their query strings (ignoring fragment differences)
 - **AND** when the two URLs look the same once redacted, the message says that they differ in a part that is not shown
 
+##### Example: another page
+
+- **GIVEN** a file of 1,650,000 bytes, which is sent in eleven chunks, and a page at `https://w1.example/form`
+- **WHEN** the page `https://w1.example/login?next=SECRET` takes its place before the fifth chunk
+- **THEN** the upload ends after the tenth chunk, and the error names `https://w1.example/form` and `https://w1.example/login?…`
+
+##### Example: the page was reloaded
+
+- **GIVEN** the same file and page
+- **WHEN** the page is loaded again at the same address before the fifth chunk
+- **THEN** the upload ends after the tenth chunk, and the error says that the data of the upload is not in the page and names no address
+
+#### Scenario: The page changes during an upload of fewer than ten chunks
+
+- **WHEN** the page changes while an `upload --js` of fewer than ten chunks runs
+- **THEN** the field gets the file when the document is still the same one, and no field gets it otherwise
+
+##### Example: only its address
+
+- **GIVEN** a file of 300,000 bytes, which is sent in two chunks
+- **WHEN** the page changes its own address with `history.replaceState`, while a chunk is sent or just before the last step
+- **THEN** the field holds the whole file and the command succeeds
+
+##### Example: another page
+
+- **GIVEN** the same file
+- **WHEN** another page takes the place of the first one at the same moments
+- **THEN** the command fails and says that the data of the upload is not in the page, and the field of the new page stays empty
+
 #### Scenario: Two uploads on one page at the same time
 
 - **WHEN** a second `upload --js` to another field of the page starts while the first one is still sending its chunks
@@ -245,6 +274,12 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **GIVEN** a file that is sent in three chunks, the first two of the same length
 - **WHEN** the first chunk runs twice in the page and the second one does not run
 - **THEN** the command fails with "only part of the file reached the page"
+
+##### Example: the page decodes fewer bytes
+
+- **GIVEN** a file of 300 bytes
+- **WHEN** the page's own `Uint8Array.fromBase64` gives back two bytes
+- **THEN** the command fails with "Incomplete file bytes" and the field stays empty
 
 #### Scenario: The upload fails after a part of the file reached the page
 
@@ -288,6 +323,15 @@ Each `--js` upload SHALL collect its chunks in a buffer of its own in the page, 
 - **GIVEN** an upload with `--frame` to a tab named by `--url`, whose first script made the slot and whose answer was lost
 - **WHEN** the upload fails
 - **THEN** the windows are listed once more and the slot is removed, and both are marked
+
+
+<!-- @trace
+source: fix-pr-716-review
+updated: 2027-01-02
+code:
+  - Sources/SafariBrowser/Commands/UploadCommand.swift
+  - Tests/SafariBrowserTests/UploadBufferIsolationTests.swift
+-->
 
 ---
 ### Requirement: Upload command accepts full TargetOptions on all execution paths
