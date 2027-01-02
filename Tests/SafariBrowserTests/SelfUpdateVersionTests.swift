@@ -30,6 +30,7 @@ final class SelfUpdateVersionTests: XCTestCase {
     func testComponentsCompareNumericallyNotAsText() {
         XCTAssertEqual(SelfUpdateVersion.classify(installed: "v2.9.0", latestTag: "v2.10.0"), .updateAvailable)
         XCTAssertEqual(SelfUpdateVersion.classify(installed: "v2.9.0", latestTag: "v3.0.0"), .updateAvailable)
+        XCTAssertEqual(SelfUpdateVersion.classify(installed: "v3.0.0", latestTag: "v3.1.0"), .updateAvailable)
         XCTAssertEqual(SelfUpdateVersion.classify(installed: "v10.0.0", latestTag: "v9.9.9"), .ahead)
     }
 
