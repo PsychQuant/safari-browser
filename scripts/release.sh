@@ -38,7 +38,8 @@
 #     tag must look like vX.Y.Z: the text becomes a directory name and is printed in
 #     commands for the maintainer to run.
 #   - The binary must report the tag itself. A stamp that did not take reports
-#     `unknown`, and a release that cannot say what it is defeats #278.
+#     `unknown`, and a release that cannot say what it is defeats #278. Info.plist holds
+#     the version a second time (CFBundleVersion), written by hand, so it is compared (#672).
 #   - What the binary is signed WITH is pinned (#310). The entitlements must be exactly
 #     EXPECTED_ENTITLEMENTS_JSON below, in the file before the build and in each slice of
 #     the signed binary after it: the install-signature guard only asks whether
@@ -356,6 +357,12 @@ $LINKS"
 BUNDLE_ID_SHAPE='^[A-Za-z0-9][A-Za-z0-9.-]*$'
 BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$SRC/$INFO_PLIST" 2>/dev/null)" && [[ "$BUNDLE_ID" =~ $BUNDLE_ID_SHAPE ]] \
   || die "CFBundleIdentifier in $INFO_PLIST of $TAG is not a plain identifier (got '$BUNDLE_ID')."
+# The linker embeds that file, and --version does not show it: an earlier version would ship unseen (#672).
+# The dot keeps a newline at the end of the value, which $() would drop.
+BUNDLE_VERSION="$(plutil -extract CFBundleVersion raw -expect string -n -o - "$SRC/$INFO_PLIST" 2>/dev/null && printf .)" \
+  && BUNDLE_VERSION="'${BUNDLE_VERSION%.}'" || BUNDLE_VERSION="missing or not a string"
+[ "$BUNDLE_VERSION" = "'${TAG#v}'" ] || die "CFBundleVersion is $BUNDLE_VERSION in $INFO_PLIST of $TAG; it has to be '${TAG#v}'.
+Set it there, commit, and put the tag on that commit. Nothing was built."
 
 # --config-path: an empty folder, so no mirrors.json or registries.json of this user
 # redirects a dependency. SWIFTPM_BUILD_DIR would move the products out of the copy, and
