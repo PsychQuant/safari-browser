@@ -142,8 +142,17 @@ struct PreferredProfile: Equatable, Sendable {
     }
 
     /// The same for the steps that ran in one process, here or in the daemon. The process of a step says it itself.
-    static func note(afterResults json: String, of steps: [ScriptStep]) -> String? {
-        let results = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] ?? []
+    static func note(afterResults results: [StepResult], of steps: [ScriptStep]) -> String? {
+        guard let warning = noteOnNothing(flag: false) else { return nil }
+        return results.contains { result in
+            guard result.errorCode == "documentNotFound", steps.indices.contains(result.step) else { return false }
+            let step = steps[result.step]
+            return !hasFlag(step.cmd.split(separator: " ").map(String.init) + step.args)
+        } ? warning : nil
+    }
+
+    static func note(afterRows rows: [Any], of steps: [ScriptStep]) -> String? {
+        guard let results = rows as? [[String: Any]] else { return nil }
         let missed = results.contains { result in
             guard let index = result["step"] as? Int, steps.indices.contains(index),
                   (result["error"] as? [String: Any])?["code"] as? String == "documentNotFound" else { return false }

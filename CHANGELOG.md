@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- **`exec --tab N` through the daemon warns less often** (#705). The daemon's warning that `--tab` is deprecated comes once for a script, where it came again at every step.
 - **`save-image --with-cookies` gives up after 30 seconds** (#685). The time that Safari takes to answer did not count, so an image that never finished loading could hold the command for much longer. An image that is finished just at the limit is still saved.
 - **`save-pdf` no longer writes a second copy of the PDF to the temporary folder** (#712). The file is written once, in the folder you name, readable only by you, and gets its name after it was checked. When that fails, a file that was there stays as it was. It also needs less memory for a large PDF (#686).
 

@@ -80,10 +80,10 @@ enum DaemonDispatch {
 
     /// The steps of a request. The daemon runs them without a wait between them. The CLI does not send it a script with
     /// a paced step (#289); one that comes anyway is refused here, so before its first step, not run faster than it asks.
-    static func stepsToRun(_ source: String, maxSteps: Int) throws -> [ScriptStep] {
+    static func checkedSteps(_ parse: () throws -> [ScriptStep]) throws -> [ScriptStep] {
         let steps: [ScriptStep]
         do {
-            steps = try ScriptInterpreter.parseScript(source: source, maxSteps: maxSteps)
+            steps = try parse()
         } catch let parse as ScriptParseError {
             throw ExecRunScriptError.parseError(parse.code, parse.message)
         } catch {
@@ -216,13 +216,7 @@ enum DaemonDispatch {
                     throw ExecRunScriptError.malformedEnvelope("could not parse targetArgs: \(error)")
                 }
 
-                // Re-encode steps to JSON string so we can re-parse through the
-                // strict decoder, then run via the in-process dispatcher.
-                let stepsData = try JSONSerialization.data(withJSONObject: steps, options: [])
-                guard let stepsJSON = String(data: stepsData, encoding: .utf8) else {
-                    throw ExecRunScriptError.malformedEnvelope("steps could not be re-encoded as UTF-8")
-                }
-                let parsedSteps = try stepsToRun(stepsJSON, maxSteps: maxSteps)
+                let parsedSteps = try checkedSteps { try ScriptInterpreter.parseSteps(steps, maxSteps: maxSteps) }
 
                 let context = DaemonRequestContext.current ?? DaemonRequestContext()
                 try context.configureDialogProbe(probeOptions)
@@ -250,7 +244,7 @@ enum DaemonDispatch {
                     let runTarget = marked ? try await target.pinWindowAtStart(for: .stepsDecide) : target
                     let interpreter = ScriptInterpreter(
                         maxSteps: maxSteps,
-                        dispatcher: InProcessStepDispatcher(sharedTarget: marked ? runTarget : nil)
+                        dispatcher: InProcessStepDispatcher(sharedTarget: marked ? runTarget : nil, validatedTarget: (targetArgs, target))
                     )
                     return try await SafariBridge.markTabIfRequested(
                         target: runTarget.resolve(),

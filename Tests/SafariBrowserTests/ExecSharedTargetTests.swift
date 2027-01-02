@@ -771,6 +771,41 @@ final class ExecSharedTargetTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// The steps of a request share its parsed flags (#705), and `--tab` warns where they are parsed: the answer of the
+    /// daemon still has that warning, once for the request and not once for each step.
+    // spectra-scenario: document-targeting / exec --tab in the daemon / three steps
+    func testTheDaemonWarnsOfTheOldTabFlagOncePerRequest() async throws {
+        let steps = [ScriptStep](repeating: ScriptStep(cmd: "get url", args: []), count: 3)
+        for (flags, warnings) in [(["--tab", "2"], 1), (["--document", "2"], 0)] {
+            let fake = Fake()
+            let envelope = try JSONSerialization.data(withJSONObject: ExecCommand.parse(flags).daemonEnvelope(steps: steps, environment: [:]))
+            let context = DaemonRequestContext(probe: { _ in .clear }, environment: [:])
+            let reply = try await DaemonRequestContext.$current.withValue(context) {
+                try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) {
+                    try await DaemonDispatch.Handlers.execRunScript(paramsData: envelope)
+                }
+            }
+            let results = try XCTUnwrap(try JSONSerialization.jsonObject(with: reply) as? [String: String])["results"] ?? ""
+            XCTAssertEqual(results.components(separatedBy: #""status" : "ok""#).count - 1, 3, "every step ran: \(results)")
+            XCTAssertEqual(context.diagnostics.filter { $0.contains("--tab is deprecated") }.count, warnings, "\(flags): \(context.diagnostics)")
+        }
+    }
+
+    /// Only a step that names no target flag of its own takes the flags of the request, which are parsed once (#705).
+    func testAStepWithItsOwnTargetDoesNotTakeTheOneOfTheRequest() async throws {
+        let fake = Fake()
+        let steps = [[], ["--url", "w2.example/3"], []].map { ScriptStep(cmd: "get url", args: $0) }
+        let envelope = try JSONSerialization.data(withJSONObject: ExecCommand.parse(["--url", "w1.example/1"]).daemonEnvelope(steps: steps, environment: [:]))
+        let reply = try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
+            try await DaemonRequestContext.$appleScriptRunner.withValue({ try fake.respond($0) }) {
+                try await DaemonDispatch.Handlers.execRunScript(paramsData: envelope)
+            }
+        }
+        let results = try XCTUnwrap(try JSONSerialization.jsonObject(with: reply) as? [String: String])["results"] ?? ""
+        let rows = try JSONSerialization.jsonObject(with: Data(results.utf8)) as? [[String: Any]]
+        XCTAssertEqual(rows?.map { $0["value"] as? String }, ["https://w1.example/1", "https://w2.example/3", "https://w1.example/1"])
+    }
+
     func testACancelledRequestDoesNotStartAResolutionWhateverTheCheckRaised() async {
         // Only CancellationError was recognised; any error raised while the task
         // is cancelled must also end in cancellation, never in a fresh resolution.

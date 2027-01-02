@@ -21,6 +21,7 @@ struct NamedScript {
     let description: String?
     let parameters: [Parameter]
     let steps: [ScriptStep]
+    private(set) var conditions: [Int: ExpressionEvaluator.Condition] = [:]
 
     init(_ data: Data, maxSteps: Int = ScriptInterpreter.defaultMaxSteps) throws {
         guard let root = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { throw Problem("the script is not valid JSON") }
@@ -30,8 +31,7 @@ struct NamedScript {
         }
         guard let list = object["steps"] else { throw Problem("the script has no 'steps'") }
         do {
-            let source = try JSONSerialization.data(withJSONObject: list, options: [.fragmentsAllowed])
-            steps = try ScriptInterpreter.parseScript(source: String(decoding: source, as: UTF8.self), maxSteps: maxSteps)
+            steps = try ScriptInterpreter.parseSteps(list, maxSteps: maxSteps)
         } catch let error as ScriptParseError { throw Problem(error.message) }
         if let text = object["description"], !(text is String) { throw Problem("'description' has to be text") }
         description = object["description"] as? String
@@ -70,7 +70,7 @@ struct NamedScript {
 
     /// A name that nothing gives a value to, code made of a parameter, and a secret in a step that needs a process of its
     /// own are mistakes of the script. They are found here, and not in the middle of a run.
-    private func checkReferences() throws {
+    private mutating func checkReferences() throws {
         let secret = Set(parameters.filter(\.secret).map(\.name))
         func usesSecret(_ texts: [String]) -> Bool { !secret.isDisjoint(with: texts.flatMap(VariableStore.references)) }
         var known = Set(parameters.map(\.name))
@@ -88,7 +88,9 @@ struct NamedScript {
             if let condition = step.ifExpression {
                 try refuseCode(of: [condition], index)
                 do {
-                    let name = try ExpressionEvaluator.parse(condition).name
+                    let parsed = try ExpressionEvaluator.parse(condition)
+                    conditions[index] = parsed
+                    let name = parsed.name
                     guard known.contains(name) else { throw Problem("step \(index): $\(name) in 'if' is neither a parameter nor captured by an earlier step") }
                 } catch let error as ScriptDispatchError { throw Problem("step \(index): 'if': \(error.message)") }
             }
@@ -137,7 +139,8 @@ struct NamedScript {
 
     /// What only the values show: one that a step would read as an option, and a secret in a step or a check that needs a
     /// process of its own, also a parameter that became one by `--arg-env`. Both would end the run in its middle.
-    func check(_ given: Values) async throws {
+    @discardableResult
+    func check(_ given: Values) async throws -> ScriptSecrets {
         let store = VariableStore(), secrets = ScriptSecrets(given), names = Set(parameters.map(\.name))
         func usesSecret(_ text: String) -> Bool { !given.secretNames.isDisjoint(with: VariableStore.references(in: text)) }
         /// Nil when a captured value is in the text: it is looked at when the step runs.
@@ -149,8 +152,8 @@ struct NamedScript {
         func refused(_ index: Int, _ why: String) -> Problem { Problem("step \(index): \(secrets.redacted(why))") }
         for (name, value) in given.values { await store.bind(name: name, value: value) }
         for (index, step) in steps.enumerated() {
-            if let condition = step.ifExpression, names.contains(try ExpressionEvaluator.parse(condition).name),
-               try await !ExpressionEvaluator.evaluate(condition, store: store) { continue }
+            if let condition = conditions[index], names.contains(condition.name),
+               await !ExpressionEvaluator.evaluate(condition, store: store) { continue }
             let code = ScriptCode.positions(cmd: step.cmd, args: step.args)
             // By the names as well: an argument can have a secret beside a captured value.
             var hasSecret = secrets.isIn(step.cmd) || step.args.contains(where: usesSecret)
@@ -179,6 +182,7 @@ struct NamedScript {
                 if usesSecret(check.js) || secrets.isIn(asked ?? check.js) { try Self.checkTakesSecret(index, step) }
             }
         }
+        return secrets
     }
 
     private static func ofAWholeValue(_ pattern: String) -> String { "\\A(?:\(pattern))\\z" }

@@ -185,7 +185,7 @@ final class ExecPathParityTests: XCTestCase, @unchecked Sendable {
         do {
             _ = try await printed {
                 try await ExecCommand.parse(["--max-steps", "1"]).execute(source: two, pacingEnabled: false, daemonOptedIn: true,
-                                                                          viaDaemon: { _, _ in sent.add(); return "X" })
+                                                                          viaDaemon: { _, _ in sent.add(); return try .init("[]") })
             }
             XCTFail("two steps with a limit of one must fail")
         } catch ScriptParseError.maxStepsExceeded(let actual, let cap) {
@@ -203,11 +203,11 @@ final class ExecPathParityTests: XCTestCase, @unchecked Sendable {
             func add(_ steps: [ScriptStep]) { lock.withLock { items.append(steps) } }
             var all: [[ScriptStep]] { lock.withLock { items } }
         }
-        func run(_ source: String, pacing: Bool = false, daemon: Bool = true, answer: String? = "FROM-DAEMON") async throws -> (printed: String, sent: [[ScriptStep]]) {
+        func run(_ source: String, pacing: Bool = false, daemon: Bool = true, answer: String? = #"["FROM-DAEMON"]"#) async throws -> (printed: String, sent: [[ScriptStep]]) {
             let sent = Sent()
             let out = try await printed {
                 try await ExecCommand.parse([]).execute(source: source, pacingEnabled: pacing, daemonOptedIn: daemon) { _, steps in
-                    sent.add(steps); return answer
+                    sent.add(steps); return try answer.map(ExecCommand.DaemonResults.init)
                 }
             }
             return (out, sent.all)
@@ -258,7 +258,7 @@ final class ExecPathParityTests: XCTestCase, @unchecked Sendable {
                 let out = try await printed {
                     do {
                         try await ExecCommand.parse([]).execute(source: script(second), pacingEnabled: false, daemonOptedIn: daemon,
-                                                                viaDaemon: { _, _ in StepResult.encodeArray(results) }, stepDispatcher: FailsAtTitle())
+                                                                viaDaemon: { _, _ in try .init(StepResult.encodeArray(results)) }, stepDispatcher: FailsAtTitle())
                     } catch { thrown = error }
                 }
                 let rows = try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [[String: Any]]
@@ -278,12 +278,12 @@ final class ExecPathParityTests: XCTestCase, @unchecked Sendable {
             var all: [String] { lock.withLock { items } }
         }
         let skipped = ##"[{"cmd":"get url","if":"$never exists"}]"##
-        func notes(_ args: [String], daemonAnswer: String? = "FROM-DAEMON", daemon: Bool = true,
+        func notes(_ args: [String], daemonAnswer: String? = #"["FROM-DAEMON"]"#, daemon: Bool = true,
                    environment: [String: String] = [:], source: String? = nil) async throws -> [String] {
             let notes = Notes()
             _ = try? await printed {
                 try await ExecCommand.parse(args).execute(source: source ?? skipped, pacingEnabled: false, daemonOptedIn: daemon,
-                                                          viaDaemon: { _, _ in daemonAnswer }, note: { notes.add($0) },
+                                                          viaDaemon: { _, _ in try daemonAnswer.map(ExecCommand.DaemonResults.init) }, note: { notes.add($0) },
                                                           environment: environment)
             }
             return notes.all
