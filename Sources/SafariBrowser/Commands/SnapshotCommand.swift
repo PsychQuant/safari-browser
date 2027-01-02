@@ -130,7 +130,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                         results.push('@e' + idx + '  ' + tag + desc + idStr + clsStr + (label ? '  ' + label : ''));
                     }
                 }
-                return JSON.stringify(wantJSON ? {json: jsonResults} : {refs: results});
+                return JSON.stringify(wantJSON ? {json: jsonResults} : {refs: results}, \(Self.wholeCharactersJS));
             })()
             """
 
@@ -150,12 +150,18 @@ struct SnapshotCommand: AsyncParsableCommand {
             }
         } else {
             if let refs = parsed["refs"] as? [String] {
-                for ref in refs {
-                    print(ref)
-                }
+                for ref in refs { printLine(ref) }
             }
         }
     }
+
+    /// JavaScript, for what a scan answers. A text that is cut can end with one half of an emoji, and a page can write such
+    /// a half as well. JSON with a half in it cannot be read, and the whole listing was lost (#666).
+    private static let wholeCharactersJS = #"function(k, v) { return typeof v === 'string' ? v.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, function(c) { return c.length === 2 ? c : '\uFFFD'; }) : v; }"#
+
+    /// A page writes the labels, and the reader of a listing acts on its lines. A line end in a label would begin a line
+    /// that looks like an element, and an escape sequence can write over the lines above, so both are shown, not done (#664).
+    private func printLine(_ text: String) { print(TerminalText.visible(text)) }
 
     private func snapshotReply(_ js: String, target: TargetOptions) async throws -> [String: Any]? {
         func decode(_ reply: String) -> Any? {
@@ -369,7 +375,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                         // Table
                         if (role === 'table') {
                             var caption = node.querySelector('caption');
-                            addLine(depth, '[table' + (caption ? ' "' + caption.textContent.trim().substring(0, 60) + '"' : '') + ']', {type: 'table', depth: depth});
+                            addLine(depth, '[table' + (caption ? ' "' + caption.textContent.trim().replace(/\\s+/g, ' ').substring(0, 60) + '"' : '') + ']', {type: 'table', depth: depth});
                             walk(node, depth + 1);
                             continue;
                         }
@@ -383,7 +389,7 @@ struct SnapshotCommand: AsyncParsableCommand {
 
                 return JSON.stringify(wantJSON
                     ? {meta: meta, jsonTree: jsonTree, jsonRefs: jsonRefs, jsonValidation: jsonValidation}
-                    : {meta: meta, lines: lines, totalLines: totalLines, truncated: truncated});
+                    : {meta: meta, lines: lines, totalLines: totalLines, truncated: truncated}, \(Self.wholeCharactersJS));
             })()
             """
 
@@ -415,14 +421,12 @@ struct SnapshotCommand: AsyncParsableCommand {
             }
         } else {
             // Metadata header
-            print("URL: \(meta["url"] as? String ?? "")")
-            print("Title: \(meta["title"] as? String ?? "")")
-            print("Loading: \(meta["readyState"] as? String ?? "")")
+            printLine("URL: \(meta["url"] as? String ?? "")")
+            printLine("Title: \(meta["title"] as? String ?? "")")
+            printLine("Loading: \(meta["readyState"] as? String ?? "")")
             print("")
 
-            for line in lines {
-                print(line)
-            }
+            for line in lines { printLine(line) }
 
             if truncated {
                 print("... truncated (\(totalLines) total lines). Use -s \"<selector>\" to narrow scope.")
