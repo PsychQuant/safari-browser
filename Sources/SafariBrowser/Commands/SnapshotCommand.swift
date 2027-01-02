@@ -79,6 +79,14 @@ struct SnapshotCommand: AsyncParsableCommand {
                 var sel = 'input,button,a,select,textarea,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[contenteditable],[onclick]';
                 var els = root.querySelectorAll(sel);
                 var wantJSON = \(json);
+                // The href of a link in an SVG is an object, and its address is the baseVal of it, as the page wrote it:
+                // also with a line end, which would begin a line of its own in the listing (#663).
+                function addressOf(el) {
+                    var href = el.href;
+                    if (href && typeof href === 'object') href = href.baseVal;
+                    return typeof href === 'string' ? href : '';
+                }
+                var href;
                 window.__sbRefs = [];
                 var results = [];
                 var jsonResults = [];
@@ -104,7 +112,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                         if (el.placeholder) jo.placeholder = el.placeholder;
                         else if (el.getAttribute('aria-label')) jo.ariaLabel = el.getAttribute('aria-label');
                         else if (el.textContent && el.textContent.trim().length > 0 && el.textContent.trim().length < 60) jo.text = el.textContent.trim().replace(/\\s+/g, ' ');
-                        else if (el.href) jo.href = el.href;
+                        else if (href = addressOf(el)) jo.href = href;
                         jsonResults.push(jo);
                     } else {
                         var desc = '';
@@ -118,7 +126,7 @@ struct SnapshotCommand: AsyncParsableCommand {
                         else if (el.getAttribute('aria-label')) label = 'aria-label="' + el.getAttribute('aria-label') + '"';
                         else if (el.textContent && el.textContent.trim().length > 0 && el.textContent.trim().length < 60) label = '"' + el.textContent.trim().replace(/\\s+/g, ' ') + '"';
                         else if (el.value && tag === 'input') label = \(Self.valueLabelJS);
-                        else if (el.href) label = 'href="' + el.href.substring(0, 60) + '"';
+                        else if (href = addressOf(el)) label = 'href="' + href.replace(/\\s+/g, ' ').substring(0, 60) + '"';
                         results.push('@e' + idx + '  ' + tag + desc + idStr + clsStr + (label ? '  ' + label : ''));
                     }
                 }
