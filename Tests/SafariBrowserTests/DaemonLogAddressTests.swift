@@ -83,7 +83,17 @@ final class DaemonLogAddressTests: XCTestCase {
     // spectra-scenario: persistent-daemon / An address in the log has no query / a large result that is read back in pieces
     func testALaterPieceOfALargeResultIsLoggedAsItsSize() throws {
         let slot = ResultSlot.make(), size = ResultSlot.chunkSize
-        XCTAssertTrue(slot.readScript(offset: 0, total: 1).contains(#"return e + ':' + t.substring(a, e) + '\u001e'"#), "the form of a piece")
+        let page = FakePage()
+        let tail = "f.pdf?X-Amz-Signature=SECRET"
+        _ = page.evaluate(slot.storeScript("'x'.repeat(\(size)) + '\(tail)'"))
+        let total = size + tail.utf16.count
+        for remove in [false, true] {
+            let raw = try XCTUnwrap(page.evaluate(slot.readScript(offset: size, total: total, removeAfterRead: remove)))
+            // Earlier daemons read the prefix with Int.init before sanitizing a later piece.
+            XCTAssertEqual(Int(raw.prefix(while: { $0 != ":" })), total)
+            XCTAssertEqual(try logged(raw), "<redacted \(raw.utf8.count) bytes>")
+            XCTAssertEqual(page.has(slot.key), !remove)
+        }
         for text in ["f.pdf?X-Amz-Signature=SECRET", "\u{301}?sig=SECRET", "SECRET"] {
             let piece = "\(size + text.utf16.count):\(text)\u{1E}"
             XCTAssertEqual(try logged(piece), "<redacted \(piece.utf8.count) bytes>", text)

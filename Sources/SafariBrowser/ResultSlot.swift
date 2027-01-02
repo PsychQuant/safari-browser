@@ -219,7 +219,11 @@ struct ResultSlot: Equatable, Sendable {
         }
     }
 
-    /// One chunk: `<end>:<text><terminator>`.
+    /// A leading plus confirms deletion. Keep the end position readable by Int.init so a
+    /// daemon from before #711 still redacts a later piece that starts inside an address.
+    static let removalMark = "+"
+
+    /// One chunk: `[+]<end>:<text><terminator>`.
     ///
     /// - `end` is where the chunk really ends. It stops one unit short rather than cut a surrogate pair in
     ///   two (each half would be dropped on the way back).
@@ -231,7 +235,7 @@ struct ResultSlot: Equatable, Sendable {
         let remove = removeAfterRead && total - offset <= Self.chunkSize ? """
             if (e === t.length) {
                 try {
-                    if (\(ref) === s && delete \(ref)) return 'D' + frame;
+                    if (\(ref) === s && delete \(ref)) return '\(Self.removalMark)' + frame;
                 } catch (_) {}
             }
             """ : ""

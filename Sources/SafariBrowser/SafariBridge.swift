@@ -3003,7 +3003,7 @@ enum SafariBridge {
             let raw = try await doJavaScript(
                 slot.readScript(offset: offset, total: totalLen, removeAfterRead: final),
                 following: &target, firstMatch: firstMatch)
-            let removed = final && raw.utf8.first == 68
+            let removed = final && raw.hasPrefix(ResultSlot.removalMark)
             let frame = try ResultSlot.parseFrame(removed ? String(raw.dropFirst()) : raw, offset: offset, total: totalLen)
             try consume(frame.text)
             offset = frame.end
