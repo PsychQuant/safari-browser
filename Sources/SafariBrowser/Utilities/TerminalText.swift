@@ -13,8 +13,13 @@ enum TerminalText {
 
     /// The same, and the characters in `kept` stay as they are.
     static func visible(_ raw: String, keeping kept: Set<UnicodeScalar>) -> String {
-        var text = String.UnicodeScalarView()
-        for scalar in raw.unicodeScalars { if !kept.contains(scalar), let escape = escape(for: scalar) { text.append(contentsOf: escape.unicodeScalars) } else { text.append(scalar) } }
+        let scalars = raw.unicodeScalars
+        guard let first = scalars.firstIndex(where: { escape(for: $0) != nil && !kept.contains($0) }) else { return raw }
+        var text = String.UnicodeScalarView(scalars[..<first])
+        for scalar in scalars[first...] {
+            if !kept.contains(scalar), let escape = escape(for: scalar) { text.append(contentsOf: escape.unicodeScalars) }
+            else { text.append(scalar) }
+        }
         return String(text)
     }
 

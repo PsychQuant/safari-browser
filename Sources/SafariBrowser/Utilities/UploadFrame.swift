@@ -123,11 +123,7 @@ struct UploadFrame {
             \(find)
             if (el !== s.el || d !== s.d) return 'CHANGED';
             try {
-                var bin = atob(full);
-                full = null;
-                var bytes = new w.Uint8Array(bin.length);
-                for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                bin = null;
+                \(UploadChunks.decodeJS(realm: "w"))
                 var blob = new w.Blob([bytes], {type: '\(mimeType)'});
                 var file = new w.File([blob], '\(fileName.escapedForJS)', {type: '\(mimeType)'});
                 var dt = new w.DataTransfer();
@@ -155,12 +151,8 @@ struct UploadFrame {
     func upload(_ base64: String, chunkSize: Int = 200_000, evaluate: (String) async throws -> String) async throws {
         do {
             try check(try await evaluate(prepareScript))
-            var offset = base64.startIndex, index = 0
-            while offset < base64.endIndex {
-                let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
-                try check(try await evaluate(chunkScript(String(base64[offset..<end]), index: index)))
-                offset = end
-                index += 1
+            for (index, chunk) in UploadChunks(base64, size: chunkSize).enumerated() {
+                try check(try await evaluate(chunkScript(chunk, index: index)))
             }
             try check(try await evaluate(giveScript(length: base64.utf8.count)))
         } catch {

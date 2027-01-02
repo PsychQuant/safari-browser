@@ -38,37 +38,18 @@ extension SafariBridge {
         sourceForm: Bool = false
     ) async throws -> String {
         let name = DaemonClient.resolveName(flag: nil)
-        var parameters: [String: Any] = ["source": source]
-        // #355: ask the daemon for the result in AppleScript source form (what `osascript -s s`
-        // prints) instead of its string value.
-        if sourceForm { parameters["resultForm"] = sourceFormResultForm }
-        if PerformanceTrace.isActive { parameters["timing"] = true }
-        // #242: owed to the page, so the daemon runs it also when this process no longer waits. An older one ignores it.
-        if DaemonRequestContext.isCleaningUp { parameters["cleanup"] = true }
-        let paramsData = try JSONSerialization.data(withJSONObject: parameters, options: [])
-        // The caller's shorter budget applies; ordinary bridge requests never
-        // wait beyond the 15-second daemon contract.
-        let resultData = try await DaemonClient.sendRequest(
-            name: name,
-            method: "applescript.execute",
-            params: paramsData,
-            requestId: Int.random(in: 1...Int.max),
-            timeout: min(timeout, DaemonClient.defaultTimeoutSeconds),
-            // #355: a daemon that does not announce source form would ignore `resultForm`.
-            requiredCapability: sourceForm ? .sourceForm : nil
-        )
-        guard let result = try? JSONSerialization.jsonObject(with: resultData) as? [String: Any],
-              let status = result["status"] as? String else {
+        let result = try await DaemonClient.sendScript(name: name, source: source, sourceForm: sourceForm, timeout: timeout)
+        guard let status = result.status else {
             throw DaemonClient.Error.requestOutcomeUnknown("invalid AppleScript result payload")
         }
         switch status {
         case "ok":
-            guard let output = result["output"] as? String else {
+            guard let output = result.output else {
                 throw DaemonClient.Error.requestOutcomeUnknown("missing AppleScript output")
             }
             return output.trimmingCharacters(in: .whitespacesAndNewlines)
         case "error":
-            guard let message = result["message"] as? String else {
+            guard let message = result.message else {
                 throw DaemonClient.Error.requestOutcomeUnknown("missing AppleScript error message")
             }
             throw SafariBrowserError.appleScriptFailed(message)

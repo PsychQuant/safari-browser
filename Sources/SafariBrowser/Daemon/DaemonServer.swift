@@ -1396,14 +1396,9 @@ enum DaemonServer {
             guard let writer = work.log.writer else { return }
             let request = work.request
             let requestId = try? JSONSerialization.jsonObject(with: request.requestIdJSON, options: [.fragmentsAllowed])
-            let params = String(data: DaemonLog.redactParams(method: request.method, paramsJSON: request.params,
-                                                            logFull: work.log.full), encoding: .utf8) ?? "{}"
-            let resultLog = result.flatMap {
-                String(data: DaemonLog.truncateResult(resultJSON: $0, logFull: work.log.full, method: request.method), encoding: .utf8)
-            }
-            writer(DaemonLog.formatEntry(timestamp: request.started, requestToken: work.id, method: request.method, requestId: requestId,
-                                        durationMs: Int(Date().timeIntervalSince(request.started) * 1000),
-                                        paramsLog: params, resultLog: resultLog, errorLog: error))
+            writer(DaemonLog.formatRequest(timestamp: request.started, requestToken: work.id, method: request.method,
+                requestId: requestId, durationMs: Int(Date().timeIntervalSince(request.started) * 1000),
+                params: request.params, result: result, logFull: work.log.full, errorLog: error))
         }
 
         // MARK: - Response encoding

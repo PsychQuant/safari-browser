@@ -2284,13 +2284,14 @@ enum SafariBridge {
     /// it used to be fixed page globals, `window.__sbResource*`):
     ///   1. JS start: async fetch → blob → FileReader.readAsDataURL →
     ///      writes the data URL to the slot (`text`, `len`), then `done`
-    ///   2. Swift poll: 100ms intervals until the slot says `done`
-    ///      (timeout at `timeoutSeconds`; a slot that is gone is an error)
+    ///   2. Swift poll (`CookieFetch`): 100ms intervals until the slot says
+    ///      `done`; that reply has the size, the length and the error (timeout at
+    ///      `timeoutSeconds`, the time of each call included; a slot that is gone is an error)
     ///   3. Swift size check: the slot's `actualBytes` vs hard cap;
     ///      throw `downloadSizeCapExceeded` if over
-    ///   4. Swift chunked read: `readResultSlot`, 256KB framed chunks
-    ///      (V8-safe; inverse of `upload --js`'s chunked write from #24)
-    ///   5. Swift parse: split data URL on first comma, base64 decode
+    ///   4. Swift chunked read: `readBase64`, 256KB framed chunks
+    ///      (V8-safe; inverse of `upload --js`'s chunked write from #24),
+    ///      each decoded as it arrives, from the first comma of the data URL on
     ///
     /// Size cap enforced in JS before FileReader runs: `Content-Length`
     /// header checked first, then `blob.size` as fallback. Avoids
@@ -2306,7 +2307,8 @@ enum SafariBridge {
     ///   - sizeHardCapBytes: bytes above which `downloadSizeCapExceeded`
     ///     throws (default 10 MB, matches `upload --js` #24 safety)
     ///   - sizeSoftWarnBytes: stderr warning threshold (default 5 MB)
-    ///   - timeoutSeconds: max wait for the async fetch to complete
+    ///   - timeoutSeconds: max wait for the async fetch to complete, counted from
+    ///     before it is sent; the chunked read is not under it
     static func fetchResourceWithCookies(
         url: String,
         target: TargetDocument = .frontWindow,
@@ -2365,48 +2367,21 @@ enum SafariBridge {
           } catch (e) { fail(e); }
         })(\(ref)), 'started')
         """
-        // One answer per step, each a string, read from the slot alone.
-        let doneJS = "(function(){ var s = \(ref); if (!s) { return 'gone'; } \(ResultSlot.touchStatement) return s.done ? 'true' : 'false'; })()"
-        let errorJS = "(function(){ var s = \(ref); return s && s.error !== undefined && s.error !== null ? 'E:' + s.error : 'undefined'; })()"
-        let actualBytesJS = "(function(){ var s = \(ref); return s ? '' + s.actualBytes : 'undefined'; })()"
-
-        let dataURL: String
+        let decoded: Data
         do {
-            _ = try await doJavaScript(startJS, target: target)
-
-            // Poll for completion (100ms intervals, bounded by timeoutSeconds)
-            let pollIntervalNs: UInt64 = 100_000_000
-            let maxIterations = max(Int(timeoutSeconds * 10), 1)
-            var iterations = 0
-            while iterations < maxIterations {
-                let doneStr = try await doJavaScript(doneJS, target: target)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if doneStr == "true" { break }
-                if doneStr == "gone" {
-                    throw SafariBrowserError.downloadFailed(
-                        url: RedactedURL(url), statusCode: nil,
-                        reason: "the page was replaced before the fetch completed"
-                    )
-                }
-                try await Task.sleep(nanoseconds: pollIntervalNs)
-                iterations += 1
+            let started = ProcessInfo.processInfo.systemUptime
+            guard try await doJavaScript(startJS, target: target) == "started" else {
+                throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil,
+                    reason: "the page did not confirm the start of the fetch")
             }
-            if iterations >= maxIterations {
-                throw SafariBrowserError.downloadFailed(
-                    url: RedactedURL(url), statusCode: nil,
-                    reason: "fetch did not complete within \(Int(timeoutSeconds)) seconds"
-                )
+            let check = CookieFetch.status(slot)
+            let completed = try await CookieFetch.poll(url: url, seconds: timeoutSeconds, started: started) {
+                try await doJavaScript(check, target: target)
             }
-
-            // Check for JS-side error
-            let errorRaw = try await doJavaScript(errorJS, target: target)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let actualBytesStr = try await doJavaScript(actualBytesJS, target: target)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let actualBytes = ResultSlot.parseLength(actualBytesStr) ?? 0
+            let actualBytes = completed.bytes
 
             // The page says what the error says, so it could repeat the address.
-            if let errorText = ResultSlot.parseError(errorRaw)?.replacingOccurrences(of: url, with: RedactedURL(url).text) {
+            if let errorText = completed.error?.replacingOccurrences(of: url, with: RedactedURL(url).text) {
                 // Parse HTTP status from 'HTTP:404' prefix if present
                 if errorText == "SIZE_CAP" {
                     throw SafariBrowserError.downloadSizeCapExceeded(
@@ -2420,6 +2395,9 @@ enum SafariBridge {
                 throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil, reason: TerminalText.visible(errorText))
             }
 
+            guard actualBytes <= sizeHardCapBytes else {
+                throw SafariBrowserError.downloadSizeCapExceeded(url: RedactedURL(url), capBytes: sizeHardCapBytes, actualBytes: actualBytes)
+            }
             // Soft warn if over 5 MB
             if actualBytes > sizeSoftWarnBytes {
                 let actualMB = Double(actualBytes) / 1_048_576.0
@@ -2429,13 +2407,18 @@ enum SafariBridge {
             }
 
             // Read the data URL back in 256 KB framed chunks from this call's slot
-            let lenStr = try await doJavaScript(slot.lengthScript, target: target)
-            guard let dataURLLen = ResultSlot.parseLength(lenStr), dataURLLen > 0 else {
+            let dataURLLen = completed.length
+            guard dataURLLen > 0, dataURLLen <= 4 * ((actualBytes + 2) / 3) + 65_536 else {
                 throw SafariBrowserError.downloadFailed(
                     url: RedactedURL(url), statusCode: nil, reason: "empty or malformed data URL response"
                 )
             }
-            dataURL = try await readResultSlot(slot, length: dataURLLen, target: target)
+            do {
+                decoded = try await readBase64(slot, length: dataURLLen, bytes: actualBytes, dataURL: true, target: target)
+            } catch is Base64Transfer.Failure {
+                throw SafariBrowserError.downloadFailed(url: RedactedURL(url), statusCode: nil,
+                    reason: "malformed data URL or mismatched byte count")
+            }
         } catch {
             await removeResultSlot(slot, target: target, after: error)
             // This command words a timeout as a download that failed, with the address shortened (#229).
@@ -2451,20 +2434,6 @@ enum SafariBridge {
         }
         await removeResultSlot(slot, target: target)
 
-        // Parse data URL: data:<mime>;base64,<payload>
-        guard let commaRange = dataURL.range(of: ",") else {
-            throw SafariBrowserError.downloadFailed(
-                url: RedactedURL(url), statusCode: nil,
-                reason: "malformed data URL (no comma separator between prefix and payload)"
-            )
-        }
-        let payload = String(dataURL[commaRange.upperBound...])
-        guard let decoded = Data(base64Encoded: payload) else {
-            throw SafariBrowserError.downloadFailed(
-                url: RedactedURL(url), statusCode: nil,
-                reason: "could not base64-decode fetched data URL payload"
-            )
-        }
         return decoded
     }
 
@@ -2940,11 +2909,19 @@ enum SafariBridge {
             // Park the result in the slot. `storeProfile` is nil when the resolution above applied the profile (#372).
             // #233: every round trip goes to the tab the one before it was answered by. What is stored is in that
             // tab, so a tab that is looked up again after the store has none of it, and the read fails.
-            _ = try await doJavaScript(slot.storeScript(code), following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: storeProfile)
+            let stored = try await doJavaScript(slot.storeScript(code, acknowledge: ownsSlot), following: &target, firstMatch: firstMatch, warnWriter: warnWriter, profile: storeProfile)
             ranIn = target
             // The reads get no `warnWriter`: the tab was named by now, and what another one answers is not used.
 
-            let lenStr = try await doJavaScript(slot.lengthScript, following: &target, firstMatch: firstMatch)
+            // A lost or partial acknowledgement must never rerun the expression.
+            let lenStr: String
+            if ownsSlot, stored.hasPrefix("len:"), stored.hasSuffix(";"),
+               let size = Int(stored.dropFirst(4).dropLast()), size > 0,
+               stored == "len:\(size);" {
+                lenStr = String(size)
+            } else {
+                lenStr = try await doJavaScript(slot.lengthScript, following: &target, firstMatch: firstMatch)
+            }
             // #76 INVARIANT: for a caller that passed its own slot, an unset length and an empty result both come
             // back as "" and the slot is NOT removed here — JSCommand.runLargePath reads the slot's progress
             // afterward to tell "the code ran and its result is empty" from "the wrapper never started", and
@@ -2970,9 +2947,11 @@ enum SafariBridge {
                 if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
                 return ""
             }
-            let result = try await readResultSlot(slot, length: totalLen, target: target, firstMatch: firstMatch)
-            if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
-            return result
+            var result = ""
+            let removed = try await visitResultSlot(slot, length: totalLen, target: target,
+                                                    firstMatch: firstMatch, removeAfterRead: ownsSlot) { result += $0 }
+            if ownsSlot && !removed { await removeResultSlot(slot, target: target, firstMatch: firstMatch) }
+            return JSWrapper.droppingOneTrailingNewline(result)
         } catch {
             if ownsSlot { await removeResultSlot(slot, target: target, firstMatch: firstMatch, after: error) }
             throw error
@@ -3009,17 +2988,30 @@ enum SafariBridge {
         target initialTarget: TargetDocument,
         firstMatch: Bool = false
     ) async throws -> String {
-        var target = initialTarget
         var result = ""
+        _ = try await visitResultSlot(slot, length: totalLen, target: initialTarget,
+                                      firstMatch: firstMatch, removeAfterRead: false) { result += $0 }
+        return JSWrapper.droppingOneTrailingNewline(result)
+    }
+
+    /// Only the owner of a disposable slot can combine the final read and cleanup.
+    static func visitResultSlot(_ slot: ResultSlot, length totalLen: Int, target initialTarget: TargetDocument,
+                                firstMatch: Bool, removeAfterRead: Bool,
+                                consume: (String) throws -> Void) async throws -> Bool {
+        var target = initialTarget
         var offset = 0
         while offset < totalLen {
+            let final = removeAfterRead && totalLen - offset <= ResultSlot.chunkSize
             let raw = try await doJavaScript(
-                slot.readScript(offset: offset, total: totalLen), following: &target, firstMatch: firstMatch)
-            let frame = try ResultSlot.parseFrame(raw, offset: offset, total: totalLen)
-            result += frame.text
+                slot.readScript(offset: offset, total: totalLen, removeAfterRead: final),
+                following: &target, firstMatch: firstMatch)
+            let removed = final && raw.hasPrefix(ResultSlot.removalMark)
+            let frame = try ResultSlot.parseFrame(removed ? String(raw.dropFirst()) : raw, offset: offset, total: totalLen)
+            try consume(frame.text)
             offset = frame.end
+            if removed && offset == totalLen { return true }
         }
-        return JSWrapper.droppingOneTrailingNewline(result)
+        return false
     }
 
     // MARK: - Page Info

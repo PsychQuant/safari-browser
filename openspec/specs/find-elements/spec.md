@@ -77,7 +77,7 @@ The system SHALL exit with non-zero status when no element matches the find crit
 #### Scenario: The page does not answer the search
 
 - **WHEN** the code of the search fails in the page, or the tab runs none
-- **THEN** the CLI exits with non-zero status, the error says that the page gave no answer to the search, and nothing is done in the page
+- **THEN** the CLI exits with non-zero status, the error says that the page gave no answer to the search, and nothing is done in the page; for `fill`, which looks and fills in one step, a tab that gives no answer makes the error say that it is not known whether it was done
 
 ##### Example: each way to look
 

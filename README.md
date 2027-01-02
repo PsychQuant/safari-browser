@@ -1616,6 +1616,7 @@ window in the target's place.
 ```bash
 safari-browser wait <ms>                 # wait milliseconds
 safari-browser wait --for-url <pattern>  # wait for URL match
+safari-browser wait --for-url "/done" --poll-ms 200  # URL checks only, 100–500 ms (default 500)
 safari-browser wait --js <expr>          # wait for JS truthy (one expression)
 safari-browser wait --timeout <ms>       # bounds when a poll after the first may start (default 30s); the command can end later
 
@@ -1783,9 +1784,11 @@ SAFARI_BROWSER_PROFILE= safari-browser documents     # an empty one: every profi
 ```bash
 safari-browser console --start         # capture log/warn/error/info/debug
 safari-browser console                 # read ([warn], [error] prefixed)
+safari-browser console --tail 20       # read the last 20 messages without clearing the buffer
 safari-browser console --clear
 safari-browser errors --start          # capture JS errors
 safari-browser errors                  # a message with several lines: the further ones are indented
+safari-browser errors --tail 5         # count messages, including multiline errors, before rendering
 safari-browser mouse move <x> <y>     # mouse events
 safari-browser mouse down / up / wheel <dy>
 ```
@@ -1797,7 +1800,8 @@ Long-running daemon that reuses compiled AppleScript handles and can avoid repea
 ```bash
 safari-browser daemon start            # fork detached, listen on Unix socket
 safari-browser daemon status           # pid, uptime, request count, last request
-safari-browser daemon logs             # tail daemon log
+safari-browser daemon logs             # print the full current daemon log
+safari-browser daemon logs --tail 50   # read only the last 50 lines, starting at the end of the file
 safari-browser daemon stop             # shut down + clean socket/pid
 
 # Route a single command through the daemon

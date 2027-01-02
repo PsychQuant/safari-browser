@@ -50,7 +50,7 @@ struct SavePDFCommand: AsyncParsableCommand {
 
     func run() async throws {
         // Before the transfer: a refusal after moving 50 MB through `do JavaScript` helps nobody.
-        // `copyVerified` still makes the final decision.
+        // `writeVerified` still makes the final decision.
         try PDFCacheOutput.refuseExistingDestination(path, force: force)
         let original = target.resolve()
         let anchored = try await SafariBridge.resolveToAnchoredTarget(

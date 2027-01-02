@@ -45,7 +45,7 @@ final class WindowPinCommandTests: XCTestCase {
     func testReadCommandsFollowTheWindowThatWasNNotThePosition() async {
         await runRaised(GetURL.self, ["--window", "2"])
         await runRaised(GetTitle.self, ["--window", "2"])
-        await runRaised(GetText.self, ["#log", "--window", "2"])
+        await runRaised(GetText.self, ["#log", "--window", "2"], answer: " SB1:OK:3:log\u{1e}")
         await runRaised(GetSource.self, ["--window", "2"])
         await runRaised(IsVisible.self, ["#a", "--window", "2"])
         await runRaised(SnapshotCommand.self, ["--window", "2"], answer: Self.snapshotJSON)

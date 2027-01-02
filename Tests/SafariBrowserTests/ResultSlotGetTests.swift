@@ -47,6 +47,63 @@ final class ResultSlotGetTests: XCTestCase, @unchecked Sendable {
         for script in page.javaScripts { XCTAssertFalse(script.contains("__sbResult"), "a name every call shares (#190)") }
     }
 
+    /// Safari hands back a long content in one plain answer (#190: 30 MB did), so nothing is put into parts.
+    // spectra-scenario: page-info / One question for an element / a long content that Safari gives
+    func testLongContentThatSafariGivesNeedsOneCall() async throws {
+        let value = String(repeating: "x", count: ResultSlot.chunkSize - 1) + "😀\u{301}" + String(repeating: "y", count: 800_000)
+        for transport in [FakePage.Transport.stateless, .daemon] {
+            for kind in ["text", "html"] {
+                let page = page(text: value, html: value)
+                page.transport = transport
+                page.maxAnswerUnits = nil
+                let output = try await printed(page) {
+                    if kind == "text" { try await GetText.parse(["#big"]).run() }
+                    else { try await GetHTML.parse(["#big"]).run() }
+                }
+                XCTAssertTrue(output.utf8.elementsEqual((value + "\n").utf8), "\(transport) \(kind)")
+                XCTAssertEqual(page.javaScripts.count, 1, "\(transport) \(kind)")
+            }
+        }
+    }
+
+    /// Only an answer that did not come leads to the parts: the content, its length, the store that says how
+    /// much it holds, and two parts, of which the last removes what was stored (#680, #711).
+    // spectra-scenario: page-info / One question for an element / a long content that Safari does not give
+    func testLongContentThatSafariDoesNotGiveIsReadInParts() async throws {
+        let value = String(repeating: "x", count: ResultSlot.chunkSize - 1) + "😀\u{301}\n"
+        for transport in [FakePage.Transport.stateless, .daemon] {
+            for kind in ["text", "html"] {
+                let page = page(text: value, html: value)
+                page.transport = transport
+                page.maxAnswerUnits = ResultSlot.chunkSize + 10
+                let output = try await printed(page) {
+                    if kind == "text" { try await GetText.parse(["#big"]).run() }
+                    else { try await GetHTML.parse(["#big"]).run() }
+                }
+                // The value loses one newline, and print puts one there.
+                XCTAssertTrue(output.utf8.elementsEqual(value.utf8), "\(transport) \(kind)")
+                XCTAssertEqual(page.javaScripts.count, 5, "\(transport) \(kind)")
+                XCTAssertEqual(page.keys(withPrefix: ResultSlot.keyPrefix), [])
+            }
+        }
+    }
+
+    /// The page was still loading at the first question and has the element, without content, at the second (#677).
+    // spectra-scenario: page-info / One question for an element / an empty element at the second question
+    func testAnEmptyElementAfterAnAnswerThatDidNotComeIsEmpty() async throws {
+        for (kind, expected) in [("text", ""), ("html", "\n")] {
+            let page = page(text: "", html: "")
+            var asked = 0
+            page.forced = { _ in asked += 1; return asked == 1 ? "" : nil }
+            let output = try await printed(page) {
+                if kind == "text" { try await GetText.parse(["#status"]).run() }
+                else { try await GetHTML.parse(["#status"]).run() }
+            }
+            XCTAssertEqual(output, expected, kind)
+            XCTAssertEqual(page.javaScripts.count, 2, kind)
+        }
+    }
+
     func testAnotherCallStoringInTheMiddleDoesNotChangeWhatGetTextPrints() async throws {
         let text = String(repeating: "t", count: 2 * ResultSlot.chunkSize + 500)
         let page = page(text: text, html: "")

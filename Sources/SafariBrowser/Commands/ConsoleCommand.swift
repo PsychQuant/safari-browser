@@ -12,6 +12,15 @@ struct ConsoleCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Clear the captured buffer")
     var clear = false
 
+    @Option(name: .long, help: "Read only the last N messages, without clearing the buffer.")
+    var tail: Int?
+
+    func validate() throws {
+        if let tail, tail < 0 || start || clear {
+            throw ValidationError("--tail requires a non-negative count and cannot be used with --start or --clear")
+        }
+    }
+
     @OptionGroup var target: TargetOptions
 
     func run() async throws {
@@ -44,7 +53,7 @@ struct ConsoleCommand: AsyncParsableCommand {
             try await SafariBridge.carryOut("window.__sbConsole = []", target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile)
         } else {
             let result = try await SafariBridge.value(
-                of: PageLog.script(reading: "window.__sbConsole"),
+                of: PageLog.script(reading: "window.__sbConsole", tail: tail),
                 target: documentTarget, firstMatch: target.firstMatch, warnWriter: TargetOptions.stderrWarnWriter, profile: profile
             )
             if !result.isEmpty {

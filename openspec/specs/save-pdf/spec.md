@@ -205,7 +205,7 @@ With `--allow-service-worker` the bytes SHALL be kept for every verdict, and the
 ---
 ### Requirement: The transfer belongs to one call and one document
 
-The page script SHALL park the result in a slot made for this call by `ResultSlot.make()`, and the command SHALL read it through the verified chunked read of `SafariBridge.readResultSlot`. The size and length the page reports SHALL be checked before they are used: the size SHALL NOT exceed `TabPDFReader.maxBytes`, and the length SHALL be the base64 length of that size. The decoded byte count SHALL equal the size the page reported, or the command SHALL fail. When the slot is gone (the page was replaced), the command SHALL fail with a page-replaced error. When the page reports a size above `TabPDFReader.maxBytes` (268,435,456 bytes), the command SHALL fail before encoding the bytes. When the page does not report a result within `TabPDFReader.deadlineSeconds` (60 seconds, counted from before the read is started), the command SHALL fail; a result arriving after that is not taken. The transfer back is not under this deadline. When the page script does not run, because the document is still loading or its policy forbids scripts, the command SHALL say that and not report a damaged reply. The command SHALL remove its slot when it finishes, unless the tab has stopped answering. The status script SHALL answer one of `gone`, `wait`, `ok:<bytes>:<len>:<verdict>` with `<verdict>` one of `none`, `not-seen`, `seen` and `unconfirmed`, or `fail:<code>:<detail>` with a known code and a detail of the form that code takes (empty for `service-worker`, a number for `status` and `too-large`, any text for `not-pdf`, `not-held` and `read-failed`); any other answer, including `ok:<bytes>:<len>` without a verdict, SHALL be a damaged reply.
+The page script SHALL park the result in a slot made for this call by `ResultSlot.make()`, and the command SHALL read it through the checked chunks of the js-execution requirement "Checked chunk transfer" (`SafariBridge.readBase64`, over `visitResultSlot`). Each chunk SHALL be decoded as it arrives, so that the whole base64 text is never held in the command. The size and length the page reports SHALL be checked before they are used: the size SHALL NOT exceed `TabPDFReader.maxBytes`, and the length SHALL be the base64 length of that size. The decoded byte count SHALL equal the size the page reported, or the command SHALL fail. When the slot is gone (the page was replaced), the command SHALL fail with a page-replaced error. When the page reports a size above `TabPDFReader.maxBytes` (268,435,456 bytes), the command SHALL fail before encoding the bytes. When the page does not report a result within `TabPDFReader.deadlineSeconds` (60 seconds, counted from before the read is started), the command SHALL fail; a result arriving after that is not taken. The transfer back is not under this deadline. When the page script does not run, because the document is still loading or its policy forbids scripts, the command SHALL say that and not report a damaged reply. The command SHALL remove its slot when it finishes, unless the tab has stopped answering. The status script SHALL answer one of `gone`, `wait`, `ok:<bytes>:<len>:<verdict>` with `<verdict>` one of `none`, `not-seen`, `seen` and `unconfirmed`, or `fail:<code>:<detail>` with a known code and a detail of the form that code takes (empty for `service-worker`, a number for `status` and `too-large`, any text for `not-pdf`, `not-held` and `read-failed`); any other answer, including `ok:<bytes>:<len>` without a verdict, SHALL be a damaged reply. An `ok` answer SHALL come together with the address the page script read, already without its query, fragment and credentials, as `PDF1:` and a JSON array of the two texts, so that the address is not asked for separately; when the page has no such address, or one of more than 16384 UTF-16 units, the `ok` answer comes alone and the address is asked for. An address that has a query, a fragment, credentials, a control character or a backslash, or no scheme, and a `PDF1:` answer of any other form, SHALL be a damaged reply.
 
 #### Scenario: the page is replaced during the read
 
@@ -244,25 +244,81 @@ The page script SHALL park the result in a slot made for this call by `ResultSlo
 | `fail:not-held:AbortError` | WebKit does not hold the document, detail `AbortError` |
 | `fail:read-failed:` | the body could not be read, empty detail |
 
+#### Scenario: the address comes with the answer that the read is done
+
+- **WHEN** the page reports success together with an address
+- **THEN** the address is printed without another script that asks for it, and an address that is not in the shortened form is a damaged reply
+
+##### Example: addresses in the answer
+
+| Address | Read as |
+| --- | --- |
+| `https://cdn.example.org/1-s2.0/main.pdf` | the address |
+| `https://a.example/x?a=1` | damaged reply |
+| `https://a.example/x#tail` | damaged reply |
+| `https://user@a.example/x` | damaged reply |
+| `invalid` | damaged reply |
+
+
+<!-- @trace
+source: fix-pr-717-review
+updated: 2027-01-02
+code:
+  - Tests/SafariBrowserTests/SaveImageCookieSlotTests.swift
+  - CLAUDE.md
+  - Tests/SafariBrowserTests/ResolvedReadGuardTests.swift
+  - Tests/SafariBrowserTests/TransferBudgetTests.swift
+  - Tests/SafariBrowserTests/ResultSlotGoneTests.swift
+-->
+
 ---
 ### Requirement: The file is published through the verified path
 
-The decoded bytes SHALL be written to an owner-only file inside a private temporary folder and published with `PDFCacheOutput.copyVerified`, which requires the `%PDF-` header and readable pages, refuses an existing destination unless `--force`, and leaves no destination on failure. An existing destination, and a destination whose parent is not a folder, SHALL be refused before the bytes are transferred when that can be seen. The temporary folder SHALL be removed when the command finishes. A destination inside Safari's cache folder SHALL be refused by comparing paths. The command SHALL NOT open or list that folder or anything else in Safari's container, unless the caller names a destination inside it: without Full Disk Access that is another application's data, and touching it can raise a permission dialog.
+The decoded bytes SHALL be published with `PDFCacheOutput.writeVerified`. It SHALL write them to a temporary file in the destination's folder that only the user can read (mode `0600` and no access-control-list entries, both before the first byte), require the `%PDF-` header and readable pages of that file, and then rename it to the destination. No other copy SHALL be written, in the temporary folder of the system or elsewhere. An existing destination SHALL be refused unless `--force` is given, also when it appears during the transfer. On failure the temporary file SHALL be removed, no destination SHALL be created, and a file that was at the destination SHALL be kept, with `--force` too. When the temporary file cannot be removed, the error SHALL keep the original reason and name the file and its folder. An existing destination, and a destination whose parent is not a folder, SHALL be refused before the bytes are transferred when that can be seen. A destination inside Safari's cache folder SHALL be refused by comparing paths. The command SHALL NOT open or list that folder or anything else in Safari's container, unless the caller names a destination inside it: without Full Disk Access that is another application's data, and touching it can raise a permission dialog.
 
 #### Scenario: an existing destination
 
 - **WHEN** `out.pdf` exists and `--force` is not given
 - **THEN** the command fails before any in-page fetch and `out.pdf` is unchanged
 
+##### Example: --force and a PDF that cannot be read
+
+- **GIVEN** a file `old.pdf` with the text `old`
+- **WHEN** bytes that begin with `%PDF-` and hold no page are published to `old.pdf` with `--force`
+- **THEN** the command fails, `old.pdf` still holds `old`, and it is the only file in its folder
+
+#### Scenario: the file before it has its name
+
+- **WHEN** the bytes are written and verified, and not yet renamed
+- **THEN** they are in a file with mode `0600` in the destination's folder
+
+##### Example: an existing destination
+
+- **GIVEN** a file `out.pdf` with the text `old`, and `--force`
+- **WHEN** the new file is verified and not yet renamed
+- **THEN** `out.pdf` still holds `old`, and afterwards it holds the PDF and is the only file in its folder
+
 #### Scenario: bytes that are not a PDF
 
 - **WHEN** the bytes read do not start with `%PDF-`
-- **THEN** the command fails with an error that does not name the temporary file, no file appears at the destination, and the temporary folder is gone
+- **THEN** the command fails with an error that does not name the temporary file, no file appears at the destination, and no temporary file remains in its folder
 
 #### Scenario: no access to Safari's cache folder
 
 - **WHEN** the process cannot read Safari's cache folder and the destination is elsewhere
 - **THEN** the file is published and that folder was not opened
+
+
+<!-- @trace
+source: fix-pr-718-review
+updated: 2027-01-02
+code:
+  - CLAUDE.md
+  - Sources/SafariBrowser/Utilities/SavePDFFailure.swift
+  - Sources/SafariBrowser/Commands/SavePDFCommand.swift
+  - Tests/SafariBrowserTests/TabPDFReaderTests.swift
+  - Sources/SafariBrowser/Utilities/PDFCacheOutput.swift
+-->
 
 ---
 ### Requirement: Output shows the URL without its secrets
@@ -292,3 +348,26 @@ On success the command SHALL print one line with the destination path, size, pag
 | `not-seen` | `from tab https://x/doc.pdf  service worker: not-seen` | `"not-seen"` |
 | `seen` | `from tab https://x/doc.pdf  service worker: seen` | `"seen"` |
 | `unconfirmed` | `from tab https://x/doc.pdf  service worker: unconfirmed` | `"unconfirmed"` |
+
+---
+### Requirement: Verify a controlled PDF failure against its timing evidence
+
+The WebKit test for a controlled 404 SHALL verify the reported service worker verdict against the resource timing entries available to the page at the time of the read. It SHALL independently verify the worker event, the server request, and refusal without permission.
+
+#### Scenario: The 404 precedes the timing entry
+
+- **WHEN** the controlled fetch returns 404 and no matching resource timing entry is available to the read
+- **THEN** the test requires HTTP 404 with the verdict `unconfirmed` and the corresponding diagnostic, even if the test server logged a worker event
+
+#### Scenario: Timing records the worker
+
+- **WHEN** a matching resource timing entry has a positive worker start at the time the 404 is processed
+- **THEN** the test requires the verdict `seen` and the corresponding diagnostic
+
+<!-- @trace
+source: idd-723-webkit-timing
+updated: 2027-01-02
+code:
+  - Tests/SafariBrowserTests/TabPDFReaderTests.swift
+  - Tests/SafariBrowserTests/TabPDFWebKitTests.swift
+-->

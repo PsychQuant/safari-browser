@@ -2,8 +2,27 @@
 
 ## Unreleased
 
+### New
+
+- **`console --tail N` and `errors --tail N` print only the last N messages** (#710). A message with several lines counts as one, and nothing is cleared. `--tail` cannot be used with `--start` or `--clear`.
+- **`daemon logs --tail N` prints only the last N lines of the daemon's log** (#698). It reads the file from its end, so a large log needs little memory. It fails when those lines are not valid UTF-8.
+- **`wait --for-url` can look more often** (#674). `--poll-ms 100` to `--poll-ms 500` sets the time between two looks; without it, it stays 500 ms. A shorter time asks Safari more often.
+
+### Faster
+
+- **`find … click` and `find … fill` ask the page less often** (#678): twice instead of three times for a click, once instead of twice for a fill. A fill finds the element and fills it in one step, so the tab cannot change in between.
+- **`get text` and `get html` with a selector ask once for an empty element** (#677), where they asked twice. For `get text`, an element that holds only white space is now empty too, and nothing is printed.
+- **`upload` with JavaScript asks Safari fewer times** (#681, #682, #683). A small file takes one round trip less, one of 10 MB eight less.
+- **`screenshot --full` is 0.3 seconds faster when the page is at its top and has finished loading** (#679). It leaves out the wait after the scroll to the top only when the fonts and images are loaded and no CSS animation runs. It does not see what a script still draws: for such a page, run `wait` first.
+
+### Fixed
+
+- **`save-image --with-cookies` gives up after 30 seconds** (#685). The time that Safari takes to answer did not count, so an image that never finished loading could hold the command for much longer. An image that is finished just at the limit is still saved.
+- **`save-pdf` no longer writes a second copy of the PDF to the temporary folder** (#712). The file is written once, in the folder you name, readable only by you, and gets its name after it was checked. When that fails, a file that was there stays as it was. It also needs less memory for a large PDF (#686).
+
 ### For maintainers
 
+- **`scripts/benchmark-roundtrips.swift` counts and times the calls to the page** (#676). Without an option it runs offline tests and opens no Safari window; `docs/roundtrip-benchmark.md` has the options.
 - **`make release-signed` checks the version in `Info.plist`** (#672). It stops before the build when `CFBundleVersion` is not the tag without its `v`, and says what to set.
 
 ## 2027-01-02 — v3.0.0
