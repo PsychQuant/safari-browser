@@ -447,8 +447,9 @@ write_plist() { # file dict-body
 
 # A repo whose tracked state is exactly what release.sh may build from: a placeholder
 # BuildVersion.swift, the entitlements, an Info.plist with an identifier of its own (so a
-# passing run shows the identifier is read from the file, not written into the script), and
-# a .gitignore that hides dist/ and the top-level .env. HEAD is on the given tag.
+# passing run shows the identifier is read from the file, not written into the script) and
+# the tag's version, and a .gitignore that hides dist/ and the top-level .env. HEAD is on
+# the given tag.
 new_repo() { # dir [tag]
   local tag="${2:-v1.2.3}"
   mkdir -p "$1/Sources/SafariBrowser"
@@ -457,7 +458,7 @@ new_repo() { # dir [tag]
     "$REAL_GIT" init -q . && "$REAL_GIT" config user.email t@example.com && "$REAL_GIT" config user.name t
     printf '%s\n' "$PLACEHOLDER" > "$VERSION_FILE"
     cp "$REPO_ROOT/Sources/SafariBrowser/Entitlements.plist" Sources/SafariBrowser/Entitlements.plist
-    write_plist Sources/SafariBrowser/Info.plist "<key>CFBundleIdentifier</key><string>$FIXTURE_BUNDLE_ID</string>"
+    write_plist Sources/SafariBrowser/Info.plist "<key>CFBundleIdentifier</key><string>$FIXTURE_BUNDLE_ID</string><key>CFBundleVersion</key><string>${tag#v}</string>"
     printf '.build/\ndist/\n/.env\nPackage.resolved\n' > .gitignore
     printf '{"pins":["example 1.2.3"]}\n' > Package.resolved
     mkdir scripts && cp "$REPO_ROOT/scripts/stamp-version.sh" scripts/
@@ -1309,6 +1310,83 @@ run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
 assert_refused "28i an Info.plist without CFBundleIdentifier is refused" "$RC"
 assert_has "28i the refusal names CFBundleIdentifier" "CFBundleIdentifier" "$C/stderr"
 nothing_built "28i" "$C"
+
+# 28j. CFBundleVersion of the tag's Info.plist is the tag without its v (#672)
+set_version() { # case-dir tag [version; none: no such key]
+  local key=""; [ -z "${3:-}" ] || key="<key>CFBundleVersion</key><string>$3</string>"
+  write_plist "$1/repo/Sources/SafariBrowser/Info.plist" "<key>CFBundleIdentifier</key><string>$FIXTURE_BUNDLE_ID</string>$key"
+  (cd "$1/repo" && "$REAL_GIT" commit -q -am "version ${3:-gone}" && "$REAL_GIT" tag -f "$2" >/dev/null)
+}
+# spectra-scenario: build-and-install / The version was not changed / an earlier version
+C="$(new_case version-not-changed)"
+set_version "$C" v1.2.3 1.2.2
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j the version of an earlier release is refused" "$RC"
+assert_has "28j the refusal names the file" "Sources/SafariBrowser/Info.plist" "$C/stderr"
+assert_has "28j and the version that is there" "'1.2.2'" "$C/stderr"
+assert_has "28j and the one the tag needs" "'1.2.3'" "$C/stderr"
+nothing_built "28j" "$C"
+no_artifacts "$C" && ok "28j no artifacts were left" || fail "28j no artifacts were left" "$(ls -A "$C/repo/dist")"
+# spectra-scenario: build-and-install / The version was not changed / no version at all
+C="$(new_case version-missing)"
+set_version "$C" v1.2.3
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j an Info.plist without CFBundleVersion is refused" "$RC"
+assert_has "28j the refusal says it is missing" "CFBundleVersion is missing" "$C/stderr"
+nothing_built "28j (missing)" "$C"
+assert_has "28j and nothing about a type" "is missing in" "$C/stderr"
+# The shell drops a newline at the end and a NUL, and raw prints the key of a dictionary (#725).
+# spectra-scenario: build-and-install / The version was not changed / a newline at the end
+C="$(new_case version-with-newline)"
+set_version "$C" v1.2.3 "1.2.3
+"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j a version that ends with a newline is refused" "$RC"
+assert_has "28j the refusal shows the newline" "CFBundleVersion is '1.2.3\$' in" "$C/stderr"
+nothing_built "28j (newline)" "$C"
+# spectra-scenario: build-and-install / The version was not changed / a NUL character
+C="$(new_case version-with-nul)"
+set_version "$C" v1.2.3 "1.2.3&#0;"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j a version with a NUL is refused" "$RC"
+assert_has "28j the refusal shows the NUL" "CFBundleVersion is '1.2.3^@' in" "$C/stderr"
+nothing_built "28j (NUL)" "$C"
+C="$(new_case version-with-tab)"
+set_version "$C" v1.2.3 "1.2.3&#9;"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j a version with a tab is refused" "$RC"
+assert_has "28j the refusal shows the tab" "CFBundleVersion is '1.2.3^I' in" "$C/stderr"
+# A byte order mark is invisible: in a UTF-8 locale the message would say that 1.2.3 has to be 1.2.3.
+C="$(new_case version-with-bom)"
+set_version "$C" v1.2.3 "1.2.3&#xFEFF;"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" LC_ALL=en_US.UTF-8
+assert_refused "28j a version with a byte order mark is refused" "$RC"
+assert_has "28j the refusal shows it" "CFBundleVersion is '1.2.3M-oM-;M-?' in" "$C/stderr"
+# spectra-scenario: build-and-install / The version was not changed / not a string
+C="$(new_case version-not-a-string)"
+write_plist "$C/repo/Sources/SafariBrowser/Info.plist" "<key>CFBundleIdentifier</key><string>$FIXTURE_BUNDLE_ID</string><key>CFBundleVersion</key><dict><key>1.2.3</key><true/></dict>"
+(cd "$C/repo" && "$REAL_GIT" commit -q -am "version in a dictionary" && "$REAL_GIT" tag -f v1.2.3 >/dev/null)
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j a version that is not a string is refused" "$RC"
+assert_has "28j the refusal names the type" "CFBundleVersion is of type dictionary, not a string, in" "$C/stderr"
+nothing_built "28j (not a string)" "$C"
+# spectra-scenario: build-and-install / The version was not changed / the version of the checkout
+C="$(new_case version-of-the-checkout)"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID" \
+  FAKE_IDENTITY_HOOK='cd "$LIVE" && sed s/1.2.3/1.2.4/ Sources/SafariBrowser/Info.plist > ../plist && cat ../plist > Sources/SafariBrowser/Info.plist && "$GIT" commit -qam next'
+assert_ok "28j the version of the checkout does not matter" "$RC"
+assert_has "28j the checkout has another version by then" "1.2.4" "$C/repo/Sources/SafariBrowser/Info.plist"
+# spectra-scenario: build-and-install / A prerelease tag / the part is missing
+C="$(new_case version-without-rc 'v1.2.3-rc.1')"
+set_version "$C" v1.2.3-rc.1 1.2.3
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_refused "28j the prerelease part of the tag has to be there" "$RC"
+assert_has "28j the refusal shows the whole version" "'1.2.3-rc.1'" "$C/stderr"
+nothing_built "28j (prerelease)" "$C"
+# spectra-scenario: build-and-install / A prerelease tag / the part is there
+C="$(new_case version-with-rc 'v1.2.3-rc.1')"
+run_release "$C" DEVELOPER_ID="$FAKE_ID" FAKE_IDENTITIES="$FAKE_ID"
+assert_ok "28j a version with the prerelease part is taken" "$RC"
 
 # --- wiring in the repository itself ---------------------------------------------
 
