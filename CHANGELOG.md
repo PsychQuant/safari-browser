@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 2027-01-03 — v3.1.0
+
+New options and fewer calls to Safari. Most scripts that work with v3.0.0 need no change. Three results can differ:
+
+- **`screenshot --full` can be taken 0.3 seconds earlier** (#679). When a script still draws the page after it has loaded, run `wait` first.
+- **`save-image --with-cookies` fails for an image that takes longer than 30 seconds to load** (#685). Before, such an image could still be saved.
+- **Through the daemon, an element that holds only white space counts as empty** (#677): `get text` prints nothing and `get html` an empty line. Without the daemon the white space is printed, as before.
+
+After the update, restart the MCP client. `self-update` stops the daemons; after another kind of update, run `safari-browser daemon stop` once.
+
 ### New
 
 - **`console --tail N` and `errors --tail N` print only the last N messages** (#710). A message with several lines counts as one, and nothing is cleared. `--tail` cannot be used with `--start` or `--clear`.
@@ -10,15 +20,16 @@
 
 ### Faster
 
-- **`find … click` and `find … fill` ask the page less often** (#678): twice instead of three times for a click, once instead of twice for a fill. A fill finds the element and fills it in one step, so the tab cannot change in between.
-- **`get text` and `get html` with a selector ask once for an empty element** (#677), where they asked twice. For `get text`, an element that holds only white space is now empty too, and nothing is printed.
-- **`upload` with JavaScript asks Safari fewer times** (#681, #682, #683). A small file takes one round trip less, one of 10 MB eight less.
+- **`find … click` and `find … fill` ask the page less often** (#678): twice instead of three times for a click, once instead of twice for a fill. A fill finds the element and fills it in one step, so the tab cannot change in between. When the tab gives no answer, the error of a fill now says that it is not known whether it was done.
+- **`get text` and `get html` with a selector ask once for an empty element** (#677), where they asked twice.
+- **`upload` with JavaScript asks Safari fewer times** (#683), but not with `--frame`. A small file takes one round trip less, one at the limit of 10 MB eight less. Cutting and decoding the file takes less work (#681, #682).
+- **`save-image --with-cookies` asks Safari three times less, and `save-pdf` once less** (#684, #687). A large image needs less memory too (#686).
 - **`screenshot --full` is 0.3 seconds faster when the page is at its top and has finished loading** (#679). It leaves out the wait after the scroll to the top only when the fonts and images are loaded and no CSS animation runs. It does not see what a script still draws: for such a page, run `wait` first.
 
 ### Fixed
 
 - **`exec --tab N` through the daemon warns less often** (#705). The daemon's warning that `--tab` is deprecated comes once for a script, where it came again at every step.
-- **`save-image --with-cookies` gives up after 30 seconds** (#685). The time that Safari takes to answer did not count, so an image that never finished loading could hold the command for much longer. An image that is finished just at the limit is still saved.
+- **`save-image --with-cookies` gives up when the page has not loaded the image after 30 seconds** (#685). The time that Safari takes to answer did not count, so an image that never finished loading could hold the command for much longer. An image that is finished just at the limit is still saved. Reading the image back is not under this limit.
 - **`save-pdf` no longer writes a second copy of the PDF to the temporary folder** (#712). The file is written once, in the folder you name, readable only by you, and gets its name after it was checked. When that fails, a file that was there stays as it was. It also needs less memory for a large PDF (#686).
 
 ### For maintainers
