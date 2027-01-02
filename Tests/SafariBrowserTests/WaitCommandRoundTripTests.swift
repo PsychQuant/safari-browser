@@ -60,6 +60,18 @@ final class WaitCommandRoundTripTests: XCTestCase, @unchecked Sendable {
         } catch { return (requests.all, error) }
     }
 
+    func testShortURLPollingUsesTheSameDeadline() async {
+        for milliseconds in [100, 200, 500] {
+            let fake = FakeSafari()
+            let result = await virtualRun(["--for-url", "never", "--url", "w1.example/53",
+                                           "--poll-ms", String(milliseconds), "--timeout", "450"], on: fake)
+            guard case SafariBrowserError.timeout? = result.error else { XCTFail("Expected timeout"); continue }
+            XCTAssertEqual(result.requests.count, (450 + milliseconds - 1) / milliseconds)
+            XCTAssertEqual(Double(result.requests.reduce(0, +)), 450_000_000, accuracy: 1_000)
+            XCTAssertEqual(fake.enumerations, 1)
+        }
+    }
+
     func testWaitForJSResolvesAURLTargetOnceAcrossPolls() async {
         let fake = FakeSafari()
         do {

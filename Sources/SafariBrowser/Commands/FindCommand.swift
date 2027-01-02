@@ -98,13 +98,14 @@ struct FindCommand: AsyncParsableCommand {
         var (documentTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         var profile = target.resolveProfile(); let given = documentTarget
 
-        // #59: `firstMatch` and `warnWriter` go along, or the first of several matches would be taken without a word.
-        // #233: the later steps follow the tab in which the element was found, which is where `__sbFound` is.
-        // #569: code that fails in the page is an error, and so is a page that says nothing.
-        let findResult = try await SafariBridge.answer(to: findJS, following: &documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
-        profile = SafariBridge.profile(profile, for: documentTarget, foundBy: given)
-        guard findResult == "OK" else { throw notFound("no element has it on this page. A page that has not loaded, a frame and Shadow DOM are not searched") }
-
+        // Finish the lookup in the same page evaluation as the first use.
+        // Only a click crosses an evaluation boundary, after scrolling.
+        let lookup = "if ((\(findJS)) !== 'OK') return 'NOT_FOUND';"
+        func ensureFound(_ reply: String) throws {
+            if reply == "NOT_FOUND" {
+                throw notFound("no element has it on this page. A page that has not loaded, a frame and Shadow DOM are not searched")
+            }
+        }
         let element = "var el = window.__sbFoundBy === '\(mark)' ? window.__sbFound : null; if (!el || !el.isConnected) return 'GONE';"
         func checkItIsThere(_ reply: String) throws {
             guard reply == "GONE" else { return }
@@ -115,6 +116,7 @@ struct FindCommand: AsyncParsableCommand {
             // Check if element is visible and not obstructed by an overlay (#8)
             let occlusionResult = try await SafariBridge.answer(to: """
                 (function(){
+                    \(lookup)
                     \(element)
                     var style = window.getComputedStyle(el);
                     if (style.display === 'none') return 'HIDDEN';
@@ -133,6 +135,8 @@ struct FindCommand: AsyncParsableCommand {
                     return 'OBSTRUCTED:' + topEl.tagName;
                 })()
                 """, following: &documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+            profile = SafariBridge.profile(profile, for: documentTarget, foundBy: given)
+            try ensureFound(occlusionResult)
             try checkItIsThere(occlusionResult)
             if occlusionResult == "HIDDEN" { throw notFound("the element was found, but it is hidden") }
             if occlusionResult.hasPrefix("OBSTRUCTED:") { throw notFound("the element was found, but a \(occlusionResult.dropFirst(11)) element is in front of it") }
@@ -140,9 +144,11 @@ struct FindCommand: AsyncParsableCommand {
                 "(function(){ \(element) el.click(); return 'OK'; })()",
                 target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile))
         case .fill(let text):
-            try checkItIsThere(try await SafariBridge.act(
-                "(function(){ \(element) el.value = '\(text.escapedForJS)'; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return 'OK'; })()",
-                target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile))
+            let reply = try await SafariBridge.act(
+                "(function(){ \(lookup) \(element) el.value = '\(text.escapedForJS)'; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return 'OK'; })()",
+                target: documentTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
+            try ensureFound(reply)
+            try checkItIsThere(reply)
         }
     }
 }

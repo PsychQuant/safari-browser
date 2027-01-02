@@ -1,0 +1,30 @@
+# Measuring Safari round trips
+
+From the repository root build the CLI with `swift build`. Run
+`swift scripts/benchmark-roundtrips.swift` for the offline call-count and event-order tests.
+`--transport-test` starts its own daemon and persistent MCP server and checks a fixed delay without using a page.
+
+Only pass `--live` with explicit permission to open a Safari window in a clear GUI session.
+Use a dedicated test profile. Allow Apple events and JavaScript ahead of time. The runner serves
+a synthetic page on IPv4 loopback with a unique path and refuses to close a changed window.
+Repeat once with a few tabs and once with many tabs. Keep the same tab population for each pair of builds.
+Set SAFARI_BROWSER_BIN to each release binary in turn. An unconfirmed fixture must be inspected manually.
+
+Use `--live --trace` separately for attribution. The first sample is shown apart from seven
+rotated repetitions. Times are milliseconds. Do not sum nested spans. Selector counters
+count fixture DOM calls, not Apple events. Phase counts include only trace records available
+to that transport. An absent trace cannot be interpreted as zero calls. Failure of an action
+or loss of fixture identity stops the run to avoid replay. No raw command output is reported.
+
+## Decisions
+
+- A simple lookup and fill share one evaluation. A click retains a second evaluation after scrolling,
+  with an independent tab guard and an element token.
+- URL waits accept `--poll-ms 100...500` with a 500 ms default. The 100 and 200 ms settings trade
+  more read requests for shorter detection intervals. JavaScript waits retain their cadence.
+- Keep the separate marked visibility probe for numeric `get count` (#709).
+  On macOS, `osascript -e 'return 3.0'` prints `3.0`, whereas
+  NSAppleScript's result descriptor stringValue for the same script is `3`.
+  A text envelope in JavaScript loses that distinction. AppleScript coercion is also locale-sensitive.
+  The existing tests in PageVisibilityTests and SilentPageTests check the numeric and stale-mark paths.
+  Do not guess the representation or re-run a selector to make the output look right.
