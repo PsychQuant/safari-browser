@@ -21,6 +21,32 @@ final class DaemonWorkTests: XCTestCase {
         XCTAssertThrowsError(try DaemonLogsCommand.parse(["--tail","-1"]))
     }
 
+    func testTailFollowsTheCurrentLogAfterAppendAndRotation() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("current")
+        let old = folder.appendingPathComponent("old")
+        let link = folder.appendingPathComponent("link")
+        try Data("one\n".utf8).write(to: path)
+        let writer = try FileHandle(forWritingTo: path)
+        defer { try? writer.close() }
+        try writer.seekToEnd()
+        XCTAssertEqual(try LogTail.read(path: path.path, count: 1), "one\n")
+        try writer.write(contentsOf: Data("second😀\n".utf8))
+        XCTAssertEqual(try LogTail.read(path: path.path, count: 1, blockSize: 3), "second😀\n")
+        try FileManager.default.moveItem(at: path, to: old)
+        try Data("new".utf8).write(to: path)
+        try writer.write(contentsOf: Data("old writer\n".utf8))
+        XCTAssertEqual(try LogTail.read(path: path.path, count: 1), "new")
+        XCTAssertEqual(try LogTail.read(path: old.path, count: 1), "old writer\n")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: old)
+        XCTAssertThrowsError(try LogTail.read(path: link.path, count: 1))
+        XCTAssertThrowsError(try LogTail.read(path: folder.path, count: 1))
+        try Data([0xFF]).write(to: path)
+        XCTAssertThrowsError(try LogTail.read(path: path.path, count: 1))
+    }
+
     func testExecAndMalformedDataStayRedacted() throws {
         let raw = Data(#"{"results":"[{\"status\":\"ok\",\"value\":\"CANARY\"}]"}"#.utf8)
         for data in [raw, Data("CANARY".utf8)] {
