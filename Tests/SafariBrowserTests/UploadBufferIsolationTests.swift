@@ -69,7 +69,7 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
         let recorded = makePage()
         try await upload("#b", second, recorded)
         let script = recorded.javaScripts
-        XCTAssertGreaterThan(script.count, 4, "the start, more than one chunk and the injection")
+        XCTAssertEqual(script.count, 4, "the start, more than one chunk and the injection")
 
         // Its scripts run one by one between the first upload's.
         for start in 1...4 {
@@ -86,6 +86,37 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(held("#b", page), "second.txt 300000 B", "second upload from call \(start)")
             XCTAssertEqual(page.keys(withPrefix: "__sb"), [], "second upload from call \(start)")
         }
+    }
+
+    func testChunksAndNavigationSignals() throws {
+        for count in [0,1,9,10,11,70] {
+            let text = Data(repeating:9,count:count * 3).base64EncodedString()
+            let chunks = Array(UploadChunks(text,size:4))
+            XCTAssertEqual(chunks.count, count)
+            XCTAssertEqual(chunks.joined(), text)
+        }
+        for size in [1,2,3,149999,150000,150001] {
+            let encoded = Data(repeating:33,count:size).base64EncodedString()
+            XCTAssertEqual(UploadChunks(encoded).joined(),encoded)
+        }
+        let buffer = UploadCommand.UploadBuffer()
+        let page = makePage()
+        XCTAssertEqual(page.evaluate(buffer.start),"https://w1.example/form")
+        _ = page.evaluate("location.href += '#a'")
+        for i in 0..<10 { XCTAssertEqual(page.evaluate(buffer.put("YWJj", at:i)), i == 9 ? "https://w1.example/form" : "OK") }
+        _ = page.evaluate("location.href = 'https://w1.example/new'")
+        XCTAssertEqual(page.evaluate(buffer.put("YWJj",at:19)), "https://w1.example/new")
+    }
+
+    func testModernAndLegacyDecodeIdentically() throws {
+        let page = makePage()
+        let decode = UploadChunks.decodeJS(realm: "window")
+        let js = "(function(){var full = 'YWI='; " + decode + " return bytes.join(',');})()"
+        _ = page.evaluate("Uint8Array.fromBase64=undefined")
+        XCTAssertEqual(page.evaluate(js),"97,98")
+        _ = page.evaluate("Uint8Array.fromBase64=function(x){__count();return new Uint8Array([97,98])}")
+        XCTAssertEqual(page.evaluate(js),"97,98")
+        XCTAssertEqual(page.executions,1)
     }
 
     func testAnUploadLeavesNothingInThePage() async throws {
@@ -242,7 +273,7 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
             do {
                 try await DaemonRequestContext.$current.withValue(DaemonRequestContext(probe: { _ in .clear }, environment: [:])) {
                     try await DaemonRequestContext.$appleScriptRunner.withValue({ script in
-                        let ran = sent.scripts.filter { $0.0.contains("do JavaScript") }.count, failed = sent.scripts.contains { Self.isChunk($0.0) }
+                        let ran = sent.scripts.filter { $0.0.contains("do JavaScript") }.count, failed = sent.scripts.filter { Self.isChunk($0.0) }.count >= 2
                         sent.add(script)
                         if script.contains("set windowCount to count of windows") {
                             return FakeEnumeration.sourceForm([.titledTabs(id: 7, profile: "Work", urls: closes && failed ? [other] : ran == 0 ? [other, form] : [form, other])])
@@ -251,7 +282,7 @@ final class UploadBufferIsolationTests: XCTestCase, @unchecked Sendable {
                         if closes && failed { throw SafariBrowserError.appleScriptFailed("Can’t get tab. (-1728)") }
                         if target == ["--url", "w1.example"], ran > 0, script.contains("tab 2 of window id 7") { throw SafariBrowserError.appleScriptFailed("SB_TARGET_CHANGED") }
                         let answer = try page.respond(script)
-                        if Self.isChunk(script) { throw SafariBrowserError.appleScriptFailed("lost") }
+                        if Self.isChunk(script), sent.scripts.filter({ Self.isChunk($0.0) }).count == 2 { throw SafariBrowserError.appleScriptFailed("lost") }
                         return answer
                     }) { try await command.run() }
                 }
