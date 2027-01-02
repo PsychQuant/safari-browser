@@ -1,4 +1,5 @@
 import ArgumentParser
+import JavaScriptCore
 import XCTest
 @testable import SafariBrowser
 
@@ -736,6 +737,40 @@ final class NamedScriptTests: XCTestCase {
                 XCTFail("ran with \(captured)")
             } catch { XCTAssertTrue("\(error)".contains("cannot take a secret") && "\(error)".contains("`key`"), "\(error)") }
             XCTAssertEqual(started.arguments, [], captured)
+        }
+    }
+
+    /// `snapshot` folds the text of a heading, a link or a button as JavaScript does, with a tab and a no-break space too (#669).
+    // spectra-scenario: script-library / Secrets / a secret that a listing folds
+    func testASecretIsFoundWhereAListingFoldsItsWhitespace() throws {
+        let context = try XCTUnwrap(JSContext())
+        func folded(_ text: String) throws -> String {
+            try XCTUnwrap(context.objectForKeyedSubscript("fold").call(withArguments: [text])?.toString())
+        }
+        context.evaluateScript(#"function fold(s) { return s.trim().replace(/\s+/g, ' '); }"#)
+        for secret in ["alpha\tbeta", "alpha\u{A0}\u{A0}beta", "\talpha \t beta\u{3000}", "a\t\u{1B}b\"c", "two\n\tlines", "a\u{FEFF}b"] {
+            let secrets = ScriptSecrets([secret]), line = "@e1  button  \"Key: " + (try folded("\n " + secret + "\n")) + "\""
+            XCTAssertEqual(secrets.redacted(TerminalText.visible(line)), "@e1  button  \"Key: (secret)\"", line.debugDescription)
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: ["text": try folded(secret)]), as: UTF8.self)
+            XCTAssertEqual(secrets.redacted(json), #"{"text":"(secret)"}"#)
+            // A word of a step that looks like the folded one is not the secret, and a space alone is none.
+            XCTAssertFalse(secrets.isShownIn(try folded(secret)))
+        }
+        XCTAssertEqual(ScriptSecrets(["\t"]).redacted("a b"), "a b")
+        // An input took the line break out before, and an element can show the JSON of the value.
+        for secret in ["alpha\nbeta\tgamma", "al\tpha\r\nbeta", "al\u{A0}pha\n beta"] {
+            let given = secret.replacingOccurrences(of: "\r\n", with: "").replacingOccurrences(of: "\n", with: "")
+            XCTAssertEqual(ScriptSecrets([secret]).redacted("[" + (try folded(given)) + "]"), "[(secret)]", secret.debugDescription)
+        }
+        for secret in ["al\tpha\u{A0}beta", "al\npha\u{A0}beta"] {
+            let json = String(decoding: try JSONEncoder().encode(["k": secret]), as: UTF8.self)
+            XCTAssertEqual(ScriptSecrets([secret]).redacted(TerminalText.visible(try folded(json))), #"{"k":"(secret)"}"#, secret.debugDescription)
+        }
+        // Every character, as JavaScript folds it.
+        for value in UInt32(0)...0xFFFF {
+            guard let scalar = UnicodeScalar(value) else { continue }
+            let text = "x\(scalar)\(scalar)y"
+            XCTAssertEqual(ScriptSecrets.folded(text), try folded(text), String(value, radix: 16))
         }
     }
 

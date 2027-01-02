@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`script run` hides a secret with a tab in the text of an element** (#669): `snapshot` shows the tab as a space in a heading, a link or a button, and the secret was printed there. A no-break space is found too.
 - **A message of a page is told from the next one in `console` and `errors`** (#667): the further lines of a message are indented by four spaces. Control characters, which could write over the lines above, are shown as `\u{1B}` and the like.
 - **An emoji at the wrong place no longer empties `snapshot`** (#666): long texts are cut, and a cut in the middle of an emoji made the whole listing disappear, with an exit status of 0. The half is shown as `�` now, and the rest is listed.
 - **A page can no longer write a line of the `snapshot` listing** (#664): a label with a line end began a line of its own, which could look like another element. Line ends and other control characters are shown as `\n` and the like now, also with `--page`. With `--json` nothing changes.
