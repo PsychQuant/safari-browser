@@ -101,15 +101,16 @@ struct ResultSlot: Equatable, Sendable {
     /// surrogate without a word (#255); U+FFFD has the same length and survives. A Safari without
     /// `toWellFormed` keeps the lone surrogate and the chunk read reports the length mismatch.
     ///
-    /// It answers an empty text: only a text answer carries the page's visibility (#321).
+    /// A framed text acknowledgement also carries page visibility (#321).
     ///
     /// The user's expression is an ARGUMENT of the function that stores it, so it is evaluated where
     /// `do JavaScript` runs it, not inside a function that declares variables of its own: a `var s` or
     /// `var r` there would shadow a page global named `s` or `r` and the expression would read
     /// `undefined` without a word.
-    func storeScript(_ expression: String) -> String {
-        """
-        (\(Self.sweepExpression), \(ref) = \(ref) || { u: \(Self.stampExpression) }, (function(r){ if (typeof r.toWellFormed === 'function') { r = r.toWellFormed(); } var s = \(ref); s.text = r; s.len = r.length; \(Self.touchStatement) return ''; })('' + (
+    func storeScript(_ expression: String, acknowledge: Bool = false) -> String {
+        let response = acknowledge ? "'len:' + s.len + ';'" : "''"
+        return """
+        (\(Self.sweepExpression), \(ref) = \(ref) || { u: \(Self.stampExpression) }, (function(r){ if (typeof r.toWellFormed === 'function') { r = r.toWellFormed(); } var s = \(ref); s.text = r; s.len = r.length; \(Self.touchStatement) return \(response); })('' + (
         \(expression)
         )))
         """
@@ -226,13 +227,22 @@ struct ResultSlot: Equatable, Sendable {
     ///   runner removes a trailing newline, the daemon trims all trailing whitespace.
     /// - The read is refused (answers nothing) unless the slot still holds a text of `total` units, so a
     ///   slot that was replaced or removed since the length was read is an error, not a shorter result.
-    func readScript(offset: Int, total: Int) -> String {
-        """
+    func readScript(offset: Int, total: Int, removeAfterRead: Bool = false) -> String {
+        let remove = removeAfterRead && total - offset <= Self.chunkSize ? """
+            if (e === t.length) {
+                try {
+                    if (\(ref) === s && delete \(ref)) return 'D' + frame;
+                } catch (_) {}
+            }
+            """ : ""
+        return """
         (function(){ var s = \(ref); if (!s || typeof s.text !== 'string' || s.text.length !== \(total)) return '';
         \(Self.touchStatement)
         var t = s.text, a = \(offset), e = Math.min(a + \(Self.chunkSize), t.length);
         if (e < t.length) { var c = t.charCodeAt(e - 1), d = t.charCodeAt(e); if (c >= 55296 && c <= 56319 && d >= 56320 && d <= 57343) { e--; } }
-        return e + ':' + t.substring(a, e) + '\\u001e'; })()
+        var frame = e + ':' + t.substring(a, e) + '\\u001e';
+        \(remove)
+        return frame; })()
         """
     }
 

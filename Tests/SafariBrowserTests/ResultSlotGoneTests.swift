@@ -9,6 +9,12 @@ final class ResultSlotGoneTests: XCTestCase, @unchecked Sendable {
 
     /// The page is replaced just before the length read: the store ran in the old document, the slot went with it.
     private func replacedBeforeTheLengthRead(_ page: FakePage) -> () -> Bool {
+        // Force the compatibility path: the store ran but its acknowledgement was lost.
+        page.forced = { js in
+            guard js.contains("s.text = r") else { return nil }
+            _ = page.evaluate(js)
+            return ""
+        }
         var replaced = false
         page.beforeRun = { script in
             if !replaced, script.contains("'' + s.len : 'undefined'") { replaced = true; page.replaceDocument() }
@@ -41,6 +47,32 @@ final class ResultSlotGoneTests: XCTestCase, @unchecked Sendable {
 
     private func progressReads(_ page: FakePage) -> Int {
         page.javaScripts.filter { $0.contains("'gone'") }.count
+    }
+
+    func testNormalOwnedTransferNeedsOnlyStoreAndChunks() async throws {
+        for count in [7, ResultSlot.chunkSize + 3] {
+            let page = FakePage()
+            let result = try await withPage(page) {
+                try await SafariBridge.doJavaScriptLarge("(__count(), 'x'.repeat(\(count)))")
+            }
+            XCTAssertEqual(result.count, count)
+            XCTAssertEqual(page.executions, 1)
+            XCTAssertEqual(page.javaScripts.count, count == 7 ? 2 : 3)
+            XCTAssertEqual(page.keys(withPrefix: "__sbr_"), [])
+        }
+    }
+
+    func testLostStoreAckReadsTheSlotWithoutReplaying() async throws {
+        let page = FakePage()
+        page.forced = { js in
+            guard js.contains("s.text = r") else { return nil }
+            _ = page.evaluate(js)
+            return ""
+        }
+        let result = try await withPage(page) { try await SafariBridge.doJavaScriptLarge("(__count(), 'ok')") }
+        XCTAssertEqual(result, "ok")
+        XCTAssertEqual(page.executions, 1)
+        XCTAssertTrue(page.javaScripts.contains { $0.contains("'' + s.len : 'undefined'") })
     }
 
     // MARK: - the bridge

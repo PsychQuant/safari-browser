@@ -73,6 +73,7 @@ final class SaveImageCookieSlotTests: XCTestCase, @unchecked Sendable {
         let page = makePage(bodies: [Self.first: (status: 200, bytes: Self.firstBytes)])
         let bytes = try await fetch(Self.first, page)
         XCTAssertEqual(bytes, Self.firstBytes)
+        XCTAssertEqual(page.javaScripts.count, 5, "one start, one status, two chunks and one cleanup")
         let fetches = (page.evaluate("__fetches.join('\\n')") ?? "").split(separator: "\n")
         XCTAssertEqual(fetches.count, 1)
         XCTAssertTrue(fetches[0].contains("\"credentials\":\"include\""), String(fetches[0]))

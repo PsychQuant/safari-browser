@@ -227,6 +227,7 @@ final class ResolvedReadGuardTests: XCTestCase, @unchecked Sendable {
             }
             XCTFail("nothing listens there")
         } catch {}
+        XCTAssertEqual(fake.enumerations, 2, "initial resolution and one real retry only")
         XCTAssertTrue(try XCTUnwrap(fake.scripts.last).contains("kind: 'url'"), "the page is not asked again:\n\(fake.scripts.last ?? "")")
     }
 
