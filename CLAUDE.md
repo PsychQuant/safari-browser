@@ -601,6 +601,8 @@ used when a tab flag is given: it reads the target tab's URL and, in the same sc
 - 「乾淨樹」包含 `Sources/` 底下 git 忽略但 SwiftPM 仍會編譯的未追蹤檔；`status.showUntrackedFiles`、
   `.git/info/exclude`、全域 excludes 都不得讓它漏掉。HEAD 上有多個 `v[0-9]*` tag 時 `git describe` 會安靜地挑
   一個（annotated 的 rc 贏過 lightweight 的正式版），所以腳本要求恰好一個（浮動的 `v2` 也算，會被拒）。
+- `Info.plist` 的 `CFBundleVersion` 必須是字串，而且逐位元組等於 tag 去掉 `v`（含 prerelease 那一段），否則建置之前就停（#672、#725）。讀的是 clone 裡 tag 的那一份，
+  不是 checkout 的；`--version` 看不出這個值，因為它來自 `BuildVersion`。準備發布的 commit 要先改好再打 tag。
 - 下載驗證的 `-R=` 要包含 Developer ID 的兩個 marker OID（`certificate 1[field.1.2.840.113635.100.6.2.6]`、
   `certificate leaf[field.1.2.840.113635.100.6.1.13]`），否則同 team 的 Apple Development 簽章也會過；2026-10-27
   對真的 Developer ID binary 實測過。team ID 取自 release notes 時，notes 與 binary 同一個通道，文件要照實寫，
