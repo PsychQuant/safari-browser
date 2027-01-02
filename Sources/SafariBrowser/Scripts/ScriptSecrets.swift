@@ -6,7 +6,8 @@ import Foundation
 struct ScriptSecrets: Sendable {
     static let mark = "(secret)"
     private let forms: [String]
-    /// The same, the text of a dialog, which is shown on one line with one space for each run of them, and a word in the
+    /// The same, the text of a dialog, which is shown on one line with one space for each run of them, the text of an element
+    /// in a listing, where a tab or a no-break space is such a space as well (#669), and a word in the
     /// single quotes of the shell, as `find` quotes what it searched for (#570). All of them also with escapes in the place of
     /// control characters, as an error shows a text of a page (#581). They are taken out of what is written, and make no word
     /// of a step a secret: `a b` is not the secret `a  b`.
@@ -19,8 +20,11 @@ struct ScriptSecrets: Sendable {
     init(_ values: [String], named: [String: String] = [:]) {
         self.named = named
         forms = Self.written(values.flatMap(Self.asGivenBack))
-        let all = Self.written(values.flatMap { Self.asGivenBack($0) + [BlockingDialogWarning.oneLine($0)] })
-        let written = all + all.map(\.escapedForSingleQuotes), texts = written + written.map(BlockingDialogWarning.oneLine)
+        let all = Self.written(values.flatMap { value in
+            let given = Self.asGivenBack(value)
+            return given + given.map(BlockingDialogWarning.oneLine) + given.map(Self.folded)
+        })
+        let written = all + all.map(\.escapedForSingleQuotes), texts = written + written.map(BlockingDialogWarning.oneLine) + written.map(Self.folded)
         let escaped = texts.map(TerminalText.visible) + texts.map(UploadFrame.oneLine) + texts.map { TerminalText.escaped($0) }
         // The message of a step loses the spaces at its ends after that.
         shown = Self.longestFirst(texts + escaped + escaped.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
@@ -47,6 +51,16 @@ struct ScriptSecrets: Sendable {
         let area = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         return [value, area].flatMap { [$0, $0.trimmingCharacters(in: .newlines), $0.trimmingCharacters(in: .whitespacesAndNewlines)] }
             + [area.replacingOccurrences(of: "\n", with: "")]
+    }
+
+    /// As `trim()` and `/\s+/g` of JavaScript leave a text, with which `snapshot` folds the text of an element (#669).
+    static func folded(_ value: String) -> String {
+        value.unicodeScalars.split { scalar in
+            switch scalar.value {
+            case 0x09...0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF: true
+            default: false
+            }
+        }.map { String(String.UnicodeScalarView($0)) }.joined(separator: " ")
     }
 
     private static func literal(_ value: String, _ options: JSONEncoder.OutputFormatting) -> String {
