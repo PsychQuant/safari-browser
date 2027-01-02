@@ -172,26 +172,8 @@ struct SnapshotCommand: AsyncParsableCommand {
         var (resolvedTarget, firstMatch, warnWriter) = target.resolveWithFirstMatch()
         let profile = target.resolveProfile()
         let given = resolvedTarget
-        // Only oversized strings use the existing one-call slot protocol.
-        // The scan itself runs outside the wrapper's scope.
-        let wrapped = """
-            (function(payload) {
-                if (payload.length <= \(JSWrapper.inlineResultLimit)) return payload;
-                return \(JSWrapper.inlineExpression("payload"));
-            })(\(js))
-            """
         let inline = try await SafariBridge.doJavaScript(
-            wrapped, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
-        if inline.hasPrefix("SB1:BIG:") {
-            guard case .stored(let slot, let length) = JSWrapper.parseInline(inline) else {
-                throw SafariBrowserError.appleScriptFailed("Invalid snapshot slot reply.")
-            }
-            let result = try await JSCommand.readStoredResult(slot: slot, length: length, target: resolvedTarget, firstMatch: firstMatch)
-            guard let value = decode(result) as? [String: Any] else {
-                throw SafariBrowserError.appleScriptFailed("Invalid stored snapshot.")
-            }
-            return value
-        }
+            js, following: &resolvedTarget, firstMatch: firstMatch, warnWriter: warnWriter, profile: profile)
         if let decoded = decode(inline) { return decoded as? [String: Any] }
 
         // Empty or malformed replies may be truncated. Stay on the tab that answered.
