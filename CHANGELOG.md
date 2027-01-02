@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### For maintainers
+
+- **`make release-signed` checks the version in `Info.plist`** (#672). It stops before the build when `CFBundleVersion` is not the tag without its `v`, and says what to set.
+
 ## 2027-01-02 — v3.0.0
 
 The first release since v2.9.0. v2.10.0 was prepared on 2026-12-20 and not published; its changes are here.
