@@ -77,6 +77,7 @@ final class TransferBudgetTests: XCTestCase {
         }
     }
 
+    // spectra-scenario: save-pdf / the address comes with the answer that the read is done / addresses in the answer
     func testCompletionCannotInjectSourceDetails() throws {
         for address in ["https://a.example/x?a=1", "https://a.example/x#tail", "https://user@a.example/x", "invalid"] {
             let reply = try JSONEncoder().encode(["ok:1:4:none",address])

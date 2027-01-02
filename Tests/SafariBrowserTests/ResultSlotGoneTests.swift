@@ -49,6 +49,7 @@ final class ResultSlotGoneTests: XCTestCase, @unchecked Sendable {
         page.javaScripts.filter { $0.contains("'gone'") }.count
     }
 
+    // spectra-scenario: js-execution / The last chunk says whether the slot was removed / the scripts of a result
     func testNormalOwnedTransferNeedsOnlyStoreAndChunks() async throws {
         for count in [7, ResultSlot.chunkSize + 3] {
             let page = FakePage()
@@ -62,6 +63,21 @@ final class ResultSlotGoneTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// A page can make the slot permanent: the last chunk then has no mark, and the removal is asked for as before.
+    // spectra-scenario: js-execution / The last chunk says whether the slot was removed / a slot that the page keeps
+    func testALastChunkWithoutTheMarkIsFollowedByARemoval() async throws {
+        let page = FakePage()
+        page.beforeRun = { script in
+            guard script.contains("substring(") else { return }
+            _ = page.evaluate("Object.keys(window).forEach(function(k){ if (k.indexOf('__sbr_') === 0) Object.defineProperty(window, k, { configurable: false }); })")
+        }
+        let result = try await withPage(page) { try await SafariBridge.doJavaScriptLarge("(__count(), 'kept')") }
+        XCTAssertEqual(result, "kept")
+        XCTAssertEqual(page.executions, 1)
+        XCTAssertEqual(page.javaScripts.count, 3, "the store, one chunk and the removal")
+    }
+
+    // spectra-scenario: js-execution / The last chunk says whether the slot was removed / the answer of the store is lost
     func testLostStoreAckReadsTheSlotWithoutReplaying() async throws {
         let page = FakePage()
         page.forced = { js in

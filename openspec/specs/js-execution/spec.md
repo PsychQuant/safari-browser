@@ -81,7 +81,9 @@ code:
 ---
 ### Requirement: Per-call result slot
 
-A result that is not returned inline, whether from `js --large`, `js --output`, a `js` result over the inline limit, `get text`, `get html`, `snapshot`, or an `exec` step, SHALL be parked in the page in a slot named for that call alone and read back from it. Two calls on one page SHALL NOT read each other's result. When the call ends, whether it succeeded, found nothing, or failed, it SHALL try to remove the slot it made. The removal is best effort: a failed removal SHALL NOT change what the call reports, and none is tried after a timeout. The call SHALL remove nothing it did not make, except an abandoned slot as described below.
+A result that is not returned inline, whether from `js --large`, `js --output`, a `js` result over the inline limit, `get text`, `get html`, `snapshot`, or an `exec` step, SHALL be parked in the page in a slot named for that call alone and read back from it. Two calls on one page SHALL NOT read each other's result. When the call ends, whether it succeeded, found nothing, or failed, it SHALL try to remove the slot it made, either with the read of the last chunk, as "Checked chunk transfer" says, or with a script of its own. The removal is best effort: a failed removal SHALL NOT change what the call reports, and none is tried after a timeout. The call SHALL remove nothing it did not make, except an abandoned slot as described below.
+
+When the result is not one of `js`, which also covers `js --large`, `js --output` and a `js` step of `exec`, nothing but the result is read from its slot. The script that stores such a result SHALL answer with its length, `len:<N>;`, and the length SHALL NOT be read again. When that answer is missing, has another form or says 0, the length SHALL be read from the slot, and the expression SHALL NOT be sent again. `js --large` and `js --output` read the progress and the error from the slot as well, so their length is always read from it.
 
 A slot SHALL carry the time of its last use as a number of milliseconds in a property `u`, written when the slot is made and rewritten by every read of it (its length, its recorded error, its progress, each chunk). A call that makes a slot SHALL, in the same script and without an extra round trip, remove every property of `window` whose name starts with `__sbr_`, whose value is an object, and whose `u` is a number older than 600000 milliseconds before the time the page's `Date.now` reports. A page whose `Date.now` throws or answers anything but a finite number SHALL make the call remove nothing and stamp nothing. Nothing else SHALL be removed: a slot without `u`, a `u` that is not a number, and a property whose name does not start with `__sbr_` SHALL be left alone, as long as the page has not replaced `Object.keys` or `String.prototype.indexOf`: a page that did can make the call remove another property of that page, which the page could remove itself. The reclaiming is bounded, not guaranteed: it happens when a later call makes a slot, not on a timer, so abandoned slots stay until then or until the page is left. It also depends on the page's clock: a slot SHALL be treated as unused when the page's clock says so, so a clock moved forward by more than 600000 milliseconds, or a call that stalls that long between two of its round trips, lets another call remove a slot that is still in use.
 
@@ -194,10 +196,24 @@ A slot SHALL carry the time of its last use as a number of milliseconds in a pro
 - **THEN** the CLI SHALL NOT use the name in any script
 - **AND** SHALL report an error without running the code again
 
+
+<!-- @trace
+source: fix-pr-717-review
+updated: 2027-01-02
+code:
+  - Tests/SafariBrowserTests/SaveImageCookieSlotTests.swift
+  - CLAUDE.md
+  - Tests/SafariBrowserTests/ResolvedReadGuardTests.swift
+  - Tests/SafariBrowserTests/TransferBudgetTests.swift
+  - Tests/SafariBrowserTests/ResultSlotGoneTests.swift
+-->
+
 ---
 ### Requirement: Checked chunk transfer
 
 Each chunk of a result read from a slot SHALL carry the position at which it ends and SHALL end in a marker that is not whitespace. The CLI SHALL accept a chunk only if the reply has that shape, the position lies after the chunk's start and not beyond the announced total, and the text has exactly the announced number of UTF-16 units. Anything else SHALL be an error, never a shorter result.
+
+For a large result that is not one of `js` in any form, a `js` step of `exec` included, the script that reads the last chunk SHALL also remove the slot, and its reply SHALL report whether the slot was removed: a `+` before the position says that it was, and a reply without it that it was not. After a `+` no script SHALL be sent to remove the slot; without it the slot SHALL be removed by a script of its own. Only the reply to a script that was to remove the slot can have the `+`; before any other chunk it is an error. The text and the position SHALL be checked in the same way with and without it. `js` in any form, `save-image --with-cookies` and `save-pdf` SHALL remove their slot with a script of its own.
 
 #### Scenario: The slot is gone
 - **WHEN** the slot is removed or replaced between the length read and a chunk read, and the tab's URL is the one it had before the code ran
@@ -236,6 +252,40 @@ Each chunk of a result read from a slot SHALL carry the position at which it end
 #### Scenario: A frame whose text is not the announced length
 - **WHEN** a reply's text has a different number of UTF-16 units than its position announces
 - **THEN** the command SHALL fail
+
+#### Scenario: The last chunk says whether the slot was removed
+- **WHEN** the last chunk of a large result that is not one of `js` is read
+- **THEN** a script that removes the slot follows only when the reply does not say that it was removed
+
+##### Example: the scripts of a result
+
+- **GIVEN** a result of 7 characters, and one that is 3 characters longer than a chunk
+- **WHEN** it is read as `get text` reads a large text
+- **THEN** two scripts are sent for the first, the store and the chunk, and three for the second, and no slot is left in the page
+
+##### Example: a slot that the page keeps
+
+- **GIVEN** a page that made the slot permanent, so that it cannot be deleted
+- **WHEN** the last chunk is read
+- **THEN** the reply has no `+`, one script to remove the slot follows, and the result is whole
+
+##### Example: the answer of the store is lost
+
+- **GIVEN** a store that ran and whose answer came back empty
+- **WHEN** the call goes on
+- **THEN** the length is read from the slot, the result is whole, and the expression ran once
+
+
+<!-- @trace
+source: fix-pr-717-review
+updated: 2027-01-02
+code:
+  - Tests/SafariBrowserTests/SaveImageCookieSlotTests.swift
+  - CLAUDE.md
+  - Tests/SafariBrowserTests/ResolvedReadGuardTests.swift
+  - Tests/SafariBrowserTests/TransferBudgetTests.swift
+  - Tests/SafariBrowserTests/ResultSlotGoneTests.swift
+-->
 
 ---
 ### Requirement: --output keeps its file when there is no result
